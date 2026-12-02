@@ -12,6 +12,7 @@ import { GlassInput } from '@/components/ui/GlassInput'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { OtpInput } from '@/components/ui/OtpInput'
 import { useToast } from '@/components/ui/Toast'
+import { WindowsDownloadSection } from '@/components/desktop/WindowsDownloadSection'
 
 // ── Step types ─────────────────────────────────────────────────────────────────
 type Step = 'credentials' | 'email-not-verified' | '2fa' | '2fa-email' | 'account-deleted'
@@ -21,10 +22,13 @@ function LoginPageContent() {
   const searchParams = useSearchParams()
   const { success, error, info, warning } = useToast()
 
-  // Show a one-time banner when the user is redirected here after session expiry
+  // Show a one-time banner when the user is redirected here after session expiry or revocation
   useEffect(() => {
-    if (searchParams.get('reason') === 'session_expired') {
+    const reason = searchParams.get('reason')
+    if (reason === 'session_expired') {
       warning('Your session expired due to inactivity. Please log in again.')
+    } else if (reason === 'session_revoked') {
+      warning('Your session was revoked. Please log in again.')
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -382,6 +386,7 @@ function LoginPageContent() {
 
   // ── Card wrapper ───────────────────────────────────────────────────────────
   return (
+    <div className="w-full max-w-[400px] flex flex-col items-center gap-4 my-auto">
     <motion.div
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0,  scale: 1     }}
@@ -876,6 +881,9 @@ function LoginPageContent() {
         </AnimatePresence>
       </div>
     </motion.div>
+
+    <WindowsDownloadSection variant="compact" />
+    </div>
   )
 }
 

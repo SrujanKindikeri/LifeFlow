@@ -1,0 +1,91 @@
+name: Windows Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Production LifeFlow URL loaded by the Windows app (defaults to repository variable LIFEFLOW_APP_URL)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build & Publish LifeFlow-Setup.exe
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install desktop runtime dependencies
+        run: npm --prefix desktop ci
+
+      - name: Run desktop security and metadata tests
+        run: npx vitest run tests/windows-desktop.test.ts
+
+      - name: Resolve target LifeFlow URL
+        id: resolve_url
+        shell: pwsh
+        run: |
+          $url = "${{ inputs.app_url }}"
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            $url = "${{ vars.LIFEFLOW_APP_URL }}"
+          }
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            Write-Warning "LIFEFLOW_APP_URL repository variable is not set; defaulting to http://localhost:3000."
+            $url = "http://localhost:3000"
+          }
+          "app_url=$url" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build Windows installer (LifeFlow-Setup.exe)
+        env:
+          LIFEFLOW_DESKTOP_URL: ${{ steps.resolve_url.outputs.app_url }}
+        run: npm run desktop:dist
+
+      - name: Verify installer output
+        shell: pwsh
+        run: |
+          $exe = "dist-desktop/LifeFlow-Setup.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Missing expected installer at $exe"
+            exit 1
+          }
+          Get-ChildItem dist-desktop -File | Select-Object Name, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifeflow-windows-installer
+          path: |
+            dist-desktop/LifeFlow-Setup.exe
+            dist-desktop/LifeFlow-Setup.exe.blockmap
+            dist-desktop/latest.yml
+            !dist-desktop/win-unpacked/**
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          generate_release_notes: true
+          files: |
+            dist-desktop/LifeFlow-Setup.exe
+            dist-desktop/LifeFlow-Setup.exe.blockmap
+            dist-desktop/latest.yml

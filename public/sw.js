@@ -45,7 +45,7 @@
  * since service workers cannot use process.env directly, we rely on the
  * build-time replacement via a placeholder comment:
  */
-const CACHE_VERSION  = 'v1'  // replaced by deployment pipeline
+const CACHE_VERSION  = 'v2'  // replaced by deployment pipeline
 const SHELL_CACHE    = `lifeflow-shell-${CACHE_VERSION}`
 const STATIC_CACHE   = `lifeflow-static-${CACHE_VERSION}`
 
@@ -113,6 +113,14 @@ self.addEventListener('activate', function (event) {
   )
 })
 
+function isImmutableStaticAsset(pathname) {
+  if (pathname.startsWith('/_next/static/media/')) return true
+  if (pathname.startsWith('/_next/static/')) {
+    return /[\/.-][0-9a-f]{8,}\.(js|css)$/i.test(pathname)
+  }
+  return false
+}
+
 // ─── Fetch ────────────────────────────────────────────────────────────────────
 
 self.addEventListener('fetch', function (event) {
@@ -125,11 +133,17 @@ self.addEventListener('fetch', function (event) {
   // ── Never cache API routes ────────────────────────────────────────────────
   if (url.pathname.startsWith('/api/')) return
 
-  // ── Static assets (Next.js build output) — cache-first ───────────────────
-  // /_next/static/* are immutable (content-hashed filenames). Safe to cache
-  // indefinitely. On a new build all hashes change so old entries are unused.
-  if (url.pathname.startsWith('/_next/static/') ||
-      url.pathname.startsWith('/icon-') ||
+  // ── Static assets (Next.js build output) — cache-first for immutable builds ──
+  // Only cache-first /_next/static/* files that carry content hashes (production
+  // builds). Dev chunks (e.g. Turbopack *_._.js or webpack main-app.js) keep the
+  // same URL across edits, so bypassing cache in dev prevents hydration errors.
+  if (url.pathname.startsWith('/_next/static/')) {
+    if (!isImmutableStaticAsset(url.pathname)) return
+    event.respondWith(cacheFirst(req, STATIC_CACHE))
+    return
+  }
+
+  if (url.pathname.startsWith('/icon-') ||
       url.pathname.startsWith('/badge-') ||
       url.pathname === '/favicon.ico' ||
       url.pathname === '/manifest.webmanifest') {

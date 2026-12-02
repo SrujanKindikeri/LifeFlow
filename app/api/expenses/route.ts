@@ -97,7 +97,8 @@ export async function GET(req: NextRequest) {
     const month = searchParams.get('month') // YYYY-MM
     const category = searchParams.get('category')
     const sourceParam = searchParams.get('source') ?? 'all' // default: all for UI fetch
-    const limit = Math.min(parseInt(searchParams.get('limit') || '200', 10), 1000)
+    const rawLimit = parseInt(searchParams.get('limit') || '200', 10)
+    const limit = Math.min(1000, Math.max(1, isNaN(rawLimit) ? 200 : rawLimit))
 
     const query: Record<string, unknown> = { userId }
 
@@ -105,7 +106,8 @@ export async function GET(req: NextRequest) {
     if (date) {
       query.date = date
     } else if (month) {
-      query.date = { $regex: `^${month}` }
+      const escapedMonth = month.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      query.date = { $regex: `^${escapedMonth}` }
     }
 
     if (category) query.category = category

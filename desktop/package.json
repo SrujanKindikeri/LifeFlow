@@ -1,0 +1,16 @@
+{
+  "name": "lifeflow-desktop",
+  "productName": "LifeFlow",
+  "version": "0.1.0",
+  "description": "LifeFlow — Personal Daily Dashboard (Windows Desktop Client)",
+  "main": "dist/main.js",
+  "author": {
+    "name": "LifeFlow",
+    "url": "https://github.com/SrujanKindikeri/LifeFlow"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  }
+}

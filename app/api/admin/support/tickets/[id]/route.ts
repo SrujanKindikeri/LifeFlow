@@ -3,7 +3,8 @@
  * PATCH /api/admin/support/tickets/[id]  — assign, change status (resolve/close/reopen)
  */
 import { NextRequest, NextResponse }                     from 'next/server'
-import { requireAdmin, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import mongoose                                          from 'mongoose'
+import { requireAdmin, requireRole, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { connectDB }                                     from '@/lib/db'
 import { apiSuccess, notFound, badRequest, apiError }    from '@/lib/api-response'
 import { broadcastToTicket }                             from '@/lib/support/presence'
@@ -24,6 +25,7 @@ export async function GET(
   try {
     await requireAdmin()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) return notFound('Ticket not found')
     await connectDB()
 
     const ticket = await SupportTicket.findById(id).lean()
@@ -81,8 +83,9 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
   try {
-    const admin  = await requireAdmin()
+    const admin  = await requireRole('support')
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) return notFound('Ticket not found')
 
     let body: Record<string, unknown>
     try { body = await req.json() } catch { return badRequest('Invalid JSON') }

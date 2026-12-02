@@ -182,11 +182,28 @@ async function pushOutbox(userId: string, signal: AbortSignal): Promise<void> {
 
   emitState({ phase: 'pushing' })
 
-  // Process in batches to avoid oversized payloads
-  for (let i = 0; i < ops.length; i += PUSH_BATCH_SIZE) {
+  // Process in batches to avoid oversized payloads and keep dependent local_*
+  // mutations (e.g. create -> update/delete for the same local ID) in separate
+  // sequential batches so replaceLocalId resolves the serverId before the
+  // follow-up mutation is sent.
+  let idx = 0
+  while (idx < ops.length) {
     if (signal.aborted) return
 
-    const batch   = ops.slice(i, i + PUSH_BATCH_SIZE)
+    const batch: OutboxOperation[] = []
+    const pendingLocalCreates = new Set<string>()
+    while (idx < ops.length && batch.length < PUSH_BATCH_SIZE) {
+      const candidate = ops[idx]
+      if (isLocalId(candidate.entityId) && pendingLocalCreates.has(candidate.entityId)) {
+        break
+      }
+      batch.push(candidate)
+      if (candidate.op === 'create' && isLocalId(candidate.entityId)) {
+        pendingLocalCreates.add(candidate.entityId)
+      }
+      idx++
+    }
+
     const mutIds  = batch.map((op) => op.mutationId)
 
     // Lock batch while in flight (prevents other tabs from re-uploading)
@@ -230,6 +247,13 @@ async function pushOutbox(userId: string, signal: AbortSignal): Promise<void> {
       switch (result.status) {
         case 'accepted':
           await handleAccepted(op, result.serverId, result.newRevision ?? 0, result.serverUpdatedAt)
+          if (op.op === 'create' && result.serverId && isLocalId(op.entityId) && result.serverId !== op.entityId) {
+            for (let k = idx; k < ops.length; k++) {
+              if (ops[k].entityId === op.entityId) {
+                ops[k] = { ...ops[k], entityId: result.serverId }
+              }
+            }
+          }
           await acknowledgeOperation(result.mutationId)
           break
 
@@ -601,10 +625,11 @@ async function replaceLocalId(
     default: break
   }
 
-  // Update any remaining outbox entries that still reference the old local ID
+  // Update any remaining outbox entries that still reference the old local ID.
+  // entityId is not indexed in the v1 outbox store, so filter the collection.
   await db.outbox
-    .where('entityId')
-    .equals(localId)
+    .toCollection()
+    .filter((entry) => entry.entityId === localId)
     .modify({ entityId: serverId })
 }
 

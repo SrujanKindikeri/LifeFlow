@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
+import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { taskSchema } from '@/lib/validations'
 import Task from '@/models/Task'
+import Project from '@/models/Project'
+
+const taskPatchSchema = taskSchema.partial().extend({
+  completed: z.boolean().optional(),
+})
 
 export async function PATCH(
   req: NextRequest,
@@ -10,15 +18,31 @@ export async function PATCH(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Task not found' }, { status: 404 })
+    }
     const body = await req.json()
+
+    const parsed = taskPatchSchema.safeParse(body)
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
+    }
 
     await connectDB()
 
-    // Only allow updating fields that make sense for a PATCH
-    const allowedFields = ['completed', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'recurring', 'projectId']
-    const update: Record<string, unknown> = {}
-    for (const key of allowedFields) {
-      if (key in body) update[key] = body[key]
+    const update: Record<string, unknown> = { ...parsed.data }
+    if (parsed.data.projectId !== undefined) {
+      if (parsed.data.projectId) {
+        if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
+          return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+        }
+        const ownedProject = await Project.findOne({ _id: parsed.data.projectId, userId }).select('_id').lean()
+        if (!ownedProject) {
+          return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+        }
+      } else {
+        update.projectId = null
+      }
     }
 
     // Always filter by userId to prevent unauthorized access
@@ -64,6 +88,9 @@ export async function DELETE(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Task not found' }, { status: 404 })
+    }
 
     await connectDB()
 

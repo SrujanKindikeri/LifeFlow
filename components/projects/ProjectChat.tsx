@@ -206,15 +206,15 @@ export function ProjectChat({
 
   // Poll for new messages
   const pollNew = useCallback(async () => {
-    if (!latestCreatedAt.current) return
     try {
       const url = new URL(`/api/projects/${projectId}/messages`, window.location.origin)
       url.searchParams.set('limit', '20')
       const res = await fetch(url.toString())
       if (!res.ok) return
       const data = await res.json()
+      const cutoff = latestCreatedAt.current ?? ''
       const newMsgs = (data.messages as Message[]).filter(
-        (m) => m.createdAt > (latestCreatedAt.current ?? '')
+        (m) => m.createdAt > cutoff
       )
       if (newMsgs.length > 0) {
         setMessages((prev) => {

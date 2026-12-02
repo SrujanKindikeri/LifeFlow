@@ -1,22 +1,24 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   ArrowLeft, Plus, Pencil, Trash2, CheckCircle2,
-  Calendar, FileText, User, TrendingUp, History,
+  Calendar, FileText, User, TrendingUp, History, Mail, AlertTriangle, X, Check,
 } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassCard } from '@/components/ui/GlassCard'
+import { GlassInput, GlassTextarea } from '@/components/ui/GlassInput'
 import { ConfirmDialog } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
 import { RecordPaymentModal } from './RecordPaymentModal'
 import { AddAmountModal } from './AddAmountModal'
+import { EditPersonModal } from '@/components/people/EditPersonModal'
 import {
   formatPaiseDisplay, statusLabel, statusColor, statusBg,
   paymentDirectionText, shortDate,
 } from './types'
-import type { MoneyRecordData, MoneyPaymentData } from './types'
+import type { DirectoryPersonOption, MoneyRecordData, MoneyPaymentData } from './types'
 import { cn } from '@/lib/utils'
 
 interface Props {
@@ -27,15 +29,41 @@ interface Props {
 }
 
 export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdated, onRecordDeleted }: Props) {
-  const { success, error } = useToast()
+  const { success, error, warning } = useToast()
   const [record, setRecord] = useState<MoneyRecordData>(initialRecord)
+  useEffect(() => {
+    setRecord(initialRecord)
+  }, [initialRecord])
+
   const [paymentModalOpen, setPaymentModalOpen]   = useState(false)
   const [addAmountModalOpen, setAddAmountModalOpen] = useState(false)
+  const [editRecordOpen, setEditRecordOpen]       = useState(false)
+  const [editPersonOpen, setEditPersonOpen]       = useState(false)
+  const [editPersonId, setEditPersonId]           = useState<string>(initialRecord.personId ?? '')
+  const [editReason, setEditReason]               = useState(initialRecord.reason)
+  const [editDueDate, setEditDueDate]             = useState(initialRecord.dueDate ?? '')
+  const [editNote, setEditNote]                   = useState(initialRecord.note ?? '')
+  const [savingEdit, setSavingEdit]               = useState(false)
+  const [dirPeople, setDirPeople]                 = useState<DirectoryPersonOption[]>([])
   const [editPayment, setEditPayment]             = useState<MoneyPaymentData | null>(null)
   const [deletePaymentTarget, setDeletePaymentTarget] = useState<MoneyPaymentData | null>(null)
   const [deleteRecordConfirm, setDeleteRecordConfirm] = useState(false)
   const [deletingPayment, setDeletingPayment]     = useState(false)
   const [deletingRecord, setDeletingRecord]       = useState(false)
+
+  useEffect(() => {
+    if (!editRecordOpen) return
+    setEditPersonId(record.personId ?? '')
+    setEditReason(record.reason)
+    setEditDueDate(record.dueDate ?? '')
+    setEditNote(record.note ?? '')
+    fetch('/api/people?financials=false')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.people)) setDirPeople(d.people as DirectoryPersonOption[])
+      })
+      .catch(() => {})
+  }, [editRecordOpen, record])
 
   // totalAmountMinor is the displayed "total" — falls back to originalAmountMinor
   // for records that predate this feature (additionalAmounts will be empty array).
@@ -78,11 +106,48 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
       setRecord(data.record)
       onRecordUpdated(data.record)
       success('Payment deleted')
+      if (data.notification?.status === 'failed') {
+        warning(`Updated, but email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+      }
       setDeletePaymentTarget(null)
     } catch {
       error('Failed to delete payment')
     } finally {
       setDeletingPayment(false)
+    }
+  }
+
+  async function handleSaveRecordEdit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editReason.trim()) return
+    setSavingEdit(true)
+    try {
+      const res = await fetch(`/api/money-records/${record._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personId: editPersonId ? editPersonId : null,
+          reason: editReason.trim(),
+          dueDate: editDueDate || undefined,
+          note: editNote.trim() || undefined,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        error(data.error ?? 'Failed to update record')
+        return
+      }
+      setRecord(data.record)
+      onRecordUpdated(data.record)
+      success('Record updated')
+      if (data.notification?.status === 'failed') {
+        warning(`Saved, but email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+      }
+      setEditRecordOpen(false)
+    } catch {
+      error('Failed to update record')
+    } finally {
+      setSavingEdit(false)
     }
   }
 
@@ -155,6 +220,14 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
         </button>
         <div className="flex-1" />
         <button
+          onClick={() => setEditRecordOpen(true)}
+          className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg hover:bg-indigo-500/10 transition-colors"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <Pencil size={13} />
+          Edit
+        </button>
+        <button
           onClick={() => setDeleteRecordConfirm(true)}
           className="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg hover:bg-red-50 transition-colors"
           style={{ color: 'var(--danger)' }}
@@ -183,9 +256,31 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
               <User size={18} />
             </div>
             <div>
-              <p className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {record.person.name}
-              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {record.person.name}
+                </p>
+                {record.person.linkedLifeFlowId && (
+                  <span
+                    className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                    style={{ background: 'rgba(99,102,241,0.1)', color: 'var(--accent)' }}
+                  >
+                    {record.person.linkedLifeFlowId}
+                  </span>
+                )}
+                {record.personId && (
+                  <button
+                    type="button"
+                    onClick={() => setEditPersonOpen(true)}
+                    className="p-1 rounded-lg hover:bg-black/[0.05] transition-colors"
+                    style={{ color: 'var(--text-muted)' }}
+                    aria-label="Edit person details"
+                    title="Edit person details"
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
+              </div>
               <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 {record.direction === 'given' ? 'owes you' : 'you owe them'}
               </p>
@@ -296,6 +391,33 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
             </div>
           )}
         </div>
+
+        {/* Notification delivery status */}
+        {record.notificationStatus && (
+          <div
+            className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl text-[11px]"
+            style={
+              record.notificationStatus.status === 'sent_to_smtp'
+                ? { background: 'rgba(22,163,74,0.08)', border: '1px solid rgba(22,163,74,0.2)', color: '#15803d' }
+                : record.notificationStatus.status === 'failed'
+                  ? { background: 'rgba(234,88,12,0.09)', border: '1px solid rgba(234,88,12,0.25)', color: '#c2410c' }
+                  : { background: 'rgba(0,0,0,0.03)', border: '1px solid var(--border)', color: 'var(--text-muted)' }
+            }
+          >
+            {record.notificationStatus.status === 'failed' ? (
+              <AlertTriangle size={13} className="shrink-0" />
+            ) : (
+              <Mail size={13} className="shrink-0" />
+            )}
+            <span className="truncate">
+              {record.notificationStatus.status === 'sent_to_smtp'
+                ? `Email notification delivered (${record.notificationStatus.type.replace('MONEY_', '').toLowerCase().replace(/_/g, ' ')})`
+                : record.notificationStatus.status === 'failed'
+                  ? `Email notification failed: ${record.notificationStatus.errorMessage ?? 'SMTP error'}`
+                  : `Notification skipped: ${record.notificationStatus.skipReason ?? 'not linked to verified user'}`}
+            </span>
+          </div>
+        )}
 
         {/* Action buttons */}
         <div className="mt-5 flex flex-wrap gap-2">
@@ -639,6 +761,127 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
         danger
         loading={deletingPayment}
       />
+
+      {/* Edit record modal */}
+      <AnimatePresence>
+        {editRecordOpen && (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+            <motion.div
+              className="absolute inset-0"
+              style={{ background: 'rgba(0,0,0,0.28)', backdropFilter: 'blur(5px)' }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setEditRecordOpen(false)}
+            />
+            <motion.div
+              className="glass-floating relative w-full sm:max-w-md rounded-t-[28px] sm:rounded-2xl max-h-[90dvh] overflow-y-auto"
+              style={{ boxShadow: 'var(--glass-shadow-xl)' }}
+              initial={{ opacity: 0, y: 32 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+            >
+              <div
+                className="flex items-center justify-between px-5 py-4"
+                style={{ borderBottom: '1px solid var(--border)' }}
+              >
+                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Edit Money Record
+                </h3>
+                <button
+                  onClick={() => setEditRecordOpen(false)}
+                  className="p-1.5 rounded-xl nav-hover"
+                  style={{ color: 'var(--text-muted)' }}
+                  aria-label="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <form onSubmit={handleSaveRecordEdit} className="p-5 space-y-4">
+                {dirPeople.length > 0 && (
+                  <div>
+                    <label className="text-xs font-semibold uppercase tracking-wide block mb-2" style={{ color: 'var(--text-muted)' }}>
+                      Linked Person
+                    </label>
+                    <select
+                      value={editPersonId}
+                      onChange={(e) => setEditPersonId(e.target.value)}
+                      className="w-full rounded-xl px-3 py-2 text-sm border outline-none"
+                      style={{
+                        background: 'var(--surface-elevated, rgba(255,255,255,0.6))',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="">Unlinked / Manual ({record.person.name})</option>
+                      {dirPeople.map((dp) => (
+                        <option key={dp._id} value={dp._id}>
+                          {dp.name}{dp.linkedLifeFlowId ? ` (${dp.linkedLifeFlowId})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <GlassInput
+                  label="Reason"
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  required
+                />
+                <GlassInput
+                  label="Due Date"
+                  type="date"
+                  value={editDueDate}
+                  onChange={(e) => setEditDueDate(e.target.value)}
+                />
+                <GlassTextarea
+                  label="Note"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  rows={2}
+                />
+                <div className="flex gap-2 justify-end">
+                  <GlassButton type="button" variant="ghost" size="sm" onClick={() => setEditRecordOpen(false)}>
+                    Cancel
+                  </GlassButton>
+                  <GlassButton type="submit" variant="primary" size="sm" loading={savingEdit}>
+                    <Check size={13} /> Save Changes
+                  </GlassButton>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Edit Person Modal */}
+      {record.personId && (
+        <EditPersonModal
+          isOpen={editPersonOpen}
+          personId={record.personId}
+          initialPerson={{
+            _id: record.personId,
+            name: record.person.name,
+            phone: record.person.phone,
+            linkedLifeFlowId: record.person.linkedLifeFlowId,
+            source: record.person.linkedLifeFlowId ? 'lifeflow' : 'manual',
+          }}
+          onClose={() => setEditPersonOpen(false)}
+          onSaved={(updatedPerson) => {
+            const updatedRecord: MoneyRecordData = {
+              ...record,
+              person: {
+                ...record.person,
+                name: updatedPerson.name,
+                phone: updatedPerson.phone,
+                linkedLifeFlowId: updatedPerson.linkedLifeFlowId ?? record.person.linkedLifeFlowId,
+              },
+            }
+            setRecord(updatedRecord)
+            onRecordUpdated(updatedRecord)
+          }}
+        />
+      )}
 
       {/* Delete record confirm */}
       <ConfirmDialog

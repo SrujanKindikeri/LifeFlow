@@ -146,17 +146,19 @@ export function aggregateGroupBillPeople(
   bills:   (IGroupBill & { _id: mongoose.Types.ObjectId })[],
   people:  (IPerson   & { _id: mongoose.Types.ObjectId })[],
 ): PersonSummary[] {
-  // Build name→Person lookup (normalised).
-  // We only match against the owner's People directory (same userId guaranteed
-  // by the caller who fetches both sets with the same userId filter).
+  // Build id->Person and normalised name->Person lookups scoped to owner's directory.
+  const personById = new Map<string, IPerson & { _id: mongoose.Types.ObjectId }>()
   const personByName = new Map<string, IPerson & { _id: mongoose.Types.ObjectId }>()
   for (const p of people) {
+    personById.set(p._id.toString(), p)
     personByName.set(normaliseName(p.name), p)
   }
 
-  // Accumulator: normalised name → running totals
+  // Accumulator: canonical key (personId or normalised name) -> running totals
   interface Acc {
     displayName:          string
+    canonicalKey:         string
+    personRecord:         (IPerson & { _id: mongoose.Types.ObjectId }) | null
     billCount:            number
     totalOwesYou:         number
     totalYouOwe:          number
@@ -174,24 +176,25 @@ export function aggregateGroupBillPeople(
     const billDate = bill.date
     const currency = bill.currency ?? 'INR'
 
-    // Identify the "You" person in this bill.
-    // Convention used by GroupBillSplitter: the owner names themselves "You".
     const youPerson = bill.people.find(
       (p) => normaliseName(p.name) === 'you',
     )
-
-    // If there is no "You" person we cannot determine direction of settlements,
-    // so we skip net-balance calculation for this bill but still record bill
-    // membership for each person.
     const youId = youPerson?.id ?? null
 
     for (const billPerson of bill.people) {
-      const normName = normaliseName(billPerson.name)
+      const matchedById = billPerson.personId
+        ? personById.get(billPerson.personId.toString()) ?? null
+        : null
+      const resolvedDisplayName = matchedById?.name ?? billPerson.name
+      const normName = normaliseName(resolvedDisplayName)
 
       // Exclude "You" from the summary — we only summarise OTHER people.
       if (normName === 'you') continue
 
-      // Find settlements that involve this person ↔ you.
+      const matchedPerson = matchedById ?? personByName.get(normName) ?? null
+      const accKey = matchedPerson ? `id:${matchedPerson._id.toString()}` : `name:${normName}`
+
+      // Find settlements that involve this person <-> you.
       let owesYouAmount  = 0
       let youOweAmount   = 0
       let settledAmount  = 0
@@ -214,8 +217,6 @@ export function aggregateGroupBillPeople(
               hasUnsettled = true
             }
           } else {
-            // Count settled amounts (fromPerson=them → you only, to track what
-            // they have already paid you).
             if (s.fromPerson === billPerson.id && s.toPerson === youId) {
               settledAmount += s.amount
             }
@@ -223,7 +224,6 @@ export function aggregateGroupBillPeople(
         }
       }
 
-      // Determine full-settlement status for this bill's involvement.
       const allInvolved = youId
         ? bill.settlements.filter(
             (s) =>
@@ -245,9 +245,11 @@ export function aggregateGroupBillPeople(
         fullySettled,
       }
 
-      if (!acc.has(normName)) {
-        acc.set(normName, {
-          displayName:          billPerson.name,
+      if (!acc.has(accKey)) {
+        acc.set(accKey, {
+          displayName:          resolvedDisplayName,
+          canonicalKey:         normName,
+          personRecord:         matchedPerson,
           billCount:            0,
           totalOwesYou:         0,
           totalYouOwe:          0,
@@ -258,14 +260,13 @@ export function aggregateGroupBillPeople(
         })
       }
 
-      const a = acc.get(normName)!
+      const a = acc.get(accKey)!
       a.billCount += 1
       a.totalOwesYou   += owesYouAmount
       a.totalYouOwe    += youOweAmount
       a.totalSettled   += settledAmount
       a.bills.push(entry)
 
-      // Track dates.
       if (billDate > a.latestBillDate) a.latestBillDate = billDate
       if (hasUnsettled) {
         if (!a.oldestUnpaidBillDate || billDate < a.oldestUnpaidBillDate) {
@@ -278,7 +279,7 @@ export function aggregateGroupBillPeople(
   // Build final summaries.
   const summaries: PersonSummary[] = []
 
-  for (const [key, a] of acc) {
+  for (const [, a] of acc) {
     const totalOwesYou = round2(a.totalOwesYou)
     const totalYouOwe  = round2(a.totalYouOwe)
     const netBalance   = round2(totalOwesYou - totalYouOwe)
@@ -292,14 +293,13 @@ export function aggregateGroupBillPeople(
       direction = 'you_owe'
     }
 
-    // Lookup People directory.
-    const personRecord = personByName.get(key) ?? null
+    const personRecord      = a.personRecord
     const personId          = personRecord ? personRecord._id.toString() : null
     const linkedLifeFlowId  = personRecord?.linkedLifeFlowId ?? null
     const hasEmail          = Boolean(personRecord?.email && personRecord.email.includes('@'))
 
     summaries.push({
-      key,
+      key:                  a.canonicalKey,
       displayName:          a.displayName,
       billCount:            a.billCount,
       totalOwesYou,

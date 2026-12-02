@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Edit2, Wallet, Users, Receipt, CheckCircle2 } from 'lucide-react'
+import { ArrowLeft, Edit2, Wallet, Users, Receipt, CheckCircle2, Mail, AlertTriangle } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { Modal } from '@/components/ui/Modal'
@@ -102,6 +102,33 @@ export function GroupBillDetail({
           )}
         </div>
       </GlassCard>
+
+      {/* Notification delivery status */}
+      {bill.notificationStatus && (
+        <div
+          className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs"
+          style={
+            bill.notificationStatus.status === 'sent_to_smtp'
+              ? { background: 'rgba(22,163,74,0.08)', border: '1px solid rgba(22,163,74,0.2)', color: '#15803d' }
+              : bill.notificationStatus.status === 'failed'
+                ? { background: 'rgba(234,88,12,0.09)', border: '1px solid rgba(234,88,12,0.25)', color: '#c2410c' }
+                : { background: 'rgba(0,0,0,0.03)', border: '1px solid var(--border)', color: 'var(--text-muted)' }
+          }
+        >
+          {bill.notificationStatus.status === 'failed' ? (
+            <AlertTriangle size={13} className="shrink-0" />
+          ) : (
+            <Mail size={13} className="shrink-0" />
+          )}
+          <span className="truncate">
+            {bill.notificationStatus.status === 'sent_to_smtp'
+              ? `Participant email notification sent`
+              : bill.notificationStatus.status === 'failed'
+                ? `Email notification failed: ${bill.notificationStatus.errorMessage ?? 'SMTP error'}`
+                : `Notification skipped: ${bill.notificationStatus.skipReason ?? 'no linked verified user'}`}
+          </span>
+        </div>
+      )}
 
       {/* ── Add to Personal Spending CTA ── */}
       {!bill.savedAsExpense ? (

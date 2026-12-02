@@ -18,6 +18,7 @@ import { requireAuth } from '@/lib/session'
 import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
 import { calcBalance } from '@/lib/moneyCalculator'
+import { resolveLivePersonMap } from '@/lib/peopleResolver'
 import type { IMoneyRecord } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
 
@@ -41,9 +42,12 @@ export async function GET() {
     }
 
     const recordIds = records.map((r) => r._id)
-    const allPayments = await MoneyPayment.find({
-      moneyRecordId: { $in: recordIds },
-    }).lean()
+    const [allPayments, livePersonMap] = await Promise.all([
+      MoneyPayment.find({
+        moneyRecordId: { $in: recordIds },
+      }).lean(),
+      resolveLivePersonMap(userId, records.map((r) => r.personId)),
+    ])
 
     // Map payments by record id
     const paymentMap = new Map<string, IMoneyPayment[]>()
@@ -61,10 +65,10 @@ export async function GET() {
     let borrowedTotalMinor = 0
     let borrowedRepaidMinor = 0
 
-    // Per-person: name → { givenRemaining, borrowedRemaining }
+    // Per-person: canonical key (personId or normalised name) -> { personId, name, owesYouMinor, youOweMinor }
     const personMap = new Map<
       string,
-      { name: string; owesYouMinor: number; youOweMinor: number }
+      { personId?: string; name: string; owesYouMinor: number; youOweMinor: number }
     >()
 
     for (const r of records) {
@@ -76,26 +80,28 @@ export async function GET() {
         payments.map((p) => p.amountMinor)
       )
 
-      const personName = rec.person.name
+      const pid = rec.personId ? rec.personId.toString() : undefined
+      const personName = (pid ? livePersonMap.get(pid)?.name : undefined) ?? rec.person.name
+      const groupKey = pid ? `id:${pid}` : `name:${personName.toLowerCase().trim()}`
 
       if (rec.direction === 'given') {
         givenTotalMinor    += balance.totalMinor
         givenReceivedMinor += balance.paidMinor
         toCollectMinor     += balance.remainingMinor
 
-        if (!personMap.has(personName)) {
-          personMap.set(personName, { name: personName, owesYouMinor: 0, youOweMinor: 0 })
+        if (!personMap.has(groupKey)) {
+          personMap.set(groupKey, { ...(pid ? { personId: pid } : {}), name: personName, owesYouMinor: 0, youOweMinor: 0 })
         }
-        personMap.get(personName)!.owesYouMinor += balance.remainingMinor
+        personMap.get(groupKey)!.owesYouMinor += balance.remainingMinor
       } else {
         borrowedTotalMinor  += balance.totalMinor
         borrowedRepaidMinor += balance.paidMinor
         toPayMinor          += balance.remainingMinor
 
-        if (!personMap.has(personName)) {
-          personMap.set(personName, { name: personName, owesYouMinor: 0, youOweMinor: 0 })
+        if (!personMap.has(groupKey)) {
+          personMap.set(groupKey, { ...(pid ? { personId: pid } : {}), name: personName, owesYouMinor: 0, youOweMinor: 0 })
         }
-        personMap.get(personName)!.youOweMinor += balance.remainingMinor
+        personMap.get(groupKey)!.youOweMinor += balance.remainingMinor
       }
     }
 

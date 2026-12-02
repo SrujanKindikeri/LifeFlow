@@ -30,6 +30,12 @@ import {
   formatPaise,
   validatePayment,
 } from '@/lib/moneyCalculator'
+import { resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
+import {
+  dispatchMoneyEventNotification,
+  getLatestMoneyNotificationStatuses,
+  type EntityNotificationStatus,
+} from '@/lib/moneyNotifications'
 import type { IMoneyRecord, IMoneyAdditionalAmount } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
 
@@ -46,15 +52,28 @@ function serializePayment(p: IMoneyPayment) {
   }
 }
 
-function serializeRecord(record: IMoneyRecord, payments: IMoneyPayment[]) {
+function serializeRecord(
+  record: IMoneyRecord,
+  payments: IMoneyPayment[],
+  liveMap?: Map<string, LivePersonInfo>,
+  notifMap?: Map<string, EntityNotificationStatus>,
+) {
   const balance = calcBalance(
     record.originalAmountMinor,
     record.additionalAmounts ?? [],
     payments.map((p) => p.amountMinor)
   )
+  const pid = record.personId ? record.personId.toString() : undefined
+  const live = pid ? liveMap?.get(pid) : undefined
   return {
     _id:                 record._id.toString(),
-    person:              record.person,
+    userId:              record.userId.toString(),
+    personId:            pid,
+    person: {
+      name:             live?.name ?? record.person.name,
+      phone:            live?.phone ?? record.person.phone,
+      linkedLifeFlowId: live?.linkedLifeFlowId ?? record.person.linkedLifeFlowId,
+    },
     direction:           record.direction,
     originalAmountMinor: record.originalAmountMinor,
     totalAmountMinor:    balance.totalMinor,
@@ -74,6 +93,7 @@ function serializeRecord(record: IMoneyRecord, payments: IMoneyPayment[]) {
     status:              record.status,
     paidMinor:           balance.paidMinor,
     remainingMinor:      balance.remainingMinor,
+    notificationStatus:  notifMap?.get(record._id.toString()),
     payments:            payments.map(serializePayment),
     createdAt:           record.createdAt.toISOString(),
     updatedAt:           record.updatedAt.toISOString(),
@@ -85,8 +105,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { userId, lifeFlowId } = await requireAuth()
+    const { userId, lifeFlowId, name: senderName } = await requireAuth()
     const { id: recordId } = await params
+    if (!mongoose.Types.ObjectId.isValid(recordId)) {
+      return NextResponse.json({ error: 'Money record not found' }, { status: 404 })
+    }
     await connectDB()
 
     // ── 1. Find and verify ownership ──────────────────────────────────────────
@@ -152,8 +175,8 @@ export async function POST(
       moneyRecordId: recordId,
       amountMinor,
       paymentDate,
-      note: note ?? undefined,
-      idempotencyKey: idempotencyKey ?? undefined,
+      ...(note ? { note } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     })
 
     // ── 7. Recalculate balance & status ───────────────────────────────────────
@@ -172,48 +195,88 @@ export async function POST(
       .sort({ paymentDate: 1, createdAt: 1 })
       .lean()
 
-    // ── 9. Notifications ──────────────────────────────────────────────────────
-    const personName = record.person.name
+    // ── 9. Notifications (canonical live person name + ID-based email) ─────────
+    const liveMap = await resolveLivePersonMap(userId, [record.personId])
+    const pid = record.personId?.toString()
+    const personName = (pid ? liveMap.get(pid)?.name : undefined) ?? record.person.name
     const amountStr  = formatPaise(amountMinor, record.currency)
+    const remainingStr = formatPaise(newBalance.remainingMinor, record.currency)
 
     try {
       if (newStatus === 'paid') {
-        // Fully paid notification
         const title =
           record.direction === 'given'
             ? `${personName} fully repaid you`
             : 'You fully repaid'
         const message =
           record.direction === 'given'
-            ? `${personName} has fully repaid ${formatPaise(record.originalAmountMinor, record.currency)}.`
-            : `You have fully repaid ${formatPaise(record.originalAmountMinor, record.currency)} to ${personName}.`
-        await Notification.create({ userId, lifeFlowId, title, message, type: 'general' })
+            ? `${personName} has fully repaid ${formatPaise(newBalance.totalMinor, record.currency)}.`
+            : `You have fully repaid ${formatPaise(newBalance.totalMinor, record.currency)} to ${personName}.`
+        await Notification.create({
+          userId,
+          lifeFlowId,
+          title,
+          message,
+          type: 'expense',
+          ...(record.personId ? { relatedPersonId: record.personId } : {}),
+          relatedEntityId: recordId,
+        })
       } else {
-        // Partial payment notification
         const title =
           record.direction === 'given'
             ? `${personName} paid you ${amountStr}`
             : `You paid ${personName} ${amountStr}`
-        const remainingStr = formatPaise(newBalance.remainingMinor, record.currency)
         const noteClause = note ? ` Note: "${note}"` : ''
         const message =
           record.direction === 'given'
             ? `${personName} paid you ${amountStr}.${noteClause} Remaining: ${remainingStr}.`
             : `You paid ${personName} ${amountStr}.${noteClause} Remaining: ${remainingStr}.`
-        await Notification.create({ userId, lifeFlowId, title, message, type: 'general' })
+        await Notification.create({
+          userId,
+          lifeFlowId,
+          title,
+          message,
+          type: 'expense',
+          ...(record.personId ? { relatedPersonId: record.personId } : {}),
+          relatedEntityId: recordId,
+        })
       }
     } catch (notifErr) {
-      // Non-fatal — log but do not fail the payment
       console.error('[payments POST] notification error', notifErr)
     }
+
+    let notification = null
+    if (record.personId) {
+      notification = await dispatchMoneyEventNotification({
+        senderUserId: userId,
+        senderLifeFlowId: lifeFlowId,
+        senderName,
+        recipientPersonId: record.personId,
+        eventType: newStatus === 'paid' ? 'payment_paid' : 'expense_updated',
+        entityType: 'money_record',
+        entityId: recordId,
+        description: record.reason,
+        amountFormatted: amountStr,
+        currency: record.currency,
+        paymentStatusLabel: newStatus === 'paid' ? 'Paid' : `Partially Paid (${remainingStr} left)`,
+        detailNote: note || (newStatus === 'paid' ? 'Balance fully settled.' : `Remaining balance: ${remainingStr}.`),
+        dedupKey: `${userId}:MONEY_PMT:${recordId}:${idempotencyKey ?? payment._id.toString()}`,
+        targetPath: '/app/money',
+      }).catch(() => null)
+    }
+
+    const notifMap = await getLatestMoneyNotificationStatuses(userId, [recordId])
 
     return NextResponse.json(
       {
         payment: serializePayment(payment as unknown as IMoneyPayment),
         record: serializeRecord(
           record as unknown as IMoneyRecord,
-          sortedPayments as unknown as IMoneyPayment[]
+          sortedPayments as unknown as IMoneyPayment[],
+          liveMap,
+          notifMap,
         ),
+        notification,
       },
       { status: 201 }
     )

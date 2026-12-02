@@ -76,6 +76,7 @@ export async function GET(req: NextRequest) {
     // Set-Cookie header directly onto it.
     const redirectResponse = NextResponse.redirect(`${redirectBase}?status=success`)
 
+    const now = Date.now()
     const session = await getIronSession<SessionData>(req, redirectResponse, getSessionOptions())
     session.userId           = user._id.toString()
     session.name             = user.name
@@ -83,6 +84,8 @@ export async function GET(req: NextRequest) {
     session.isLoggedIn       = true
     session.emailVerified    = true
     session.twoFactorPending = false
+    session.loginAt          = now
+    session.lastActiveAt     = now
     await session.save()
 
     logger.info('[verify-email] Session created after verification', { userId: user._id.toString() })

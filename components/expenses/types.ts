@@ -8,6 +8,8 @@ export interface BillPerson {
   id: string
   name: string
   paidAmount: number
+  personId?: string
+  linkedLifeFlowId?: string
 }
 
 export interface BillItem {
@@ -57,6 +59,14 @@ export interface GroupBillData {
   settlements: Settlement[]
   savedAsExpense: boolean
   expenseId?: string
+  notificationStatus?: {
+    status: 'pending' | 'processing' | 'sent_to_smtp' | 'failed' | 'skipped'
+    type: string
+    errorMessage: string | null
+    skipReason: string | null
+    sentAt: string | null
+    updatedAt: string
+  }
   createdAt?: string
   updatedAt?: string
 }

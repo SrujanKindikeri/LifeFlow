@@ -7,6 +7,7 @@ import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
 import GroupBill from '@/models/GroupBill'
 import { calcBalance } from '@/lib/moneyCalculator'
+import { maskEmail } from '@/lib/auth/email-templates'
 import { z } from 'zod'
 import type { IMoneyRecord } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
@@ -34,11 +35,16 @@ async function enrichPerson(
   userId: string
 ) {
   const name = person.name.toLowerCase()
+  const escapedNameRe = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
 
-  // Money records where this person is mentioned (by name, case-insensitive)
+  // Money records matched strictly by personId when linked, or legacy unlinked name match
   const moneyRecords = await MoneyRecord.find({
     userId,
-    'person.name': { $regex: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+    $or: [
+      { personId: person._id },
+      { personId: { $exists: false }, 'person.name': { $regex: escapedNameRe } },
+      { personId: null, 'person.name': { $regex: escapedNameRe } },
+    ],
   }).lean()
 
   let moneyGivenMinor = 0
@@ -70,41 +76,46 @@ async function enrichPerson(
     }
   }
 
-  // Group bills where this person appears
+  // Group bills matched by personId first, or fallback legacy name match
   const groupBills = await GroupBill.find({
     userId,
-    'people.name': { $regex: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+    $or: [
+      { 'people.personId': person._id },
+      { 'people.name': { $regex: escapedNameRe } },
+    ],
   }).lean()
 
   let groupBillShareMinor = 0
+  const personIdStr = person._id.toString()
   for (const bill of groupBills) {
-    const person = bill.people.find(
-      (p) => p.name.toLowerCase() === name
-    )
-    if (!person) continue
+    const matchedParticipant =
+      bill.people.find((p) => p.personId && p.personId.toString() === personIdStr) ??
+      bill.people.find((p) => !p.personId && p.name.toLowerCase() === name)
+    if (!matchedParticipant) continue
     // Find their settlement amount
     for (const s of bill.settlements) {
       if (!s.settled) {
         // Amount they owe to "You" or "You" owes them
         const youId = bill.people.find((p) => p.name.toLowerCase() === 'you')?.id ?? bill.people[0]?.id
-        if (s.fromPerson === person.id && s.toPerson === youId) {
+        if (s.fromPerson === matchedParticipant.id && s.toPerson === youId) {
           groupBillShareMinor += Math.round(s.amount * 100)
         }
-        if (s.toPerson === person.id && s.fromPerson === youId) {
+        if (s.toPerson === matchedParticipant.id && s.fromPerson === youId) {
           groupBillShareMinor += Math.round(s.amount * 100)
         }
       }
     }
   }
 
+  const src = person.source ?? 'manual'
   return {
     _id:               person._id.toString(),
     userId:            person.userId.toString(),
     name:              person.name,
     phone:             person.phone,
-    email:             person.email,
+    email:             src === 'lifeflow' && person.email ? maskEmail(person.email) : person.email,
     linkedLifeFlowId:  person.linkedLifeFlowId,
-    source:            person.source ?? 'manual',
+    source:            src,
     notes:             person.notes,
     createdAt:         person.createdAt.toISOString(),
     updatedAt:         person.updatedAt.toISOString(),
@@ -140,15 +151,18 @@ export async function GET(req: NextRequest) {
 
     if (!withFinancials) {
       return NextResponse.json({
-        people: people.map((p) => ({
-          _id:              p._id.toString(),
-          name:             p.name,
-          phone:            p.phone,
-          email:            p.email,
-          linkedLifeFlowId: p.linkedLifeFlowId,
-          source:           p.source ?? 'manual',
-          notes:            p.notes,
-        })),
+        people: people.map((p) => {
+          const src = p.source ?? 'manual'
+          return {
+            _id:              p._id.toString(),
+            name:             p.name,
+            phone:            p.phone,
+            email:            src === 'lifeflow' && p.email ? maskEmail(p.email) : p.email,
+            linkedLifeFlowId: p.linkedLifeFlowId,
+            source:           src,
+            notes:            p.notes,
+          }
+        }),
       })
     }
 
@@ -219,7 +233,7 @@ export async function POST(req: NextRequest) {
         person: {
           _id:              person._id.toString(),
           name:             person.name,
-          email:            person.email,
+          email:            maskEmail(person.email ?? ''),
           linkedLifeFlowId: person.linkedLifeFlowId,
           source:           person.source,
           createdAt:        person.createdAt.toISOString(),

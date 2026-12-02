@@ -55,7 +55,17 @@ export function MoneyRecordCard({ record, onClick }: Props) {
               {record.direction === 'given' ? 'owes you' : 'you owe'}
               {' · '}
               {shortDate(record.givenDate)}
+              {record.person.linkedLifeFlowId && (
+                <span className="ml-1.5 text-[10px] font-medium text-indigo-500">
+                  · {record.person.linkedLifeFlowId}
+                </span>
+              )}
             </p>
+            {record.notificationStatus?.status === 'failed' && (
+              <p className="text-[10px] text-amber-600 truncate mt-0.5">
+                Email notification failed
+              </p>
+            )}
           </div>
         </div>
 

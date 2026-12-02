@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { noteSchema } from '@/lib/validations'
 import Note from '@/models/Note'
+import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
 
 function serializeNote(n: {
@@ -42,6 +44,9 @@ export async function GET(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Note not found' }, { status: 404 })
+    }
     await connectDB()
 
     const note = await Note.findOne({ _id: id, userId }).lean()
@@ -68,6 +73,9 @@ export async function PATCH(
   try {
     ;({ userId, lifeFlowId } = await requireAuth())
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Note not found' }, { status: 404 })
+    }
     const body = await req.json()
 
     const parsed = noteSchema.partial().safeParse(body)
@@ -80,6 +88,19 @@ export async function PATCH(
     await connectDB()
 
     const updateData: Record<string, unknown> = { ...parsed.data }
+    if (parsed.data.projectId !== undefined) {
+      if (parsed.data.projectId) {
+        if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
+          return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+        }
+        const ownedProject = await Project.findOne({ _id: parsed.data.projectId, userId }).select('_id').lean()
+        if (!ownedProject) {
+          return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+        }
+      } else {
+        updateData.projectId = null
+      }
+    }
     if (parsed.data.reminderAt !== undefined) {
       if (parsed.data.reminderAt) {
         updateData.reminderAt = new Date(parsed.data.reminderAt)
@@ -126,6 +147,9 @@ export async function DELETE(
   try {
     ;({ userId, lifeFlowId } = await requireAuth())
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Note not found' }, { status: 404 })
+    }
     await connectDB()
 
     const note = await Note.findOneAndDelete({ _id: id, userId })

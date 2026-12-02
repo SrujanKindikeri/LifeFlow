@@ -195,6 +195,8 @@ const billPersonSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1, 'Person name is required').max(100),
   paidAmount: z.number().min(0).default(0),
+  personId: z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid personId').nullable().optional(),
+  linkedLifeFlowId: z.string().max(20).optional(),
 })
 
 const billItemSchema = z.object({
@@ -279,7 +281,7 @@ export const moneyRecordSchema = z.object({
    * authenticated user) and copies the current name/email/phone into the
    * embedded person sub-document.  If absent the person fields are used directly.
    */
-  personId:  z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid personId').optional(),
+  personId:  z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid personId').nullable().optional(),
   person:    moneyPersonSchema,
   direction: z.enum(['given', 'borrowed']),
   /** Amount in rupees (display unit). Converted to paise server-side. */

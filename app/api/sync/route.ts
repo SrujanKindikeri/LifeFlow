@@ -38,6 +38,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { noteSchema, taskSchema, habitSchema, expenseSchema } from '@/lib/validations'
@@ -51,6 +52,21 @@ import Project       from '@/models/Project'
 import logger        from '@/lib/logger'
 import { z }         from 'zod'
 import type { SyncMutation, SyncMutationResult, SyncPushResponse } from '@/types/sync'
+
+const taskUpdateSchema = taskSchema.partial().extend({
+  completed: z.boolean().optional(),
+})
+
+function isValidObjectId(id: string): boolean {
+  return mongoose.Types.ObjectId.isValid(id)
+}
+
+async function verifyProjectOwnership(projectId: string | null | undefined, userId: string): Promise<boolean> {
+  if (!projectId) return true
+  if (!isValidObjectId(projectId)) return false
+  const owned = await Project.findOne({ _id: projectId, userId }).select('_id').lean()
+  return Boolean(owned)
+}
 
 // ─── Request schema ───────────────────────────────────────────────────────────
 
@@ -150,6 +166,9 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
   if (op === 'create') {
     const parsed = noteSchema.safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
+    }
 
     // Idempotency: check if a note with this mutationId already exists
     const existing = await Note.findOne({ userId, lastMutationId: mutationId })
@@ -157,13 +176,19 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
       return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: existing.serverRevision ?? 1 }
     }
 
-    const note = await Note.create({ ...parsed.data, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
+    const noteData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId }
+    if (parsed.data.projectId === '' || parsed.data.projectId === null) noteData.projectId = null
+    const note = await Note.create(noteData)
     return { mutationId, entityId, serverId: note._id.toString(), status: 'accepted', newRevision: 1, serverUpdatedAt: note.updatedAt.toISOString() }
   }
 
   if (op === 'update') {
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid note ID' }
     const parsed = noteSchema.partial().safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
+    }
 
     const current = await Note.findOne({ _id: entityId, userId })
     if (!current) return { mutationId, entityId, status: 'rejected', reason: 'Note not found' }
@@ -181,9 +206,11 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
     }
 
     const newRev = currentRev + 1
+    const updateSet: Record<string, unknown> = { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId }
+    if (parsed.data.projectId === '' || parsed.data.projectId === null) updateSet.projectId = null
     const updated = await Note.findOneAndUpdate(
       { _id: entityId, userId },
-      { $set: { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId } },
+      { $set: updateSet },
       { returnDocument: 'after' }
     )
     if (!updated) return { mutationId, entityId, status: 'rejected', reason: 'Note not found' }
@@ -191,6 +218,11 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid note ID' }
+    }
     const deleted = await Note.findOneAndDelete({ _id: entityId, userId })
     if (!deleted) return { mutationId, entityId, status: 'accepted' } // Already gone = idempotent
     return { mutationId, entityId, status: 'accepted' }
@@ -204,16 +236,24 @@ async function applyTask(mutationId: string, entityId: string, op: string, paylo
   if (op === 'create') {
     const parsed = taskSchema.safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
+    }
     const existing = await Task.findOne({ userId, lastMutationId: mutationId })
     if (existing) return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: existing.serverRevision ?? 1 }
-    const task = await Task.create({ ...parsed.data, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
+    const taskData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId }
+    if (parsed.data.projectId === '' || parsed.data.projectId === null) taskData.projectId = null
+    const task = await Task.create(taskData)
     return { mutationId, entityId, serverId: task._id.toString(), status: 'accepted', newRevision: 1, serverUpdatedAt: task.updatedAt.toISOString() }
   }
 
   if (op === 'update') {
-    const allowedFields = ['completed', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'recurring']
-    const update: Record<string, unknown> = {}
-    for (const k of allowedFields) { if (k in payload) update[k] = payload[k] }
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid task ID' }
+    const parsed = taskUpdateSchema.safeParse(payload)
+    if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
+    }
 
     const current = await Task.findOne({ _id: entityId, userId })
     if (!current) return { mutationId, entityId, status: 'rejected', reason: 'Task not found' }
@@ -225,12 +265,19 @@ async function applyTask(mutationId: string, entityId: string, op: string, paylo
     }
 
     const newRev = currentRev + 1
-    const updated = await Task.findOneAndUpdate({ _id: entityId, userId }, { $set: { ...update, serverRevision: newRev, lastMutationId: mutationId } }, { returnDocument: 'after' })
+    const updateSet: Record<string, unknown> = { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId }
+    if (parsed.data.projectId === '' || parsed.data.projectId === null) updateSet.projectId = null
+    const updated = await Task.findOneAndUpdate({ _id: entityId, userId }, { $set: updateSet }, { returnDocument: 'after' })
     if (!updated) return { mutationId, entityId, status: 'rejected', reason: 'Task not found' }
     return { mutationId, entityId, status: 'accepted', newRevision: newRev, serverUpdatedAt: updated.updatedAt.toISOString() }
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid task ID' }
+    }
     await Task.findOneAndDelete({ _id: entityId, userId })
     return { mutationId, entityId, status: 'accepted' }
   }
@@ -249,6 +296,7 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
   }
 
   if (op === 'update') {
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid habit ID' }
     const parsed = habitSchema.partial().safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
     const current = await Habit.findOne({ _id: entityId, userId })
@@ -265,6 +313,11 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid habit ID' }
+    }
     await Habit.findOneAndDelete({ _id: entityId, userId })
     await HabitLog.deleteMany({ habitId: entityId, userId })
     return { mutationId, entityId, status: 'accepted' }
@@ -276,7 +329,9 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
 async function applyHabitLog(mutationId: string, entityId: string, op: string, payload: Record<string, any>, userId: string, lifeFlowId: string): Promise<SyncMutationResult> {
   const { habitId, date, completed = true } = payload
 
-  if (!habitId || !date) return { mutationId, entityId, status: 'rejected', reason: 'habitId and date required' }
+  if (!habitId || !date || typeof habitId !== 'string' || !isValidObjectId(habitId)) {
+    return { mutationId, entityId, status: 'rejected', reason: 'Valid habitId and date required' }
+  }
 
   // Verify habit ownership
   const habit = await Habit.findOne({ _id: habitId, userId })
@@ -318,6 +373,7 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
   }
 
   if (op === 'update') {
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid expense ID' }
     const parsed = expenseSchema.partial().safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
     const current = await Expense.findOne({ _id: entityId, userId })
@@ -334,6 +390,11 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid expense ID' }
+    }
     await Expense.findOneAndDelete({ _id: entityId, userId })
     return { mutationId, entityId, status: 'accepted' }
   }
@@ -353,6 +414,7 @@ async function applySubscription(mutationId: string, entityId: string, op: strin
   }
 
   if (op === 'update') {
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid subscription ID' }
     const current = await Subscription.findOne({ _id: entityId, userId })
     if (!current) return { mutationId, entityId, status: 'rejected', reason: 'Subscription not found' }
     if (current.lastMutationId === mutationId) return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
@@ -362,7 +424,10 @@ async function applySubscription(mutationId: string, entityId: string, op: strin
     }
 
     // Only allow non-billing fields to be updated offline (billing is server-controlled)
-    const safe = { serviceName: payload.serviceName, notes: payload.notes, paymentMethod: payload.paymentMethod, status: payload.status, category: payload.category }
+    const safe: Record<string, unknown> = {}
+    for (const k of ['serviceName', 'notes', 'paymentMethod', 'status', 'category']) {
+      if (k in payload && payload[k] !== undefined) safe[k] = payload[k]
+    }
     const newRev = currentRev + 1
     const updated = await Subscription.findOneAndUpdate({ _id: entityId, userId }, { $set: { ...safe, serverRevision: newRev, lastMutationId: mutationId } }, { returnDocument: 'after' })
     if (!updated) return { mutationId, entityId, status: 'rejected', reason: 'Subscription not found' }
@@ -370,6 +435,11 @@ async function applySubscription(mutationId: string, entityId: string, op: strin
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid subscription ID' }
+    }
     await Subscription.findOneAndDelete({ _id: entityId, userId })
     return { mutationId, entityId, status: 'accepted' }
   }
@@ -386,6 +456,7 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
   }
 
   if (op === 'update') {
+    if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid project ID' }
     const current = await Project.findOne({ _id: entityId, userId })
     if (!current) return { mutationId, entityId, status: 'rejected', reason: 'Project not found' }
     if (current.lastMutationId === mutationId) return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
@@ -403,6 +474,11 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
   }
 
   if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid project ID' }
+    }
     await Project.findOneAndDelete({ _id: entityId, userId })
     return { mutationId, entityId, status: 'accepted' }
   }
@@ -413,11 +489,35 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeNote(n: any) {
-  return { _id: n._id.toString(), title: n.title, content: n.content, tags: n.tags, pinned: n.pinned, archived: n.archived, serverRevision: n.serverRevision ?? 0, updatedAt: n.updatedAt?.toISOString() }
+  return {
+    _id: n._id.toString(),
+    title: n.title,
+    content: n.content,
+    tags: n.tags,
+    pinned: n.pinned,
+    archived: n.archived,
+    projectId: n.projectId ? n.projectId.toString() : null,
+    reminderAt: n.reminderAt ? (n.reminderAt instanceof Date ? n.reminderAt.toISOString() : String(n.reminderAt)) : null,
+    reminderSent: n.reminderSent ?? false,
+    serverRevision: n.serverRevision ?? 0,
+    updatedAt: n.updatedAt?.toISOString(),
+  }
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeTask(t: any) {
-  return { _id: t._id.toString(), title: t.title, description: t.description, completed: t.completed, priority: t.priority, dueDate: t.dueDate, dueTime: t.dueTime, recurring: t.recurring, serverRevision: t.serverRevision ?? 0, updatedAt: t.updatedAt?.toISOString() }
+  return {
+    _id: t._id.toString(),
+    title: t.title,
+    description: t.description,
+    completed: t.completed,
+    priority: t.priority,
+    dueDate: t.dueDate,
+    dueTime: t.dueTime,
+    recurring: t.recurring,
+    projectId: t.projectId ? t.projectId.toString() : null,
+    serverRevision: t.serverRevision ?? 0,
+    updatedAt: t.updatedAt?.toISOString(),
+  }
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeHabit(h: any) {

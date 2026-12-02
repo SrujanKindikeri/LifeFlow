@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, Check } from 'lucide-react'
+import { X, Check, Users } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassInput, GlassTextarea } from '@/components/ui/GlassInput'
 import { SmartAmountInput } from '@/components/ui/SmartAmountInput'
@@ -11,7 +11,7 @@ import { useToast } from '@/components/ui/Toast'
 import { useDraft } from '@/hooks/useDraft'
 import { SaveDraftStatus } from '@/components/drafts/SaveDraftStatus'
 import { UnsavedChangesDialog } from '@/components/drafts/UnsavedChangesDialog'
-import type { MoneyDirection, MoneyRecordData } from './types'
+import type { DirectoryPersonOption, MoneyDirection, MoneyRecordData } from './types'
 
 interface Props {
   isOpen: boolean
@@ -23,18 +23,34 @@ interface Props {
 }
 
 export function AddMoneyRecordModal({ isOpen, defaultDirection = 'given', onClose, onCreated, draftId }: Props) {
-  const { success, error } = useToast()
+  const { success, error, warning } = useToast()
   const [saving, setSaving] = useState(false)
   const [showUnsaved, setShowUnsaved] = useState(false)
 
   const today = new Date().toISOString().split('T')[0]
   const [direction, setDirection] = useState<MoneyDirection>(defaultDirection)
+  const [selectedPersonId, setSelectedPersonId] = useState<string>('')
+  const [directoryPeople, setDirectoryPeople] = useState<DirectoryPersonOption[]>([])
   const [personName, setPersonName] = useState('')
   const [amount, setAmount] = useState('')
   const [reason, setReason] = useState('')
   const [givenDate, setGivenDate] = useState(today)
   const [dueDate, setDueDate] = useState('')
   const [note, setNote] = useState('')
+
+  // Load People directory options when modal opens
+  useEffect(() => {
+    if (!isOpen) return
+    setDirection(defaultDirection)
+    fetch('/api/people?financials=false')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.people)) {
+          setDirectoryPeople(d.people as DirectoryPersonOption[])
+        }
+      })
+      .catch(() => {})
+  }, [isOpen, defaultDirection])
 
   // Keep a ref for useDraft callbacks (avoids stale closures)
   const formRef = useRef({ direction, personName, amount, reason, givenDate, dueDate, note })
@@ -81,6 +97,7 @@ export function AddMoneyRecordModal({ isOpen, defaultDirection = 'given', onClos
   }, [draftId, isOpen])
 
   function reset() {
+    setSelectedPersonId('')
     setPersonName(''); setAmount(''); setReason('')
     setGivenDate(today); setDueDate(''); setNote('')
   }
@@ -104,6 +121,7 @@ export function AddMoneyRecordModal({ isOpen, defaultDirection = 'given', onClos
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...(selectedPersonId ? { personId: selectedPersonId } : {}),
           person: { name: personName.trim() },
           direction,
           amount: amt,
@@ -122,6 +140,9 @@ export function AddMoneyRecordModal({ isOpen, defaultDirection = 'given', onClos
       // Delete draft after successful creation
       await draft.deleteDraft()
       success(direction === 'given' ? 'Money Given recorded' : 'Money Borrowed recorded')
+      if (data.notification?.status === 'failed') {
+        warning(`Saved, but email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+      }
       onCreated(data.record)
       reset()
       onClose()
@@ -216,11 +237,58 @@ export function AddMoneyRecordModal({ isOpen, defaultDirection = 'given', onClos
                 </p>
               </div>
 
+              {directoryPeople.length > 0 && (
+                <div>
+                  <label className="text-xs font-semibold uppercase tracking-wide flex items-center gap-1.5 mb-2" style={{ color: 'var(--text-muted)' }}>
+                    <Users size={11} /> Pick from People
+                  </label>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {directoryPeople.map((dp) => {
+                      const active = selectedPersonId === dp._id
+                      return (
+                        <button
+                          key={dp._id}
+                          type="button"
+                          onClick={() => {
+                            if (active) {
+                              setSelectedPersonId('')
+                            } else {
+                              setSelectedPersonId(dp._id)
+                              setPersonName(dp.name)
+                              draft.triggerAutosave()
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-full text-xs font-medium border transition-all flex items-center gap-1.5"
+                          style={
+                            active
+                              ? { background: 'rgba(99,102,241,0.14)', borderColor: 'rgba(99,102,241,0.45)', color: '#6366f1' }
+                              : { background: 'rgba(0,0,0,0.03)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                          }
+                        >
+                          <span>{dp.name}</span>
+                          {dp.linkedLifeFlowId && (
+                            <span className="text-[10px] opacity-75">· LF</span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
               <GlassInput
                 label="Person's Name"
                 placeholder="e.g. Rahul"
                 value={personName}
-                onChange={(e) => { setPersonName(e.target.value); draft.triggerAutosave() }}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setPersonName(val)
+                  if (selectedPersonId) {
+                    const current = directoryPeople.find((p) => p._id === selectedPersonId)
+                    if (current && current.name !== val) setSelectedPersonId('')
+                  }
+                  draft.triggerAutosave()
+                }}
                 required
                 autoFocus
               />

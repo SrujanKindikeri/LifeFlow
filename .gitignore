@@ -37,6 +37,12 @@ yarn-error.log*
 # vercel
 .vercel
 
+# windows desktop build outputs & runtime dependencies
+/desktop/dist/
+/desktop/node_modules/
+/desktop/build-config.json
+/dist-desktop/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

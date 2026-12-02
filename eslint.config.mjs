@@ -13,6 +13,9 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "scratch/**",
+    "desktop/dist/**",
+    "desktop/node_modules/**",
+    "dist-desktop/**",
   ]),
   {
     rules: {

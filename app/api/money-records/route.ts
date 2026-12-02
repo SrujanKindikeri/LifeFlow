@@ -22,28 +22,41 @@ import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
 import Person from '@/models/Person'
 import { moneyRecordSchema } from '@/lib/validations'
-import { calcBalance, rupeesToPaise } from '@/lib/moneyCalculator'
+import { calcBalance, formatPaise, rupeesToPaise } from '@/lib/moneyCalculator'
+import { resolveOwnedPerson, resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
+import {
+  dispatchMoneyEventNotification,
+  getLatestMoneyNotificationStatuses,
+  type EntityNotificationStatus,
+} from '@/lib/moneyNotifications'
 import type { IMoneyRecord } from '@/models/MoneyRecord'
 import type { IMoneyAdditionalAmount } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
-import type { IPerson } from '@/models/Person'
 
 // ── Serialiser ────────────────────────────────────────────────────────────────
 
 function serializeRecord(
   record: IMoneyRecord,
-  payments: IMoneyPayment[]
+  payments: IMoneyPayment[],
+  liveMap?: Map<string, LivePersonInfo>,
+  notifMap?: Map<string, EntityNotificationStatus>,
 ) {
   const balance = calcBalance(
     record.originalAmountMinor,
     record.additionalAmounts ?? [],
     payments.map((p) => p.amountMinor)
   )
+  const pid = record.personId ? record.personId.toString() : undefined
+  const live = pid ? liveMap?.get(pid) : undefined
   return {
     _id:                 record._id.toString(),
     userId:              record.userId.toString(),
-    personId:            record.personId ? record.personId.toString() : undefined,
-    person:              record.person,
+    personId:            pid,
+    person: {
+      name:             live?.name ?? record.person.name,
+      phone:            live?.phone ?? record.person.phone,
+      linkedLifeFlowId: live?.linkedLifeFlowId ?? record.person.linkedLifeFlowId,
+    },
     direction:           record.direction,
     originalAmountMinor: record.originalAmountMinor,
     totalAmountMinor:    balance.totalMinor,
@@ -64,6 +77,7 @@ function serializeRecord(
     status:              record.status,
     paidMinor:           balance.paidMinor,
     remainingMinor:      balance.remainingMinor,
+    notificationStatus:  notifMap?.get(record._id.toString()),
     payments: payments.map((p) => ({
       _id:           p._id.toString(),
       userId:        p.userId.toString(),
@@ -79,45 +93,6 @@ function serializeRecord(
   }
 }
 
-// ── Shared helper: resolve + verify a personId ─────────────────────────────
-/**
- * If personId is supplied, look it up and confirm it belongs to userId.
- * Returns the Person document (lean) on success.
- * Returns null if personId is absent (caller uses submitted person fields).
- * Throws a Response-shaped error object on ownership/not-found failures so
- * callers can return it directly.
- */
-async function resolvePersonId(
-  personId: string | undefined,
-  userId: string
-): Promise<{ person: IPerson | null; errorResponse: NextResponse | null }> {
-  if (!personId) return { person: null, errorResponse: null }
-
-  if (!mongoose.Types.ObjectId.isValid(personId)) {
-    return {
-      person: null,
-      errorResponse: NextResponse.json({ error: 'Invalid personId' }, { status: 400 }),
-    }
-  }
-
-  // Find the Person — the userId filter guarantees cross-user access is impossible.
-  const found = await Person.findOne({ _id: personId, userId })
-    .select('_id name phone email linkedLifeFlowId')
-    .lean<IPerson>()
-
-  if (!found) {
-    return {
-      person: null,
-      errorResponse: NextResponse.json(
-        { error: 'Person not found or does not belong to you.' },
-        { status: 404 }
-      ),
-    }
-  }
-
-  return { person: found, errorResponse: null }
-}
-
 // ── GET ───────────────────────────────────────────────────────────────────────
 
 export async function GET(req: NextRequest) {
@@ -130,13 +105,25 @@ export async function GET(req: NextRequest) {
     const status    = searchParams.get('status')    // 'pending' | 'partially_paid' | 'paid' | 'overdue' | null
     const sort      = searchParams.get('sort') ?? 'newest'
     const person    = searchParams.get('person')    // name search
+    const personId  = searchParams.get('personId')  // canonical Person _id filter
 
     const query: Record<string, unknown> = { userId }
     if (direction && ['given', 'borrowed'].includes(direction)) query.direction = direction
     if (status && ['pending', 'partially_paid', 'paid', 'overdue'].includes(status)) query.status = status
+    if (personId) {
+      if (!mongoose.Types.ObjectId.isValid(personId)) {
+        return NextResponse.json({ error: 'Invalid personId' }, { status: 400 })
+      }
+      query.personId = new mongoose.Types.ObjectId(personId)
+    }
     if (person) {
       const escaped = person.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      query['person.name'] = new RegExp(escaped, 'i')
+      const re = new RegExp(escaped, 'i')
+      const matchingPeople = await Person.find({ userId, name: re }).select('_id').lean()
+      const matchingIds = matchingPeople.map((p) => p._id)
+      query.$or = matchingIds.length > 0
+        ? [{ 'person.name': re }, { personId: { $in: matchingIds } }]
+        : [{ 'person.name': re }]
     }
 
     const sortMap: Record<string, Record<string, 1 | -1>> = {
@@ -153,13 +140,15 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ records: [] })
     }
 
-    // Fetch all payments for these records in a single query
+    // Fetch payments, live People names, and latest notification statuses in parallel
     const recordIds = records.map((r) => r._id)
-    const allPayments = await MoneyPayment.find({
-      moneyRecordId: { $in: recordIds },
-    })
-      .sort({ paymentDate: 1, createdAt: 1 })
-      .lean()
+    const [allPayments, liveMap, notifMap] = await Promise.all([
+      MoneyPayment.find({ moneyRecordId: { $in: recordIds } })
+        .sort({ paymentDate: 1, createdAt: 1 })
+        .lean(),
+      resolveLivePersonMap(userId, records.map((r) => r.personId)),
+      getLatestMoneyNotificationStatuses(userId, recordIds.map((id) => id.toString())),
+    ])
 
     // Group payments by record
     const paymentMap = new Map<string, IMoneyPayment[]>()
@@ -170,7 +159,12 @@ export async function GET(req: NextRequest) {
     }
 
     const serialized = records.map((r) =>
-      serializeRecord(r as unknown as IMoneyRecord, paymentMap.get(r._id.toString()) ?? [])
+      serializeRecord(
+        r as unknown as IMoneyRecord,
+        paymentMap.get(r._id.toString()) ?? [],
+        liveMap,
+        notifMap,
+      )
     )
 
     // For 'highest_outstanding' sort, re-sort in memory after balance calc
@@ -192,7 +186,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { userId, lifeFlowId } = await requireAuth()
+    const { userId, lifeFlowId, name: senderName } = await requireAuth()
     await connectDB()
 
     const body = await req.json()
@@ -206,37 +200,66 @@ export async function POST(req: NextRequest) {
 
     const { amount, currency, personId, person: submittedPerson, ...rest } = parsed.data
 
-    // ── personId ownership check ───────────────────────────────────────────
-    const { person: linkedPerson, errorResponse } = await resolvePersonId(personId, userId)
+    // ── personId ownership & canonical resolution check ────────────────────
+    const { resolved, errorResponse } = await resolveOwnedPerson(personId, userId)
     if (errorResponse) return errorResponse
 
-    // If a valid linked person was found, use their current details for the
-    // embedded sub-document so names/emails stay in sync with the People directory.
-    // Fall back to whatever the client submitted if no link is provided.
-    const personData = linkedPerson
+    // Never allow client-supplied linkedUserId or linkedLifeFlowId to override People directory
+    const personData = resolved
       ? {
-          name:             linkedPerson.name,
-          phone:            linkedPerson.phone,
-          email:            linkedPerson.email,
-          linkedLifeFlowId: linkedPerson.linkedLifeFlowId,
+          name:             resolved.canonicalName,
+          phone:            resolved.person.phone,
+          linkedLifeFlowId: resolved.linkedLifeFlowId,
+          linkedUserId:     resolved.linkedUserId,
         }
-      : submittedPerson
+      : {
+          name:  submittedPerson.name.trim(),
+          phone: submittedPerson.phone,
+        }
 
     const originalAmountMinor = rupeesToPaise(amount)
+    const curr = currency ?? 'INR'
 
     const record = await MoneyRecord.create({
       userId,
       lifeFlowId,
-      ...(personId ? { personId: new mongoose.Types.ObjectId(personId) } : {}),
+      ...(resolved ? { personId: resolved.person._id } : {}),
       person: personData,
       ...rest,
       originalAmountMinor,
-      currency: currency ?? 'INR',
+      currency: curr,
       status: 'pending',
     })
 
+    // Non-fatal ID-based notification to linked recipient
+    let notification = null
+    if (resolved?.linkedUserId) {
+      const amountFormatted = formatPaise(originalAmountMinor, curr)
+      notification = await dispatchMoneyEventNotification({
+        senderUserId: userId,
+        senderLifeFlowId: lifeFlowId,
+        senderName,
+        recipientPersonId: resolved.person._id,
+        eventType: 'payment_assigned',
+        entityType: 'money_record',
+        entityId: record._id.toString(),
+        description: rest.reason,
+        amountFormatted,
+        currency: curr,
+        paymentStatusLabel: 'Pending',
+        detailNote: rest.direction === 'given'
+          ? `${senderName} recorded lending ${amountFormatted} to you.`
+          : `${senderName} recorded borrowing ${amountFormatted} from you.`,
+        dedupKey: `${userId}:MONEY_PAYMENT_ASSIGNED:${record._id.toString()}`,
+        targetPath: '/app/money',
+      }).catch(() => null)
+    }
+
     return NextResponse.json(
-      { record: serializeRecord(record as unknown as IMoneyRecord, []) },
+      {
+        record: serializeRecord(record as unknown as IMoneyRecord, []),
+        notification,
+      },
       { status: 201 }
     )
   } catch (err) {

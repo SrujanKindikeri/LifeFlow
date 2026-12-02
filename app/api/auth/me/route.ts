@@ -1,12 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
-import { getSession, requireAuth } from '@/lib/session'
+import { z } from 'zod'
+import {
+  getSession,
+  requireAuth,
+  getIdleTimeoutMs,
+  getAbsoluteTimeoutMs,
+  isIdleExpired,
+  isAbsolutelyExpired,
+} from '@/lib/session'
 import { connectDB } from '@/lib/db'
 import { profileUpdateSchema, changePasswordSchema, appearancePreferencesSchema } from '@/lib/validations'
 import User from '@/models/User'
 import type { IUser } from '@/models/User'
 import type { AppearancePreferences } from '@/types'
 import logger from '@/lib/logger'
+
+const notificationPreferencesUpdateSchema = z.object({
+  taskReminders:  z.boolean().optional(),
+  habitReminders: z.boolean().optional(),
+  spendingAlerts: z.boolean().optional(),
+  dailySummary:   z.boolean().optional(),
+}).strict()
+
+const emailNotificationsUpdateSchema = z.object({
+  enabled:        z.boolean().optional(),
+  taskReminders:  z.boolean().optional(),
+  habitReminders: z.boolean().optional(),
+  spendingAlerts: z.boolean().optional(),
+  dailySummary:   z.boolean().optional(),
+  weeklySummary:  z.boolean().optional(),
+}).strict()
 
 // Force this route to always be dynamically rendered — never statically cached.
 // Required for correctness: both GET (session cookie) and PATCH (writes) must
@@ -98,8 +122,15 @@ const PROFILE_GET_PROJECTION = [
 export async function GET() {
   try {
     const session = await getSession()
-    if (!session.isLoggedIn || !session.userId) {
+    if (!session.isLoggedIn || !session.userId || session.emailVerified === false) {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
+    }
+
+    if (
+      isAbsolutelyExpired(session.loginAt, getAbsoluteTimeoutMs()) ||
+      isIdleExpired(session.lastActiveAt, getIdleTimeoutMs())
+    ) {
+      return NextResponse.json({ error: 'Session expired' }, { status: 401 })
     }
 
     await connectDB()
@@ -153,15 +184,30 @@ export async function PATCH(req: NextRequest) {
 
     // ── Update notification preferences ──
     if (body.action === 'updateNotifications') {
-      // Build the $set payload — only include keys that are present in the body
-      // so a client that only sends notificationPreferences doesn't wipe emailNotifications
-      // and vice versa.
+      // Build the $set payload using dot-notation after strict Zod validation
+      // so a client cannot inject arbitrary fields or non-boolean values.
       const setPayload: Record<string, unknown> = {}
       if (body.notificationPreferences !== undefined) {
-        setPayload['notificationPreferences'] = body.notificationPreferences
+        const parsedPrefs = notificationPreferencesUpdateSchema.safeParse(body.notificationPreferences)
+        if (!parsedPrefs.success) {
+          return NextResponse.json({ error: 'Invalid notificationPreferences payload' }, { status: 400 })
+        }
+        for (const [k, v] of Object.entries(parsedPrefs.data)) {
+          if (v !== undefined) setPayload[`notificationPreferences.${k}`] = v
+        }
       }
       if (body.emailNotifications !== undefined) {
-        setPayload['emailNotifications'] = body.emailNotifications
+        const parsedEmail = emailNotificationsUpdateSchema.safeParse(body.emailNotifications)
+        if (!parsedEmail.success) {
+          return NextResponse.json({ error: 'Invalid emailNotifications payload' }, { status: 400 })
+        }
+        for (const [k, v] of Object.entries(parsedEmail.data)) {
+          if (v !== undefined) setPayload[`emailNotifications.${k}`] = v
+        }
+      }
+
+      if (Object.keys(setPayload).length === 0) {
+        return NextResponse.json({ error: 'No notification preference fields provided' }, { status: 400 })
       }
 
       const user = await User.findByIdAndUpdate(

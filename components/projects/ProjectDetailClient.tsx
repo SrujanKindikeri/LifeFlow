@@ -14,6 +14,7 @@ import { formatDate, formatRelativeTime } from '@/lib/utils'
 import { GoalsPanel } from '@/components/goals/GoalsPanel'
 import { CollaborationPanel } from '@/components/projects/CollaborationPanel'
 import { ProjectChat } from '@/components/projects/ProjectChat'
+import { getActiveUser } from '@/lib/sync/account-guard'
 import type { Goal } from '@/components/goals/GoalsPanel'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -57,18 +58,6 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
   { id: 'chat',     label: 'Chat',     icon: <MessageSquare size={13} /> },
 ]
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function getCurrentUserId(): string {
-  // Read from sessionStorage — set by SyncProvider on login
-  if (typeof window !== 'undefined') {
-    return sessionStorage.getItem('lifeflow_userId') ?? ''
-  }
-  return ''
-}
-
-// ─── Component ────────────────────────────────────────────────────────────────
-
 export function ProjectDetailClient({ id }: { id: string }) {
   const router = useRouter()
   const { error: showError } = useToast()
@@ -76,6 +65,11 @@ export function ProjectDetailClient({ id }: { id: string }) {
   const [loading, setLoading]   = useState(true)
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [collaborationEnabled, setCollaborationEnabled] = useState(false)
+  const [currentUserId, setCurrentUserId] = useState('')
+
+  useEffect(() => {
+    setCurrentUserId(getActiveUser() ?? '')
+  }, [])
 
   useEffect(() => {
     fetch(`/api/projects/${id}`)
@@ -120,8 +114,6 @@ export function ProjectDetailClient({ id }: { id: string }) {
     if ((t.id === 'chat' || t.id === 'members') && !collaborationEnabled && !isOwner) return false
     return true
   })
-
-  const currentUserId = getCurrentUserId()
 
   return (
     <div className="flex flex-col gap-5">

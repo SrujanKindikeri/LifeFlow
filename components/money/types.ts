@@ -11,6 +11,33 @@ export interface MoneyPerson {
   phone?: string
   email?: string
   lifeFlowId?: string
+  linkedLifeFlowId?: string
+}
+
+export interface DirectoryPersonOption {
+  _id: string
+  name: string
+  phone?: string
+  linkedLifeFlowId?: string
+  source?: 'manual' | 'lifeflow'
+}
+
+export interface MoneyNotificationStatusData {
+  status: 'pending' | 'processing' | 'sent_to_smtp' | 'failed' | 'skipped'
+  type: string
+  errorMessage: string | null
+  skipReason: string | null
+  sentAt: string | null
+  updatedAt: string
+}
+
+export interface MoneyNotificationDispatchData {
+  status: 'sent' | 'failed' | 'skipped' | 'duplicate'
+  emailSent: boolean
+  appSent: boolean
+  recipientName?: string
+  error?: string
+  skipReason?: string
 }
 
 export interface MoneyPaymentData {
@@ -37,6 +64,7 @@ export interface MoneyAdditionalAmountData {
 export interface MoneyRecordData {
   _id: string
   userId: string
+  personId?: string
   person: MoneyPerson
   direction: MoneyDirection
   /** The immutable first amount given/borrowed. Never changes after creation. */
@@ -58,6 +86,7 @@ export interface MoneyRecordData {
   status: MoneyStatus
   paidMinor: number
   remainingMinor: number
+  notificationStatus?: MoneyNotificationStatusData
   payments: MoneyPaymentData[]
   createdAt: string
   updatedAt: string

@@ -38,10 +38,39 @@ export function PushRegistrar() {
     if (typeof window === 'undefined') return
     if (!('serviceWorker' in navigator)) return
 
+    // Online-only desktop client: disable PWA service worker caching in Electron
+    // so connectivity failures fall back to Electron's online-only error view.
+    if (navigator.userAgent.includes('LifeFlowDesktop')) {
+      void navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) void reg.unregister()
+      })
+      return
+    }
+
     let mounted = true
+    const handleSwMessage = (event: MessageEvent) => {
+      if (!event.data) return
+      if (event.data.type === 'BACKGROUND_SYNC_READY') {
+        // SW signalled that a background sync should run.
+        // Delegate to the sync engine (not the SW) for correctness.
+        void triggerSync()
+      }
+    }
 
     async function register() {
       try {
+        // In development (next dev / Turbopack), chunk filenames like *_._.js do
+        // not change on edit. Purge any stale app-shell/static caches so SSR
+        // HTML and client chunks never drift out of sync and cause hydration errors.
+        if (process.env.NODE_ENV === 'development' && 'caches' in window) {
+          const keys = await caches.keys()
+          await Promise.all(
+            keys
+              .filter((k) => k.startsWith('lifeflow-'))
+              .map((k) => caches.delete(k)),
+          )
+        }
+
         // Register the static service worker from /public/sw.js
         // This allows the SW to control navigation requests for app-shell caching.
         const registration = await navigator.serviceWorker.register('/sw.js', {
@@ -54,6 +83,11 @@ export function PushRegistrar() {
         // Trigger an update check so users always get the latest SW quickly.
         registration.update().catch(() => undefined)
 
+        // If an updated SW is already waiting in development, activate it immediately.
+        if (process.env.NODE_ENV === 'development' && registration.waiting) {
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' })
+        }
+
         // ── Update detection ─────────────────────────────────────────────
         registration.addEventListener('updatefound', () => {
           const newWorker = registration.installing
@@ -64,6 +98,10 @@ export function PushRegistrar() {
               newWorker.state === 'installed' &&
               navigator.serviceWorker.controller
             ) {
+              if (process.env.NODE_ENV === 'development') {
+                newWorker.postMessage({ type: 'SKIP_WAITING' })
+                return
+              }
               // A new SW version is installed and waiting.
               // Store the registration so the user can trigger the update.
               updateReadyRef.current = registration
@@ -75,14 +113,7 @@ export function PushRegistrar() {
         })
 
         // ── BACKGROUND_SYNC_READY message from SW ────────────────────────
-        navigator.serviceWorker.addEventListener('message', (event) => {
-          if (!event.data) return
-          if (event.data.type === 'BACKGROUND_SYNC_READY') {
-            // SW signalled that a background sync should run.
-            // Delegate to the sync engine (not the SW) for correctness.
-            void triggerSync()
-          }
-        })
+        navigator.serviceWorker.addEventListener('message', handleSwMessage)
 
       } catch (err) {
         // SW registration failures are non-fatal. The app works without it.
@@ -96,6 +127,7 @@ export function PushRegistrar() {
 
     return () => {
       mounted = false
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage)
     }
   }, [info])
 

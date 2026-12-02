@@ -113,6 +113,14 @@ export type ScheduledNotificationType =
    * Sent at the user's configured evening intelligence time.
    */
   | 'EVENING_INTELLIGENCE'
+  /** Money Tracking event notifications (ID-based recipient resolution). */
+  | 'MONEY_PERSON_ADDED'
+  | 'MONEY_PAYMENT_ASSIGNED'
+  | 'MONEY_PAYMENT_PAID'
+  | 'MONEY_PAYMENT_PENDING'
+  | 'MONEY_PAYMENT_OVERDUE'
+  | 'MONEY_EXPENSE_UPDATED'
+  | 'MONEY_PERSON_REMOVED'
 
 export type NotificationDeliveryStatus =
   | 'pending'
@@ -188,6 +196,12 @@ export interface INotificationLog extends Document {
 
   /** Error message if status === 'failed'. Sanitised — never contains secrets. */
   errorMessage: string | null
+  /** Recipient LifeFlow user ObjectId for peer/money notifications. */
+  recipientUserId?: mongoose.Types.ObjectId | null
+  /** Linked MoneyRecord / GroupBill ObjectId string. */
+  relatedEntityId?: string | null
+  /** Linked Person ObjectId string. */
+  relatedPersonId?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -215,6 +229,13 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'SUBSCRIPTION_RENEWAL',
         'MORNING_INTELLIGENCE',
         'EVENING_INTELLIGENCE',
+        'MONEY_PERSON_ADDED',
+        'MONEY_PAYMENT_ASSIGNED',
+        'MONEY_PAYMENT_PAID',
+        'MONEY_PAYMENT_PENDING',
+        'MONEY_PAYMENT_OVERDUE',
+        'MONEY_EXPENSE_UPDATED',
+        'MONEY_PERSON_REMOVED',
       ],
       required: true,
     },
@@ -258,6 +279,21 @@ const NotificationLogSchema = new Schema<INotificationLog>(
       type:    String,
       default: null,
     },
+    recipientUserId: {
+      type:    Schema.Types.ObjectId,
+      ref:     'User',
+      default: null,
+    },
+    relatedEntityId: {
+      type:      String,
+      default:   null,
+      maxlength: 64,
+    },
+    relatedPersonId: {
+      type:      String,
+      default:   null,
+      maxlength: 64,
+    },
   },
   {
     timestamps: true,
@@ -269,6 +305,9 @@ NotificationLogSchema.index({ key: 1 }, { unique: true })
 
 // Compound index for history queries by user, ordered by scheduled time.
 NotificationLogSchema.index({ userId: 1, scheduledAt: -1 })
+
+// Compound index for per-entity Money Tracking notification status queries.
+NotificationLogSchema.index({ userId: 1, relatedEntityId: 1, scheduledAt: -1 }, { sparse: true })
 
 // Compound index for "find due notifications" queries:
 //   find({ scheduledAt: { $lte: now }, status: 'pending' })

@@ -11,6 +11,7 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassInput, GlassTextarea } from '@/components/ui/GlassInput'
 import { Modal, ConfirmDialog } from '@/components/ui/Modal'
+import { EditPersonModal } from '@/components/people/EditPersonModal'
 import { useToast } from '@/components/ui/Toast'
 import { formatPaise } from '@/lib/moneyCalculator'
 
@@ -313,73 +314,6 @@ function AddModeChooser({ onChoose, onClose }: { onChoose: (m: AddMode) => void;
   )
 }
 
-// ─── Edit form (unchanged structure — manual fields only) ─────────────────────
-
-interface EditFormProps {
-  initial: Person
-  onSave: (d: Partial<Person>) => void
-  onClose: () => void
-  loading: boolean
-}
-
-function EditForm({ initial, onSave, onClose, loading }: EditFormProps) {
-  const [form, setForm] = useState({
-    name:  initial.name,
-    phone: initial.phone ?? '',
-    email: initial.email ?? '',
-    notes: initial.notes ?? '',
-  })
-  const [nameError, setNameError] = useState('')
-  const set = (k: keyof typeof form, v: string) => {
-    setForm((p) => ({ ...p, [k]: v }))
-    if (k === 'name' && v.trim()) setNameError('')
-  }
-
-  function handleSave() {
-    if (!form.name.trim()) { setNameError('Name is required'); return }
-    onSave(form)
-  }
-
-  const isLifeFlow = initial.source === 'lifeflow'
-
-  return (
-    <div className="flex flex-col gap-4">
-      {isLifeFlow && (
-        <div
-          className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
-          style={{ background: 'rgba(99,102,241,0.07)', color: 'rgb(79,80,200)' }}
-        >
-          <Fingerprint size={12} />
-          LifeFlow contact — some fields are set automatically.
-        </div>
-      )}
-      <GlassInput
-        label="Name"
-        value={form.name}
-        onChange={(e) => set('name', e.target.value)}
-        placeholder="Full name"
-        error={nameError}
-        disabled={isLifeFlow}
-      />
-      {!isLifeFlow && (
-        <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <GlassInput label="Phone" value={form.phone} onChange={(e) => set('phone', e.target.value)} placeholder="+91 …" />
-            <GlassInput label="Email" type="email" value={form.email} onChange={(e) => set('email', e.target.value)} placeholder="…@example.com" />
-          </div>
-          <GlassTextarea label="Notes" value={form.notes} onChange={(e) => set('notes', e.target.value)} rows={2} />
-        </>
-      )}
-      <div className="flex gap-2.5 justify-end">
-        <GlassButton variant="ghost" size="sm" onClick={onClose}>Cancel</GlassButton>
-        <GlassButton variant="primary" size="sm" loading={loading} onClick={handleSave}>
-          Save
-        </GlassButton>
-      </div>
-    </div>
-  )
-}
-
 // ─── "Your LifeFlow ID" copy banner ──────────────────────────────────────────
 
 function MyLifeFlowIdBanner() {
@@ -478,12 +412,10 @@ export function PeopleClient() {
 
   function openEdit(p: Person) {
     setEditing(p)
-    setModalOpen(true)
   }
 
   function closeModal() {
     setModalOpen(false)
-    setEditing(null)
     setAddMode('choose')
   }
 
@@ -527,27 +459,6 @@ export function PeopleClient() {
     }
   }
 
-  // ── Save: edit ──────────────────────────────────────────────────────────────
-  async function saveEdit(form: Partial<Person>) {
-    if (!editing) return
-    setSaving(true)
-    try {
-      const res = await fetch(`/api/people/${editing._id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      })
-      if (!res.ok) { const d = await res.json() as { error?: string }; throw new Error(d.error) }
-      success('Updated')
-      closeModal()
-      void load(search || undefined)
-    } catch (e) {
-      showError(e instanceof Error ? e.message : 'Failed to update')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   // ── Delete ──────────────────────────────────────────────────────────────────
   async function del() {
     if (!deleteTarget) return
@@ -566,9 +477,8 @@ export function PeopleClient() {
   }
 
   // ── Modal title ─────────────────────────────────────────────────────────────
-  const modalTitle = editing
-    ? 'Edit Person'
-    : addMode === 'manual'
+  const modalTitle =
+    addMode === 'manual'
       ? 'Manual Entry'
       : addMode === 'lifeflow'
         ? 'Add by LifeFlow ID'
@@ -757,21 +667,14 @@ export function PeopleClient() {
         </div>
       )}
 
-      {/* Add / Edit modal */}
+      {/* Add modal */}
       <Modal
         isOpen={modalOpen}
         onClose={closeModal}
         title={modalTitle}
         size="md"
       >
-        {editing ? (
-          <EditForm
-            initial={editing}
-            onSave={saveEdit}
-            onClose={closeModal}
-            loading={saving}
-          />
-        ) : addMode === 'choose' ? (
+        {addMode === 'choose' ? (
           <AddModeChooser onChoose={setAddMode} onClose={closeModal} />
         ) : addMode === 'manual' ? (
           <ManualForm
@@ -789,6 +692,15 @@ export function PeopleClient() {
           />
         )}
       </Modal>
+
+      {/* Shared Edit Person modal */}
+      <EditPersonModal
+        isOpen={!!editing}
+        personId={editing?._id ?? null}
+        initialPerson={editing}
+        onClose={() => setEditing(null)}
+        onSaved={() => void load(search || undefined)}
+      />
 
       {/* Delete confirm */}
       <ConfirmDialog

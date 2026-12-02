@@ -503,3 +503,99 @@ describe('F10 PASS — recordFailure backoff grows exponentially and caps at MAX
     expect(finalRetry).toBeLessThan(Date.now() + sevenDaysMs + 60_000)
   })
 })
+
+// ─── F11: Sequential batching for create + update on same local_* ID ─────────
+
+describe('F11 PASS — create + dependent update on same local_* ID sync sequentially', () => {
+  it('pushes create first, rewrites local_* ID to serverId, then pushes update in next batch', async () => {
+    const { getOfflineDB } = await import('@/lib/db/offline')
+    const { enqueueOperation, countOperations } = await import('@/lib/sync/outbox')
+    const { generateLocalId, nowIso } = await import('@/lib/sync/ids')
+    const { triggerSync, teardownSyncEngine } = await import('@/lib/sync/engine')
+    const { setActiveUser } = await import('@/lib/sync/account-guard')
+
+    const userId = 'user_f11_seq'
+    const db = getOfflineDB()
+    const localId = generateLocalId()
+    const now = nowIso()
+
+    await db.notes.put({
+      _id: localId,
+      userId,
+      clientUserId: userId,
+      title: 'Initial Draft',
+      content: 'First',
+      tags: [],
+      pinned: false,
+      archived: false,
+      syncStatus: 'pending_sync',
+      serverRevision: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    const createMutId = await enqueueOperation({
+      clientUserId: userId,
+      entityType: 'note',
+      entityId: localId,
+      op: 'create',
+      payload: { title: 'Initial Draft', content: 'First', tags: [], pinned: false, archived: false },
+    })
+
+    const updateMutId = await enqueueOperation({
+      clientUserId: userId,
+      entityType: 'note',
+      entityId: localId,
+      op: 'update',
+      payload: { title: 'Updated Offline Title' },
+    })
+
+    const serverId = '65f000000000000000000f11'
+    const pushBatches: Array<Array<{ mutationId: string; entityId: string; op: string }>> = []
+
+    const mockFetch = vi.fn().mockImplementation(async (url: string, opts?: RequestInit) => {
+      const urlStr = String(url)
+      if (urlStr.includes('/api/sync') && !urlStr.includes('pull')) {
+        const body = JSON.parse(opts?.body as string) as {
+          mutations: Array<{ mutationId: string; entityId: string; op: string }>
+        }
+        pushBatches.push(body.mutations.map((m) => ({ mutationId: m.mutationId, entityId: m.entityId, op: m.op })))
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: body.mutations.map((m) => ({
+              mutationId: m.mutationId,
+              entityId: m.entityId,
+              status: 'accepted',
+              serverId,
+              newRevision: m.op === 'create' ? 1 : 2,
+            })),
+          }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ entityType: 'note', records: [], cursor: null, hasMore: false }) }
+    })
+
+    const originalFetch = (globalThis as Record<string, unknown>)['fetch']
+    ;(globalThis as Record<string, unknown>)['fetch'] = mockFetch
+
+    teardownSyncEngine()
+    setActiveUser(userId)
+    await triggerSync(userId)
+
+    // Must split into two sequential push calls so update receives rewritten serverId
+    expect(pushBatches).toHaveLength(2)
+    expect(pushBatches[0]).toEqual([{ mutationId: createMutId, entityId: localId, op: 'create' }])
+    expect(pushBatches[1]).toEqual([{ mutationId: updateMutId, entityId: serverId, op: 'update' }])
+
+    expect(await countOperations(userId)).toBe(0)
+    expect(await db.notes.get(localId)).toBeUndefined()
+    const syncedNote = await db.notes.get(serverId)
+    expect(syncedNote).toBeDefined()
+    expect(syncedNote?.syncStatus).toBe('synced')
+
+    teardownSyncEngine()
+    ;(globalThis as Record<string, unknown>)['fetch'] = originalFetch
+  })
+})

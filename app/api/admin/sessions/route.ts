@@ -23,7 +23,11 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin, handleAdminAuthError } from '@/lib/admin-auth'
-import UserSession from '@/models/UserSession'
+import { connectDB } from '@/lib/db'
+import UserSession, {
+  HEARTBEAT_ACTIVE_MINUTES,
+  HEARTBEAT_RECENT_MINUTES,
+} from '@/models/UserSession'
 import { resolveSessionStatus } from '@/lib/session-tracking'
 import User from '@/models/User'
 import mongoose from 'mongoose'
@@ -97,13 +101,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       filter.browser = { $regex: escapeRegex(browserFilter), $options: 'i' }
     }
 
-    // Status filter — for stored terminal statuses
+    // Status filter — push down to MongoDB query so pagination total/skip/limit remain accurate
+    const now = new Date()
+    const activeCutoff = new Date(now.getTime() - HEARTBEAT_ACTIVE_MINUTES * 60_000)
+    const recentCutoff = new Date(now.getTime() - HEARTBEAT_RECENT_MINUTES * 60_000)
     const statusFilter = whitelisted(req, 'status', SESSION_STATUSES)
     if (statusFilter === 'revoked') {
       filter.status = 'revoked'
     } else if (statusFilter === 'logged_out') {
       filter.status = 'logged_out'
+    } else if (statusFilter === 'active') {
+      filter.status = { $nin: ['revoked', 'logged_out'] }
+      filter.lastSeenAt = { $gte: activeCutoff }
+    } else if (statusFilter === 'idle') {
+      filter.status = { $nin: ['revoked', 'logged_out'] }
+      filter.lastSeenAt = { $gte: recentCutoff, $lt: activeCutoff }
+    } else if (statusFilter === 'expired') {
+      filter.status = { $nin: ['revoked', 'logged_out'] }
+      filter.lastSeenAt = { $gte: since, $lt: recentCutoff }
     }
+
+    await connectDB()
 
     // ── Query with pagination ───────────────────────────────────────────────
     const [sessions, total] = await Promise.all([
@@ -125,15 +143,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const userMap = new Map(users.map((u) => [u._id.toString(), u]))
 
-    const now = new Date()
     const items = sessions.map((s) => {
       const userDoc = userMap.get(s.userId.toString())
       const display = resolveSessionStatus(s.status, s.lastSeenAt, now)
-
-      // Apply time-based status filter
-      if (statusFilter === 'active' && display.status !== 'active') return null
-      if (statusFilter === 'idle' && display.status !== 'idle') return null
-      if (statusFilter === 'expired' && display.status !== 'expired') return null
 
       return {
         sessionId:          s.sessionId,
@@ -159,18 +171,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         revokeReason:       s.revokeReason ?? null,
         loggedOutAt:        s.loggedOutAt?.toISOString() ?? null,
       }
-    }).filter(Boolean)
-
-    // Recount for time-based status filters (the stored status differs)
-    if (statusFilter && ['active', 'idle', 'expired'].includes(statusFilter)) {
-      return NextResponse.json({
-        items,
-        total: items.length,
-        page: pagination.page,
-        limit: pagination.limit,
-        hasMore: false,
-      })
-    }
+    })
 
     return NextResponse.json(buildPaginatedResponse(items, total, pagination))
   } catch (err) {

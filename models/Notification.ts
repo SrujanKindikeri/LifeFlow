@@ -11,6 +11,8 @@ export interface INotification extends Document {
   message: string
   type: NotificationType
   read: boolean
+  relatedPersonId?: mongoose.Types.ObjectId
+  relatedEntityId?: string
   createdAt: Date
 }
 
@@ -27,12 +29,15 @@ const NotificationSchema = new Schema<INotification>(
       default: 'general',
     },
     read: { type: Boolean, default: false },
+    relatedPersonId: { type: Schema.Types.ObjectId, ref: 'Person' },
+    relatedEntityId: { type: String, maxlength: 64 },
   },
   { timestamps: true }
 )
 
 NotificationSchema.index({ userId: 1, createdAt: -1 })
 NotificationSchema.index({ userId: 1, read: 1 })
+NotificationSchema.index({ userId: 1, relatedPersonId: 1 }, { sparse: true })
 
 const Notification: Model<INotification> =
   mongoose.models.Notification ||

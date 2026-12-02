@@ -3911,3 +3911,215 @@ export function buildProjectInvitationEmail(opts: ProjectInvitationEmailOptions)
 
   return { subject, html, text }
 }
+
+// ─── Money Tracking event notifications ───────────────────────────────────────
+
+export type MoneyTrackingEmailEventType =
+  | 'person_added'
+  | 'payment_assigned'
+  | 'payment_paid'
+  | 'payment_pending'
+  | 'payment_overdue'
+  | 'expense_updated'
+  | 'person_removed'
+
+export interface MoneyTrackingEventEmailOptions {
+  /** Recipient's canonical display name resolved from People/User records */
+  recipientName: string
+  /** Sender's display name resolved from User record */
+  senderName: string
+  /** Event classification */
+  eventType: MoneyTrackingEmailEventType
+  /** Human-readable expense or payment description */
+  description: string
+  /** Formatted amount string with currency symbol, e.g. "₹1,250.00" */
+  amountFormatted: string
+  /** ISO currency code, e.g. "INR" */
+  currency: string
+  /** Current status label, e.g. "Pending", "Partially Paid", "Paid", "Overdue", "Updated", "Removed" */
+  paymentStatusLabel: string
+  /** Date and time label for the financial event */
+  dateTimeLabel: string
+  /** Optional supplementary note or summary line */
+  detailNote?: string
+  /** Base application URL */
+  appUrl: string
+  /** Target Money Tracking path (e.g. "/app/money" or "/app/expenses?tab=group") */
+  targetPath?: string
+}
+
+const MONEY_EVENT_COPY: Record<
+  MoneyTrackingEmailEventType,
+  { badge: string; heading: string; icon: string; bg: string; border: string; accent: string; intro: (sender: string) => string }
+> = {
+  person_added: {
+    badge: 'Shared Expense',
+    heading: 'You were added to a shared expense',
+    icon: '🧾',
+    bg: '#eff6ff',
+    border: '#bfdbfe',
+    accent: '#1d4ed8',
+    intro: (s) => `${s} added you as a participant on a shared expense in ${BRAND_NAME}.`,
+  },
+  payment_assigned: {
+    badge: 'Payment Assigned',
+    heading: 'A payment entry involves you',
+    icon: '💸',
+    bg: '#eef2ff',
+    border: '#c7d2fe',
+    accent: '#4338ca',
+    intro: (s) => `${s} recorded a payment entry referencing you in Money Tracking.`,
+  },
+  payment_paid: {
+    badge: 'Paid',
+    heading: 'Payment marked as paid',
+    icon: '✅',
+    bg: '#f0fdf4',
+    border: '#bbf7d0',
+    accent: '#15803d',
+    intro: (s) => `${s} marked a payment involving you as paid.`,
+  },
+  payment_pending: {
+    badge: 'Pending Payment',
+    heading: 'Payment status updated to pending',
+    icon: '⏳',
+    bg: '#fffbeb',
+    border: '#fde68a',
+    accent: '#b45309',
+    intro: (s) => `${s} updated a payment involving you to pending.`,
+  },
+  payment_overdue: {
+    badge: 'Overdue Notice',
+    heading: 'Payment is overdue',
+    icon: '⚠️',
+    bg: '#fef2f2',
+    border: '#fecaca',
+    accent: '#b91c1c',
+    intro: (s) => `A tracked payment with ${s} is past its due date and marked overdue.`,
+  },
+  expense_updated: {
+    badge: 'Expense Updated',
+    heading: 'Shared expense details updated',
+    icon: '🔄',
+    bg: '#f8fafc',
+    border: '#cbd5e1',
+    accent: '#334155',
+    intro: (s) => `${s} updated an expense or balance that affects your share.`,
+  },
+  person_removed: {
+    badge: 'Participant Removed',
+    heading: 'Removed from shared expense',
+    icon: '👋',
+    bg: '#f8fafc',
+    border: '#e2e8f0',
+    accent: '#475569',
+    intro: (s) => `${s} removed you from a shared expense record in ${BRAND_NAME}.`,
+  },
+}
+
+/**
+ * Clean Gmail / email template for ID-based Money Tracking & Group Bill events.
+ * SERVER-ONLY — never import from client components.
+ */
+export function buildMoneyTrackingEventEmail(opts: MoneyTrackingEventEmailOptions): {
+  subject: string
+  html: string
+  text: string
+} {
+  const {
+    recipientName,
+    senderName,
+    eventType,
+    description,
+    amountFormatted,
+    currency,
+    paymentStatusLabel,
+    dateTimeLabel,
+    detailNote,
+    appUrl,
+    targetPath = '/app/money',
+  } = opts
+
+  const copy = MONEY_EVENT_COPY[eventType]
+  const safeRecipient = recipientName.trim() || 'there'
+  const safeSender = senderName.trim() || 'A LifeFlow member'
+  const cleanPath = targetPath.startsWith('/') ? targetPath : '/app/money'
+  const actionUrl = `${appUrl.replace(/\/+$/, '')}${cleanPath}`
+
+  const subject = `${copy.heading}: ${description} (${amountFormatted})`
+
+  const noteRow = detailNote
+    ? `<tr>
+         <td style="font-size:13px;color:#64748b;padding:4px 16px 4px 0;vertical-align:top;">Details</td>
+         <td style="font-size:13px;color:#334155;padding:4px 0;">${escapeHtml(detailNote)}</td>
+       </tr>`
+    : ''
+
+  const html = wrapHtml(`
+    ${buildNotificationIconHtml(copy.icon, 'AM' as const, '20px', { size: 72 })}
+
+    <p style="margin:0 0 6px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;
+              font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:${copy.accent};">
+      ${escapeHtml(copy.badge)}
+    </p>
+    <h2 style="margin:0 0 8px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;
+               font-size:20px;font-weight:700;color:#0f172a;">
+      ${escapeHtml(copy.heading)}
+    </h2>
+    <p style="margin:0 0 22px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;
+              font-size:14px;color:#475569;line-height:1.55;">
+      Hi <strong>${escapeHtml(safeRecipient)}</strong>, ${escapeHtml(copy.intro(safeSender))}
+    </p>
+
+    <table width="100%" cellpadding="0" cellspacing="0"
+           style="border-radius:12px;background:${copy.bg};border:1px solid ${copy.border};margin:0 0 24px;">
+      <tr>
+        <td style="padding:20px 24px;">
+          <p style="margin:0 0 4px;font-size:11px;font-weight:600;color:#64748b;
+                    text-transform:uppercase;letter-spacing:0.7px;">Expense / Payment</p>
+          <p style="margin:0 0 14px;font-size:17px;font-weight:700;color:#0f172a;
+                    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;">
+            ${escapeHtml(description)}
+          </p>
+          <table cellpadding="0" cellspacing="0" width="100%">
+            <tr>
+              <td style="font-size:13px;color:#64748b;padding:4px 16px 4px 0;">Amount</td>
+              <td style="font-size:14px;font-weight:700;color:#0f172a;padding:4px 0;">
+                ${escapeHtml(amountFormatted)} <span style="font-weight:500;color:#64748b;">(${escapeHtml(currency)})</span>
+              </td>
+            </tr>
+            <tr>
+              <td style="font-size:13px;color:#64748b;padding:4px 16px 4px 0;">Status</td>
+              <td style="font-size:13px;font-weight:700;color:${copy.accent};padding:4px 0;">${escapeHtml(paymentStatusLabel)}</td>
+            </tr>
+            <tr>
+              <td style="font-size:13px;color:#64748b;padding:4px 16px 4px 0;">From</td>
+              <td style="font-size:13px;font-weight:600;color:#0f172a;padding:4px 0;">${escapeHtml(safeSender)}</td>
+            </tr>
+            <tr>
+              <td style="font-size:13px;color:#64748b;padding:4px 16px 4px 0;">Date &amp; Time</td>
+              <td style="font-size:13px;color:#0f172a;padding:4px 0;">${escapeHtml(dateTimeLabel)}</td>
+            </tr>
+            ${noteRow}
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    ${buildNotifCta(actionUrl, 'View in Money Tracking')}
+    ${notifFooter(appUrl)}
+  `)
+
+  const text =
+    `Hi ${safeRecipient},\n\n` +
+    `${copy.intro(safeSender)}\n\n` +
+    `Description: ${description}\n` +
+    `Amount: ${amountFormatted} (${currency})\n` +
+    `Status: ${paymentStatusLabel}\n` +
+    `From: ${safeSender}\n` +
+    `Date & Time: ${dateTimeLabel}\n` +
+    (detailNote ? `Details: ${detailNote}\n` : '') +
+    `\nView in LifeFlow: ${actionUrl}\n\n— The ${BRAND_NAME} Team`
+
+  return { subject, html, text }
+}

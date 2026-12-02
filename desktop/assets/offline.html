@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connection Unavailable — LifeFlow</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f5fa;
+      --card-bg: rgba(255, 255, 255, 0.88);
+      --card-border: rgba(0, 0, 0, 0.09);
+      --text: #0f172a;
+      --muted: #475569;
+      --faint: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger-bg: rgba(220, 38, 38, 0.08);
+      --danger-border: rgba(220, 38, 38, 0.22);
+      --danger-text: #b91c1c;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f19;
+        --card-bg: rgba(22, 27, 40, 0.88);
+        --card-border: rgba(255, 255, 255, 0.12);
+        --text: #f1f5f9;
+        --muted: #cbd5e1;
+        --faint: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --danger-bg: rgba(239, 68, 68, 0.12);
+        --danger-border: rgba(239, 68, 68, 0.28);
+        --danger-text: #fca5a5;
+      }
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(ellipse 70% 60% at 50% 35%, rgba(59, 130, 246, 0.12) 0%, transparent 65%),
+        radial-gradient(ellipse 45% 40% at 15% 80%, rgba(139, 92, 246, 0.08) 0%, transparent 55%),
+        var(--bg);
+    }
+
+    .card {
+      width: 100%;
+      max-width: 440px;
+      border-radius: 28px;
+      padding: 32px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      backdrop-filter: blur(28px) saturate(1.7);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.14);
+      text-align: center;
+    }
+
+    .badge {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 20px;
+      border-radius: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.14), rgba(59, 130, 246, 0.08));
+      border: 1px solid rgba(37, 99, 235, 0.24);
+    }
+
+    h1 {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    p {
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .notice {
+      margin-top: 18px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: var(--danger-text);
+      font-size: 12.5px;
+      line-height: 1.45;
+      text-align: left;
+    }
+
+    .meta {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: var(--faint);
+      word-break: break-all;
+    }
+
+    .actions {
+      margin-top: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    button {
+      width: 100%;
+      border: 0;
+      border-radius: 12px;
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+      background: var(--accent);
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    button:hover { background: var(--accent-hover); }
+    button:active { transform: scale(0.99); }
+
+    .hint {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: var(--faint);
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="main">
+    <div class="badge" aria-hidden="true">⚡</div>
+    <h1>Internet Connection Required</h1>
+    <p>
+      LifeFlow Desktop is an online-only workspace connected directly to your LifeFlow server.
+      Changes are not saved offline, so please reconnect to Wi-Fi or your network and retry.
+    </p>
+    <div class="notice" id="error-box" role="alert"></div>
+    <div class="meta" id="target-box"></div>
+    <div class="actions">
+      <button type="button" id="retry-btn">Retry Connection</button>
+    </div>
+    <p class="hint">Tip: You can also press Ctrl+R at any time to reload.</p>
+  </main>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var target = params.get('target') || '';
+      var code = params.get('code') || '';
+      var reason = params.get('reason') || 'Unable to reach the LifeFlow server.';
+
+      var errorBox = document.getElementById('error-box');
+      var targetBox = document.getElementById('target-box');
+      var retryBtn = document.getElementById('retry-btn');
+
+      errorBox.textContent = code ? reason + ' (' + code + ')' : reason;
+      if (target) {
+        targetBox.textContent = 'Server: ' + target;
+      }
+
+      retryBtn.addEventListener('click', function () {
+        if (target && /^https?:\/\//i.test(target)) {
+          retryBtn.disabled = true;
+          retryBtn.textContent = 'Connecting...';
+          window.location.replace(target);
+        } else {
+          window.location.reload();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

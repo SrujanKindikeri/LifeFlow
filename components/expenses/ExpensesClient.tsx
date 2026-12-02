@@ -48,7 +48,17 @@ export function ExpensesClient() {
   const calendarTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const today = todayString()
-  const { error: toastError, success: toastSuccess } = useToast()
+  const { error: toastError, success: toastSuccess, warning: toastWarning } = useToast()
+
+  function reportNotificationResults(notifications?: Array<{ status?: string; error?: string; recipientName?: string }>) {
+    if (!Array.isArray(notifications)) return
+    const failed = notifications.filter((n) => n.status === 'failed')
+    if (failed.length > 0) {
+      toastWarning(
+        `Saved, but ${failed.length} email notification${failed.length > 1 ? 's' : ''} failed: ${failed[0].error ?? 'SMTP error'}`
+      )
+    }
+  }
 
   // ── Fetch bills ─────────────────────────────────────────────────────────────
   const fetchBills = useCallback(async () => {
@@ -107,6 +117,7 @@ export function ExpensesClient() {
         const data = await res.json()
         setBills((prev) => prev.map((b) => (b._id === bill._id ? data.groupBill : b)))
         setSelectedBill(data.groupBill)
+        reportNotificationResults(data.notifications)
         setView('detail')
       } else {
         const res = await fetch('/api/group-bills', {
@@ -122,6 +133,7 @@ export function ExpensesClient() {
         const data = await res.json()
         setBills((prev) => [data.groupBill, ...prev])
         setSelectedBill(data.groupBill)
+        reportNotificationResults(data.notifications)
         setView('detail')
       }
     } finally {
@@ -159,6 +171,7 @@ export function ExpensesClient() {
     const data = await res.json()
     setBills((prev) => prev.map((b) => (b._id === selectedBill._id ? data.groupBill : b)))
     setSelectedBill(data.groupBill)
+    reportNotificationResults(data.notifications)
   }
 
   async function handleDelete(id: string, deleteExpense: boolean) {
@@ -395,7 +408,10 @@ export function ExpensesClient() {
             )}
 
             {listTab === 'people' && (
-              <GroupBillPeopleSummary onSelectBillById={handleSelectBillById} />
+              <GroupBillPeopleSummary
+                onSelectBillById={handleSelectBillById}
+                onPersonUpdated={() => void fetchBills()}
+              />
             )}
           </motion.div>
         )}

@@ -11,7 +11,12 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
     "test:watch": "vitest",
-    "test:coverage": "vitest --run --coverage"
+    "test:coverage": "vitest --run --coverage",
+    "desktop:prepare": "node scripts/prepare-desktop.mjs",
+    "desktop:dev": "node scripts/desktop-dev.mjs",
+    "desktop:build": "node scripts/desktop-build.mjs dir",
+    "desktop:dist": "node scripts/desktop-build.mjs dist",
+    "desktop:release": "node scripts/desktop-build.mjs release"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.9.1",
@@ -45,6 +50,8 @@
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
     "@vitest/coverage-v8": "^3.2.7",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
     "fake-indexeddb": "^6.2.5",

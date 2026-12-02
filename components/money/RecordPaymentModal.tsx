@@ -31,7 +31,7 @@ export function RecordPaymentModal({
   editPayment = null,
   onPaymentUpdated,
 }: Props) {
-  const { success, error } = useToast()
+  const { success, error, warning } = useToast()
   const idempotencyId = useId()
 
   const today = new Date().toISOString().split('T')[0]
@@ -103,6 +103,9 @@ export function RecordPaymentModal({
         }
         const data = await res.json()
         success('Payment updated')
+        if (data.notification?.status === 'failed') {
+          warning(`Email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+        }
         onPaymentUpdated?.(data.record, data.payment)
         handleClose()
       } else {
@@ -130,6 +133,9 @@ export function RecordPaymentModal({
         const data = await res.json()
         const wasFullyPaid = data.record.status === 'paid'
         success(wasFullyPaid ? '✓ Fully Paid!' : 'Payment recorded')
+        if (data.notification?.status === 'failed') {
+          warning(`Saved, but email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+        }
         onPaymentRecorded(data.record, data.payment)
         handleClose()
       }

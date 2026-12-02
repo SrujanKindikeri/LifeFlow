@@ -14,6 +14,8 @@ export interface IMoneyPerson {
    * `lifeFlowId` field on IMoneyRecord.
    */
   linkedLifeFlowId?: string
+  /** Server-resolved LifeFlow User ObjectId for verified recipients. */
+  linkedUserId?: mongoose.Types.ObjectId
 }
 
 /**
@@ -82,6 +84,7 @@ const MoneyPersonSchema = new Schema<IMoneyPerson>(
      * to distinguish this contact-link field from the document-owner field.
      */
     linkedLifeFlowId: { type: String, trim: true, maxlength: 20 },
+    linkedUserId:     { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { _id: false }
 )
@@ -135,6 +138,7 @@ MoneyRecordSchema.index({ userId: 1, direction: 1, status: 1 })
 MoneyRecordSchema.index({ userId: 1, 'person.name': 1 })
 // Enables efficient lookup of all money records linked to a specific People entry.
 MoneyRecordSchema.index({ userId: 1, personId: 1 }, { sparse: true })
+MoneyRecordSchema.index({ userId: 1, 'person.linkedUserId': 1 }, { sparse: true })
 
 const MoneyRecord: Model<IMoneyRecord> =
   mongoose.models.MoneyRecord || mongoose.model<IMoneyRecord>('MoneyRecord', MoneyRecordSchema)

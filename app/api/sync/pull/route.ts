@@ -52,6 +52,9 @@ export async function GET(req: NextRequest) {
     }
 
     const since_date: Date | undefined = since ? new Date(since) : undefined
+    if (since_date && isNaN(since_date.getTime())) {
+      return NextResponse.json({ error: 'Invalid since timestamp' }, { status: 400 })
+    }
     const { records, cursor, hasMore } = await pullEntityType(entityType, userId, since_date, limit)
 
     const response: SyncPullResponse = { entityType, records, cursor, hasMore }
@@ -97,6 +100,9 @@ async function pullEntityType(
         tags: d.tags,
         pinned: d.pinned,
         archived: d.archived,
+        projectId: d.projectId ? d.projectId.toString() : null,
+        reminderAt: d.reminderAt ? (d.reminderAt instanceof Date ? d.reminderAt.toISOString() : new Date(String(d.reminderAt)).toISOString()) : null,
+        reminderSent: d.reminderSent ?? false,
         serverRevision: d.serverRevision ?? 0,
         createdAt: d.createdAt.toISOString(),
         updatedAt: d.updatedAt.toISOString(),
@@ -115,6 +121,7 @@ async function pullEntityType(
         dueDate: d.dueDate,
         dueTime: d.dueTime,
         recurring: d.recurring,
+        projectId: d.projectId ? d.projectId.toString() : null,
         serverRevision: d.serverRevision ?? 0,
         createdAt: d.createdAt.toISOString(),
         updatedAt: d.updatedAt.toISOString(),

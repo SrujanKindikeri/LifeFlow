@@ -44,14 +44,19 @@ export async function GET(req: NextRequest) {
     const type = searchParams.get('type') as DraftType | null
     const q = searchParams.get('q')?.trim()
     const sort = searchParams.get('sort') ?? 'updatedAt'
-    const limit = Math.min(parseInt(searchParams.get('limit') ?? '50', 10), 200)
-    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10))
+    const rawLimit = parseInt(searchParams.get('limit') ?? '50', 10)
+    const rawPage  = parseInt(searchParams.get('page')  ?? '1',  10)
+    const limit = Math.min(200, Math.max(1, isNaN(rawLimit) ? 50 : rawLimit))
+    const page  = Math.max(1, isNaN(rawPage) ? 1 : rawPage)
     const skip = (page - 1) * limit
 
     // Build query — always scope to authenticated user
     const query: Record<string, unknown> = { userId }
     if (type) query.type = type
-    if (q) query.title = { $regex: q, $options: 'i' }
+    if (q) {
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      query.title = { $regex: escaped, $options: 'i' }
+    }
 
     // Sort direction
     let sortField: Record<string, 1 | -1> = { updatedAt: -1 }

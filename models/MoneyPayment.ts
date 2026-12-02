@@ -37,13 +37,17 @@ const MoneyPaymentSchema = new Schema<IMoneyPayment>(
     },
     paymentDate:     { type: String, required: true },
     note:            { type: String, trim: true, maxlength: 500 },
-    idempotencyKey:  { type: String, sparse: true, maxlength: 128 },
+    idempotencyKey:  { type: String, maxlength: 128 },
   },
   { timestamps: true }
 )
 
-// Prevent duplicate idempotency keys per user
-MoneyPaymentSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true, sparse: true })
+// Prevent duplicate non-empty idempotency keys per user while allowing multiple
+// payments that omit idempotencyKey.
+MoneyPaymentSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+)
 MoneyPaymentSchema.index({ moneyRecordId: 1, paymentDate: -1 })
 
 const MoneyPayment: Model<IMoneyPayment> =

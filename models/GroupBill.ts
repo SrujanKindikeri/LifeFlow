@@ -6,6 +6,12 @@ export interface IBillPerson {
   id: string
   name: string
   paidAmount: number // how much this person actually paid toward the bill
+  /** Stable reference to the owner's Person directory document. */
+  personId?: mongoose.Types.ObjectId
+  /** Server-resolved LifeFlow User ObjectId for verified recipients. Never trusted from client. */
+  linkedUserId?: mongoose.Types.ObjectId
+  /** Contact's LifeFlow ID (LF-XXXXXXXX), server-resolved from owned Person. */
+  linkedLifeFlowId?: string
 }
 
 export interface IBillItem {
@@ -83,6 +89,9 @@ const BillPersonSchema = new Schema<IBillPerson>(
     id: { type: String, required: true },
     name: { type: String, required: true, trim: true, maxlength: 100 },
     paidAmount: { type: Number, default: 0, min: 0 },
+    personId: { type: Schema.Types.ObjectId, ref: 'Person' },
+    linkedUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+    linkedLifeFlowId: { type: String, trim: true, maxlength: 20 },
   },
   { _id: false }
 )
@@ -157,6 +166,7 @@ const GroupBillSchema = new Schema<IGroupBill>(
 )
 
 GroupBillSchema.index({ userId: 1, date: -1 })
+GroupBillSchema.index({ userId: 1, 'people.personId': 1 }, { sparse: true })
 
 const GroupBill: Model<IGroupBill> =
   mongoose.models.GroupBill || mongoose.model<IGroupBill>('GroupBill', GroupBillSchema)

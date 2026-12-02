@@ -36,7 +36,8 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
     const unreadOnly = searchParams.get('unread') === 'true'
     const type = searchParams.get('type')
-    const limit = Math.min(parseInt(searchParams.get('limit') ?? '50', 10), 100)
+    const rawLimit = parseInt(searchParams.get('limit') ?? '50', 10)
+    const limit = Math.min(100, Math.max(1, isNaN(rawLimit) ? 50 : rawLimit))
 
     const query: Record<string, unknown> = { userId }
     if (unreadOnly) query.read = false

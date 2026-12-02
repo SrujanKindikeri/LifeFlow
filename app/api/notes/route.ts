@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-// GET now accepts ?all=true (return everything) or ?archived=true (archived only)
+// GET now accepts ?all=true (return everything), ?archived=true (archived only), or ?projectId=...
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { noteSchema } from '@/lib/validations'
 import Note from '@/models/Note'
+import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
 
 export async function GET(req: NextRequest) {
@@ -14,10 +16,17 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
     const all = searchParams.get('all') === 'true'
     const archivedOnly = searchParams.get('archived') === 'true'
+    const projectId = searchParams.get('projectId')
 
     const query: Record<string, unknown> = { userId }
     if (!all) {
       query.archived = archivedOnly ? true : false
+    }
+    if (projectId) {
+      if (!mongoose.Types.ObjectId.isValid(projectId)) {
+        return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+      }
+      query.projectId = projectId
     }
 
     const notes = await Note.find(query)
@@ -66,6 +75,17 @@ export async function POST(req: NextRequest) {
     await connectDB()
 
     const noteData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId }
+    if (parsed.data.projectId) {
+      if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
+        return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+      }
+      const ownedProject = await Project.findOne({ _id: parsed.data.projectId, userId }).select('_id').lean()
+      if (!ownedProject) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+      }
+    } else if (parsed.data.projectId === '' || parsed.data.projectId === null) {
+      noteData.projectId = null
+    }
     if (parsed.data.reminderAt) {
       noteData.reminderAt = new Date(parsed.data.reminderAt)
       noteData.reminderSent = false

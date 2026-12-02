@@ -4,11 +4,12 @@ import { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Plus, ArrowUpRight, ArrowDownLeft,
-  IndianRupee, Filter, Loader2, TrendingUp, TrendingDown,
+  IndianRupee, Filter, Loader2, TrendingUp, TrendingDown, Users, Pencil, Mail, Phone,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
+import { EditPersonModal, type EditablePersonData } from '@/components/people/EditPersonModal'
 import { MoneyRecordCard } from './MoneyRecordCard'
 import { MoneyRecordDetail } from './MoneyRecordDetail'
 import { AddMoneyRecordModal } from './AddMoneyRecordModal'
@@ -16,14 +17,25 @@ import { formatPaiseDisplay } from './types'
 import type { MoneyRecordData, MoneyDirection, MoneyStatus } from './types'
 import { cn } from '@/lib/utils'
 
-type TabValue = 'all' | 'given' | 'borrowed'
+type TabValue = 'all' | 'given' | 'borrowed' | 'people'
 type SortValue = 'newest' | 'oldest' | 'highest' | 'highest_outstanding' | 'due_soon'
 type FilterStatus = 'all' | MoneyStatus
+
+interface MoneyPersonDirectoryItem extends EditablePersonData {
+  moneyGivenMinor: number
+  moneyGivenRemainingMinor: number
+  moneyBorrowedMinor: number
+  moneyBorrowedRemainingMinor: number
+  groupBillShareMinor: number
+  moneyRecordCount: number
+  groupBillCount: number
+}
 
 const TABS: { value: TabValue; label: string; icon: React.ReactNode }[] = [
   { value: 'all',      label: 'All',      icon: <IndianRupee size={13} /> },
   { value: 'given',    label: 'Given',    icon: <ArrowUpRight size={13} /> },
   { value: 'borrowed', label: 'Borrowed', icon: <ArrowDownLeft size={13} /> },
+  { value: 'people',   label: 'People',   icon: <Users size={13} /> },
 ]
 
 const STATUS_FILTERS: { value: FilterStatus; label: string }[] = [
@@ -47,6 +59,9 @@ export function MoneyPageClient() {
 
   const [records, setRecords]         = useState<MoneyRecordData[]>([])
   const [loading, setLoading]         = useState(true)
+  const [peopleList, setPeopleList]   = useState<MoneyPersonDirectoryItem[]>([])
+  const [peopleLoading, setPeopleLoading] = useState(false)
+  const [editingPerson, setEditingPerson] = useState<MoneyPersonDirectoryItem | null>(null)
   const [tab, setTab]                 = useState<TabValue>('all')
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all')
   const [sort, setSort]               = useState<SortValue>('newest')
@@ -66,7 +81,7 @@ export function MoneyPageClient() {
     try {
       setLoading(true)
       const params = new URLSearchParams({ sort })
-      if (tab !== 'all') params.set('direction', tab)
+      if (tab === 'given' || tab === 'borrowed') params.set('direction', tab)
       if (statusFilter !== 'all') params.set('status', statusFilter)
       const res = await fetch(`/api/money-records?${params.toString()}`)
       if (!res.ok) throw new Error()
@@ -79,9 +94,27 @@ export function MoneyPageClient() {
     }
   }, [tab, statusFilter, sort, error])
 
+  const fetchPeopleList = useCallback(async () => {
+    try {
+      setPeopleLoading(true)
+      const res = await fetch('/api/people')
+      if (!res.ok) throw new Error()
+      const data = (await res.json()) as { people?: MoneyPersonDirectoryItem[] }
+      setPeopleList(data.people ?? [])
+    } catch {
+      error('Failed to load people')
+    } finally {
+      setPeopleLoading(false)
+    }
+  }, [error])
+
   useEffect(() => {
-    fetchRecords()
-  }, [fetchRecords])
+    if (tab === 'people') {
+      void fetchPeopleList()
+    } else {
+      void fetchRecords()
+    }
+  }, [tab, fetchRecords, fetchPeopleList])
 
   function handleCreated(record: MoneyRecordData) {
     setRecords((prev) => [record, ...prev])
@@ -294,8 +327,102 @@ export function MoneyPageClient() {
         </GlassButton>
       </div>
 
-      {/* ── Records list ── */}
-      {loading ? (
+      {/* ── People or Records list ── */}
+      {tab === 'people' ? (
+        peopleLoading ? (
+          <div className="flex items-center justify-center py-16">
+            <Loader2 size={22} className="animate-spin" style={{ color: 'var(--text-muted)' }} />
+          </div>
+        ) : peopleList.length === 0 ? (
+          <GlassCard padding="md">
+            <div className="py-10 text-center">
+              <Users size={30} className="mx-auto mb-2.5" style={{ color: 'var(--text-faint)' }} />
+              <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                No people in your directory yet
+              </p>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Add contacts in People to link transactions and edit their details anytime.
+              </p>
+            </div>
+          </GlassCard>
+        ) : (
+          <div className="space-y-2.5">
+            {peopleList.map((p) => (
+              <GlassCard key={p._id} padding="md">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm shrink-0"
+                      style={{
+                        background: p.source === 'lifeflow' ? 'rgba(99,102,241,0.14)' : 'rgba(59,130,246,0.12)',
+                        color: p.source === 'lifeflow' ? '#6366f1' : 'var(--accent)',
+                      }}
+                    >
+                      {p.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-[14px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {p.name}
+                        </p>
+                        {p.linkedLifeFlowId && (
+                          <span
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded-full"
+                            style={{ background: 'rgba(99,102,241,0.1)', color: 'var(--accent)' }}
+                          >
+                            {p.linkedLifeFlowId}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5">
+                        {p.phone && (
+                          <span className="text-[11px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                            <Phone size={10} /> {p.phone}
+                          </span>
+                        )}
+                        {p.email && (
+                          <span className="text-[11px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                            <Mail size={10} /> {p.email}
+                          </span>
+                        )}
+                      </div>
+                      {(p.moneyGivenRemainingMinor > 0 || p.moneyBorrowedRemainingMinor > 0 || p.groupBillShareMinor > 0) && (
+                        <div className="flex flex-wrap gap-2 mt-1.5 text-[11px] tabular-nums">
+                          {p.moneyGivenRemainingMinor > 0 && (
+                            <span className="text-indigo-600 font-medium">
+                              Owes you {formatPaiseDisplay(p.moneyGivenRemainingMinor)}
+                            </span>
+                          )}
+                          {p.moneyBorrowedRemainingMinor > 0 && (
+                            <span className="text-orange-600 font-medium">
+                              You owe {formatPaiseDisplay(p.moneyBorrowedRemainingMinor)}
+                            </span>
+                          )}
+                          {p.groupBillShareMinor > 0 && (
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              Group bills {formatPaiseDisplay(p.groupBillShareMinor)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPerson(p)}
+                    className="p-2 rounded-xl hover:bg-black/[0.05] transition-colors shrink-0"
+                    style={{ color: 'var(--text-muted)' }}
+                    aria-label={`Edit ${p.name}`}
+                    title={`Edit ${p.name}`}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                </div>
+              </GlassCard>
+            ))}
+          </div>
+        )
+      ) : loading ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 size={22} className="animate-spin" style={{ color: 'var(--text-muted)' }} />
         </div>
@@ -339,6 +466,18 @@ export function MoneyPageClient() {
           </AnimatePresence>
         </div>
       )}
+
+      {/* ── Edit Person Modal ── */}
+      <EditPersonModal
+        isOpen={!!editingPerson}
+        personId={editingPerson?._id ?? null}
+        initialPerson={editingPerson}
+        onClose={() => setEditingPerson(null)}
+        onSaved={() => {
+          void fetchPeopleList()
+          void fetchRecords()
+        }}
+      />
 
       {/* ── Add Modal ── */}
       <AddMoneyRecordModal

@@ -34,21 +34,39 @@ import {
   rupeesToPaise,
   formatPaise,
 } from '@/lib/moneyCalculator'
+import { resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
+import {
+  dispatchMoneyEventNotification,
+  getLatestMoneyNotificationStatuses,
+  type EntityNotificationStatus,
+} from '@/lib/moneyNotifications'
 import type { IMoneyRecord, IMoneyAdditionalAmount } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
 
 // ── Serialiser (same contract as other money-record routes) ───────────────────
 
-function serializeRecord(record: IMoneyRecord, payments: IMoneyPayment[]) {
+function serializeRecord(
+  record: IMoneyRecord,
+  payments: IMoneyPayment[],
+  liveMap?: Map<string, LivePersonInfo>,
+  notifMap?: Map<string, EntityNotificationStatus>,
+) {
   const balance = calcBalance(
     record.originalAmountMinor,
     record.additionalAmounts ?? [],
     payments.map((p) => p.amountMinor)
   )
+  const pid = record.personId ? record.personId.toString() : undefined
+  const live = pid ? liveMap?.get(pid) : undefined
   return {
     _id:                 record._id.toString(),
     userId:              record.userId.toString(),
-    person:              record.person,
+    personId:            pid,
+    person: {
+      name:             live?.name ?? record.person.name,
+      phone:            live?.phone ?? record.person.phone,
+      linkedLifeFlowId: live?.linkedLifeFlowId ?? record.person.linkedLifeFlowId,
+    },
     direction:           record.direction,
     originalAmountMinor: record.originalAmountMinor,
     totalAmountMinor:    balance.totalMinor,
@@ -69,6 +87,7 @@ function serializeRecord(record: IMoneyRecord, payments: IMoneyPayment[]) {
     status:              record.status,
     paidMinor:           balance.paidMinor,
     remainingMinor:      balance.remainingMinor,
+    notificationStatus:  notifMap?.get(record._id.toString()),
     payments: payments.map((p) => ({
       _id:           p._id.toString(),
       userId:        p.userId.toString(),
@@ -91,8 +110,11 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { userId, lifeFlowId } = await requireAuth()
+    const { userId, lifeFlowId, name: senderName } = await requireAuth()
     const { id: recordId } = await params
+    if (!mongoose.Types.ObjectId.isValid(recordId)) {
+      return NextResponse.json({ error: 'Money record not found' }, { status: 404 })
+    }
     await connectDB()
 
     // ── 1. Ownership check ────────────────────────────────────────────────────
@@ -188,8 +210,11 @@ export async function POST(
     }
 
     // ── 6. Activity (non-fatal) ───────────────────────────────────────────────
-    const personName = updated.person.name
+    const liveMap = await resolveLivePersonMap(userId, [updated.personId])
+    const pid = updated.personId?.toString()
+    const personName = (pid ? liveMap.get(pid)?.name : undefined) ?? updated.person.name
     const amountStr  = formatPaise(amountMinor, updated.currency)
+    const newTotalStr = formatPaise(newBalance.totalMinor, updated.currency)
 
     try {
       await Activity.create({
@@ -210,29 +235,62 @@ export async function POST(
       console.error('[add-amount POST] activity error', actErr)
     }
 
-    // ── 7. Notification (non-fatal) ───────────────────────────────────────────
+    // ── 7. Notifications (owner in-app + recipient ID-based email) ───────────
     try {
       const title =
         updated.direction === 'given'
           ? `Added ${amountStr} given to ${personName}`
           : `Added ${amountStr} borrowed from ${personName}`
-      const newTotalStr = formatPaise(newBalance.totalMinor, updated.currency)
       const message =
         updated.direction === 'given'
           ? `You gave ${personName} an additional ${amountStr}. New total: ${newTotalStr}.`
           : `You borrowed an additional ${amountStr} from ${personName}. New total: ${newTotalStr}.`
-      await Notification.create({ userId, lifeFlowId, title, message, type: 'general' })
+      await Notification.create({
+        userId,
+        lifeFlowId,
+        title,
+        message,
+        type: 'expense',
+        ...(updated.personId ? { relatedPersonId: updated.personId } : {}),
+        relatedEntityId: recordId,
+      })
     } catch (notifErr) {
       console.error('[add-amount POST] notification error', notifErr)
     }
+
+    let notification = null
+    if (updated.personId) {
+      const addedSub = (updated.additionalAmounts ?? [])[(updated.additionalAmounts ?? []).length - 1]
+      notification = await dispatchMoneyEventNotification({
+        senderUserId: userId,
+        senderLifeFlowId: lifeFlowId,
+        senderName,
+        recipientPersonId: updated.personId,
+        eventType: 'expense_updated',
+        entityType: 'money_record',
+        entityId: recordId,
+        description: `${updated.reason} (+ ${reason})`,
+        amountFormatted: newTotalStr,
+        currency: updated.currency,
+        paymentStatusLabel: updated.status === 'paid' ? 'Paid' : updated.status === 'overdue' ? 'Overdue' : updated.status === 'partially_paid' ? 'Partially Paid' : 'Pending',
+        detailNote: `Added ${amountStr}. Total is now ${newTotalStr}.`,
+        dedupKey: `${userId}:MONEY_ADD:${recordId}:${idempotencyKey ?? addedSub?._id?.toString() ?? Date.now()}`,
+        targetPath: '/app/money',
+      }).catch(() => null)
+    }
+
+    const notifMap = await getLatestMoneyNotificationStatuses(userId, [recordId])
 
     // ── 8. Return updated record ──────────────────────────────────────────────
     return NextResponse.json(
       {
         record: serializeRecord(
           updated as unknown as IMoneyRecord,
-          payments as unknown as IMoneyPayment[]
+          payments as unknown as IMoneyPayment[],
+          liveMap,
+          notifMap,
         ),
+        notification,
       },
       { status: 201 }
     )

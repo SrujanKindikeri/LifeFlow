@@ -38,9 +38,11 @@ import {
   RefreshCw,
   Receipt,
   BellRing,
+  Pencil,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
+import { EditPersonModal } from '@/components/people/EditPersonModal'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
 import {
@@ -90,6 +92,8 @@ interface Overview {
 interface GroupBillPeopleSummaryProps {
   /** Called when the user clicks "View Bill" on a drill-down entry. */
   onSelectBillById: (billId: string) => void
+  /** Called when a Person record is edited so parent bill state can refresh. */
+  onPersonUpdated?: () => void
 }
 
 // ─── Currency helpers ─────────────────────────────────────────────────────────
@@ -123,14 +127,20 @@ function fmtDate(dateStr: string): string {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-export function GroupBillPeopleSummary({ onSelectBillById }: GroupBillPeopleSummaryProps) {
+export function GroupBillPeopleSummary({ onSelectBillById, onPersonUpdated }: GroupBillPeopleSummaryProps) {
   const [people,   setPeople]   = useState<PersonSummary[]>([])
   const [overview, setOverview] = useState<Overview | null>(null)
   const [loading,  setLoading]  = useState(true)
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
 
-  // ── Send Reminder modal state ──────────────────────────────────────────────
+  // ── Send Reminder & Edit Person modal state ────────────────────────────────
   const [reminderPerson, setReminderPerson] = useState<SendReminderPersonInfo | null>(null)
+  const [editingPerson, setEditingPerson] = useState<{
+    _id: string
+    name: string
+    linkedLifeFlowId?: string
+    source: 'manual' | 'lifeflow'
+  } | null>(null)
 
   // ── Sender UPI — fetched once from /api/auth/me on mount ──────────────────
   // Used only to display payment info in the Send Reminder modal UX.
@@ -251,6 +261,16 @@ export function GroupBillPeopleSummary({ onSelectBillById }: GroupBillPeopleSumm
                 }
                 onSelectBill={onSelectBillById}
                 onSendReminder={setReminderPerson}
+                onEditPerson={(p) => {
+                  if (p.personId) {
+                    setEditingPerson({
+                      _id: p.personId,
+                      name: p.displayName,
+                      linkedLifeFlowId: p.linkedLifeFlowId ?? undefined,
+                      source: p.linkedLifeFlowId ? 'lifeflow' : 'manual',
+                    })
+                  }
+                }}
               />
             ))}
         </Section>
@@ -275,6 +295,16 @@ export function GroupBillPeopleSummary({ onSelectBillById }: GroupBillPeopleSumm
                 }
                 onSelectBill={onSelectBillById}
                 onSendReminder={setReminderPerson}
+                onEditPerson={(p) => {
+                  if (p.personId) {
+                    setEditingPerson({
+                      _id: p.personId,
+                      name: p.displayName,
+                      linkedLifeFlowId: p.linkedLifeFlowId ?? undefined,
+                      source: p.linkedLifeFlowId ? 'lifeflow' : 'manual',
+                    })
+                  }
+                }}
               />
             ))}
         </Section>
@@ -289,6 +319,16 @@ export function GroupBillPeopleSummary({ onSelectBillById }: GroupBillPeopleSumm
             setExpandedKey((prev) => (prev === key ? null : key))
           }
           onSelectBill={onSelectBillById}
+          onEditPerson={(p) => {
+            if (p.personId) {
+              setEditingPerson({
+                _id: p.personId,
+                name: p.displayName,
+                linkedLifeFlowId: p.linkedLifeFlowId ?? undefined,
+                source: p.linkedLifeFlowId ? 'lifeflow' : 'manual',
+              })
+            }
+          }}
         />
       )}
 
@@ -315,6 +355,18 @@ export function GroupBillPeopleSummary({ onSelectBillById }: GroupBillPeopleSumm
           hasLinkedAccount: false, hasEmail: false,
         }}
         senderUpiId={senderUpiId}
+      />
+
+      {/* Shared Edit Person modal */}
+      <EditPersonModal
+        isOpen={editingPerson !== null}
+        personId={editingPerson?._id ?? null}
+        initialPerson={editingPerson}
+        onClose={() => setEditingPerson(null)}
+        onSaved={() => {
+          void fetchSummary()
+          onPersonUpdated?.()
+        }}
       />
     </div>
   )
@@ -352,6 +404,7 @@ function PersonCard({
   onToggleExpand,
   onSelectBill,
   onSendReminder,
+  onEditPerson,
 }: {
   person:          PersonSummary
   expanded:        boolean
@@ -359,6 +412,7 @@ function PersonCard({
   onSelectBill:    (billId: string) => void
   /** Called when the user clicks "Send Reminder". Absent on settled cards. */
   onSendReminder?: (info: SendReminderPersonInfo) => void
+  onEditPerson?:   (person: PersonSummary) => void
 }) {
   const isOwesYou  = person.direction === 'owes_you'
   const isYouOwe   = person.direction === 'you_owe'
@@ -391,8 +445,9 @@ function PersonCard({
     >
       <GlassCard padding="md" hover className="overflow-hidden">
         {/* Header row */}
+        <div className="flex items-center gap-2">
         <button
-          className="w-full flex items-center gap-3 text-left"
+          className="flex-1 min-w-0 flex items-center gap-3 text-left"
           onClick={onToggleExpand}
           aria-expanded={expanded}
           aria-label={`${person.displayName} — ${badgeLabel} ${fmtMoney(displayAmount, currency)}`}
@@ -463,6 +518,22 @@ function PersonCard({
             </span>
           </div>
         </button>
+        {person.personId && onEditPerson && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onEditPerson(person)
+            }}
+            className="p-1.5 rounded-lg hover:bg-black/[0.05] transition-colors shrink-0"
+            style={{ color: 'var(--text-muted)' }}
+            aria-label={`Edit ${person.displayName}`}
+            title={`Edit ${person.displayName}`}
+          >
+            <Pencil size={12} />
+          </button>
+        )}
+        </div>
 
         {/* Drill-down: bill breakdown */}
         <AnimatePresence>
@@ -593,11 +664,13 @@ function SettledSection({
   expandedKey,
   onToggleExpand,
   onSelectBill,
+  onEditPerson,
 }: {
   people:         PersonSummary[]
   expandedKey:    string | null
   onToggleExpand: (key: string) => void
   onSelectBill:   (billId: string) => void
+  onEditPerson?:  (person: PersonSummary) => void
 }) {
   const [showSettled, setShowSettled] = useState(false)
 
@@ -630,6 +703,7 @@ function SettledSection({
                 expanded={expandedKey === person.key}
                 onToggleExpand={() => onToggleExpand(person.key)}
                 onSelectBill={onSelectBill}
+                onEditPerson={onEditPerson}
               />
             ))}
           </motion.div>

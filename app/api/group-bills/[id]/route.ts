@@ -1,23 +1,55 @@
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { groupBillUpdateSchema, markSettledSchema } from '@/lib/validations'
 import GroupBill from '@/models/GroupBill'
 import Expense from '@/models/Expense'
 import { calculateBill } from '@/lib/billCalculator'
+import { resolveOwnedPerson, resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
+import {
+  dispatchMoneyEventNotification,
+  getLatestMoneyNotificationStatuses,
+  type EntityNotificationStatus,
+  type MoneyNotificationDispatchResult,
+} from '@/lib/moneyNotifications'
 import { getTodayString } from '@/lib/utils'
+
+function formatCurrencyAmt(amount: number, currency = 'INR'): string {
+  const symbols: Record<string, string> = { INR: '₹', USD: '$', EUR: '€', GBP: '£', JPY: '¥' }
+  const sym = symbols[currency] ?? currency
+  return `${sym}${Math.abs(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
 
 // ─── Serialiser ───────────────────────────────────────────────────────────────
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function serializeBill(bill: any) {
+function serializeBill(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bill: any,
+  liveMap?: Map<string, LivePersonInfo>,
+  notifMap?: Map<string, EntityNotificationStatus>,
+) {
   return {
     _id: bill._id.toString(),
     userId: bill.userId.toString(),
     name: bill.name,
     date: bill.date,
     currency: bill.currency,
-    people: bill.people,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    people: (bill.people ?? []).map((p: any) => {
+      const pid = p.personId ? p.personId.toString() : undefined
+      const live = pid ? liveMap?.get(pid) : undefined
+      return {
+        id: p.id,
+        name: live?.name ?? p.name,
+        paidAmount: p.paidAmount,
+        ...(pid ? { personId: pid } : {}),
+        ...(live?.linkedLifeFlowId || p.linkedLifeFlowId
+          ? { linkedLifeFlowId: live?.linkedLifeFlowId ?? p.linkedLifeFlowId }
+          : {}),
+      }
+    }),
     items: bill.items,
     splitMode: bill.splitMode,
     customSplits: bill.customSplits,
@@ -38,6 +70,7 @@ function serializeBill(bill: any) {
     settlements: bill.settlements,
     savedAsExpense: bill.savedAsExpense,
     expenseId: bill.expenseId ? bill.expenseId.toString() : undefined,
+    notificationStatus: notifMap?.get(bill._id.toString()),
     createdAt: bill.createdAt instanceof Date ? bill.createdAt.toISOString() : bill.createdAt,
     updatedAt: bill.updatedAt instanceof Date ? bill.updatedAt.toISOString() : bill.updatedAt,
   }
@@ -51,6 +84,9 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
     await connectDB()
 
     const bill = await GroupBill.findOne({ _id: id, userId }).lean()
@@ -58,8 +94,13 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    const [liveMap, notifMap] = await Promise.all([
+      resolveLivePersonMap(userId, bill.people.map((p) => p.personId)),
+      getLatestMoneyNotificationStatuses(userId, [id]),
+    ])
+
     return NextResponse.json({
-      groupBill: serializeBill(bill as unknown as Record<string, unknown>),
+      groupBill: serializeBill(bill as unknown as Record<string, unknown>, liveMap, notifMap),
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
@@ -79,19 +120,16 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
 //
 //  2. action = 'saveAsExpense'
 //     Create a personal Expense for the user's share of this bill.
-//     - Idempotent: returns 400 if already saved.
-//     - Sets expense.source = 'group_bill', expense.sourceGroupBillId = bill._id
-//     - Marks bill.savedAsExpense = true, bill.expenseId = expense._id
 //
 //  3. (default) Full bill update
-//     Recalculates totals server-side.
-//     If bill.savedAsExpense is true and the user provided yourPersonId,
-//     also updates the linked personal expense amount to reflect the new share.
 
 export async function PATCH(req: NextRequest, { params }: RouteContext) {
   try {
-    const { userId, lifeFlowId } = await requireAuth()
+    const { userId, lifeFlowId, name: senderName } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
     const body = await req.json()
     await connectDB()
 
@@ -110,11 +148,49 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       const settlement = bill.settlements.find(
         (s) => s.fromPerson === fromPerson && s.toPerson === toPerson
       )
+      const notifications: MoneyNotificationDispatchResult[] = []
       if (settlement) {
         settlement.settled = !settlement.settled
         await bill.save()
+
+        const amountFormatted = formatCurrencyAmt(settlement.amount, bill.currency)
+        const eventType = settlement.settled ? 'payment_paid' : 'payment_pending'
+        const statusLabel = settlement.settled ? 'Paid' : 'Pending'
+        const participantIds = [fromPerson, toPerson]
+        for (const bpId of participantIds) {
+          const participant = bill.people.find((p) => p.id === bpId)
+          if (!participant?.personId) continue
+          const res = await dispatchMoneyEventNotification({
+            senderUserId: userId,
+            senderLifeFlowId: lifeFlowId,
+            senderName,
+            recipientPersonId: participant.personId,
+            eventType,
+            entityType: 'group_bill',
+            entityId: id,
+            description: bill.name,
+            amountFormatted,
+            currency: bill.currency,
+            paymentStatusLabel: statusLabel,
+            detailNote: settlement.settled
+              ? `Settlement of ${amountFormatted} marked as paid.`
+              : `Settlement of ${amountFormatted} marked back to pending.`,
+            dedupKey: `${userId}:GB_SETTLE:${id}:${fromPerson}:${toPerson}:${bill.updatedAt.getTime()}:${participant.personId}`,
+            targetPath: '/app/expenses?tab=group',
+          }).catch(() => null)
+          if (res) notifications.push(res)
+        }
       }
-      return NextResponse.json({ groupBill: serializeBill(bill.toObject()) })
+
+      const [liveMap, notifMap] = await Promise.all([
+        resolveLivePersonMap(userId, bill.people.map((p) => p.personId)),
+        getLatestMoneyNotificationStatuses(userId, [id]),
+      ])
+
+      return NextResponse.json({
+        groupBill: serializeBill(bill.toObject(), liveMap, notifMap),
+        notifications,
+      })
     }
 
     // ── Action: save user's share as a personal expense ───────────────────
@@ -202,9 +278,52 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
     }
     const data = parsed.data
 
+    const prevPeople = bill.people.map((p) => ({
+      id: p.id,
+      name: p.name,
+      personId: p.personId?.toString(),
+      linkedUserId: p.linkedUserId?.toString(),
+    }))
+
+    // Resolve & validate any incoming people with personId
+    let resolvedPeople: Array<{
+      id: string
+      name: string
+      paidAmount: number
+      personId?: unknown
+      linkedUserId?: unknown
+      linkedLifeFlowId?: string
+    }> | undefined
+
+    if (data.people !== undefined) {
+      resolvedPeople = []
+      for (const p of data.people) {
+        if (p.personId) {
+          const { resolved, errorResponse } = await resolveOwnedPerson(p.personId, userId)
+          if (errorResponse) return errorResponse
+          if (resolved) {
+            resolvedPeople.push({
+              id: p.id,
+              name: resolved.canonicalName,
+              paidAmount: p.paidAmount,
+              personId: resolved.person._id,
+              ...(resolved.linkedUserId ? { linkedUserId: resolved.linkedUserId } : {}),
+              ...(resolved.linkedLifeFlowId ? { linkedLifeFlowId: resolved.linkedLifeFlowId } : {}),
+            })
+            continue
+          }
+        }
+        resolvedPeople.push({
+          id: p.id,
+          name: p.name.trim(),
+          paidAmount: p.paidAmount,
+        })
+      }
+    }
+
     // Recalculate if any core split data changed
     const coreChanged =
-      data.people !== undefined ||
+      resolvedPeople !== undefined ||
       data.items !== undefined ||
       data.splitMode !== undefined ||
       data.customSplits !== undefined ||
@@ -214,10 +333,11 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       data.tipValue !== undefined
 
     let newShareForPerson: number | null = null
+    let latestShares: Array<{ personId: string; total: number }> | undefined
 
     if (coreChanged) {
       const people =
-        data.people ??
+        resolvedPeople?.map((p) => ({ id: p.id, name: p.name, paidAmount: p.paidAmount })) ??
         bill.people.map((p) => ({ id: p.id, name: p.name, paidAmount: p.paidAmount }))
       const items =
         data.items ??
@@ -246,6 +366,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       }))
 
       const result = calculateBill(people, items, charges, splitMode, customSplits)
+      latestShares = result.personShares.map((ps) => ({ personId: ps.personId, total: ps.total }))
       data.subtotal = result.totals.subtotal
       data.discountAmount = result.totals.discountAmount
       data.taxAmount = result.totals.taxAmount
@@ -257,8 +378,6 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
         data.settlements = result.settlements.map((s) => ({ ...s, settled: false }))
       }
 
-      // If bill has a linked personal expense, find the person's new share
-      // body.yourPersonId lets the client tell us which person is the user
       if (bill.savedAsExpense && bill.expenseId && body.yourPersonId) {
         const share = result.personShares.find((ps) => ps.personId === body.yourPersonId)
         if (share) {
@@ -267,7 +386,10 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       }
     }
 
-    Object.assign(bill, data)
+    Object.assign(bill, {
+      ...data,
+      ...(resolvedPeople !== undefined ? { people: resolvedPeople } : {}),
+    })
     await bill.save()
 
     // Sync linked personal expense amount if share changed
@@ -284,7 +406,78 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
       )
     }
 
-    return NextResponse.json({ groupBill: serializeBill(bill.toObject()) })
+    // Diff linked participants and notify added / removed / updated recipients
+    const notifications: MoneyNotificationDispatchResult[] = []
+    const revTs = bill.updatedAt.getTime()
+    const prevByPid = new Map(prevPeople.filter((p) => p.personId).map((p) => [p.personId!, p]))
+    const nextPeople = bill.people.map((p) => ({
+      id: p.id,
+      personId: p.personId?.toString(),
+      linkedUserId: p.linkedUserId?.toString(),
+    }))
+    const nextByPid = new Map(nextPeople.filter((p) => p.personId).map((p) => [p.personId!, p]))
+
+    // 1. Removed linked participants
+    for (const [pid] of prevByPid) {
+      if (!nextByPid.has(pid)) {
+        const res = await dispatchMoneyEventNotification({
+          senderUserId: userId,
+          senderLifeFlowId: lifeFlowId,
+          senderName,
+          recipientPersonId: pid,
+          eventType: 'person_removed',
+          entityType: 'group_bill',
+          entityId: id,
+          description: bill.name,
+          amountFormatted: formatCurrencyAmt(bill.total, bill.currency),
+          currency: bill.currency,
+          paymentStatusLabel: 'Removed',
+          detailNote: `You were removed from "${bill.name}".`,
+          dedupKey: `${userId}:GB_REMOVED:${id}:${pid}:${revTs}`,
+          targetPath: '/app/expenses?tab=group',
+        }).catch(() => null)
+        if (res) notifications.push(res)
+      }
+    }
+
+    // 2. Added or updated linked participants
+    for (const [pid, nextP] of nextByPid) {
+      if (!nextP.linkedUserId) continue
+      const shareAmt = latestShares?.find((s) => s.personId === nextP.id)?.total ?? bill.total
+      const amountFormatted = formatCurrencyAmt(shareAmt, bill.currency)
+      const isNew = !prevByPid.has(pid)
+      if (!isNew && !coreChanged && data.name === undefined && data.date === undefined) continue
+
+      const res = await dispatchMoneyEventNotification({
+        senderUserId: userId,
+        senderLifeFlowId: lifeFlowId,
+        senderName,
+        recipientPersonId: pid,
+        eventType: isNew ? 'person_added' : 'expense_updated',
+        entityType: 'group_bill',
+        entityId: id,
+        description: bill.name,
+        amountFormatted,
+        currency: bill.currency,
+        paymentStatusLabel: isNew ? 'Participant Added' : 'Expense Updated',
+        detailNote: isNew
+          ? `Added to "${bill.name}" (${bill.date}). Your share: ${amountFormatted}.`
+          : `"${bill.name}" was updated. Current share: ${amountFormatted}.`,
+        dedupKey: `${userId}:GB_${isNew ? 'ADDED' : 'UPDATED'}:${id}:${pid}:${revTs}`,
+        targetPath: '/app/expenses?tab=group',
+      }).catch(() => null)
+      if (res) notifications.push(res)
+    }
+
+    const [liveMap, notifMap] = await Promise.all([
+      resolveLivePersonMap(userId, bill.people.map((p) => p.personId)),
+      getLatestMoneyNotificationStatuses(userId, [id]),
+    ])
+
+    return NextResponse.json({
+      groupBill: serializeBill(bill.toObject(), liveMap, notifMap),
+      notifications,
+    })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -295,15 +488,14 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
 }
 
 // ─── DELETE /api/group-bills/[id] ─────────────────────────────────────────────
-//
-// Query params:
-//   deleteExpense=true  — also delete the linked personal expense (if any)
-//   deleteExpense=false — keep the personal expense (default)
 
 export async function DELETE(req: NextRequest, { params }: RouteContext) {
   try {
-    const { userId } = await requireAuth()
+    const { userId, lifeFlowId, name: senderName } = await requireAuth()
     const { id } = await params
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
     await connectDB()
 
     const { searchParams } = new URL(req.url)
@@ -319,6 +511,31 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
     if (shouldDeleteExpense && bill.savedAsExpense && bill.expenseId) {
       const deleted = await Expense.findOneAndDelete({ _id: bill.expenseId, userId })
       expenseDeleted = !!deleted
+    }
+
+    // Notify linked participants that the shared bill was removed
+    const seen = new Set<string>()
+    for (const p of bill.people) {
+      if (!p.personId) continue
+      const pid = p.personId.toString()
+      if (seen.has(pid)) continue
+      seen.add(pid)
+      await dispatchMoneyEventNotification({
+        senderUserId: userId,
+        senderLifeFlowId: lifeFlowId,
+        senderName,
+        recipientPersonId: pid,
+        eventType: 'person_removed',
+        entityType: 'group_bill',
+        entityId: id,
+        description: bill.name,
+        amountFormatted: formatCurrencyAmt(bill.total, bill.currency),
+        currency: bill.currency,
+        paymentStatusLabel: 'Removed',
+        detailNote: `Shared expense "${bill.name}" was deleted by ${senderName}.`,
+        dedupKey: `${userId}:GB_DEL:${id}:${pid}`,
+        targetPath: '/app/expenses?tab=group',
+      }).catch(() => null)
     }
 
     return NextResponse.json({

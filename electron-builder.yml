@@ -1,0 +1,43 @@
+appId: com.lifeflow.desktop
+productName: LifeFlow
+copyright: Copyright © 2026 LifeFlow
+asar: true
+
+directories:
+  app: desktop
+  output: dist-desktop
+
+files:
+  - dist/**/*
+  - assets/**/*
+  - build-config.json
+  - package.json
+  - "!**/*.ts"
+  - "!**/*.map"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: desktop/assets/icon.ico
+  artifactName: LifeFlow-Setup.exe
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LifeFlow
+  uninstallDisplayName: LifeFlow
+  deleteAppDataOnUninstall: false
+  installerIcon: desktop/assets/icon.ico
+  uninstallerIcon: desktop/assets/icon.ico
+  installerHeaderIcon: desktop/assets/icon.ico
+
+publish:
+  provider: github
+  owner: SrujanKindikeri
+  repo: LifeFlow
+  releaseType: release

@@ -4,6 +4,7 @@ import { AppHeader }                 from '@/components/layout/AppHeader'
 import { CommandPalette }            from '@/components/ui/CommandPalette'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
 import { InactivityMonitor }         from '@/components/providers/InactivityMonitor'
+import { SessionHeartbeat }          from '@/components/providers/SessionHeartbeat'
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
 
@@ -59,6 +60,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         user has been idle for SESSION_IDLE_TIMEOUT_MINUTES.
       */}
       <InactivityMonitor />
+      <SessionHeartbeat />
 
       {/*
         Conflict resolution modal — shown when a record has been modified

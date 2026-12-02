@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { taskSchema } from '@/lib/validations'
 import Task from '@/models/Task'
+import Project from '@/models/Project'
 
 export async function GET(req: NextRequest) {
   try {
@@ -17,7 +19,12 @@ export async function GET(req: NextRequest) {
     const query: Record<string, unknown> = { userId }
     if (date) query.dueDate = date
     if (completed !== null) query.completed = completed === 'true'
-    if (projectId) query.projectId = projectId
+    if (projectId) {
+      if (!mongoose.Types.ObjectId.isValid(projectId)) {
+        return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+      }
+      query.projectId = projectId
+    }
 
     const tasks = await Task.find(query).sort({ priority: -1, createdAt: -1 }).lean()
 
@@ -58,7 +65,20 @@ export async function POST(req: NextRequest) {
 
     await connectDB()
 
-    const task = await Task.create({ ...parsed.data, userId, lifeFlowId })
+    const taskData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId }
+    if (parsed.data.projectId) {
+      if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
+        return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
+      }
+      const ownedProject = await Project.findOne({ _id: parsed.data.projectId, userId }).select('_id').lean()
+      if (!ownedProject) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+      }
+    } else if (parsed.data.projectId === '' || parsed.data.projectId === null) {
+      taskData.projectId = null
+    }
+
+    const task = await Task.create(taskData)
 
     return NextResponse.json(
       {

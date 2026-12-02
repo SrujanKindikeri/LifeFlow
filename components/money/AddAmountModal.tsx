@@ -33,7 +33,7 @@ interface Props {
 }
 
 export function AddAmountModal({ record, isOpen, onClose, onAmountAdded }: Props) {
-  const { success } = useToast()
+  const { success, warning } = useToast()
   // A fresh unique prefix per modal mount; combined with Date.now() at submit
   // to produce a per-attempt idempotency key.
   const mountId = useId()
@@ -110,6 +110,9 @@ export function AddAmountModal({ record, isOpen, onClose, onAmountAdded }: Props
 
       const data = await res.json()
       success('Amount added successfully')
+      if (data.notification?.status === 'failed') {
+        warning(`Saved, but email notification failed: ${data.notification.error ?? 'SMTP error'}`)
+      }
       onAmountAdded(data.record)
       handleClose()
     } catch {

@@ -81,6 +81,7 @@ interface DirectoryPerson {
   name: string
   phone?: string
   email?: string
+  linkedLifeFlowId?: string
 }
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -374,13 +375,26 @@ export function GroupBillSplitter({
                     const q = dirSearch.toLowerCase()
                     return !q || dp.name.toLowerCase().includes(q)
                   }).map((dp) => {
-                    const already = people.some((p) => p.name.toLowerCase() === dp.name.toLowerCase())
+                    const already = people.some(
+                      (p) => p.personId === dp._id || (!p.personId && p.name.toLowerCase() === dp.name.toLowerCase())
+                    )
                     return (
                       <button
                         key={dp._id}
                         disabled={already}
                         onClick={() => {
-                          if (!already) setPeople((prev) => [...prev, { id: newPersonId(), name: dp.name, paidAmount: 0 }])
+                          if (!already) {
+                            setPeople((prev) => [
+                              ...prev,
+                              {
+                                id: newPersonId(),
+                                name: dp.name,
+                                paidAmount: 0,
+                                personId: dp._id,
+                                ...(dp.linkedLifeFlowId ? { linkedLifeFlowId: dp.linkedLifeFlowId } : {}),
+                              },
+                            ])
+                          }
                         }}
                         className={cn(
                           'w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors',
@@ -391,7 +405,14 @@ export function GroupBillSplitter({
                           {dp.name.charAt(0).toUpperCase()}
                         </span>
                         <div className="flex-1 min-w-0">
-                          <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>{dp.name}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>{dp.name}</p>
+                            {dp.linkedLifeFlowId && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-500">
+                                {dp.linkedLifeFlowId}
+                              </span>
+                            )}
+                          </div>
                           {dp.phone && <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>{dp.phone}</p>}
                         </div>
                         {already
