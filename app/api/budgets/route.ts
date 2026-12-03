@@ -30,11 +30,12 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ budgets: [], month })
     }
 
-    // Actual personal spending per category for this month
+    // Actual personal spending per category for this month (exclude income entries)
     const [monthStart, monthEnd] = getMonthRange(month)
     const expenses = await Expense.find({
       userId,
       source: 'personal',
+      entryType: { $ne: 'income' },
       date: { $gte: monthStart, $lte: monthEnd },
     }).lean()
 

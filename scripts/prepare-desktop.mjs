@@ -7,6 +7,19 @@ const desktopDir = path.join(rootDir, 'desktop')
 const assetsDir = path.join(desktopDir, 'assets')
 const standaloneStageDir = path.join(desktopDir, 'standalone')
 
+const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
+const DEFAULT_PRODUCTION_APP_URL = 'http://52.65.104.110'
+
+function isLoopbackHost(hostname) {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '0.0.0.0'
+  )
+}
+
 function readPublicAppUrlFromEnvLocal() {
   const envLocalPath = path.join(rootDir, '.env.local')
   if (!fs.existsSync(envLocalPath)) return ''
@@ -24,16 +37,31 @@ function readPublicAppUrlFromEnvLocal() {
 }
 
 function resolveTargetAppUrl() {
-  const raw =
-    process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-    readPublicAppUrlFromEnvLocal() ||
-    'http://localhost:3000'
+  const isDevMode = process.env.LIFEFLOW_DESKTOP_ENV === 'development'
+  const allowLocalhost = process.env.LIFEFLOW_ALLOW_LOCALHOST === '1'
+
+  const raw = isDevMode
+    ? process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
+      process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+      readPublicAppUrlFromEnvLocal() ||
+      DEFAULT_LOCAL_APP_URL
+    : process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
+      process.env.LIFEFLOW_PRODUCTION_URL?.trim() ||
+      DEFAULT_PRODUCTION_APP_URL
 
   const parsed = new URL(raw)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Invalid LifeFlow Desktop URL scheme: ${parsed.protocol}`)
   }
+
+  if (!isDevMode && !allowLocalhost && isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Refusing to build production desktop package with loopback URL "${parsed.origin}". ` +
+        `Set LIFEFLOW_DESKTOP_URL to your production server (default ${DEFAULT_PRODUCTION_APP_URL}) ` +
+        `or pass LIFEFLOW_ALLOW_LOCALHOST=1 for intentional local testing.`,
+    )
+  }
+
   return parsed.toString().replace(/\/$/, '')
 }
 

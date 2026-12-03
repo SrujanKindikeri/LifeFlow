@@ -507,7 +507,13 @@ if (!gotSingleInstanceLock) {
   })
 
   app.whenReady().then(async () => {
-    activeConfig = resolveDesktopConfig()
+    activeConfig = resolveDesktopConfig({
+      isPackaged: app.isPackaged,
+      userDataDir: app.getPath('userData'),
+    })
+    console.info(
+      `[LifeFlow Desktop] Target backend: ${activeConfig.appUrl} (source=${activeConfig.configSource}, https=${activeConfig.isHttps})`,
+    )
     try {
       const target = await initOfflineDesktopServices(activeConfig)
       activeUiUrl = target.targetUrl

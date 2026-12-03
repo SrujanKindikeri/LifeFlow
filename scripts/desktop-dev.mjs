@@ -5,7 +5,14 @@ import path from 'node:path'
 
 const rootDir = process.cwd()
 
-execSync('node scripts/prepare-desktop.mjs', { cwd: rootDir, stdio: 'inherit' })
+const devTargetUrl = process.env.LIFEFLOW_DESKTOP_URL?.trim() || 'http://localhost:3000'
+const prepareEnv = {
+  ...process.env,
+  LIFEFLOW_DESKTOP_ENV: 'development',
+  LIFEFLOW_DESKTOP_URL: devTargetUrl,
+}
+
+execSync('node scripts/prepare-desktop.mjs', { cwd: rootDir, env: prepareEnv, stdio: 'inherit' })
 
 const buildConfigPath = path.join(rootDir, 'desktop', 'build-config.json')
 const buildConfig = JSON.parse(fs.readFileSync(buildConfigPath, 'utf8'))
@@ -26,6 +33,7 @@ const child = spawn(electronBin, ['desktop'], {
   shell: process.platform === 'win32',
   env: {
     ...process.env,
+    LIFEFLOW_DESKTOP_ENV: 'development',
     LIFEFLOW_DESKTOP_URL: targetUrl,
   },
 })

@@ -104,9 +104,9 @@ export async function GET(req: NextRequest) {
     const sixMonthsAgoStr = `${sixMonthsAgo.getFullYear()}-${String(sixMonthsAgo.getMonth() + 1).padStart(2, '0')}-01`
 
     const [currentMonthExpenses, prevMonthExpenses, last6Expenses] = await Promise.all([
-      Expense.find({ userId, date: { $regex: `^${monthStr}` } }).lean(),
-      Expense.find({ userId, date: { $regex: `^${prevMonthStr}` } }).lean(),
-      Expense.find({ userId, date: { $gte: sixMonthsAgoStr } }).lean(),
+      Expense.find({ userId, entryType: { $ne: 'income' }, date: { $regex: `^${monthStr}` } }).lean(),
+      Expense.find({ userId, entryType: { $ne: 'income' }, date: { $regex: `^${prevMonthStr}` } }).lean(),
+      Expense.find({ userId, entryType: { $ne: 'income' }, date: { $gte: sixMonthsAgoStr } }).lean(),
     ])
 
     // ── Summary ──

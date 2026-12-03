@@ -419,9 +419,11 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
       }
     })
 
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://lifeflow.example.com')
     const { GET } = await import('@/app/api/auth/clear-session/route')
     const req = new NextRequest('http://0.0.0.0:3000/api/auth/clear-session?reason=inactivity_expired', {
       headers: {
+        'x-real-ip': '203.0.113.10',
         'x-forwarded-proto': 'https',
         'x-forwarded-host': 'lifeflow.example.com',
       },
@@ -439,32 +441,88 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     vi.doUnmock('@/lib/session')
   })
 
-  // ── 11 & 12: NGINX reverse proxy cookie Secure flag & proxy.ts redirects ───
+  // ── 11 & 12: NGINX reverse proxy cookie Secure flag, spoofing guard & proxy.ts ─
 
-  it('determines cookie Secure attribute and public redirect origin from reverse proxy headers', () => {
+  it('determines cookie Secure flag from trusted proxy headers and blocks spoofed hosts/protos', () => {
     vi.stubEnv('NODE_ENV', 'production')
     vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://lifeflow.example.com')
 
-    // HTTPS behind NGINX -> Secure cookie ON
+    // HTTPS behind NGINX (sets X-Real-IP + X-Forwarded-Proto: https) -> Secure cookie ON
     expect(
-      shouldUseSecureCookie(new Headers({ 'x-forwarded-proto': 'https', host: 'lifeflow.example.com' })),
+      shouldUseSecureCookie(
+        new Headers({
+          'x-real-ip': '203.0.113.10',
+          'x-forwarded-proto': 'https',
+          host: 'lifeflow.example.com',
+        }),
+      ),
     ).toBe(true)
 
-    // Plain HTTP Docker / staging proxy -> Secure cookie OFF so browser accepts cookie
+    // Plain HTTP behind NGINX (staging or pre-TLS EC2 test) -> Secure cookie OFF
     expect(
-      shouldUseSecureCookie(new Headers({ 'x-forwarded-proto': 'http', host: 'localhost:3000' })),
+      shouldUseSecureCookie(
+        new Headers({
+          'x-real-ip': '203.0.113.10',
+          'x-forwarded-proto': 'http',
+          host: 'lifeflow.example.com',
+        }),
+      ),
+    ).toBe(false)
+
+    // Direct client spoofing X-Forwarded-Proto: http without proxy headers/TRUST_PROXY -> ignored
+    expect(
+      shouldUseSecureCookie(
+        new Headers({
+          'x-forwarded-proto': 'http',
+          host: 'lifeflow.example.com',
+        }),
+      ),
+    ).toBe(true)
+
+    // TRUST_PROXY=false rejects spoofed forwarded headers explicitly
+    vi.stubEnv('TRUST_PROXY', 'false')
+    expect(
+      shouldUseSecureCookie(
+        new Headers({
+          'x-real-ip': '203.0.113.10',
+          'x-forwarded-proto': 'http',
+          host: 'lifeflow.example.com',
+        }),
+      ),
+    ).toBe(true)
+    vi.stubEnv('TRUST_PROXY', 'true')
+
+    // Temporary EC2 HTTP IP access -> non-Secure cookie works cleanly
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'http://13.232.10.20:3000')
+    expect(
+      shouldUseSecureCookie(new Headers({ host: '13.232.10.20:3000', origin: 'http://13.232.10.20:3000' })),
     ).toBe(false)
 
     // Direct local Docker access over http://localhost:3000 even if NEXT_PUBLIC_APP_URL is https
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://lifeflow.example.com')
     expect(
       shouldUseSecureCookie(new Headers({ host: 'localhost:3000', origin: 'http://localhost:3000' })),
     ).toBe(false)
 
-    // Public origin ignores internal 0.0.0.0 req.url and uses X-Forwarded-Host + Proto
+    // Spoofed X-Forwarded-Host: evil.com is rejected and falls back to NEXT_PUBLIC_APP_URL
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://app.lifeflow.example')
     expect(
       resolvePublicOrigin({
         url: 'http://0.0.0.0:3000/app/dashboard',
         headers: new Headers({
+          'x-real-ip': '203.0.113.10',
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'evil.com',
+        }),
+      }),
+    ).toBe('https://app.lifeflow.example')
+
+    // Valid NGINX X-Forwarded-Host + Proto resolves cleanly
+    expect(
+      resolvePublicOrigin({
+        url: 'http://0.0.0.0:3000/app/dashboard',
+        headers: new Headers({
+          'x-real-ip': '203.0.113.10',
           'x-forwarded-proto': 'https',
           'x-forwarded-host': 'app.lifeflow.example',
         }),
@@ -500,6 +558,7 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     const okReq = new NextRequest('http://0.0.0.0:3000/app/dashboard', {
       headers: {
         cookie: `lifeflow_session=${validCookie}`,
+        'x-real-ip': '203.0.113.10',
         'x-forwarded-proto': 'https',
         'x-forwarded-host': 'app.lifeflow.example',
       },
@@ -524,6 +583,7 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     const idleReq = new NextRequest('http://0.0.0.0:3000/app/dashboard', {
       headers: {
         cookie: `lifeflow_session=${idleCookie}`,
+        'x-real-ip': '203.0.113.10',
         'x-forwarded-proto': 'https',
         'x-forwarded-host': 'app.lifeflow.example',
       },
@@ -551,6 +611,7 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     const absReq = new NextRequest('http://0.0.0.0:3000/app/dashboard', {
       headers: {
         cookie: `lifeflow_session=${absCookie}`,
+        'x-real-ip': '203.0.113.10',
         'x-forwarded-proto': 'https',
         'x-forwarded-host': 'app.lifeflow.example',
       },
@@ -560,5 +621,24 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     expect(absRes.headers.get('location')).toBe(
       'https://app.lifeflow.example/api/auth/clear-session?reason=absolute_expired',
     )
+  })
+
+  // ── 13: Docker Compose production configuration invariants ─────────────────
+
+  it('docker-compose.yml binds port 3000 to 127.0.0.1 and forwards required session & worker settings', async () => {
+    const { readFileSync } = await import('fs')
+    const { resolve } = await import('path')
+
+    const composeSrc = readFileSync(resolve(process.cwd(), 'docker-compose.yml'), 'utf8')
+    expect(composeSrc).toContain('"127.0.0.1:3000:3000"')
+    expect(composeSrc).not.toMatch(/^\s*-\s*["']3000:3000["']/m)
+    expect(composeSrc).toContain('SESSION_SECRET:')
+    expect(composeSrc).toContain('TOTP_ENCRYPTION_KEY:')
+    expect(composeSrc).toContain('SESSION_IDLE_TIMEOUT_MINUTES:')
+    expect(composeSrc).toContain('SESSION_ABSOLUTE_TIMEOUT_HOURS:')
+    expect(composeSrc).toContain('TRUST_PROXY:')
+    expect(composeSrc).toContain('APP_URL:            http://app:3000')
+    expect(composeSrc).toContain('restart: unless-stopped')
+    expect(composeSrc).toContain('condition: service_healthy')
   })
 })

@@ -1,3 +1,4 @@
+import { extractSetCookieList, mergeCookieStrings } from './cookieUtils'
 import {
   DesktopSqliteStore,
   type DesktopEntityType,
@@ -210,6 +211,16 @@ export class DesktopSyncWorker {
     }
   }
 
+  private persistRefreshedCookies(session: DesktopSessionRecord, remoteRes: Response): void {
+    const setCookies = extractSetCookieList(remoteRes.headers)
+    if (setCookies.length === 0) return
+    const merged = mergeCookieStrings(session.remoteCookieHeader, setCookies)
+    if (merged && merged !== session.remoteCookieHeader) {
+      session.remoteCookieHeader = merged
+      this.store.updateSessionCookie(session.sid, merged)
+    }
+  }
+
   private async verifyRemoteSession(
     session: DesktopSessionRecord,
   ): Promise<'ok' | 'unauthorized' | 'offline'> {
@@ -228,6 +239,7 @@ export class DesktopSyncWorker {
       if (!res.ok) {
         return 'offline'
       }
+      this.persistRefreshedCookies(session, res)
       const data = (await res.json()) as { user?: Record<string, unknown> }
       if (data?.user && typeof data.user === 'object') {
         const u = data.user
@@ -290,10 +302,19 @@ export class DesktopSyncWorker {
         signal: AbortSignal.timeout(20_000),
       })
 
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         this.store.revokeSessionBySid(session.sid)
         throw new Error('Unauthorized during sync push')
       }
+
+      if (res.status === 403) {
+        for (const op of batch) {
+          this.store.scheduleOutboxRetry(userId, op.mutationId, 'Forbidden (HTTP 403)')
+        }
+        throw new Error('Sync push rejected with HTTP 403')
+      }
+
+      this.persistRefreshedCookies(session, res)
 
       if (!res.ok) {
         for (const op of batch) {
@@ -495,10 +516,16 @@ export class DesktopSyncWorker {
           signal: AbortSignal.timeout(20_000),
         })
 
-        if (res.status === 401 || res.status === 403) {
+        if (res.status === 401) {
           this.store.revokeSessionBySid(session.sid)
           throw new Error('Unauthorized during sync pull')
         }
+
+        if (res.status === 403) {
+          throw new Error(`Pull ${entityType} forbidden (HTTP 403)`)
+        }
+
+        this.persistRefreshedCookies(session, res)
 
         if (!res.ok) {
           throw new Error(`Pull ${entityType} HTTP ${res.status}`)

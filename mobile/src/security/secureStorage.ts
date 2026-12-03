@@ -1,0 +1,136 @@
+export interface StoredUserSummary {
+  userId: string
+  publicId: string
+  name: string
+  email: string
+  currency: string
+  timezone: string
+}
+
+const KEYS = {
+  SESSION_TOKEN: 'lifeflow_session_token',
+  PENDING_AUTH_TOKEN: 'lifeflow_pending_auth_token',
+  USER_SUMMARY: 'lifeflow_user_summary',
+  SERVER_OVERRIDE_URL: 'lifeflow_server_url_override',
+  BIOMETRIC_PREFIX: 'lifeflow_biometric_',
+  THEME_OVERRIDE: 'lifeflow_theme_override',
+} as const
+
+// Fallback store when running in pure Node test environments without native SecureStore
+const memoryFallback = new Map<string, string>()
+
+async function getSecureStoreModule() {
+  try {
+    return await import('expo-secure-store')
+  } catch {
+    return null
+  }
+}
+
+async function setItem(key: string, value: string): Promise<void> {
+  const mod = await getSecureStoreModule()
+  if (mod?.setItemAsync) {
+    await mod.setItemAsync(key, value)
+    return
+  }
+  memoryFallback.set(key, value)
+}
+
+async function getItem(key: string): Promise<string | null> {
+  const mod = await getSecureStoreModule()
+  if (mod?.getItemAsync) {
+    return await mod.getItemAsync(key)
+  }
+  return memoryFallback.get(key) ?? null
+}
+
+async function deleteItem(key: string): Promise<void> {
+  const mod = await getSecureStoreModule()
+  if (mod?.deleteItemAsync) {
+    await mod.deleteItemAsync(key)
+    return
+  }
+  memoryFallback.delete(key)
+}
+
+export const secureStorage = {
+  async setSessionToken(token: string): Promise<void> {
+    await setItem(KEYS.SESSION_TOKEN, token)
+  },
+
+  async getSessionToken(): Promise<string | null> {
+    return getItem(KEYS.SESSION_TOKEN)
+  },
+
+  async clearSessionToken(): Promise<void> {
+    await deleteItem(KEYS.SESSION_TOKEN)
+  },
+
+  async setPendingAuthToken(token: string): Promise<void> {
+    await setItem(KEYS.PENDING_AUTH_TOKEN, token)
+  },
+
+  async getPendingAuthToken(): Promise<string | null> {
+    return getItem(KEYS.PENDING_AUTH_TOKEN)
+  },
+
+  async clearPendingAuthToken(): Promise<void> {
+    await deleteItem(KEYS.PENDING_AUTH_TOKEN)
+  },
+
+  async setUserSummary(user: StoredUserSummary): Promise<void> {
+    await setItem(KEYS.USER_SUMMARY, JSON.stringify(user))
+  },
+
+  async getUserSummary(): Promise<StoredUserSummary | null> {
+    const raw = await getItem(KEYS.USER_SUMMARY)
+    if (!raw) return null
+    try {
+      return JSON.parse(raw) as StoredUserSummary
+    } catch {
+      return null
+    }
+  },
+
+  async clearUserSummary(): Promise<void> {
+    await deleteItem(KEYS.USER_SUMMARY)
+  },
+
+  async setBiometricEnabled(userId: string, enabled: boolean): Promise<void> {
+    await setItem(`${KEYS.BIOMETRIC_PREFIX}${userId}`, enabled ? '1' : '0')
+  },
+
+  async isBiometricEnabled(userId: string): Promise<boolean> {
+    return (await getItem(`${KEYS.BIOMETRIC_PREFIX}${userId}`)) === '1'
+  },
+
+  async setServerOverrideUrl(url: string | null): Promise<void> {
+    if (!url) {
+      await deleteItem(KEYS.SERVER_OVERRIDE_URL)
+    } else {
+      await setItem(KEYS.SERVER_OVERRIDE_URL, url)
+    }
+  },
+
+  async getServerOverrideUrl(): Promise<string | null> {
+    return getItem(KEYS.SERVER_OVERRIDE_URL)
+  },
+
+  async setThemePreference(theme: 'light' | 'dark' | 'system'): Promise<void> {
+    await setItem(KEYS.THEME_OVERRIDE, theme)
+  },
+
+  async getThemePreference(): Promise<'light' | 'dark' | 'system' | null> {
+    const raw = await getItem(KEYS.THEME_OVERRIDE)
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw
+    return null
+  },
+
+  async clearAuthCredentials(): Promise<void> {
+    await Promise.all([
+      deleteItem(KEYS.SESSION_TOKEN),
+      deleteItem(KEYS.PENDING_AUTH_TOKEN),
+      deleteItem(KEYS.USER_SUMMARY),
+    ])
+  },
+}

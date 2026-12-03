@@ -1,0 +1,129 @@
+import React, { useState } from 'react'
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { useLocalSearchParams, useRouter } from 'expo-router'
+import { Ionicons } from '@expo/vector-icons'
+import { authApi } from '../../src/api/domain'
+import { Button, GlassCard, InputField, Screen } from '../../src/components/ui'
+import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
+
+export default function TwoFactorScreen() {
+  const params = useLocalSearchParams<{ method?: string; maskedEmail?: string }>()
+  const router = useRouter()
+  const { palette } = useAppTheme()
+  const { completeLogin } = useAuthSync()
+  const { showToast } = useToast()
+
+  const isEmailOtp = params.method === 'email_otp'
+  const [code, setCode] = useState('')
+  const [isRecovery, setIsRecovery] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [resending, setResending] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  const handleVerify = async () => {
+    const clean = code.trim()
+    if (!clean) {
+      setErrorMsg('Enter your verification code.')
+      return
+    }
+    setErrorMsg(null)
+    setLoading(true)
+    try {
+      const res = isEmailOtp
+        ? await authApi.verifyEmailOtp2fa(clean)
+        : await authApi.verifyTotp2fa(clean, isRecovery)
+      await completeLogin(res.user)
+      showToast('Two-factor verification successful', 'success')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleResendEmailOtp = async () => {
+    setResending(true)
+    try {
+      const res = await authApi.resendEmail2faOtp()
+      showToast(res.message || 'Verification code resent', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to resend code', 'danger')
+    } finally {
+      setResending(false)
+    }
+  }
+
+  return (
+    <Screen contentStyle={styles.container}>
+      <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <Ionicons name="chevron-back" size={22} color={palette.accent} />
+        <Text style={[styles.backText, { color: palette.accent }]}>Back</Text>
+      </TouchableOpacity>
+
+      <GlassCard>
+        <View style={[styles.iconCircle, { backgroundColor: palette.accentSoft }]}>
+          <Ionicons name="shield-checkmark-outline" size={28} color={palette.accent} />
+        </View>
+        <Text style={[styles.title, { color: palette.text }]}>Two-Factor Authentication</Text>
+        <Text style={[styles.subtitle, { color: palette.textMuted }]}>
+          {isEmailOtp
+            ? `Enter the 6-digit code sent to ${params.maskedEmail || 'your email'}.`
+            : isRecovery
+              ? 'Enter one of your backup recovery codes.'
+              : 'Enter the 6-digit code from your authenticator app.'}
+        </Text>
+
+        <InputField
+          label={isRecovery ? 'Recovery Code' : 'Verification Code'}
+          value={code}
+          onChangeText={setCode}
+          placeholder={isRecovery ? 'XXXX-XXXX' : '123456'}
+          keyboardType={isRecovery ? 'default' : 'number-pad'}
+          autoCapitalize="none"
+        />
+
+        {errorMsg ? (
+          <View style={[styles.errorBox, { backgroundColor: palette.dangerSoft }]}>
+            <Text style={[styles.errorText, { color: palette.danger }]}>{errorMsg}</Text>
+          </View>
+        ) : null}
+
+        <Button title="Verify & Sign In" onPress={handleVerify} loading={loading} />
+
+        {isEmailOtp ? (
+          <TouchableOpacity onPress={handleResendEmailOtp} disabled={resending} style={styles.toggleBtn}>
+            <Text style={[styles.toggleText, { color: palette.accent }]}>
+              {resending ? 'Sending code...' : 'Resend Email OTP'}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity onPress={() => setIsRecovery((prev) => !prev)} style={styles.toggleBtn}>
+            <Text style={[styles.toggleText, { color: palette.accent }]}>
+              {isRecovery ? 'Use 6-digit authenticator code instead' : 'Use a recovery code instead'}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </GlassCard>
+    </Screen>
+  )
+}
+
+const styles = StyleSheet.create({
+  container: { flexGrow: 1, justifyContent: 'center', paddingVertical: 24 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', marginBottom: 18 },
+  backText: { fontSize: 16, fontWeight: '600', marginLeft: 2 },
+  iconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  title: { fontSize: 22, fontWeight: '700', marginBottom: 6 },
+  subtitle: { fontSize: 14, lineHeight: 20, marginBottom: 18 },
+  errorBox: { padding: 12, borderRadius: 12, marginBottom: 12 },
+  errorText: { fontSize: 13, fontWeight: '500' },
+  toggleBtn: { alignItems: 'center', marginTop: 16, padding: 6 },
+  toggleText: { fontSize: 14, fontWeight: '600' },
+})

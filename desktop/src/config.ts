@@ -5,6 +5,7 @@ import { parseAllowedHttpUrl } from './security'
 export const GITHUB_REPO_OWNER = 'SrujanKindikeri'
 export const GITHUB_REPO_NAME = 'LifeFlow'
 export const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
+export const DEFAULT_PRODUCTION_APP_URL = 'http://52.65.104.110'
 
 export interface DesktopBuildConfig {
   appUrl: string
@@ -13,12 +14,46 @@ export interface DesktopBuildConfig {
   generatedAt?: string
 }
 
+export interface DesktopRuntimeOverrideConfig {
+  appUrl?: string
+}
+
+export interface ResolveDesktopConfigOptions {
+  isPackaged?: boolean
+  userDataDir?: string
+}
+
 export interface ResolvedDesktopConfig {
   appUrl: string
   appOrigin: string
+  isHttps: boolean
+  isLoopback: boolean
+  configSource: 'env' | 'runtime-file' | 'build-config' | 'default'
   githubOwner: string
   githubRepo: string
   releasesUrl: string
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '0.0.0.0'
+  )
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf8')
+      return JSON.parse(raw) as T
+    }
+  } catch {
+    // Ignore unreadable or malformed JSON overrides
+  }
+  return null
 }
 
 /**
@@ -33,43 +68,101 @@ function readBundledBuildConfig(): Partial<DesktopBuildConfig> | null {
 
   for (const candidate of candidates) {
     if (!candidate) continue
-    try {
-      if (fs.existsSync(candidate)) {
-        const raw = fs.readFileSync(candidate, 'utf8')
-        return JSON.parse(raw) as Partial<DesktopBuildConfig>
-      }
-    } catch {
-      // Fall through cleanly to next candidate / defaults
-    }
+    const parsed = readJsonFile<Partial<DesktopBuildConfig>>(candidate)
+    if (parsed) return parsed
   }
 
   return null
 }
 
 /**
- * Resolve the target LifeFlow server URL using explicit env override,
- * bundled build config (populated from NEXT_PUBLIC_APP_URL / LIFEFLOW_DESKTOP_URL),
- * or the repository's default local URL (http://localhost:3000).
+ * Load an optional runtime server override (`server-config.json`) so administrators
+ * or users can change the backend URL (for example migrating from EC2 IP HTTP to
+ * an HTTPS domain) without rebuilding the Next.js bundle or installer.
  */
-export function resolveDesktopConfig(): ResolvedDesktopConfig {
-  const bundled = readBundledBuildConfig()
+function readRuntimeServerOverride(userDataDir?: string): string | null {
+  const candidates = [
+    userDataDir ? path.join(userDataDir, 'server-config.json') : '',
+    path.join(process.resourcesPath ?? '', 'server-config.json'),
+    path.join(__dirname, '..', 'server-config.json'),
+  ]
 
-  const rawUrl =
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    const parsed = readJsonFile<DesktopRuntimeOverrideConfig>(candidate)
+    const candidateUrl = parsed?.appUrl?.trim()
+    if (candidateUrl) return candidateUrl
+  }
+
+  return null
+}
+
+/**
+ * Resolve the target LifeFlow server URL cleanly across development and packaged
+ * production builds without ever accidentally connecting a production installer
+ * to localhost.
+ */
+export function resolveDesktopConfig(
+  options?: ResolveDesktopConfigOptions,
+): ResolvedDesktopConfig {
+  const bundled = readBundledBuildConfig()
+  const isPackaged = Boolean(options?.isPackaged)
+  const isProduction = isPackaged || process.env.NODE_ENV === 'production'
+  const allowLocalhost = process.env.LIFEFLOW_ALLOW_LOCALHOST === '1'
+
+  const envUrl =
     process.env.LIFEFLOW_REMOTE_URL?.trim() ||
     process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-    bundled?.appUrl?.trim() ||
-    DEFAULT_LOCAL_APP_URL
+    (!isProduction ? process.env.NEXT_PUBLIC_APP_URL?.trim() : '') ||
+    ''
 
-  const parsed = parseAllowedHttpUrl(rawUrl)
+  const runtimeOverrideUrl = readRuntimeServerOverride(options?.userDataDir)
+  const bundledUrl = bundled?.appUrl?.trim() || ''
+
+  let rawUrl = DEFAULT_PRODUCTION_APP_URL
+  let configSource: ResolvedDesktopConfig['configSource'] = 'default'
+
+  if (envUrl) {
+    rawUrl = envUrl
+    configSource = 'env'
+  } else if (runtimeOverrideUrl) {
+    rawUrl = runtimeOverrideUrl
+    configSource = 'runtime-file'
+  } else if (bundledUrl) {
+    rawUrl = bundledUrl
+    configSource = 'build-config'
+  } else {
+    rawUrl = isProduction ? DEFAULT_PRODUCTION_APP_URL : DEFAULT_LOCAL_APP_URL
+    configSource = 'default'
+  }
+
+  let parsed = parseAllowedHttpUrl(rawUrl)
+
+  // Production safeguard: a packaged installer must never connect to localhost
+  // unless an explicit developer override (`LIFEFLOW_REMOTE_URL` / `LIFEFLOW_ALLOW_LOCALHOST=1`) is supplied.
+  if (
+    isPackaged &&
+    isLoopbackHostname(parsed.hostname) &&
+    !allowLocalhost &&
+    !process.env.LIFEFLOW_REMOTE_URL?.trim()
+  ) {
+    console.warn(
+      `[LifeFlow Desktop] Packaged build refused loopback server URL "${parsed.origin}"; switching to ${DEFAULT_PRODUCTION_APP_URL}.`,
+    )
+    parsed = parseAllowedHttpUrl(DEFAULT_PRODUCTION_APP_URL)
+    configSource = 'default'
+  }
+
   const normalizedUrl = parsed.toString().replace(/\/$/, '')
-
   const githubOwner = bundled?.githubOwner?.trim() || GITHUB_REPO_OWNER
   const githubRepo = bundled?.githubRepo?.trim() || GITHUB_REPO_NAME
 
   return {
     appUrl: normalizedUrl,
     appOrigin: parsed.origin,
+    isHttps: parsed.protocol === 'https:',
+    isLoopback: isLoopbackHostname(parsed.hostname),
+    configSource,
     githubOwner,
     githubRepo,
     releasesUrl: `https://github.com/${githubOwner}/${githubRepo}/releases`,

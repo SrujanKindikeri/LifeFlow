@@ -589,7 +589,7 @@ function serializeHabit(h: any) {
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeExpense(e: any) {
-  return { _id: e._id.toString(), amount: e.amount, category: e.category, description: e.description, date: e.date, paymentMethod: e.paymentMethod, serverRevision: e.serverRevision ?? 0, updatedAt: e.updatedAt?.toISOString() }
+  return { _id: e._id.toString(), amount: e.amount, entryType: e.entryType ?? 'expense', category: e.category, description: e.description, date: e.date, paymentMethod: e.paymentMethod, serverRevision: e.serverRevision ?? 0, updatedAt: e.updatedAt?.toISOString() }
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeSub(s: any) {

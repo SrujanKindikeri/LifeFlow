@@ -428,6 +428,23 @@ export class DesktopSqliteStore {
       .run(profileEnc, cookieEnc, nowIso, expiresIso, nowIso, sid)
   }
 
+  updateSessionCookie(sid: string, remoteCookieHeader: string): void {
+    const existing = this.getSessionBySid(sid)
+    if (!existing || existing.revoked) return
+    if (remoteCookieHeader === existing.remoteCookieHeader) return
+    const now = new Date()
+    const nowIso = now.toISOString()
+    const expiresIso = new Date(now.getTime() + OFFLINE_GRACE_MS).toISOString()
+    const cookieEnc = encryptJson({ cookie: remoteCookieHeader }, this.key)
+    this.db
+      .prepare(
+        `UPDATE desktop_sessions
+         SET remote_cookie_enc = ?, last_verified_at = ?, offline_expires_at = ?, updated_at = ?
+         WHERE sid = ?`,
+      )
+      .run(cookieEnc, nowIso, expiresIso, nowIso, sid)
+  }
+
   revokeSessionBySid(sid: string): void {
     const nowIso = new Date().toISOString()
     this.db

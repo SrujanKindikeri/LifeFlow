@@ -1,0 +1,484 @@
+import React, { useEffect, useState } from 'react'
+import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
+import { useRouter } from 'expo-router'
+import { Ionicons } from '@expo/vector-icons'
+import { getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
+import { profileApi } from '../../src/api/domain'
+import { registerAndroidPushNotifications } from '../../src/notifications/push'
+import {
+  Badge,
+  Button,
+  GlassCard,
+  InputField,
+  Screen,
+  SegmentedControl,
+} from '../../src/components/ui'
+import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
+import type { AppTheme } from '../../src/types'
+
+export default function ProfileScreen() {
+  const router = useRouter()
+  const { palette, themePreference, setThemePreference } = useAppTheme()
+  const {
+    user,
+    syncState,
+    biometricEnabled,
+    biometricSupported,
+    setBiometricLockEnabled,
+    refreshProfile,
+    syncNow,
+    signOut,
+    updateUserLocal,
+  } = useAuthSync()
+  const { showToast } = useToast()
+
+  const [serverUrl, setServerUrl] = useState('')
+  const [pushTokenStatus, setPushTokenStatus] = useState<string>('Checking...')
+
+  // Edit Profile modal
+  const [profileModal, setProfileModal] = useState(false)
+  const [nameInput, setNameInput] = useState(user?.name ?? '')
+  const [currencyInput, setCurrencyInput] = useState(user?.currency ?? 'INR')
+  const [timezoneInput, setTimezoneInput] = useState(user?.timezone ?? 'Asia/Kolkata')
+  const [upiInput, setUpiInput] = useState(user?.upiId ?? '')
+  const [savingProfile, setSavingProfile] = useState(false)
+
+  // Change Password modal
+  const [pwModal, setPwModal] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [savingPw, setSavingPw] = useState(false)
+
+  // 2FA TOTP setup modal
+  const [totpModal, setTotpModal] = useState(false)
+  const [totpManualKey, setTotpManualKey] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [disablePwInput, setDisablePwInput] = useState('')
+  const [totpBusy, setTotpBusy] = useState(false)
+
+  // Server URL modal
+  const [serverModal, setServerModal] = useState(false)
+  const [serverInput, setServerInput] = useState('')
+
+  useEffect(() => {
+    getConfiguredApiBaseUrl()
+      .then((u) => {
+        setServerUrl(u)
+        setServerInput(u)
+      })
+      .catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    setNameInput(user?.name ?? '')
+    setCurrencyInput(user?.currency ?? 'INR')
+    setTimezoneInput(user?.timezone ?? 'Asia/Kolkata')
+    setUpiInput(user?.upiId ?? '')
+  }, [user])
+
+  const handleSaveProfile = async () => {
+    if (!nameInput.trim()) {
+      showToast('Name cannot be empty', 'warning')
+      return
+    }
+    setSavingProfile(true)
+    try {
+      const res = await profileApi.updateProfile({
+        name: nameInput.trim(),
+        currency: currencyInput.trim().toUpperCase() || 'INR',
+        timezone: timezoneInput.trim() || 'UTC',
+        upiId: upiInput.trim() || null,
+      })
+      if (res.user) updateUserLocal(res.user)
+      setProfileModal(false)
+      showToast('Profile saved', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save profile offline', 'danger')
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  const handleChangePassword = async () => {
+    if (!currentPassword || !newPassword || newPassword !== confirmNewPassword) {
+      showToast('Check password fields and ensure new passwords match.', 'warning')
+      return
+    }
+    setSavingPw(true)
+    try {
+      const res = await profileApi.changePassword({
+        currentPassword,
+        newPassword,
+        confirmNewPassword,
+      })
+      setPwModal(false)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmNewPassword('')
+      showToast(res.message || 'Password updated', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Password update failed', 'danger')
+    } finally {
+      setSavingPw(false)
+    }
+  }
+
+  const handleOpenTotp = async () => {
+    setTotpModal(true)
+    if (!user?.twoFactorEnabled) {
+      setTotpBusy(true)
+      try {
+        const res = await profileApi.setupTotp2fa()
+        setTotpManualKey(res.manualKey)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Connect to internet to set up 2FA', 'warning')
+      } finally {
+        setTotpBusy(false)
+      }
+    }
+  }
+
+  const handleEnableTotp = async () => {
+    if (!totpCode.trim()) return
+    setTotpBusy(true)
+    try {
+      await profileApi.enableTotp2fa(totpCode.trim())
+      await refreshProfile()
+      setTotpCode('')
+      setTotpModal(false)
+      showToast('Authenticator 2FA enabled', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Verification code invalid', 'danger')
+    } finally {
+      setTotpBusy(false)
+    }
+  }
+
+  const handleDisableTotp = async () => {
+    if (!disablePwInput) return
+    setTotpBusy(true)
+    try {
+      await profileApi.disableTotp2fa(disablePwInput)
+      await refreshProfile()
+      setDisablePwInput('')
+      setTotpModal(false)
+      showToast('Authenticator 2FA disabled', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to disable 2FA', 'danger')
+    } finally {
+      setTotpBusy(false)
+    }
+  }
+
+  const handleTestPush = async () => {
+    const res = await registerAndroidPushNotifications()
+    setPushTokenStatus(
+      res.token
+        ? 'Registered with Expo Push'
+        : res.granted
+          ? 'Granted (local notifications ready)'
+          : res.error || 'Permission denied',
+    )
+    showToast(res.granted ? 'Android notifications active' : res.error || 'Permission required', res.granted ? 'success' : 'warning')
+  }
+
+  const handleSaveServerUrl = async () => {
+    try {
+      const updated = await setConfiguredApiOverrideUrl(serverInput.trim() || null)
+      setServerUrl(updated)
+      setServerModal(false)
+      showToast(`Server set to ${updated}`, 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Invalid URL', 'danger')
+    }
+  }
+
+  const confirmSignOut = () => {
+    Alert.alert(
+      'Sign Out',
+      syncState.pendingCount > 0
+        ? `You still have ${syncState.pendingCount} offline change(s) pending sync. Sign out anyway?`
+        : 'Sign out of LifeFlow on this Android device?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign Out', style: 'destructive', onPress: () => void signOut() },
+      ],
+    )
+  }
+
+  return (
+    <Screen>
+      <Text style={[styles.screenTitle, { color: palette.text }]}>Profile & Settings</Text>
+
+      {/* Account Card */}
+      <GlassCard style={{ marginBottom: 14 }}>
+        <View style={styles.accountRow}>
+          <View style={[styles.avatar, { backgroundColor: palette.accent }]}>
+            <Text style={styles.avatarText}>{(user?.name?.[0] || 'L').toUpperCase()}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.accountName, { color: palette.text }]}>{user?.name || 'LifeFlow User'}</Text>
+            <Text style={[styles.accountEmail, { color: palette.textMuted }]}>{user?.email}</Text>
+            <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+              {user?.publicId ? <Badge label={`ID ${user.publicId}`} tone="accent" /> : null}
+              <Badge label={user?.currency || 'INR'} tone="neutral" />
+            </View>
+          </View>
+          <TouchableOpacity onPress={() => setProfileModal(true)}>
+            <Ionicons name="create-outline" size={22} color={palette.accent} />
+          </TouchableOpacity>
+        </View>
+      </GlassCard>
+
+      {/* Theme */}
+      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Appearance</Text>
+      <GlassCard style={{ marginBottom: 14 }}>
+        <SegmentedControl<AppTheme>
+          value={themePreference}
+          onChange={(t) => void setThemePreference(t, true)}
+          options={[
+            { label: 'System', value: 'system' },
+            { label: 'Light', value: 'light' },
+            { label: 'Dark', value: 'dark' },
+          ]}
+        />
+      </GlassCard>
+
+      {/* Security */}
+      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Security</Text>
+      <GlassCard style={{ marginBottom: 14 }}>
+        <View style={styles.settingRow}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Biometric App Lock</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              {biometricSupported
+                ? 'Require fingerprint or face unlock when reopening LifeFlow.'
+                : 'Enable biometric unlock in Android system settings first.'}
+            </Text>
+          </View>
+          <Switch value={biometricEnabled} onValueChange={(v) => void setBiometricLockEnabled(v)} />
+        </View>
+
+        <TouchableOpacity
+          onPress={() => setPwModal(true)}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Change Password</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleOpenTotp}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Authenticator App 2FA</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              {user?.twoFactorEnabled ? 'Enabled on account' : 'Not configured'}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+      </GlassCard>
+
+      {/* Notifications & Sync */}
+      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Notifications & Sync</Text>
+      <GlassCard style={{ marginBottom: 14 }}>
+        <TouchableOpacity onPress={() => router.push('/notifications')} style={styles.settingRow}>
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Open Notification Center</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleTestPush}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Android Push Notifications</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>{pushTokenStatus}</Text>
+          </View>
+          <Ionicons name="notifications-outline" size={18} color={palette.accent} />
+        </TouchableOpacity>
+
+        <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Offline Sync Queue</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              Pending: {syncState.pendingCount} • Conflicts: {syncState.conflictCount}
+              {syncState.lastSyncedAt ? `\nLast synced: ${syncState.lastSyncedAt.slice(0, 19).replace('T', ' ')}` : ''}
+            </Text>
+          </View>
+          <Button
+            title={syncState.phase === 'syncing' ? 'Syncing...' : 'Sync Now'}
+            variant="secondary"
+            loading={syncState.phase === 'syncing'}
+            onPress={() => void syncNow().then(() => showToast('Sync check completed', 'success'))}
+            style={{ height: 38, paddingHorizontal: 12 }}
+          />
+        </View>
+
+        <TouchableOpacity
+          onPress={() => setServerModal(true)}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Backend Server URL</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
+              {serverUrl || 'http://52.65.104.110'}
+            </Text>
+          </View>
+          <Ionicons name="server-outline" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+      </GlassCard>
+
+      <Button title="Sign Out" variant="danger" icon="log-out-outline" onPress={confirmSignOut} />
+
+      {/* Edit Profile Modal */}
+      <Modal visible={profileModal} transparent animationType="slide" onRequestClose={() => setProfileModal(false)}>
+        <View style={styles.modalBackdrop}>
+          <GlassCard style={styles.modalCard}>
+            <Text style={[styles.modalTitle, { color: palette.text }]}>Edit Profile</Text>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <InputField label="Name" value={nameInput} onChangeText={setNameInput} />
+              <InputField
+                label="Currency (e.g. INR, USD, EUR)"
+                value={currencyInput}
+                onChangeText={setCurrencyInput}
+                autoCapitalize="characters"
+              />
+              <InputField label="Timezone" value={timezoneInput} onChangeText={setTimezoneInput} autoCapitalize="none" />
+              <InputField label="UPI ID (Optional)" value={upiInput} onChangeText={setUpiInput} autoCapitalize="none" />
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                <Button title="Cancel" variant="secondary" onPress={() => setProfileModal(false)} style={{ flex: 1 }} />
+                <Button title="Save" onPress={handleSaveProfile} loading={savingProfile} style={{ flex: 1 }} />
+              </View>
+            </ScrollView>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* Change Password Modal */}
+      <Modal visible={pwModal} transparent animationType="fade" onRequestClose={() => setPwModal(false)}>
+        <View style={styles.modalBackdropCenter}>
+          <GlassCard style={styles.modalCard}>
+            <Text style={[styles.modalTitle, { color: palette.text }]}>Change Password</Text>
+            <InputField
+              label="Current Password"
+              value={currentPassword}
+              onChangeText={setCurrentPassword}
+              secureTextEntry
+              autoCapitalize="none"
+            />
+            <InputField
+              label="New Password"
+              value={newPassword}
+              onChangeText={setNewPassword}
+              secureTextEntry
+              autoCapitalize="none"
+            />
+            <InputField
+              label="Confirm New Password"
+              value={confirmNewPassword}
+              onChangeText={setConfirmNewPassword}
+              secureTextEntry
+              autoCapitalize="none"
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Button title="Cancel" variant="secondary" onPress={() => setPwModal(false)} style={{ flex: 1 }} />
+              <Button title="Update" onPress={handleChangePassword} loading={savingPw} style={{ flex: 1 }} />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* TOTP 2FA Modal */}
+      <Modal visible={totpModal} transparent animationType="fade" onRequestClose={() => setTotpModal(false)}>
+        <View style={styles.modalBackdropCenter}>
+          <GlassCard style={styles.modalCard}>
+            <Text style={[styles.modalTitle, { color: palette.text }]}>
+              {user?.twoFactorEnabled ? 'Disable Authenticator 2FA' : 'Enable Authenticator 2FA'}
+            </Text>
+            {user?.twoFactorEnabled ? (
+              <>
+                <InputField
+                  label="Confirm Password"
+                  value={disablePwInput}
+                  onChangeText={setDisablePwInput}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <Button title="Cancel" variant="secondary" onPress={() => setTotpModal(false)} style={{ flex: 1 }} />
+                  <Button title="Disable" variant="danger" onPress={handleDisableTotp} loading={totpBusy} style={{ flex: 1 }} />
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={[styles.settingSub, { color: palette.textMuted, marginBottom: 10 }]}>
+                  Add this manual setup key into Google Authenticator or 1Password, then enter the 6-digit code:
+                </Text>
+                <View style={[styles.secretBox, { backgroundColor: palette.surfaceMuted }]}>
+                  <Text selectable style={[styles.secretText, { color: palette.text }]}>
+                    {totpManualKey || 'Loading key...'}
+                  </Text>
+                </View>
+                <InputField
+                  label="6-digit Code"
+                  value={totpCode}
+                  onChangeText={setTotpCode}
+                  keyboardType="number-pad"
+                  placeholder="123456"
+                />
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <Button title="Cancel" variant="secondary" onPress={() => setTotpModal(false)} style={{ flex: 1 }} />
+                  <Button title="Verify & Enable" onPress={handleEnableTotp} loading={totpBusy} style={{ flex: 1 }} />
+                </View>
+              </>
+            )}
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* Server URL Modal */}
+      <Modal visible={serverModal} transparent animationType="fade" onRequestClose={() => setServerModal(false)}>
+        <View style={styles.modalBackdropCenter}>
+          <GlassCard style={styles.modalCard}>
+            <Text style={[styles.modalTitle, { color: palette.text }]}>Server Endpoint</Text>
+            <InputField
+              label="API Base URL"
+              value={serverInput}
+              onChangeText={setServerInput}
+              placeholder="http://52.65.104.110"
+              autoCapitalize="none"
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Button title="Cancel" variant="secondary" onPress={() => setServerModal(false)} style={{ flex: 1 }} />
+              <Button title="Save" onPress={handleSaveServerUrl} style={{ flex: 1 }} />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+    </Screen>
+  )
+}
+
+const styles = StyleSheet.create({
+  screenTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginBottom: 14 },
+  accountRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
+  accountName: { fontSize: 17.5, fontWeight: '700' },
+  accountEmail: { fontSize: 13, marginTop: 2 },
+  groupTitle: { fontSize: 13, fontWeight: '700', marginBottom: 8, marginLeft: 4 },
+  settingRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
+  rowDivider: { borderTopWidth: 1, marginTop: 8, paddingTop: 12 },
+  settingTitle: { fontSize: 15, fontWeight: '600' },
+  settingSub: { fontSize: 12.5, marginTop: 2, lineHeight: 17 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  modalBackdropCenter: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 },
+  modalCard: { padding: 20 },
+  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
+  secretBox: { padding: 12, borderRadius: 12, marginBottom: 12 },
+  secretText: { fontSize: 13.5, fontWeight: '700', textAlign: 'center', letterSpacing: 1 },
+})

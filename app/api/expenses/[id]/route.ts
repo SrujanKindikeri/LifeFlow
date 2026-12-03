@@ -12,6 +12,7 @@ function serializeExpense(e: any) {
     _id: e._id.toString(),
     userId: e.userId.toString(),
     amount: e.amount,
+    entryType: (e.entryType ?? 'expense') as 'expense' | 'income',
     category: e.category,
     description: e.description,
     date: e.date,

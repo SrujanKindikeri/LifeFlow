@@ -31,11 +31,15 @@ export interface IPushSubscription extends Document {
   userId: mongoose.Types.ObjectId
   /** LF-XXXXXXXX identifier, server-derived. */
   lifeFlowId: string
-  /** The push endpoint URL returned by the browser's PushManager. */
+  /** Delivery channel: browser Web Push or Expo mobile push. */
+  provider?: 'web' | 'expo'
+  /** Expo push token when provider === 'expo'. */
+  expoPushToken?: string
+  /** The push endpoint URL returned by the browser's PushManager (or expo://token). */
   endpoint: string
   /** Optional expiry time returned by the browser (null = no explicit expiry). */
   expirationTime: number | null
-  /** ECDH public key and auth secret for message encryption. */
+  /** ECDH public key and auth secret for Web Push message encryption. */
   keys: IPushSubscriptionKeys
   /** Browser / UA string (first 200 chars only — not sensitive, useful for debugging). */
   userAgent: string
@@ -52,6 +56,8 @@ const PushSubscriptionSchema = new Schema<IPushSubscription>(
       index: true,
     },
     lifeFlowId: { type: String, required: true, index: true },
+    provider: { type: String, enum: ['web', 'expo'], default: 'web' },
+    expoPushToken: { type: String, maxlength: 255 },
     endpoint: { type: String, required: true, maxlength: 2048 },
     expirationTime: { type: Number, default: null },
     keys: {

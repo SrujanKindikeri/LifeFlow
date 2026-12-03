@@ -11,6 +11,7 @@ function serializeExpense(e: {
   _id: { toString(): string }
   userId: { toString(): string }
   amount: number
+  entryType?: string
   category: string
   description?: string
   date: string
@@ -52,6 +53,7 @@ function serializeExpense(e: {
     _id: e._id.toString(),
     userId: e.userId.toString(),
     amount: e.amount,
+    entryType: (e.entryType ?? 'expense') as 'expense' | 'income',
     category: e.category,
     description: e.description,
     date: e.date,
@@ -96,6 +98,7 @@ export async function GET(req: NextRequest) {
     const date = searchParams.get('date')
     const month = searchParams.get('month') // YYYY-MM
     const category = searchParams.get('category')
+    const entryTypeParam = searchParams.get('entryType') // 'expense' | 'income'
     const sourceParam = searchParams.get('source') ?? 'all' // default: all for UI fetch
     const rawLimit = parseInt(searchParams.get('limit') || '200', 10)
     const limit = Math.min(1000, Math.max(1, isNaN(rawLimit) ? 200 : rawLimit))
@@ -111,11 +114,22 @@ export async function GET(req: NextRequest) {
     }
 
     if (category) query.category = category
+    if (entryTypeParam === 'income') {
+      query.entryType = 'income'
+    } else if (entryTypeParam === 'expense') {
+      query.$and = [
+        ...(Array.isArray(query.$and) ? (query.$and as unknown[]) : []),
+        { $or: [{ entryType: 'expense' }, { entryType: { $exists: false } }, { entryType: null }] },
+      ]
+    }
 
     // Source filter: analytics should pass source=personal; UI fetches pass source=all
     if (sourceParam === 'personal') {
       // Strict personal only — excludes group_bill shares
-      query.$or = [{ source: 'personal' }, { source: { $exists: false } }, { source: null }]
+      query.$and = [
+        ...(Array.isArray(query.$and) ? (query.$and as unknown[]) : []),
+        { $or: [{ source: 'personal' }, { source: { $exists: false } }, { source: null }] },
+      ]
     } else if (sourceParam === 'group_bill') {
       query.source = 'group_bill'
     }
@@ -126,11 +140,22 @@ export async function GET(req: NextRequest) {
       .limit(limit)
       .lean()
 
-    const total = expenses.reduce((sum, e) => sum + e.amount, 0)
+    let expenseTotal = 0
+    let incomeTotal = 0
+    for (const e of expenses) {
+      if ((e as { entryType?: string }).entryType === 'income') {
+        incomeTotal += e.amount
+      } else {
+        expenseTotal += e.amount
+      }
+    }
 
     return NextResponse.json({
       expenses: expenses.map(serializeExpense),
-      total: Math.round(total * 100) / 100,
+      total: Math.round(expenseTotal * 100) / 100,
+      expenseTotal: Math.round(expenseTotal * 100) / 100,
+      incomeTotal: Math.round(incomeTotal * 100) / 100,
+      netBalance: Math.round((incomeTotal - expenseTotal) * 100) / 100,
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

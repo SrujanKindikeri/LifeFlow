@@ -227,6 +227,7 @@ async function pullEntityType(
         _id: d._id.toString(),
         userId: d.userId.toString(),
         amount: d.amount,
+        entryType: (d as { entryType?: string }).entryType ?? 'expense',
         category: d.category,
         description: d.description,
         date: d.date,

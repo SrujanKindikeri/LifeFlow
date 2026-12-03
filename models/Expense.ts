@@ -9,7 +9,13 @@ export type ExpenseCategory =
   | 'education'
   | 'health'
   | 'subscriptions'
+  | 'salary'
+  | 'freelance'
+  | 'investment'
+  | 'gift'
   | 'other'
+
+export type EntryType = 'expense' | 'income'
 
 export type ExpenseSource = 'personal' | 'group_bill' | 'subscription'
  
@@ -98,6 +104,7 @@ export interface IExpense extends Document {
   /** Owner's LifeFlow ID (LF-XXXXXXXX). Sourced from User.publicId at creation. */
   lifeFlowId: string
   amount: number
+  entryType?: EntryType
   category: ExpenseCategory
   description?: string
   date: string // YYYY-MM-DD
@@ -187,9 +194,14 @@ const ExpenseSchema = new Schema<IExpense>(
     /** Owner's LifeFlow ID (LF-XXXXXXXX). Server-derived from authenticated session. */
     lifeFlowId: { type: String, required: true, index: true },
     amount: { type: Number, required: true, min: 0.01 },
+    entryType: {
+      type: String,
+      enum: ['expense', 'income'],
+      default: 'expense',
+    },
     category: {
       type: String,
-      enum: ['food', 'transport', 'shopping', 'bills', 'entertainment', 'education', 'health', 'subscriptions', 'other'],
+      enum: ['food', 'transport', 'shopping', 'bills', 'entertainment', 'education', 'health', 'subscriptions', 'salary', 'freelance', 'investment', 'gift', 'other'],
       required: true,
     },
     description: { type: String, trim: true, maxlength: 200 },

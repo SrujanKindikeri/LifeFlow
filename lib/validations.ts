@@ -111,6 +111,7 @@ export const transactionCaptureSchema = z.object({
 
 export const expenseSchema = z.object({
   amount: z.number().positive('Amount must be positive').max(1000000, 'Amount is too large'),
+  entryType: z.enum(['expense', 'income']).optional().default('expense'),
   category: z.enum([
     'food',
     'transport',
@@ -120,6 +121,10 @@ export const expenseSchema = z.object({
     'education',
     'health',
     'subscriptions',
+    'salary',
+    'freelance',
+    'investment',
+    'gift',
     'other',
   ]),
   description: z.string().max(200, 'Description is too long').optional(),

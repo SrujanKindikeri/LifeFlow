@@ -1,0 +1,684 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import {
+  ActivityIndicator,
+  AppState,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useColorScheme,
+  View,
+} from 'react-native'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { Ionicons } from '@expo/vector-icons'
+import { ApiAuthError, ApiNetworkError, setOnSessionExpiredListener } from '../api/client'
+import { authApi, profileApi } from '../api/domain'
+import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
+import { registerAndroidPushNotifications } from '../notifications/push'
+import { authenticateWithBiometrics, getBiometricCapability } from '../security/biometricLock'
+import { secureStorage, type StoredUserSummary } from '../security/secureStorage'
+import { subscribeToConnectivity } from '../sync/network'
+import { MobileSyncEngine } from '../sync/syncEngine'
+import { DARK_PALETTE, LIGHT_PALETTE, type ThemePalette } from '../theme/tokens'
+import type { AppTheme, MobileUser, SyncState } from '../types'
+
+// ── Theme Context ─────────────────────────────────────────────────────────────
+
+interface ThemeContextValue {
+  themePreference: AppTheme
+  palette: ThemePalette
+  isDark: boolean
+  setThemePreference: (theme: AppTheme, persistToServer?: boolean) => Promise<void>
+}
+
+const ThemeContext = createContext<ThemeContextValue | null>(null)
+
+export function useAppTheme(): ThemeContextValue {
+  const ctx = useContext(ThemeContext)
+  if (!ctx) throw new Error('useAppTheme must be used inside AppProviders')
+  return ctx
+}
+
+// ── Toast Context ─────────────────────────────────────────────────────────────
+
+type ToastTone = 'info' | 'success' | 'warning' | 'danger'
+
+interface ToastMessage {
+  id: number
+  text: string
+  tone: ToastTone
+}
+
+interface ToastContextValue {
+  showToast: (text: string, tone?: ToastTone) => void
+}
+
+const ToastContext = createContext<ToastContextValue | null>(null)
+
+export function useToast(): ToastContextValue {
+  const ctx = useContext(ToastContext)
+  if (!ctx) throw new Error('useToast must be used inside AppProviders')
+  return ctx
+}
+
+// ── Auth & Sync Context ───────────────────────────────────────────────────────
+
+interface AuthSyncContextValue {
+  status: 'loading' | 'authenticated' | 'unauthenticated'
+  user: MobileUser | null
+  userSummary: StoredUserSummary | null
+  userId: string | null
+  biometricLocked: boolean
+  biometricEnabled: boolean
+  biometricSupported: boolean
+  db: MobileOfflineDatabase | null
+  syncState: SyncState
+  unlockWithBiometrics: () => Promise<boolean>
+  setBiometricLockEnabled: (enabled: boolean) => Promise<void>
+  completeLogin: (fallbackUser?: { name: string; email: string }) => Promise<void>
+  refreshProfile: () => Promise<MobileUser | null>
+  syncNow: () => Promise<SyncState | null>
+  signOut: (reasonMessage?: string) => Promise<void>
+  updateUserLocal: (user: MobileUser) => void
+}
+
+const AuthSyncContext = createContext<AuthSyncContextValue | null>(null)
+
+export function useAuthSync(): AuthSyncContextValue {
+  const ctx = useContext(AuthSyncContext)
+  if (!ctx) throw new Error('useAuthSync must be used inside AppProviders')
+  return ctx
+}
+
+function toFullUserFallback(summary: StoredUserSummary): MobileUser {
+  return {
+    _id: summary.userId,
+    publicId: summary.publicId,
+    name: summary.name,
+    email: summary.email,
+    currency: summary.currency || 'INR',
+    timezone: summary.timezone || 'UTC',
+    upiId: null,
+    emailOtpEnabled: false,
+    twoFactorEnabled: false,
+    twoFactorEnabledAt: null,
+    notificationPreferences: {
+      taskReminders: true,
+      habitReminders: true,
+      spendingAlerts: true,
+      dailySummary: true,
+    },
+    emailNotifications: {
+      enabled: true,
+      taskReminders: true,
+      habitReminders: true,
+      spendingAlerts: true,
+      dailySummary: true,
+      weeklySummary: true,
+    },
+    appearancePreferences: {
+      theme: 'system',
+      nightShiftEnabled: false,
+      nightShiftStart: '21:00',
+      nightShiftEnd: '07:00',
+      turnToneEnabled: true,
+      turnToneVolume: 0.7,
+    },
+  }
+}
+
+export function AppProviders({ children }: { children: React.ReactNode }) {
+  const systemScheme = useColorScheme()
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: 1,
+            staleTime: 30_000,
+          },
+        },
+      }),
+  )
+
+  const [themePreference, setThemePrefState] = useState<AppTheme>('system')
+  const [status, setStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading')
+  const [user, setUser] = useState<MobileUser | null>(null)
+  const [userSummary, setUserSummary] = useState<StoredUserSummary | null>(null)
+  const [biometricSupported, setBiometricSupported] = useState(false)
+  const [biometricEnabled, setBiometricEnabledState] = useState(false)
+  const [biometricLocked, setBiometricLocked] = useState(false)
+  const [db, setDb] = useState<MobileOfflineDatabase | null>(null)
+  const [syncState, setSyncState] = useState<SyncState>({
+    isOnline: true,
+    phase: 'idle',
+    pendingCount: 0,
+    conflictCount: 0,
+    lastSyncedAt: null,
+    lastError: null,
+  })
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+
+  const syncEngineRef = useRef<MobileSyncEngine | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const appStateRef = useRef(AppState.currentState)
+  const userIdRef = useRef<string | null>(null)
+  userIdRef.current = user?._id ?? userSummary?.userId ?? null
+
+  const isDark = useMemo(() => {
+    if (themePreference === 'dark') return true
+    if (themePreference === 'light') return false
+    return systemScheme === 'dark'
+  }, [themePreference, systemScheme])
+
+  const palette = isDark ? DARK_PALETTE : LIGHT_PALETTE
+
+  const showToast = useCallback((text: string, tone: ToastTone = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    const id = Date.now()
+    setToast({ id, text, tone })
+    toastTimerRef.current = setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr))
+    }, 3400)
+  }, [])
+
+  const setThemePreference = useCallback(
+    async (next: AppTheme, persistToServer = true) => {
+      setThemePrefState(next)
+      await secureStorage.setThemePreference(next).catch(() => undefined)
+      if (persistToServer && userIdRef.current) {
+        profileApi
+          .updateAppearance({ theme: next })
+          .then((res) => {
+            if (res.user) setUser(res.user)
+          })
+          .catch(() => undefined)
+      }
+    },
+    [],
+  )
+
+  const persistUserSummary = useCallback(async (u: MobileUser) => {
+    const summary: StoredUserSummary = {
+      userId: u._id,
+      publicId: u.publicId,
+      name: u.name,
+      email: u.email,
+      currency: u.currency || 'INR',
+      timezone: u.timezone || 'UTC',
+    }
+    setUserSummary(summary)
+    await secureStorage.setUserSummary(summary)
+  }, [])
+
+  const syncNow = useCallback(async (): Promise<SyncState | null> => {
+    const engine = syncEngineRef.current
+    const uid = userIdRef.current
+    if (!engine || !uid) return null
+    return engine.syncNow(uid)
+  }, [])
+
+  const signOut = useCallback(
+    async (reasonMessage?: string) => {
+      await authApi.logout().catch(() => undefined)
+      await secureStorage.clearAuthCredentials()
+      setUser(null)
+      setUserSummary(null)
+      setBiometricLocked(false)
+      setStatus('unauthenticated')
+      queryClient.clear()
+      if (reasonMessage) {
+        showToast(reasonMessage, 'warning')
+      }
+    },
+    [queryClient, showToast],
+  )
+
+  const refreshProfile = useCallback(async (): Promise<MobileUser | null> => {
+    try {
+      const res = await authApi.getMe()
+      if (res.user) {
+        setUser(res.user)
+        await persistUserSummary(res.user)
+        if (res.user.appearancePreferences?.theme) {
+          setThemePrefState(res.user.appearancePreferences.theme)
+          await secureStorage
+            .setThemePreference(res.user.appearancePreferences.theme)
+            .catch(() => undefined)
+        }
+        return res.user
+      }
+    } catch (err) {
+      if (err instanceof ApiAuthError) {
+        return null
+      }
+      if (!(err instanceof ApiNetworkError)) {
+        // Ignore transient offline errors so user keeps offline access
+      }
+    }
+    return null
+  }, [persistUserSummary])
+
+  const completeLogin = useCallback(
+    async (fallbackUser?: { name: string; email: string }) => {
+      const profile = await refreshProfile()
+      const uid = profile?._id ?? userSummary?.userId ?? null
+      if (!profile && fallbackUser) {
+        // Still try fetching /api/auth/me once more if needed
+        const retry = await refreshProfile()
+        if (!retry && userSummary) {
+          setUser(toFullUserFallback(userSummary))
+        }
+      }
+      if (uid) {
+        const bio = await secureStorage.isBiometricEnabled(uid)
+        setBiometricEnabledState(bio)
+      }
+      setBiometricLocked(false)
+      setStatus('authenticated')
+      await registerAndroidPushNotifications().catch(() => undefined)
+      void syncNow()
+    },
+    [refreshProfile, syncNow, userSummary],
+  )
+
+  const unlockWithBiometrics = useCallback(async (): Promise<boolean> => {
+    const res = await authenticateWithBiometrics('Unlock LifeFlow')
+    if (res.success) {
+      setBiometricLocked(false)
+      return true
+    }
+    if (res.error) showToast(res.error, 'warning')
+    return false
+  }, [showToast])
+
+  const setBiometricLockEnabled = useCallback(
+    async (enabled: boolean) => {
+      const uid = userIdRef.current
+      if (!uid) return
+      if (enabled) {
+        const cap = await getBiometricCapability()
+        if (!cap.supported || !cap.enrolled) {
+          showToast('Configure fingerprint or face unlock in Android Settings first.', 'warning')
+          return
+        }
+        const check = await authenticateWithBiometrics('Confirm biometrics to lock LifeFlow')
+        if (!check.success) return
+      }
+      await secureStorage.setBiometricEnabled(uid, enabled)
+      setBiometricEnabledState(enabled)
+      showToast(enabled ? 'Biometric app lock enabled' : 'Biometric app lock disabled', 'success')
+    },
+    [showToast],
+  )
+
+  // Initial bootstrap: SQLite, SecureStore session & theme, biometrics capability, connectivity
+  useEffect(() => {
+    let mounted = true
+    let unsubSync: (() => void) | null = null
+    let unsubNet: (() => void) | null = null
+
+    setOnSessionExpiredListener((reason) => {
+      if (!mounted) return
+      const msg =
+        reason === 'absolute_expired'
+          ? 'Your session reached its 7-day limit. Please log in again.'
+          : reason === 'idle_expired'
+            ? 'Your session expired due to inactivity. Please log in again.'
+            : 'Please log in again.'
+      void signOut(msg)
+    })
+
+    ;(async () => {
+      try {
+        const savedTheme = await secureStorage.getThemePreference()
+        if (savedTheme && mounted) setThemePrefState(savedTheme)
+
+        const cap = await getBiometricCapability()
+        if (mounted) setBiometricSupported(cap.supported && cap.enrolled)
+
+        const offlineDb = await getMobileDatabase()
+        if (!mounted) return
+        setDb(offlineDb)
+
+        const engine = new MobileSyncEngine({ db: offlineDb })
+        syncEngineRef.current = engine
+        unsubSync = engine.subscribe((next) => {
+          if (mounted) setSyncState(next)
+        })
+
+        unsubNet = subscribeToConnectivity((online) => {
+          engine.setOnline(online, userIdRef.current ?? undefined)
+          if (online && userIdRef.current) {
+            void engine.syncNow(userIdRef.current)
+          }
+        })
+
+        const [token, summary] = await Promise.all([
+          secureStorage.getSessionToken(),
+          secureStorage.getUserSummary(),
+        ])
+
+        if (!token || !summary) {
+          if (mounted) setStatus('unauthenticated')
+          return
+        }
+
+        if (mounted) {
+          setUserSummary(summary)
+          setUser(toFullUserFallback(summary))
+          setSyncState(engine.getState(summary.userId))
+        }
+
+        const bioEnabled = await secureStorage.isBiometricEnabled(summary.userId)
+        if (mounted) {
+          setBiometricEnabledState(bioEnabled)
+          setBiometricLocked(bioEnabled && cap.supported && cap.enrolled)
+          setStatus('authenticated')
+        }
+
+        // Refresh profile & sync when online without blocking offline launch
+        void refreshProfile()
+        void engine.syncNow(summary.userId)
+        void registerAndroidPushNotifications().catch(() => undefined)
+      } catch {
+        if (mounted) setStatus('unauthenticated')
+      }
+    })()
+
+    return () => {
+      mounted = false
+      unsubSync?.()
+      unsubNet?.()
+      setOnSessionExpiredListener(null)
+    }
+  }, [refreshProfile, signOut])
+
+  // Keep-alive & foreground biometric lock + auto-sync
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      const prev = appStateRef.current
+      appStateRef.current = nextState
+
+      if (prev?.match(/inactive|background/) && nextState === 'active') {
+        const uid = userIdRef.current
+        if (uid) {
+          const bio = await secureStorage.isBiometricEnabled(uid)
+          if (bio) {
+            setBiometricLocked(true)
+          }
+          void authApi.sessionKeepAlive().catch(() => undefined)
+          void syncNow()
+        }
+      }
+    })
+
+    const heartbeat = setInterval(() => {
+      if (userIdRef.current && appStateRef.current === 'active' && syncState.isOnline) {
+        void authApi.sessionKeepAlive().catch(() => undefined)
+      }
+    }, 4 * 60 * 1000)
+
+    return () => {
+      sub.remove()
+      clearInterval(heartbeat)
+    }
+  }, [syncNow, syncState.isOnline])
+
+  const themeValue = useMemo<ThemeContextValue>(
+    () => ({
+      themePreference,
+      palette,
+      isDark,
+      setThemePreference,
+    }),
+    [themePreference, palette, isDark, setThemePreference],
+  )
+
+  const toastValue = useMemo<ToastContextValue>(() => ({ showToast }), [showToast])
+
+  const authSyncValue = useMemo<AuthSyncContextValue>(
+    () => ({
+      status,
+      user,
+      userSummary,
+      userId: user?._id ?? userSummary?.userId ?? null,
+      biometricLocked,
+      biometricEnabled,
+      biometricSupported,
+      db,
+      syncState,
+      unlockWithBiometrics,
+      setBiometricLockEnabled,
+      completeLogin,
+      refreshProfile,
+      syncNow,
+      signOut,
+      updateUserLocal: (nextUser: MobileUser) => {
+        setUser(nextUser)
+        void persistUserSummary(nextUser)
+      },
+    }),
+    [
+      status,
+      user,
+      userSummary,
+      biometricLocked,
+      biometricEnabled,
+      biometricSupported,
+      db,
+      syncState,
+      unlockWithBiometrics,
+      setBiometricLockEnabled,
+      completeLogin,
+      refreshProfile,
+      syncNow,
+      signOut,
+      persistUserSummary,
+    ],
+  )
+
+  return (
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <ThemeContext.Provider value={themeValue}>
+          <ToastContext.Provider value={toastValue}>
+            <AuthSyncContext.Provider value={authSyncValue}>
+              <View style={{ flex: 1, backgroundColor: palette.background }}>
+                {children}
+
+                {status === 'authenticated' && biometricLocked ? (
+                  <BiometricLockOverlay
+                    palette={palette}
+                    userName={user?.name ?? userSummary?.name ?? 'LifeFlow'}
+                    onUnlock={unlockWithBiometrics}
+                    onSignOut={() => void signOut()}
+                  />
+                ) : null}
+
+                {toast ? (
+                  <View pointerEvents="none" style={styles.toastWrap}>
+                    <View
+                      style={[
+                        styles.toastPill,
+                        {
+                          backgroundColor:
+                            toast.tone === 'danger'
+                              ? palette.danger
+                              : toast.tone === 'warning'
+                                ? palette.warning
+                                : toast.tone === 'success'
+                                  ? palette.success
+                                  : palette.surfaceElevated,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.toastText,
+                          {
+                            color: toast.tone === 'info' ? palette.text : '#FFFFFF',
+                          },
+                        ]}
+                      >
+                        {toast.text}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            </AuthSyncContext.Provider>
+          </ToastContext.Provider>
+        </ThemeContext.Provider>
+      </QueryClientProvider>
+    </SafeAreaProvider>
+  )
+}
+
+function BiometricLockOverlay({
+  palette,
+  userName,
+  onUnlock,
+  onSignOut,
+}: {
+  palette: ThemePalette
+  userName: string
+  onUnlock: () => Promise<boolean>
+  onSignOut: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setBusy(true)
+    onUnlock().finally(() => setBusy(false))
+  }, [onUnlock])
+
+  return (
+    <View style={[styles.lockOverlay, { backgroundColor: palette.background }]}>
+      <View style={[styles.lockCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+        <View style={[styles.lockIconCircle, { backgroundColor: palette.accentSoft }]}>
+          <Ionicons name="lock-closed" size={30} color={palette.accent} />
+        </View>
+        <Text style={[styles.lockTitle, { color: palette.text }]}>LifeFlow Locked</Text>
+        <Text style={[styles.lockSubtitle, { color: palette.textMuted }]}>
+          Signed in as {userName}. Authenticate to open your workspace.
+        </Text>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          disabled={busy}
+          onPress={() => {
+            setBusy(true)
+            onUnlock().finally(() => setBusy(false))
+          }}
+          style={[styles.lockPrimaryBtn, { backgroundColor: palette.accent }]}
+        >
+          {busy ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.lockPrimaryBtnText}>Unlock with Biometrics</Text>
+          )}
+        </TouchableOpacity>
+        <TouchableOpacity onPress={onSignOut} style={styles.lockSecondaryBtn}>
+          <Text style={[styles.lockSecondaryText, { color: palette.textMuted }]}>
+            Sign out instead
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  toastWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 84,
+    alignItems: 'center',
+    zIndex: 100,
+  },
+  toastPill: {
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 16,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  toastText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  lockOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+    zIndex: 90,
+  },
+  lockCard: {
+    width: '100%',
+    maxWidth: 360,
+    borderRadius: 24,
+    borderWidth: 1,
+    padding: 24,
+    alignItems: 'center',
+  },
+  lockIconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  lockTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  lockSubtitle: {
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 22,
+  },
+  lockPrimaryBtn: {
+    width: '100%',
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lockPrimaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  lockSecondaryBtn: {
+    marginTop: 14,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  lockSecondaryText: {
+    fontSize: 13.5,
+    fontWeight: '500',
+  },
+})

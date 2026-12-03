@@ -6,6 +6,8 @@ import {
   getActivityUpdateThresholdMs,
   isIdleExpired,
   isAbsolutelyExpired,
+  isMobileClientRequest,
+  sealSessionData,
   updateSessionActivity,
   type SessionData,
 } from '@/lib/session'
@@ -115,10 +117,15 @@ export async function POST(req: NextRequest) {
     userActive = false
   }
 
+  let updated = false
   if (userActive) {
-    await updateSessionActivity(session)
+    updated = await updateSessionActivity(session)
   }
 
   const payload = buildSessionStatusPayload(session)
+  if (payload.active && isMobileClientRequest(req.headers) && (updated || userActive)) {
+    const refreshedToken = await sealSessionData(session, req.headers)
+    return NextResponse.json({ ...payload, sessionToken: refreshedToken }, { headers: NO_STORE_HEADERS })
+  }
   return NextResponse.json(payload, { headers: NO_STORE_HEADERS })
 }

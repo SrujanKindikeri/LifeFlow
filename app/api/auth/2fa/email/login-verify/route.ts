@@ -41,7 +41,12 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
-import { getSession, initializeAuthenticatedSession } from '@/lib/session'
+import {
+  getSession,
+  initializeAuthenticatedSession,
+  isMobileClientRequest,
+  sealSessionData,
+} from '@/lib/session'
 import User from '@/models/User'
 import { hashSubmittedOtp } from '@/lib/auth/otp'
 import { safeCompare } from '@/lib/auth/crypto'
@@ -234,9 +239,14 @@ export async function POST(req: NextRequest) {
 
     logger.info('[2FA] Email OTP login verified', { userId: user._id.toString() })
 
+    const sessionToken = isMobileClientRequest(req.headers)
+      ? await sealSessionData(session, req.headers)
+      : undefined
+
     return NextResponse.json({
       message: 'Logged in successfully',
       user: { name: user.name, email: user.email },
+      ...(sessionToken ? { sessionToken } : {}),
     })
   } catch (error) {
     logger.error('[2FA login-verify] Unexpected error', {

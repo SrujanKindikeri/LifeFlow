@@ -34,7 +34,12 @@ interface PushSubscriptionBody {
   }
 }
 
-function isValidSubscription(body: unknown): body is PushSubscriptionBody {
+interface ExpoPushSubscriptionBody {
+  provider: 'expo'
+  token: string
+}
+
+function isValidWebSubscription(body: unknown): body is PushSubscriptionBody {
   if (!body || typeof body !== 'object') return false
   const b = body as Record<string, unknown>
   if (typeof b.endpoint !== 'string' || !b.endpoint.startsWith('https://')) return false
@@ -45,6 +50,19 @@ function isValidSubscription(body: unknown): body is PushSubscriptionBody {
   return true
 }
 
+function isValidExpoSubscription(body: unknown): body is ExpoPushSubscriptionBody {
+  if (!body || typeof body !== 'object') return false
+  const b = body as Record<string, unknown>
+  if (b.provider !== 'expo') return false
+  if (typeof b.token !== 'string') return false
+  const t = b.token.trim()
+  return (
+    t.length >= 16 &&
+    t.length <= 240 &&
+    /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9._-]+\]$/.test(t)
+  )
+}
+
 // ─── POST — register / refresh ────────────────────────────────────────────────
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -52,16 +70,36 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const { userId, lifeFlowId } = await requireAuth()
     const body = await req.json()
 
-    if (!isValidSubscription(body)) {
+    await connectDB()
+    const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 200)
+
+    if (isValidExpoSubscription(body)) {
+      const token = body.token.trim()
+      const endpoint = `expo://${token}`
+      await PushSubscription.findOneAndUpdate(
+        { userId, endpoint },
+        {
+          $set: {
+            lifeFlowId,
+            provider: 'expo',
+            expoPushToken: token,
+            expirationTime: null,
+            keys: { p256dh: 'expo', auth: 'expo' },
+            userAgent,
+          },
+        },
+        { upsert: true, returnDocument: 'after' }
+      )
+      logger.info('[push-subscription] Expo push token registered', { userId })
+      return NextResponse.json({ ok: true, provider: 'expo' }, { status: 201 })
+    }
+
+    if (!isValidWebSubscription(body)) {
       return NextResponse.json(
         { error: 'Invalid push subscription object.' },
         { status: 400 }
       )
     }
-
-    await connectDB()
-
-    const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 200)
 
     // Upsert: if this endpoint already exists for this user, refresh its keys
     // and expiry; otherwise create a new document.
@@ -70,6 +108,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       {
         $set: {
           lifeFlowId,
+          provider: 'web',
           expirationTime: body.expirationTime ?? null,
           keys:           body.keys,
           userAgent,
@@ -101,7 +140,10 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
 
-    if (body.endpoint && typeof body.endpoint === 'string') {
+    if (body.provider === 'expo' && typeof body.token === 'string' && body.token.trim()) {
+      await PushSubscription.deleteOne({ userId, endpoint: `expo://${body.token.trim()}` })
+      logger.info('[push-subscription] Expo push token removed', { userId })
+    } else if (body.endpoint && typeof body.endpoint === 'string') {
       // Remove a specific subscription (this device only).
       await PushSubscription.deleteOne({ userId, endpoint: body.endpoint })
       logger.info('[push-subscription] Subscription removed (specific endpoint)', { userId })

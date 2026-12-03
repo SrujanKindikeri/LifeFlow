@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
-import { getSession, initializeAuthenticatedSession, setPendingTwoFactorSession } from '@/lib/session'
+import {
+  getSession,
+  initializeAuthenticatedSession,
+  isMobileClientRequest,
+  sealSessionData,
+  setPendingTwoFactorSession,
+} from '@/lib/session'
 import { loginSchema } from '@/lib/validations'
 import User from '@/models/User'
 import { checkLoginLimit, checkEmailOtpLoginSendLimit, getClientIp } from '@/lib/auth/rate-limit'
@@ -197,8 +203,17 @@ export async function POST(req: NextRequest) {
 
       logger.info('[login] TOTP 2FA challenge issued', { userId: user._id.toString() })
 
+      const sessionToken = isMobileClientRequest(req.headers)
+        ? await sealSessionData(session, req.headers)
+        : undefined
+
       return NextResponse.json(
-        { twoFactorRequired: true, twoFactorMethod: 'totp', message: 'Please enter your authenticator code.' },
+        {
+          twoFactorRequired: true,
+          twoFactorMethod: 'totp',
+          message: 'Please enter your authenticator code.',
+          ...(sessionToken ? { sessionToken } : {}),
+        },
         { status: 200 }
       )
     }
@@ -258,12 +273,17 @@ export async function POST(req: NextRequest) {
 
       logger.info('[login] Email OTP 2FA challenge issued', { userId: user._id.toString() })
 
+      const emailChallengeToken = isMobileClientRequest(req.headers)
+        ? await sealSessionData(session, req.headers)
+        : undefined
+
       return NextResponse.json(
         {
           twoFactorRequired: true,
           twoFactorMethod:   'email_otp',
           maskedEmail:       maskEmail(user.email),
           message:           'Please enter the verification code sent to your email.',
+          ...(emailChallengeToken ? { sessionToken: emailChallengeToken } : {}),
         },
         { status: 200 }
       )
@@ -293,10 +313,15 @@ export async function POST(req: NextRequest) {
       browser:    _parsedUa.browser,
     })
 
+    const sessionToken = isMobileClientRequest(req.headers)
+      ? await sealSessionData(session, req.headers)
+      : undefined
+
     return NextResponse.json({
       message:    'Logged in successfully',
       redirectTo: '/app/dashboard',
       user: { name: user.name, email: user.email },
+      ...(sessionToken ? { sessionToken } : {}),
     })
   } catch (error) {
     logger.error('[login]', {

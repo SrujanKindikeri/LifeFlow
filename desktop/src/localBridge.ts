@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { extractSetCookieList, mergeCookieStrings, parseCookies } from './cookieUtils'
 import { randomTokenHex, timingSafeEqualStr } from './crypto'
 import {
   calcMoneyBalance,
@@ -20,54 +21,15 @@ import {
 import { DesktopSyncWorker } from './syncWorker'
 
 export const DESKTOP_SID_COOKIE = 'lifeflow_desktop_sid'
+export const DESKTOP_PENDING_AUTH_COOKIE = 'lifeflow_desktop_pending'
 
 function newLocalId(): string {
   return `local_${crypto.randomUUID()}`
 }
 
-function parseCookies(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!cookieHeader) return out
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=')
-    if (idx <= 0) continue
-    const k = part.slice(0, idx).trim()
-    const v = part.slice(idx + 1).trim()
-    if (k) out[k] = v
-  }
-  return out
-}
-
-function mergeCookieStrings(existing: string, setCookieHeaders: string[]): string {
-  const map = new Map<string, string>()
-  for (const [k, v] of Object.entries(parseCookies(existing))) {
-    map.set(k, v)
-  }
-  for (const raw of setCookieHeaders) {
-    const first = raw.split(';')[0]?.trim()
-    if (!first) continue
-    const eq = first.indexOf('=')
-    if (eq <= 0) continue
-    const k = first.slice(0, eq).trim()
-    const v = first.slice(eq + 1).trim()
-    if (!v || raw.toLowerCase().includes('max-age=0')) {
-      map.delete(k)
-    } else {
-      map.set(k, v)
-    }
-  }
-  return Array.from(map.entries())
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ')
-}
-
-function extractSetCookieList(headers: Headers): string[] {
-  const anyHeaders = headers as unknown as { getSetCookie?: () => string[] }
-  if (typeof anyHeaders.getSetCookie === 'function') {
-    return anyHeaders.getSetCookie()
-  }
-  const single = headers.get('set-cookie')
-  return single ? [single] : []
+interface PendingAuthEntry {
+  cookieHeader: string
+  expiresAt: number
 }
 
 async function readBodyBuffer(req: http.IncomingMessage): Promise<Buffer> {
@@ -99,6 +61,7 @@ export class DesktopLocalBridge {
   private remoteOrigin: string
   private readonly bridgeToken: string
   private readonly fetchImpl: typeof fetch
+  private readonly pendingAuthCookies = new Map<string, PendingAuthEntry>()
   private server: http.Server | null = null
   private port = 0
 
@@ -226,7 +189,11 @@ export class DesktopLocalBridge {
       }
 
       if (pathname === '/api/health') {
-        sendJson(res, 200, { status: 'ok', runtime: 'lifeflow-desktop-sqlite' })
+        sendJson(res, 200, {
+          status: 'ok',
+          runtime: 'lifeflow-desktop-sqlite',
+          remoteOrigin: this.remoteOrigin,
+        })
         return
       }
 
@@ -246,6 +213,7 @@ export class DesktopLocalBridge {
             body: bodyBuf.length > 0 ? new Uint8Array(bodyBuf) : '{}',
             signal: AbortSignal.timeout(5_000),
           })
+          this.persistRefreshedRemoteCookies(session, remoteRes)
           const text = await remoteRes.text()
           if (remoteRes.status === 410 || remoteRes.status === 401) {
             this.store.revokeSessionBySid(session.sid)
@@ -284,36 +252,8 @@ export class DesktopLocalBridge {
         return
       }
 
-      if (pathname === '/api/auth/session-status' && method === 'GET') {
-        const { session } = this.getSessionFromHeaders(req)
-        if (!session) {
-          sendJson(res, 200, { valid: false })
-          return
-        }
-        // Check remote when online without kicking offline users out
-        try {
-          const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/auth/session-status`, {
-            method: 'GET',
-            headers: { Cookie: session.remoteCookieHeader },
-            signal: AbortSignal.timeout(5_000),
-          })
-          if (remoteRes.status === 401) {
-            this.store.revokeSessionBySid(session.sid)
-            sendJson(res, 200, { valid: false })
-            return
-          }
-          if (remoteRes.ok) {
-            const parsed = (await remoteRes.json()) as { valid?: boolean }
-            if (parsed.valid === false) {
-              this.store.revokeSessionBySid(session.sid)
-              sendJson(res, 200, { valid: false })
-              return
-            }
-          }
-        } catch {
-          // Offline — cached desktop session remains valid within offline grace window
-        }
-        sendJson(res, 200, { valid: true, userId: session.userId })
+      if (pathname === '/api/auth/session-status' && (method === 'GET' || method === 'POST')) {
+        await this.handleSessionStatus(res, req, method, bodyBuf)
         return
       }
 
@@ -537,6 +477,155 @@ export class DesktopLocalBridge {
 
   // ── Auth Proxy & Profile Helpers ────────────────────────────────────────────
 
+  private persistRefreshedRemoteCookies(
+    session: DesktopSessionRecord,
+    remoteRes: Response,
+  ): void {
+    const setCookies = extractSetCookieList(remoteRes.headers)
+    if (setCookies.length === 0) return
+    const merged = mergeCookieStrings(session.remoteCookieHeader, setCookies)
+    if (merged && merged !== session.remoteCookieHeader) {
+      session.remoteCookieHeader = merged
+      this.store.updateSessionCookie(session.sid, merged)
+    }
+  }
+
+  private getPendingCookieEntry(req: http.IncomingMessage): {
+    token: string | null
+    cookieHeader: string
+  } {
+    const now = Date.now()
+    for (const [k, entry] of this.pendingAuthCookies.entries()) {
+      if (entry.expiresAt <= now) {
+        this.pendingAuthCookies.delete(k)
+      }
+    }
+    const rawCookieHeader =
+      (req.headers['x-desktop-cookie'] as string | undefined) ?? req.headers.cookie
+    const cookies = parseCookies(rawCookieHeader)
+    const token = cookies[DESKTOP_PENDING_AUTH_COOKIE] ?? null
+    if (!token) return { token: null, cookieHeader: '' }
+    const entry = this.pendingAuthCookies.get(token)
+    if (!entry || entry.expiresAt <= now) {
+      this.pendingAuthCookies.delete(token)
+      return { token: null, cookieHeader: '' }
+    }
+    return { token, cookieHeader: entry.cookieHeader }
+  }
+
+  private async verifyRemoteSessionStatus(session: DesktopSessionRecord): Promise<{
+    reachable: boolean
+    active: boolean
+    reason?: string
+    payload?: Record<string, unknown>
+  }> {
+    try {
+      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/auth/session-status`, {
+        method: 'GET',
+        headers: {
+          Cookie: session.remoteCookieHeader,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5_000),
+      })
+      this.persistRefreshedRemoteCookies(session, remoteRes)
+
+      if (remoteRes.status === 401) {
+        return { reachable: true, active: false, reason: 'unauthenticated' }
+      }
+      if (!remoteRes.ok) {
+        return { reachable: false, active: true }
+      }
+      const parsed = (await remoteRes.json()) as Record<string, unknown>
+      const isInactive = parsed.active === false || parsed.valid === false
+      if (isInactive) {
+        return {
+          reachable: true,
+          active: false,
+          reason: typeof parsed.reason === 'string' ? parsed.reason : 'session_expired',
+          payload: parsed,
+        }
+      }
+      return { reachable: true, active: true, payload: parsed }
+    } catch {
+      return { reachable: false, active: true }
+    }
+  }
+
+  private async handleSessionStatus(
+    res: http.ServerResponse,
+    req: http.IncomingMessage,
+    method: string,
+    bodyBuf: Buffer,
+  ): Promise<void> {
+    const { session } = this.getSessionFromHeaders(req)
+    if (!session) {
+      sendJson(res, 200, {
+        active: false,
+        valid: false,
+        reason: 'unauthenticated',
+      })
+      return
+    }
+
+    try {
+      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/auth/session-status`, {
+        method,
+        headers: {
+          Cookie: session.remoteCookieHeader,
+          Accept: 'application/json',
+          ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: method === 'POST' ? (bodyBuf.length > 0 ? new Uint8Array(bodyBuf) : '{}') : undefined,
+        signal: AbortSignal.timeout(5_000),
+      })
+
+      this.persistRefreshedRemoteCookies(session, remoteRes)
+
+      if (remoteRes.status === 401) {
+        this.store.revokeSessionBySid(session.sid)
+        sendJson(res, 200, { active: false, valid: false, reason: 'unauthenticated' })
+        return
+      }
+
+      if (remoteRes.ok) {
+        const parsed = (await remoteRes.json()) as Record<string, unknown>
+        const isInactive = parsed.active === false || parsed.valid === false
+        if (isInactive) {
+          this.store.revokeSessionBySid(session.sid)
+          sendJson(res, 200, {
+            ...parsed,
+            active: false,
+            valid: false,
+            reason: typeof parsed.reason === 'string' ? parsed.reason : 'idle_expired',
+          })
+          return
+        }
+        sendJson(res, 200, {
+          ...parsed,
+          active: true,
+          valid: true,
+          userId: session.userId,
+        })
+        return
+      }
+    } catch {
+      // Network unreachable — fall through to offline grace window below
+    }
+
+    // Offline or transient remote 5xx: preserve the offline-grace desktop session cleanly
+    sendJson(res, 200, {
+      active: true,
+      valid: true,
+      offline: true,
+      userId: session.userId,
+      idleTimeoutMs: 0,
+      msUntilIdleExpiry: null,
+      msUntilAbsoluteExpiry: null,
+      msUntilExpiry: null,
+    })
+  }
+
   private async proxyAuthRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -545,12 +634,17 @@ export class DesktopLocalBridge {
     bodyBuf: Buffer,
   ): Promise<void> {
     const existing = this.getSessionFromHeaders(req)
+    const pending = this.getPendingCookieEntry(req)
+    const initialCookieHeader = mergeCookieStrings(
+      existing.session?.remoteCookieHeader ?? '',
+      pending.cookieHeader ? [pending.cookieHeader] : [],
+    )
     const forwardHeaders: Record<string, string> = {
       'Content-Type': String(req.headers['content-type'] ?? 'application/json'),
       Accept: 'application/json',
     }
-    if (existing.session?.remoteCookieHeader) {
-      forwardHeaders.Cookie = existing.session.remoteCookieHeader
+    if (initialCookieHeader) {
+      forwardHeaders.Cookie = initialCookieHeader
     }
 
     let remoteRes: Response
@@ -563,16 +657,13 @@ export class DesktopLocalBridge {
       })
     } catch {
       sendJson(res, 503, {
-        error: 'Internet connection is required to sign in or verify your account.',
+        error: `Unable to reach the LifeFlow server (${this.remoteOrigin}). Please check your internet connection and try again.`,
       })
       return
     }
 
     const setCookies = extractSetCookieList(remoteRes.headers)
-    const mergedRemoteCookie = mergeCookieStrings(
-      existing.session?.remoteCookieHeader ?? '',
-      setCookies,
-    )
+    const mergedRemoteCookie = mergeCookieStrings(initialCookieHeader, setCookies)
 
     const rawText = await remoteRes.text()
     let parsedJson: Record<string, unknown> | null = null
@@ -586,9 +677,23 @@ export class DesktopLocalBridge {
       'Content-Type': remoteRes.headers.get('content-type') ?? 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     }
+    const outSetCookies: string[] = []
 
-    // If login / 2FA / signup established an authenticated remote session cookie, bind a desktop session
-    if (remoteRes.ok && mergedRemoteCookie.includes('lifeflow_session=')) {
+    // If login started a 2FA challenge, preserve the remote pending lifeflow_session
+    // cookie via a temporary HttpOnly cookie so verify-2fa / email OTP verify works.
+    if (remoteRes.ok && parsedJson?.twoFactorRequired && mergedRemoteCookie.includes('lifeflow_session=')) {
+      const pendingTok = pending.token ?? randomTokenHex(24)
+      this.pendingAuthCookies.set(pendingTok, {
+        cookieHeader: mergedRemoteCookie,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      })
+      outSetCookies.push(
+        `${DESKTOP_PENDING_AUTH_COOKIE}=${pendingTok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`,
+      )
+    }
+
+    // If login / 2FA / signup / restore established a full session, bind the SQLite desktop session
+    if (remoteRes.ok && !parsedJson?.twoFactorRequired && mergedRemoteCookie.includes('lifeflow_session=')) {
       let profileUser = (parsedJson?.user as Record<string, unknown> | undefined) ?? null
       if (!profileUser || !profileUser._id) {
         try {
@@ -608,6 +713,12 @@ export class DesktopLocalBridge {
 
       const userId = String(profileUser?._id ?? profileUser?.id ?? '')
       if (userId) {
+        if (pending.token) {
+          this.pendingAuthCookies.delete(pending.token)
+          outSetCookies.push(
+            `${DESKTOP_PENDING_AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+          )
+        }
         const sid = existing.sid && existing.session?.userId === userId
           ? existing.sid
           : randomTokenHex(32)
@@ -631,11 +742,15 @@ export class DesktopLocalBridge {
           user: sessionUser,
           remoteCookieHeader: mergedRemoteCookie,
         })
-        responseHeaders['Set-Cookie'] = [
+        outSetCookies.push(
           `${DESKTOP_SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${14 * 24 * 60 * 60}`,
-        ]
+        )
         void this.syncWorker.syncNow(sid)
       }
+    }
+
+    if (outSetCookies.length > 0) {
+      responseHeaders['Set-Cookie'] = outSetCookies
     }
 
     res.writeHead(remoteRes.status, responseHeaders)
@@ -3360,6 +3475,7 @@ export class DesktopLocalBridge {
         headers: { Cookie: session.remoteCookieHeader, Accept: 'application/json' },
         signal: AbortSignal.timeout(8_000),
       })
+      this.persistRefreshedRemoteCookies(session, remoteRes)
       if (remoteRes.ok) {
         const data = (await remoteRes.json()) as unknown
         this.store.setCache(session.userId, `get:${pathWithQuery}`, data)
@@ -3397,8 +3513,14 @@ export class DesktopLocalBridge {
         signal: AbortSignal.timeout(12_000),
       })
 
+      this.persistRefreshedRemoteCookies(session, remoteRes)
+
       if (remoteRes.status === 401) {
-        this.store.revokeSessionBySid(session.sid)
+        // Confirm session state on the backend before wiping the desktop session
+        const verified = await this.verifyRemoteSessionStatus(session)
+        if (verified.reachable && !verified.active) {
+          this.store.revokeSessionBySid(session.sid)
+        }
         sendJson(res, 401, { error: 'Unauthorized' })
         return
       }

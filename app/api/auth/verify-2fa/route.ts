@@ -16,7 +16,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { connectDB } from '@/lib/db'
-import { getSession } from '@/lib/session'
+import { getSession, isMobileClientRequest, sealSessionData } from '@/lib/session'
 import User from '@/models/User'
 import { decryptTotpSecret, hashRecoveryCode } from '@/lib/auth/crypto'
 import { checkTotpAttemptLimit, checkRecoveryCodeLimit } from '@/lib/auth/rate-limit'
@@ -210,9 +210,14 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    const sessionToken = isMobileClientRequest(req.headers)
+      ? await sealSessionData(session, req.headers)
+      : undefined
+
     return NextResponse.json({
       message: 'Logged in successfully',
       user: { name: user.name, email: user.email },
+      ...(sessionToken ? { sessionToken } : {}),
     })
   } catch (error) {
     logger.error('[verify-2fa]', {

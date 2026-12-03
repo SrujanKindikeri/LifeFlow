@@ -17,6 +17,7 @@ const eslintConfig = defineConfig([
     "desktop/standalone/**",
     "desktop/node_modules/**",
     "dist-desktop/**",
+    "mobile/**",
   ]),
   {
     rules: {

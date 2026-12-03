@@ -1,4 +1,4 @@
-import { getIronSession, IronSession, SessionOptions } from 'iron-session'
+import { getIronSession, IronSession, SessionOptions, sealData, unsealData } from 'iron-session'
 import { cookies, headers } from 'next/headers'
 import { getServerEnv, serverEnv } from '@/lib/env'
 import { connectDB } from '@/lib/db'
@@ -392,6 +392,52 @@ export function getSessionOptions(requestHeaders?: Pick<Headers, 'get'>): Sessio
 
 // ─── Low-level session accessor ───────────────────────────────────────────────
 
+export function isMobileClientRequest(requestHeaders?: Pick<Headers, 'get'>): boolean {
+  return requestHeaders?.get('x-lifeflow-client')?.trim().toLowerCase() === 'mobile'
+}
+
+export async function sealSessionData(
+  sessionData: Partial<SessionData>,
+  requestHeaders?: Pick<Headers, 'get'>,
+): Promise<string> {
+  const opts = getSessionOptions(requestHeaders)
+  const payload: Partial<SessionData> = {
+    userId: sessionData.userId ?? '',
+    name: sessionData.name ?? '',
+    email: sessionData.email ?? '',
+    isLoggedIn: Boolean(sessionData.isLoggedIn),
+    ...(sessionData.emailVerified !== undefined ? { emailVerified: sessionData.emailVerified } : {}),
+    ...(sessionData.twoFactorPending !== undefined ? { twoFactorPending: sessionData.twoFactorPending } : {}),
+    ...(sessionData.pendingUserId !== undefined ? { pendingUserId: sessionData.pendingUserId } : {}),
+    ...(sessionData.twoFactorPendingAt !== undefined ? { twoFactorPendingAt: sessionData.twoFactorPendingAt } : {}),
+    ...(sessionData.lastActiveAt !== undefined ? { lastActiveAt: sessionData.lastActiveAt } : {}),
+    ...(sessionData.loginAt !== undefined ? { loginAt: sessionData.loginAt } : {}),
+  }
+  return sealData(payload, {
+    password: opts.password,
+    ttl: opts.cookieOptions?.maxAge,
+  })
+}
+
+export async function unsealSessionToken(
+  token: string,
+  requestHeaders?: Pick<Headers, 'get'>,
+): Promise<Partial<SessionData> | null> {
+  try {
+    const trimmed = token.trim()
+    if (!trimmed) return null
+    const opts = getSessionOptions(requestHeaders)
+    const data = await unsealData<Partial<SessionData>>(trimmed, {
+      password: opts.password,
+      ttl: opts.cookieOptions?.maxAge,
+    })
+    if (!data || typeof data !== 'object' || (!data.userId && !data.pendingUserId)) return null
+    return data
+  } catch {
+    return null
+  }
+}
+
 export async function getSession(): Promise<IronSession<SessionData>> {
   const { isDesktopShellMode, getDesktopBridgeSession } = await import('@/lib/desktopBridge')
   if (isDesktopShellMode()) {
@@ -417,7 +463,53 @@ export async function getSession(): Promise<IronSession<SessionData>> {
   } catch {
     requestHeaders = undefined
   }
+
   const session = await getIronSession<SessionData>(cookieStore, getSessionOptions(requestHeaders))
+
+  // Mobile React Native clients pass their sealed iron-session token in
+  // Authorization: Bearer <token> (stored in Expo SecureStore) cleanly
+  // reusing the exact same server-side encryption and expiry rules.
+  if (!session.isLoggedIn && !session.twoFactorPending) {
+    const authHeader = requestHeaders?.get('authorization') ?? ''
+    if (authHeader.startsWith('Bearer ')) {
+      const bearerToken = authHeader.slice(7).trim()
+      const unsealed = await unsealSessionToken(bearerToken, requestHeaders)
+      if (unsealed && (unsealed.isLoggedIn || unsealed.twoFactorPending)) {
+        const bearerSession: Partial<SessionData> & {
+          save: () => Promise<void>
+          destroy: () => void
+          updateConfig: () => void
+        } = {
+          userId: unsealed.userId ?? '',
+          name: unsealed.name ?? '',
+          email: unsealed.email ?? '',
+          isLoggedIn: Boolean(unsealed.isLoggedIn),
+          emailVerified: unsealed.emailVerified,
+          twoFactorPending: unsealed.twoFactorPending,
+          pendingUserId: unsealed.pendingUserId,
+          twoFactorPendingAt: unsealed.twoFactorPendingAt,
+          lastActiveAt: unsealed.lastActiveAt,
+          loginAt: unsealed.loginAt,
+          save: async () => {},
+          destroy: () => {
+            bearerSession.userId = ''
+            bearerSession.name = ''
+            bearerSession.email = ''
+            bearerSession.isLoggedIn = false
+            bearerSession.emailVerified = undefined
+            bearerSession.twoFactorPending = false
+            bearerSession.pendingUserId = undefined
+            bearerSession.twoFactorPendingAt = undefined
+            bearerSession.lastActiveAt = undefined
+            bearerSession.loginAt = undefined
+          },
+          updateConfig: () => {},
+        }
+        return bearerSession as unknown as IronSession<SessionData>
+      }
+    }
+  }
+
   return session
 }
 
