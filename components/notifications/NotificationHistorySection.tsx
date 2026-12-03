@@ -54,9 +54,9 @@ const TABS: { key: FilterTab; label: string }[] = [
 function tabToParams(tab: FilterTab): Record<string, string> {
   switch (tab) {
     case 'email':   return { channel: 'email' }
-    case 'tasks':   return { type: 'TASK_DUE_SOON' }   // main task type; others overlap
-    case 'habits':  return { type: 'HABIT_REMINDER' }
-    case 'summary': return { type: 'DAILY_SUMMARY' }
+    case 'tasks':   return { module: 'tasks' }
+    case 'habits':  return { module: 'habits' }
+    case 'summary': return { module: 'general' }
     case 'failed':  return { status: 'failed' }
     default:        return {}
   }
@@ -109,7 +109,15 @@ function StatusPill({ status }: { status: string }) {
     return (
       <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600">
         <CheckCircle2 size={10} />
-        Email sent
+        Accepted by SMTP
+      </span>
+    )
+  }
+  if (status === 'dead_letter') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-600">
+        <XCircle size={10} />
+        Dead letter (max retries)
       </span>
     )
   }
@@ -117,7 +125,7 @@ function StatusPill({ status }: { status: string }) {
     return (
       <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-500">
         <XCircle size={10} />
-        Email failed
+        Retry scheduled
       </span>
     )
   }
@@ -126,6 +134,14 @@ function StatusPill({ status }: { status: string }) {
       <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-500">
         <Loader2 size={10} className="animate-spin" />
         Processing
+      </span>
+    )
+  }
+  if (status === 'skipped') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-semibold" style={{ color: 'var(--text-faint)' }}>
+        <Clock size={10} />
+        Skipped
       </span>
     )
   }

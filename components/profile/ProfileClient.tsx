@@ -546,6 +546,7 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
     spendingAlerts: true,
     dailySummary:   true,
     weeklySummary:  true,
+    monthlySummary: true,
   }
 
   // ── Derived values — available immediately from initialUser ─────────────
@@ -836,18 +837,21 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
               Push &amp; In-app
             </p>
             {([
-              { key: 'taskReminders',  label: 'Task reminders',  desc: 'Reminders for upcoming and overdue tasks' },
-              { key: 'habitReminders', label: 'Habit reminders', desc: 'Daily reminders to complete your habits'  },
-              { key: 'spendingAlerts', label: 'Spending alerts',  desc: 'Alerts when spending exceeds thresholds' },
-              { key: 'dailySummary',   label: 'Daily summary',   desc: 'Morning summary of your day ahead'       },
-            ] as { key: keyof UserType['notificationPreferences']; label: string; desc: string }[]).map(({ key, label, desc }) => (
+              { key: 'taskReminders',  label: 'Task reminders',     desc: 'Reminders for upcoming and overdue tasks' },
+              { key: 'habitReminders', label: 'Habit reminders',    desc: 'Daily reminders to complete your habits'  },
+              { key: 'spendingAlerts', label: 'Spending alerts',    desc: 'Alerts when spending exceeds thresholds' },
+              { key: 'savingsAlerts',  label: 'Savings milestones', desc: 'Celebrations at 50% and 100% goal targets' },
+              { key: 'dailySummary',   label: 'Daily summary',      desc: 'End-of-day wrap-up of tasks, habits, and spend' },
+              { key: 'weeklySummary',  label: 'Weekly summary',     desc: 'Sunday recap of weekly progress & bills' },
+              { key: 'monthlySummary', label: 'Monthly summary',    desc: '1st-of-month overview of spending, savings & goals' },
+            ] as const).map(({ key, label, desc }) => (
               <div key={key} className="flex items-center justify-between gap-4 py-1">
                 <div>
                   <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>{label}</p>
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{desc}</p>
                 </div>
                 <Toggle
-                  checked={user.notificationPreferences[key]}
+                  checked={Boolean(user.notificationPreferences[key] ?? true)}
                   onChange={(v) => {
                     const updated = { ...user.notificationPreferences, [key]: v }
                     setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
@@ -856,6 +860,94 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
                 />
               </div>
             ))}
+
+            {/* ── Delivery channels & quiet hours ── */}
+            <div className="border-t pt-3 flex flex-col gap-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
+                Channels &amp; Quiet Hours
+              </p>
+              {([
+                { key: 'inAppEnabled',       label: 'In-app feed',            desc: 'Show notifications inside the LifeFlow bell feed' },
+                { key: 'browserPushEnabled', label: 'Browser Web Push',       desc: 'Send Web Push to Chrome/Edge tabs &amp; PWA' },
+                { key: 'desktopPushEnabled', label: 'Windows desktop alerts', desc: 'Native Windows OS notifications in LifeFlow Desktop' },
+                { key: 'androidPushEnabled', label: 'Android mobile push',    desc: 'Expo Push notifications to signed-in Android devices' },
+                { key: 'quietHoursEnabled',  label: 'Quiet hours',            desc: 'Pause non-critical alerts during sleep hours' },
+              ] as const).map(({ key, label, desc }) => (
+                <div key={key} className="flex items-center justify-between gap-4 py-0.5">
+                  <div>
+                    <p className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>{label}</p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{desc}</p>
+                  </div>
+                  <Toggle
+                    checked={Boolean(user.notificationPreferences[key] ?? true)}
+                    onChange={(v) => {
+                      if (key === 'desktopPushEnabled' && typeof window !== 'undefined') {
+                        try { window.localStorage.setItem('lifeflow_desktop_push_enabled', String(v)) } catch { /* noop */ }
+                      }
+                      const updated = { ...user.notificationPreferences, [key]: v }
+                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                      saveNotifPrefs({ notificationPreferences: updated })
+                    }}
+                  />
+                </div>
+              ))}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Quiet start (HH:MM)</span>
+                  <input
+                    type="time"
+                    value={user.notificationPreferences.quietHoursStart ?? '00:00'}
+                    disabled={user.notificationPreferences.quietHoursEnabled === false}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      const updated = { ...user.notificationPreferences, quietHoursStart: val }
+                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                        saveNotifPrefs({ notificationPreferences: updated })
+                      }
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Quiet end (HH:MM)</span>
+                  <input
+                    type="time"
+                    value={user.notificationPreferences.quietHoursEnd ?? '07:00'}
+                    disabled={user.notificationPreferences.quietHoursEnabled === false}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      const updated = { ...user.notificationPreferences, quietHoursEnd: val }
+                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                        saveNotifPrefs({ notificationPreferences: updated })
+                      }
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Daily summary time</span>
+                  <input
+                    type="time"
+                    value={user.notificationPreferences.summaryDeliveryTime ?? '23:55'}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      const updated = { ...user.notificationPreferences, summaryDeliveryTime: val }
+                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                        saveNotifPrefs({ notificationPreferences: updated })
+                      }
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                </label>
+              </div>
+            </div>
 
           {/* ── Browser push notifications row — always rendered, status-aware ── */}
           <div className="flex items-center justify-between gap-4 py-1 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -961,9 +1053,10 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
                     {([
                       { key: 'taskReminders',  label: 'Task reminders',  desc: 'Upcoming tasks · 30-minute due reminders · end-of-day incomplete reminders' },
                       { key: 'habitReminders', label: 'Habit reminders', desc: 'Upcoming and incomplete habit reminders'            },
-                      { key: 'spendingAlerts', label: 'Spending alerts',  desc: 'Budget threshold and important spending alerts'   },
+                      { key: 'spendingAlerts', label: 'Spending alerts', desc: 'Budget threshold, savings milestones & spending alerts' },
                       { key: 'dailySummary',   label: 'Daily summary',   desc: 'Daily summary of tasks, habits, expenses and activity' },
-                      { key: 'weeklySummary',  label: 'Weekly summary',  desc: 'Weekly summary of tasks, habits, expenses and activity' },
+                      { key: 'weeklySummary',  label: 'Weekly summary',  desc: 'Weekly summary sent every Sunday evening' },
+                      { key: 'monthlySummary', label: 'Monthly summary', desc: 'Monthly summary sent on the 1st of each month' },
                     ] as { key: keyof Omit<UserType['emailNotifications'], 'enabled'>; label: string; desc: string }[]).map(({ key, label, desc }) => (
                       <div key={key} className="flex items-center justify-between gap-4 py-0.5">
                         <div>

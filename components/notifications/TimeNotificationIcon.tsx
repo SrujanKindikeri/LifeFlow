@@ -32,19 +32,31 @@ interface TimeNotificationIconProps {
 
 /** Accent colour per notification type */
 const TYPE_ACCENT: Record<string, string> = {
-  MORNING_BRIEF:         '#6366f1', // indigo
-  TASK_DUE_SOON:         '#3b82f6', // blue
-  TASK_INCOMPLETE_TODAY: '#f59e0b', // amber
-  TASK_TOMORROW:         '#8b5cf6', // violet
-  HABIT_REMINDER:        '#f97316', // orange
-  HABIT_TOMORROW:        '#f97316', // orange
-  DAILY_SUMMARY:         '#10b981', // emerald
-  WEEKLY_SUMMARY:        '#06b6d4', // cyan
-  SPENDING_ALERT:        '#ef4444', // red
+  MORNING_BRIEF:              '#6366f1', // indigo
+  MORNING_INTELLIGENCE:       '#6366f1',
+  EVENING_INTELLIGENCE:       '#8b5cf6',
+  TASK_DUE_SOON:              '#3b82f6', // blue
+  TASK_INCOMPLETE_TODAY:      '#f59e0b', // amber
+  TASK_TOMORROW:              '#8b5cf6', // violet
+  HABIT_REMINDER:             '#f97316', // orange
+  HABIT_TOMORROW:             '#f97316', // orange
+  DAILY_SUMMARY:              '#10b981', // emerald
+  WEEKLY_SUMMARY:             '#06b6d4', // cyan
+  MONTHLY_SUMMARY:            '#0ea5e9', // sky
+  SPENDING_ALERT:             '#ef4444', // red
+  SAVINGS_GOAL_ALERT:         '#10b981', // emerald
+  SECURITY_ALERT:             '#dc2626', // red-600
+  NOTE_REMINDER:              '#0ea5e9',
+  PROJECT_DEADLINE:           '#6366f1',
+  SUBSCRIPTION_RENEWAL:       '#f59e0b',
+  MONEY_EXPENSE_CREATED:      '#10b981',
+  MONEY_GROUP_BILL_CREATED:   '#f59e0b',
+  MONEY_PAYMENT_SETTLED:      '#10b981',
+  MONEY_SUBSCRIPTION_BILLED:  '#06b6d4',
 }
 
 function getAccent(type?: string, status?: string): string {
-  if (status === 'failed')       return '#ef4444'
+  if (status === 'failed' || status === 'dead_letter') return '#ef4444'
   if (status === 'sent_to_smtp') return '#10b981'
   return TYPE_ACCENT[type ?? ''] ?? '#6366f1'
 }

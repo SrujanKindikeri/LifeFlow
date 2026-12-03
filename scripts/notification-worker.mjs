@@ -39,14 +39,18 @@
  * • The worker only reads the scheduler's JSON response.
  */
 
+import fs from 'node:fs'
 import { setTimeout as sleep } from 'timers/promises'
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 
-const APP_URL           = (process.env.APP_URL ?? 'http://app:3000').replace(/\/$/, '')
-const POLL_INTERVAL_MS  = Math.max(1000, parseInt(process.env.POLL_INTERVAL_MS ?? '5000', 10))
-const LOG_LEVEL         = (process.env.WORKER_LOG_LEVEL ?? 'info').toLowerCase()
-const ENDPOINT          = `${APP_URL}/api/jobs/process-notifications-precise`
+const APP_URL                  = (process.env.APP_URL ?? 'http://app:3000').replace(/\/$/, '')
+const POLL_INTERVAL_MS         = Math.max(1000, parseInt(process.env.POLL_INTERVAL_MS ?? '5000', 10))
+const SUBSCRIPTION_INTERVAL_MS = Math.max(60_000, parseInt(process.env.SUBSCRIPTION_INTERVAL_MS ?? '600000', 10))
+const LOG_LEVEL                = (process.env.WORKER_LOG_LEVEL ?? 'info').toLowerCase()
+const ENDPOINT                 = `${APP_URL}/api/jobs/process-notifications-precise`
+const SUBSCRIPTIONS_ENDPOINT   = `${APP_URL}/api/jobs/process-subscriptions`
+const HEARTBEAT_FILE           = '/tmp/lifeflow-worker-heartbeat'
 
 // Secret resolution — prefer SCHEDULER_SECRET, fall back to CRON_SECRET
 const SECRET = process.env.SCHEDULER_SECRET || process.env.CRON_SECRET || ''
@@ -208,11 +212,41 @@ async function pollOnce() {
 
 // ── Main ───────────────────────────────────────────────────────────────────────
 
+let lastSubscriptionRunAt = 0
+
+function touchHeartbeat() {
+  try {
+    fs.writeFileSync(HEARTBEAT_FILE, String(Date.now()), 'utf8')
+  } catch {
+    // Non-fatal in non-POSIX dev hosts
+  }
+}
+
+async function pollSubscriptionsIfDue() {
+  const now = Date.now()
+  if (now - lastSubscriptionRunAt < SUBSCRIPTION_INTERVAL_MS) return
+  lastSubscriptionRunAt = now
+  try {
+    const res = await fetch(SUBSCRIPTIONS_ENDPOINT, {
+      method:  'POST',
+      headers: {
+        'Authorization': `Bearer ${SECRET}`,
+        'Content-Type':  'application/json',
+        'User-Agent':    'lifeflow-notification-worker/1.0',
+      },
+      signal: AbortSignal.timeout(30_000),
+    })
+    log('debug', 'Subscriptions poll complete', { statusCode: res.status })
+  } catch (err) {
+    log('debug', 'Subscriptions poll skipped/failed', { error: err.message })
+  }
+}
+
 async function main() {
   // Wait for the Next.js app to be ready before starting the poll loop
   await waitForApp()
 
-  log('info', 'Starting poll loop', { pollIntervalMs: POLL_INTERVAL_MS })
+  log('info', 'Starting poll loop', { pollIntervalMs: POLL_INTERVAL_MS, subscriptionIntervalMs: SUBSCRIPTION_INTERVAL_MS })
 
   // Graceful shutdown
   let running = true
@@ -223,16 +257,19 @@ async function main() {
   process.once('SIGINT', () => {
     log('info', 'SIGINT received — stopping worker')
     running = false
-    process.exit(0)
   })
 
   // Run first poll immediately
+  touchHeartbeat()
   await pollOnce()
+  await pollSubscriptionsIfDue()
 
   while (running) {
     await sleep(POLL_INTERVAL_MS)
     if (!running) break
+    touchHeartbeat()
     await pollOnce()
+    await pollSubscriptionsIfDue()
   }
 
   log('info', 'Worker stopped')

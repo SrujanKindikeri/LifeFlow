@@ -68,18 +68,25 @@ export function useUnreadCount(): number {
       }
     }, POLL_INTERVAL_MS)
 
-    // Re-fetch when the user switches back to this tab.
+    // Re-fetch when the user switches back to this tab or updates notifications.
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         void fetchCount()
       }
     }
+    const handleRefreshEvent = () => {
+      void fetchCount()
+    }
     document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('focus', handleRefreshEvent)
+    window.addEventListener('lifeflow:notifications-updated', handleRefreshEvent)
 
     return () => {
       mountedRef.current = false
       if (intervalRef.current) clearInterval(intervalRef.current)
       document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('focus', handleRefreshEvent)
+      window.removeEventListener('lifeflow:notifications-updated', handleRefreshEvent)
     }
   }, [fetchCount])
 

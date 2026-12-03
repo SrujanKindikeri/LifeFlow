@@ -1,6 +1,6 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
-export type NotificationType = 'habit' | 'task' | 'expense' | 'general' | 'reminder' | 'support' | 'project'
+export type NotificationType = 'habit' | 'task' | 'expense' | 'general' | 'reminder' | 'support' | 'project' | 'security'
 
 export interface INotification extends Document {
   _id: mongoose.Types.ObjectId
@@ -25,7 +25,7 @@ const NotificationSchema = new Schema<INotification>(
     message: { type: String, required: true, trim: true, maxlength: 500 },
     type: {
       type: String,
-      enum: ['habit', 'task', 'expense', 'general', 'reminder', 'support', 'project'],
+      enum: ['habit', 'task', 'expense', 'general', 'reminder', 'support', 'project', 'security'],
       default: 'general',
     },
     read: { type: Boolean, default: false },

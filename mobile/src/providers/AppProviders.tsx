@@ -19,10 +19,15 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
+import { router } from 'expo-router'
 import { ApiAuthError, ApiNetworkError, setOnSessionExpiredListener } from '../api/client'
 import { authApi, profileApi } from '../api/domain'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
-import { registerAndroidPushNotifications } from '../notifications/push'
+import {
+  registerAndroidPushNotifications,
+  subscribeAndroidPushLifecycle,
+  unregisterCurrentAndroidPushToken,
+} from '../notifications/push'
 import { authenticateWithBiometrics, getBiometricCapability } from '../security/biometricLock'
 import { secureStorage, type StoredUserSummary } from '../security/secureStorage'
 import { subscribeToConnectivity } from '../sync/network'
@@ -228,6 +233,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(
     async (reasonMessage?: string) => {
+      await unregisterCurrentAndroidPushToken().catch(() => undefined)
       await authApi.logout().catch(() => undefined)
       await secureStorage.clearAuthCredentials()
       setUser(null)
@@ -394,8 +400,21 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       }
     })()
 
+    let cleanupPushLifecycle: (() => void) | null = null
+    void subscribeAndroidPushLifecycle((targetRoute) => {
+      try {
+        router.push(targetRoute as never)
+      } catch {
+        // Navigation may not be ready during initial render
+      }
+    }).then((unsub) => {
+      if (mounted) cleanupPushLifecycle = unsub
+      else unsub()
+    })
+
     return () => {
       mounted = false
+      cleanupPushLifecycle?.()
       unsubSync?.()
       unsubNet?.()
       setOnSessionExpiredListener(null)

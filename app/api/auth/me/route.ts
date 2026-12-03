@@ -14,13 +14,26 @@ import { profileUpdateSchema, changePasswordSchema, appearancePreferencesSchema 
 import User from '@/models/User'
 import type { IUser } from '@/models/User'
 import type { AppearancePreferences } from '@/types'
+import { dispatchSecurityAlert } from '@/lib/securityNotifications'
 import logger from '@/lib/logger'
 
+const hhmmRegex = /^([01]\d|2[0-3]):([0-5]\d)$/
+
 const notificationPreferencesUpdateSchema = z.object({
-  taskReminders:  z.boolean().optional(),
-  habitReminders: z.boolean().optional(),
-  spendingAlerts: z.boolean().optional(),
-  dailySummary:   z.boolean().optional(),
+  taskReminders:       z.boolean().optional(),
+  habitReminders:      z.boolean().optional(),
+  spendingAlerts:      z.boolean().optional(),
+  dailySummary:        z.boolean().optional(),
+  monthlySummary:      z.boolean().optional(),
+  savingsAlerts:       z.boolean().optional(),
+  inAppEnabled:        z.boolean().optional(),
+  browserPushEnabled:  z.boolean().optional(),
+  desktopPushEnabled:  z.boolean().optional(),
+  androidPushEnabled:  z.boolean().optional(),
+  quietHoursEnabled:   z.boolean().optional(),
+  quietHoursStart:     z.string().regex(hhmmRegex, 'Invalid HH:MM quietHoursStart').optional(),
+  quietHoursEnd:       z.string().regex(hhmmRegex, 'Invalid HH:MM quietHoursEnd').optional(),
+  summaryDeliveryTime: z.string().regex(hhmmRegex, 'Invalid HH:MM summaryDeliveryTime').optional(),
 }).strict()
 
 const emailNotificationsUpdateSchema = z.object({
@@ -30,6 +43,7 @@ const emailNotificationsUpdateSchema = z.object({
   spendingAlerts: z.boolean().optional(),
   dailySummary:   z.boolean().optional(),
   weeklySummary:  z.boolean().optional(),
+  monthlySummary: z.boolean().optional(),
 }).strict()
 
 // Force this route to always be dynamically rendered — never statically cached.
@@ -181,6 +195,12 @@ export async function PATCH(req: NextRequest) {
       const newHash = await bcrypt.hash(parsed.data.newPassword, 12)
       user.passwordHash = newHash
       await user.save()
+
+      void dispatchSecurityAlert({
+        userId,
+        eventTitle: 'Password changed',
+        eventDescription: 'Your LifeFlow account password was updated.',
+      }).catch(() => undefined)
 
       return NextResponse.json({ message: 'Password changed successfully' })
     }

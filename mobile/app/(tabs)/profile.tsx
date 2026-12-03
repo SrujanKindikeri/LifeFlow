@@ -301,6 +301,75 @@ export default function ProfileScreen() {
           <Ionicons name="notifications-outline" size={18} color={palette.accent} />
         </TouchableOpacity>
 
+        {(
+          [
+            {
+              scope: 'notif' as const,
+              key: 'androidPushEnabled' as const,
+              label: 'Receive Android Push',
+              sub: 'Deliver alerts to this device via Expo Push',
+              value: user?.notificationPreferences?.androidPushEnabled ?? true,
+            },
+            {
+              scope: 'notif' as const,
+              key: 'quietHoursEnabled' as const,
+              label: 'Quiet Hours (12 AM – 7 AM)',
+              sub: 'Silence non-critical alerts overnight',
+              value: user?.notificationPreferences?.quietHoursEnabled ?? true,
+            },
+            {
+              scope: 'email' as const,
+              key: 'dailySummary' as const,
+              label: 'Daily Summary Email',
+              sub: 'End-of-day wrap-up of tasks & spend',
+              value: user?.emailNotifications?.dailySummary ?? true,
+            },
+            {
+              scope: 'email' as const,
+              key: 'weeklySummary' as const,
+              label: 'Weekly Summary Email',
+              sub: 'Sunday evening recap',
+              value: user?.emailNotifications?.weeklySummary ?? true,
+            },
+            {
+              scope: 'email' as const,
+              key: 'monthlySummary' as const,
+              label: 'Monthly Summary Email',
+              sub: '1st-of-month financial & habit overview',
+              value: user?.emailNotifications?.monthlySummary ?? true,
+            },
+          ] as const
+        ).map((item) => (
+          <View
+            key={`${item.scope}-${item.key}`}
+            style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+          >
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.settingTitle, { color: palette.text }]}>{item.label}</Text>
+              <Text style={[styles.settingSub, { color: palette.textMuted }]}>{item.sub}</Text>
+            </View>
+            <Switch
+              value={Boolean(item.value)}
+              onValueChange={async (next) => {
+                if (!user) return
+                const prevUser = user
+                const patch =
+                  item.scope === 'notif'
+                    ? { notificationPreferences: { ...user.notificationPreferences, [item.key]: next } }
+                    : { emailNotifications: { ...user.emailNotifications, [item.key]: next } }
+                updateUserLocal({ ...user, ...patch })
+                try {
+                  const res = await profileApi.updateNotifications(patch)
+                  updateUserLocal(res.user)
+                } catch {
+                  updateUserLocal(prevUser)
+                  showToast('Failed to update notification preference', 'warning')
+                }
+              }}
+            />
+          </View>
+        ))}
+
         <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.settingTitle, { color: palette.text }]}>Offline Sync Queue</Text>

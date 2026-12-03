@@ -43,7 +43,14 @@ services:
       SCHEDULER_SECRET:   ${SCHEDULER_SECRET:-}
       CRON_SECRET:        ${CRON_SECRET:-}
       POLL_INTERVAL_MS:   ${POLL_INTERVAL_MS:-5000}
+      SUBSCRIPTION_INTERVAL_MS: ${SUBSCRIPTION_INTERVAL_MS:-600000}
       WORKER_LOG_LEVEL:   ${WORKER_LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "node", "-e", "const t=Number(require('fs').readFileSync('/tmp/lifeflow-worker-heartbeat','utf8'));if(Date.now()-t>120000)process.exit(1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
     restart: unless-stopped
     depends_on:
       app:

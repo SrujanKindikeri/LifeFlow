@@ -62,7 +62,10 @@ export type ScheduledNotificationType =
   | 'SPENDING_ALERT'
   | 'DAILY_SUMMARY'
   | 'WEEKLY_SUMMARY'
+  | 'MONTHLY_SUMMARY'
   | 'MORNING_BRIEF'
+  | 'SAVINGS_GOAL_ALERT'
+  | 'SECURITY_ALERT'
   /**
    * Daily reminder to the bill OWNER about outstanding Group Bill balances.
    * Sent at 10:00 AM local time when any person has an unsettled balance.
@@ -127,7 +130,15 @@ export type NotificationDeliveryStatus =
   | 'processing'
   | 'sent_to_smtp'
   | 'failed'
+  | 'dead_letter'
   | 'skipped'
+
+export type NotificationErrorCategory =
+  | 'transient'
+  | 'permanent'
+  | 'auth'
+  | 'timeout'
+  | 'validation'
 
 export interface INotificationLog extends Document {
   _id: mongoose.Types.ObjectId
@@ -194,8 +205,13 @@ export interface INotificationLog extends Document {
    */
   skipReason: string | null
 
-  /** Error message if status === 'failed'. Sanitised — never contains secrets. */
+  /** Error message if status === 'failed' or 'dead_letter'. Sanitised — never contains secrets. */
   errorMessage: string | null
+  errorCategory?: NotificationErrorCategory | null
+  attempts: number
+  maxAttempts: number
+  nextRetryAt: Date | null
+  lastAttemptAt: Date | null
   /** Recipient LifeFlow user ObjectId for peer/money notifications. */
   recipientUserId?: mongoose.Types.ObjectId | null
   /** Linked MoneyRecord / GroupBill ObjectId string. */
@@ -221,7 +237,10 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'SPENDING_ALERT',
         'DAILY_SUMMARY',
         'WEEKLY_SUMMARY',
+        'MONTHLY_SUMMARY',
         'MORNING_BRIEF',
+        'SAVINGS_GOAL_ALERT',
+        'SECURITY_ALERT',
         'GROUP_BILL_REMINDER',
         'GROUP_BILL_MANUAL_REMINDER',
         'NOTE_REMINDER',
@@ -252,9 +271,32 @@ const NotificationLogSchema = new Schema<INotificationLog>(
     },
     status: {
       type:    String,
-      enum:    ['pending', 'processing', 'sent_to_smtp', 'failed', 'skipped'],
+      enum:    ['pending', 'processing', 'sent_to_smtp', 'failed', 'dead_letter', 'skipped'],
       default: 'pending',
       index:   true,    // filter by status in history queries
+    },
+    attempts: {
+      type:    Number,
+      default: 0,
+      min:     0,
+    },
+    maxAttempts: {
+      type:    Number,
+      default: 5,
+      min:     1,
+    },
+    nextRetryAt: {
+      type:    Date,
+      default: null,
+    },
+    lastAttemptAt: {
+      type:    Date,
+      default: null,
+    },
+    errorCategory: {
+      type:    String,
+      enum:    ['transient', 'permanent', 'auth', 'timeout', 'validation', null],
+      default: null,
     },
     contentPreview: {
       type:      String,
@@ -312,6 +354,7 @@ NotificationLogSchema.index({ userId: 1, relatedEntityId: 1, scheduledAt: -1 }, 
 // Compound index for "find due notifications" queries:
 //   find({ scheduledAt: { $lte: now }, status: 'pending' })
 NotificationLogSchema.index({ status: 1, scheduledAt: 1 })
+NotificationLogSchema.index({ status: 1, nextRetryAt: 1 })
 
 // TTL index — MongoDB auto-removes documents older than 30 days.
 // Longer retention than before (was 7 * 24 * 60 * 60 = 7 days) so notification

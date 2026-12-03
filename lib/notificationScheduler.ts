@@ -113,13 +113,16 @@ import HabitLog from '@/models/HabitLog'
 import Budget from '@/models/Budget'
 import Expense from '@/models/Expense'
 import Goal from '@/models/Goal'
+import SavingsGoal from '@/models/SavingsGoal'
+import SavingsContribution from '@/models/SavingsContribution'
 import Notification from '@/models/Notification'
 import NotificationLog, {
   type ScheduledNotificationType,
   type NotificationDeliveryStatus,
 } from '@/models/NotificationLog'
 import { sendPushToUser } from '@/lib/pushSender'
-import { getNotificationService } from '@/lib/notifications'
+import { getNotificationService, type EmailErrorCategory } from '@/lib/notifications'
+import { buildUnsubscribeUrl } from '@/lib/notifications/unsubscribe'
 import {
   buildTomorrowTasksEmail,
   buildIncompleteTasksEmail,
@@ -129,6 +132,7 @@ import {
   buildSpendingAlertEmail,
   buildDailySummaryEmail,
   buildWeeklySummaryEmail,
+  buildMonthlySummaryEmail,
   buildTaskReminderEmail,
   buildMorningBriefEmail,
   buildGroupBillReminderEmail,
@@ -174,12 +178,13 @@ function dateInTimezone(date: Date, timezone: string): string {
 function localHour(date: Date, timezone: string): number {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      hour:     'numeric',
-      hour12:   false,
+      timeZone:  timezone,
+      hour:      'numeric',
+      hourCycle: 'h23',
     }).formatToParts(date)
     const h = parts.find((p) => p.type === 'hour')
-    return h ? parseInt(h.value, 10) : date.getUTCHours()
+    const parsed = h ? parseInt(h.value, 10) : date.getUTCHours()
+    return parsed === 24 ? 0 : parsed
   } catch {
     return date.getUTCHours()
   }
@@ -421,10 +426,55 @@ export function getScheduleTargetUtc(
  */
 const DEFAULT_QUIET_START = 0   // midnight
 const DEFAULT_QUIET_END   = 7   // 7 AM
+const DEFAULT_MAX_RETRY_ATTEMPTS = 5
+const STALE_PROCESSING_MS = 5 * 60 * 1000
 
 function isQuietHour(localHr: number): boolean {
   // Window does NOT cross midnight (0–7), so simple range check
   return localHr >= DEFAULT_QUIET_START && localHr < DEFAULT_QUIET_END
+}
+
+/**
+ * Compute retry delay in milliseconds with exponential backoff:
+ *   attempt 1 -> 1 min, attempt 2 -> 5 min, attempt 3 -> 15 min, attempt 4+ -> 60 min
+ */
+export function computeRetryBackoffMs(attempt: number): number {
+  const schedule = [60_000, 300_000, 900_000, 3_600_000]
+  const idx = Math.max(0, Math.min(attempt - 1, schedule.length - 1))
+  return schedule[idx]
+}
+
+function parseHhMmToMinutes(hhmm: string | undefined, fallbackMinutes: number): number {
+  if (!hhmm) return fallbackMinutes
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim())
+  if (!m) return fallbackMinutes
+  const h = Number(m[1])
+  const min = Number(m[2])
+  if (h < 0 || h > 23 || min < 0 || min > 59) return fallbackMinutes
+  return h * 60 + min
+}
+
+/**
+ * Evaluate whether `now` falls inside the user's configured quiet hours.
+ * Supports midnight-wrapping windows (e.g. 22:00 to 07:00) and disabled quiet hours.
+ */
+export function isQuietForUser(
+  now: Date,
+  timezone: string,
+  prefs?: Pick<NotifPrefs, 'quietHoursEnabled' | 'quietHoursStart' | 'quietHoursEnd'>
+): boolean {
+  if (prefs?.quietHoursEnabled === false) return false
+
+  const startMins = parseHhMmToMinutes(prefs?.quietHoursStart, DEFAULT_QUIET_START * 60)
+  const endMins   = parseHhMmToMinutes(prefs?.quietHoursEnd, DEFAULT_QUIET_END * 60)
+  if (startMins === endMins) return false
+
+  const nowMins = localHour(now, timezone) * 60 + localMinute(now, timezone)
+  if (startMins < endMins) {
+    return nowMins >= startMins && nowMins < endMins
+  }
+  // Crosses midnight (e.g. 22:00 -> 07:00)
+  return nowMins >= startMins || nowMins < endMins
 }
 
 // ─── Idempotency & status helpers ─────────────────────────────────────────────
@@ -443,30 +493,7 @@ function buildKey(
     .join(':')
 }
 
-/**
- * Atomically claim a notification slot.
- *
- * Returns true  → already sent or currently processing; caller should skip.
- * Returns false → slot is now claimed as 'pending'; caller should proceed to send.
- *
- * IDEMPOTENCY RULES
- * ─────────────────
- * • status = 'sent_to_smtp'  → skip (already delivered successfully)
- * • status = 'processing'    → skip (another worker is currently sending it)
- * • status = 'pending'       → skip (claimed by concurrent scheduler in this window)
- * • status = 'failed'        → RETRY: delete the failed record and re-claim
- *   Rationale: a failed notification was never delivered.  The scheduler should
- *   attempt again on the next run within the grace window.  Once the grace
- *   window closes the notification is permanently skipped.
- * • No record                → create as 'pending' and proceed
- *
- * Concurrent safety:
- *   The unique index on `key` ensures only one scheduler insert wins.
- *   The second concurrent insert throws E11000 → caller skips.
- *
- * The `scheduledAt` UTC timestamp is stored for history queries.
- */
-async function checkAndRecord(
+export async function checkAndRecord(
   userId: mongoose.Types.ObjectId,
   type: ScheduledNotificationType,
   forDate: string,
@@ -475,25 +502,105 @@ async function checkAndRecord(
   contentPreview?: string
 ): Promise<boolean> {
   const key = buildKey(userId, type, forDate, extraDiscriminator)
+  const now = new Date()
 
-  const existing = await NotificationLog.findOne({ key }).select('status').lean()
+  const existing = await NotificationLog.findOne({ key })
+    .select('status attempts maxAttempts nextRetryAt errorCategory lastAttemptAt updatedAt')
+    .lean()
+
   if (existing) {
     if (existing.status === 'failed') {
-      // Retry: remove the failed record so we can re-claim it this run.
-      // If the grace window has closed the outer processor already returned early,
-      // so we only reach this point when re-delivery is still valid.
-      await NotificationLog.deleteOne({ key }).catch(() => undefined)
+      const attempts = existing.attempts ?? 1
+      const maxAttempts = existing.maxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS
+      if (existing.errorCategory === 'permanent' || attempts >= maxAttempts) {
+        await NotificationLog.updateOne(
+          { key, status: 'failed' },
+          { $set: { status: 'dead_letter' as NotificationDeliveryStatus } }
+        ).catch(() => undefined)
+        return true
+      }
+
+      if (existing.nextRetryAt && new Date(existing.nextRetryAt).getTime() > now.getTime()) {
+        // Backoff delay has not elapsed yet
+        return true
+      }
+
+      const claimed = await NotificationLog.findOneAndUpdate(
+        { key, status: 'failed' },
+        {
+          $set: {
+            status:        'pending' as NotificationDeliveryStatus,
+            lastAttemptAt: now,
+            ...(contentPreview ? { contentPreview: contentPreview.slice(0, 200) } : {}),
+          },
+          $unset: { nextRetryAt: 1 },
+        },
+        { new: true }
+      )
+      if (!claimed) return true
       logger.info('[notifScheduler] Retrying failed notification', {
         userId: userId.toString(),
         type,
         forDate,
         extraDiscriminator,
+        attempt: attempts + 1,
       })
-      // Fall through to create a fresh 'pending' record below.
-    } else {
-      // pending / processing / sent_to_smtp — skip
+      return false
+    }
+
+    if (existing.status === 'processing') {
+      const lastTouch = existing.lastAttemptAt ?? existing.updatedAt
+      if (lastTouch && now.getTime() - new Date(lastTouch).getTime() >= STALE_PROCESSING_MS) {
+        const staleCutoff = new Date(now.getTime() - STALE_PROCESSING_MS)
+        const reclaimed = await NotificationLog.findOneAndUpdate(
+          {
+            key,
+            status: 'processing',
+            $or: [
+              { lastAttemptAt: { $lte: staleCutoff } },
+              { lastAttemptAt: null, updatedAt: { $lte: staleCutoff } },
+            ],
+          },
+          {
+            $set: {
+              status:        'pending' as NotificationDeliveryStatus,
+              lastAttemptAt: now,
+              errorMessage:  'Recovered from stale processing state',
+            },
+          },
+          { new: true }
+        )
+        if (reclaimed) {
+          logger.warn('[notifScheduler] Reclaimed stale processing notification', {
+            userId: userId.toString(),
+            type,
+            forDate,
+          })
+          return false
+        }
+      }
       return true
     }
+
+    if (
+      existing.status === 'pending' &&
+      existing.nextRetryAt &&
+      new Date(existing.nextRetryAt).getTime() <= now.getTime()
+    ) {
+      // Explicit admin manual retry queued this entry with nextRetryAt <= now
+      const claimedManual = await NotificationLog.findOneAndUpdate(
+        { key, status: 'pending', nextRetryAt: { $lte: now } },
+        {
+          $set:   { lastAttemptAt: now },
+          $unset: { nextRetryAt: 1 },
+        },
+        { new: true }
+      )
+      if (claimedManual) return false
+    }
+
+    // pending (active concurrent claim) / sent_to_smtp / skipped / dead_letter — skip
+    return true
   }
 
   try {
@@ -502,8 +609,11 @@ async function checkAndRecord(
       userId,
       type,
       forDate,
-      scheduledAt: scheduledAt ?? new Date(),
-      status:      'pending' as NotificationDeliveryStatus,
+      scheduledAt:    scheduledAt ?? now,
+      status:         'pending' as NotificationDeliveryStatus,
+      attempts:       0,
+      maxAttempts:    DEFAULT_MAX_RETRY_ATTEMPTS,
+      lastAttemptAt:  now,
       contentPreview: (contentPreview ?? '').slice(0, 200),
     })
     return false // claimed — proceed to send
@@ -555,7 +665,7 @@ function stripHtmlForSnapshot(html: string): string {
  * Sets status → 'sent_to_smtp' and records sentAt = now.
  * Optionally stores the email subject and a plain-text body snapshot.
  */
-async function markNotificationSent(
+export async function markNotificationSent(
   userId: mongoose.Types.ObjectId,
   type: ScheduledNotificationType,
   forDate: string,
@@ -565,8 +675,11 @@ async function markNotificationSent(
 ): Promise<void> {
   const key = buildKey(userId, type, forDate, extraDiscriminator)
   const update: Record<string, unknown> = {
-    status: 'sent_to_smtp' as NotificationDeliveryStatus,
-    sentAt: new Date(),
+    status:        'sent_to_smtp' as NotificationDeliveryStatus,
+    sentAt:        new Date(),
+    lastAttemptAt: new Date(),
+    errorMessage:  null,
+    errorCategory: null,
   }
   if (emailSubject) {
     update.emailSubject = emailSubject.slice(0, 500)
@@ -574,30 +687,51 @@ async function markNotificationSent(
   if (emailBodyHtml) {
     update.emailBodySnapshot = stripHtmlForSnapshot(emailBodyHtml)
   }
-  await NotificationLog.updateOne({ key }, { $set: update }).catch(() => undefined)
+  await NotificationLog.updateOne(
+    { key },
+    { $set: update, $unset: { nextRetryAt: 1 } }
+  ).catch(() => undefined)
 }
 
 /**
- * Mark a notification log entry as failed.
- * Sanitises the error message to never include credentials.
+ * Mark a notification log entry as failed (or promote to dead_letter when permanent
+ * or max attempts reached). Sanitises the error message to never include credentials.
  */
-async function markNotificationFailed(
+export async function markNotificationFailed(
   userId: mongoose.Types.ObjectId,
   type: ScheduledNotificationType,
   forDate: string,
   extraDiscriminator = '',
-  errorMessage?: string
+  errorMessage?: string,
+  errorCategory?: EmailErrorCategory
 ): Promise<void> {
   const key = buildKey(userId, type, forDate, extraDiscriminator)
   const safe = (errorMessage ?? 'unknown error')
     .replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
     .slice(0, 500)
+
+  const now = new Date()
+  const doc = await NotificationLog.findOne({ key })
+    .select('attempts maxAttempts')
+    .lean()
+    .catch(() => null)
+
+  const attempts    = (doc?.attempts ?? 0) + 1
+  const maxAttempts = doc?.maxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS
+  const isPermanent = errorCategory === 'permanent' || attempts >= maxAttempts
+  const nextStatus: NotificationDeliveryStatus = isPermanent ? 'dead_letter' : 'failed'
+
   await NotificationLog.updateOne(
     { key },
     {
       $set: {
-        status:       'failed' as NotificationDeliveryStatus,
-        errorMessage: safe,
+        status:        nextStatus,
+        errorMessage:  safe,
+        errorCategory: errorCategory ?? null,
+        attempts,
+        maxAttempts,
+        lastAttemptAt: now,
+        nextRetryAt:   isPermanent ? null : new Date(now.getTime() + computeRetryBackoffMs(attempts)),
       },
     }
   ).catch(() => undefined)
@@ -630,20 +764,32 @@ async function markNotificationSkipped(
 
 // ─── Type definitions ─────────────────────────────────────────────────────────
 
-interface NotifPrefs {
-  taskReminders:  boolean
-  habitReminders: boolean
-  spendingAlerts: boolean
-  dailySummary:   boolean
+export interface NotifPrefs {
+  taskReminders:       boolean
+  habitReminders:      boolean
+  spendingAlerts:      boolean
+  dailySummary:        boolean
+  weeklySummary?:      boolean
+  monthlySummary?:     boolean
+  savingsAlerts?:      boolean
+  inAppEnabled?:       boolean
+  browserPushEnabled?: boolean
+  desktopPushEnabled?: boolean
+  androidPushEnabled?: boolean
+  quietHoursEnabled?:  boolean
+  quietHoursStart?:    string
+  quietHoursEnd?:      string
+  summaryDeliveryTime?: string
 }
 
-interface EmailNotifPrefs {
-  enabled:        boolean
-  taskReminders:  boolean
-  habitReminders: boolean
-  spendingAlerts: boolean
-  dailySummary:   boolean
-  weeklySummary:  boolean
+export interface EmailNotifPrefs {
+  enabled:         boolean
+  taskReminders:   boolean
+  habitReminders:  boolean
+  spendingAlerts:  boolean
+  dailySummary:    boolean
+  weeklySummary:   boolean
+  monthlySummary?: boolean
 }
 
 interface UserRecord {
@@ -651,6 +797,7 @@ interface UserRecord {
   publicId:                string
   name:                    string
   email:                   string
+  emailVerified?:          boolean
   timezone:                string
   notificationPreferences: NotifPrefs
   emailNotifications:      EmailNotifPrefs
@@ -687,9 +834,10 @@ interface UserResult {
  * Determine whether an email should be sent for a given category.
  *
  * Rules (all must be true):
- *   1. emailNotifications.enabled is true  (master switch)
- *   2. The per-category flag is true
- *   3. The user has a valid email address
+ *   1. emailVerified is true (defaults true for backward-compatible unit helpers)
+ *   2. emailNotifications.enabled is true  (master switch)
+ *   3. The per-category flag is true (optional monthlySummary defaults to true)
+ *   4. The user has a valid email address
  *
  * The email address is ALWAYS sourced from the user's DB record — never from
  * client input.
@@ -697,10 +845,16 @@ interface UserResult {
 export function shouldSendEmail(
   emailPrefs: EmailNotifPrefs,
   categoryKey: keyof Omit<EmailNotifPrefs, 'enabled'>,
-  userEmail: string
+  userEmail: string,
+  emailVerified = true
 ): boolean {
+  if (!emailVerified) return false
   if (!emailPrefs.enabled) return false
-  if (!emailPrefs[categoryKey]) return false
+  if (categoryKey === 'monthlySummary') {
+    if (emailPrefs.monthlySummary === false) return false
+  } else if (!emailPrefs[categoryKey]) {
+    return false
+  }
   if (!userEmail || !userEmail.includes('@')) return false
   return true
 }
@@ -715,6 +869,8 @@ interface DeliveryOptions {
   emailPrefs:      EmailNotifPrefs
   emailPrefKey:    keyof Omit<EmailNotifPrefs, 'enabled'>
   userEmail:       string
+  emailVerified?:  boolean
+  unsubscribeUrl?: string
   /** Idempotency discriminators — used to update the log entry status. */
   notifType:       ScheduledNotificationType
   forDate:         string
@@ -743,41 +899,41 @@ interface DeliveryOptions {
  * Channel independence: a failure in push does not abort email, and vice versa.
  * The recipient email address is always taken from `opts.userEmail` which must
  * be the authenticated user's registered address from the database.
- *
- * After all channels are attempted, the NotificationLog entry is updated:
- *   → sent_to_smtp  if email was attempted and succeeded
- *   → failed        if email was the only channel and it failed
- *   → sent_to_smtp  if in-app/push succeeded (email not configured/enabled)
  */
 async function deliver(opts: DeliveryOptions): Promise<void> {
   const {
     userId, lifeFlowId, prefs, prefKey,
-    emailPrefs, emailPrefKey, userEmail,
+    emailPrefs, emailPrefKey, userEmail, emailVerified = true, unsubscribeUrl,
     notifType, forDate, extraDiscriminator,
     inApp, push, email,
   } = opts
 
-  if (!prefs[prefKey]) return // user has this category disabled
+  if (prefs[prefKey] === false) return // user has this category disabled
 
   let emailOk = false
   let emailAttempted = false
 
   // ── In-app ─────────────────────────────────────────────────────────────────
-  await Notification.create({
-    userId,
-    lifeFlowId,
-    title:   inApp.title,
-    message: inApp.message,
-    type:    inApp.type,
-  }).catch((err: unknown) => {
-    logger.warn('[notifScheduler] In-app creation failed', {
-      userId: userId.toString(),
-      errorMessage: err instanceof Error ? err.message : String(err),
+  if (prefs.inAppEnabled !== false) {
+    await Notification.create({
+      userId,
+      lifeFlowId,
+      title:   inApp.title,
+      message: inApp.message,
+      type:    inApp.type,
+    }).catch((err: unknown) => {
+      logger.warn('[notifScheduler] In-app creation failed', {
+        userId: userId.toString(),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
     })
-  })
+  }
 
   // ── Push ───────────────────────────────────────────────────────────────────
-  if (push) {
+  if (
+    push &&
+    (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false)
+  ) {
     await sendPushToUser(userId, push).catch((err: unknown) => {
       logger.warn('[notifScheduler] Push delivery failed', {
         userId: userId.toString(),
@@ -787,10 +943,7 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
   }
 
   // ── Email ──────────────────────────────────────────────────────────────────
-  // Only send when the user has email notifications enabled for this category.
-  // The recipient is always the user's own registered address — never a
-  // client-supplied address.
-  if (email && shouldSendEmail(emailPrefs, emailPrefKey, userEmail)) {
+  if (email && shouldSendEmail(emailPrefs, emailPrefKey, userEmail, emailVerified)) {
     emailAttempted = true
     logger.info('[EMAIL] notification preparing', {
       userId:           userId.toString(),
@@ -806,6 +959,14 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
         subject: email.subject,
         html:    email.html,
         text:    email.text,
+        ...(unsubscribeUrl
+          ? {
+              headers: {
+                'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+              },
+            }
+          : {}),
       })
 
       if (result.ok) {
@@ -818,15 +979,16 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
         logger.warn('[EMAIL] delivery failed', {
           notificationType: emailPrefKey,
           error:            result.error ?? 'provider returned non-ok',
+          errorCategory:    result.errorCategory,
         })
         await markNotificationFailed(
           userId, notifType, forDate, extraDiscriminator ?? '',
-          result.error ?? 'provider returned non-ok'
+          result.error ?? 'provider returned non-ok',
+          result.errorCategory
         )
         return
       }
     } catch (err: unknown) {
-      // Email failure never aborts in-app or push — log and continue.
       const sanitisedError = err instanceof Error
         ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
         : 'unexpected error'
@@ -836,15 +998,12 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
         error:            sanitisedError,
       })
       await markNotificationFailed(
-        userId, notifType, forDate, extraDiscriminator ?? '', sanitisedError
+        userId, notifType, forDate, extraDiscriminator ?? '', sanitisedError, 'transient'
       )
       return
     }
   }
 
-  // ── Update status ──────────────────────────────────────────────────────────
-  // Mark sent_to_smtp if email was successfully delivered, or if in-app/push
-  // ran (email was not configured/required for this notification).
   if (!emailAttempted || emailOk) {
     await markNotificationSent(
       userId, notifType, forDate, extraDiscriminator ?? '',
@@ -887,10 +1046,18 @@ async function processMorningBrief(
   appUrl: string,
   graceSeconds = 3600
 ): Promise<{ sent: boolean }> {
-  // Morning brief requires email to be enabled and tested
+  // Morning brief requires email to be enabled, tested, and verified
   if (!user.notificationsTested) return { sent: false }
-  if (!user.emailNotifications.enabled) return { sent: false }
-  if (!user.emailNotifications.dailySummary) return { sent: false }
+  if (
+    !shouldSendEmail(
+      user.emailNotifications,
+      'dailySummary',
+      user.email,
+      user.emailVerified !== false
+    )
+  ) {
+    return { sent: false }
+  }
 
   const tz      = user.timezone
   const today   = dateInTimezone(now, tz)
@@ -949,9 +1116,7 @@ async function processMorningBrief(
   if (!hasContent) {
     // Release the slot so it isn't counted as a skip forever
     await NotificationLog.deleteOne({
-      userId:  user._id,
-      type:    'MORNING_BRIEF',
-      forDate: today,
+      key: buildKey(user._id, 'MORNING_BRIEF', today),
     }).catch(() => undefined)
     return { sent: false }
   }
@@ -967,10 +1132,10 @@ async function processMorningBrief(
     activeGoals.length > 0 ? `${activeGoals.length} active goal(s)` : null,
   ].filter(Boolean).join(' · ')
 
-  // Update the content preview now that we know the content
+  const logKey = buildKey(user._id, 'MORNING_BRIEF', today)
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'MORNING_BRIEF', forDate: today },
-    { $set: { contentPreview: preview.slice(0, 200), status: 'processing' } }
+    { key: logKey },
+    { $set: { contentPreview: preview.slice(0, 200), status: 'processing', lastAttemptAt: new Date() } }
   ).catch(() => undefined)
 
   const emailContent = buildMorningBriefEmail({
@@ -986,15 +1151,22 @@ async function processMorningBrief(
     totalGoals:        activeGoals.length,
     appUrl,
   })
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'dailySummary', appUrl)
 
   const notifier = await getNotificationService()
   let emailOk = false
+  let errCategory: EmailErrorCategory | undefined
+  let errMsg = 'email provider returned non-ok'
   try {
     const result = await notifier.send({
       to:      user.email,
       subject: emailContent.subject,
       html:    emailContent.html,
       text:    emailContent.text,
+      headers: {
+        'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      },
     })
     emailOk = result.ok
     if (result.ok) {
@@ -1003,9 +1175,11 @@ async function processMorningBrief(
         messageId:        result.messageId,
       })
     } else {
+      errCategory = result.errorCategory
+      errMsg = result.error ?? 'provider returned non-ok'
       logger.warn('[EMAIL] delivery failed', {
         notificationType: 'morningBrief',
-        error: result.error ?? 'provider returned non-ok',
+        error: errMsg,
       })
     }
   } catch (err: unknown) {
@@ -1016,7 +1190,7 @@ async function processMorningBrief(
       userId: user._id.toString(),
       error:  sanitisedError,
     })
-    await markNotificationFailed(user._id, 'MORNING_BRIEF', today, '', sanitisedError)
+    await markNotificationFailed(user._id, 'MORNING_BRIEF', today, '', sanitisedError, 'transient')
     return { sent: false }
   }
 
@@ -1026,17 +1200,29 @@ async function processMorningBrief(
       emailContent.subject,
       emailContent.html,
     )
-    // Create an in-app notification as well
-    await Notification.create({
-      userId:     user._id,
-      lifeFlowId: user.publicId,
-      title:      `Good morning! Here's your day`,
-      message:    preview,
-      type:       'general',
-    }).catch(() => undefined)
+    if (user.notificationPreferences.inAppEnabled !== false) {
+      await Notification.create({
+        userId:     user._id,
+        lifeFlowId: user.publicId,
+        title:      `Good morning! Here's your day`,
+        message:    preview,
+        type:       'general',
+      }).catch(() => undefined)
+    }
+    if (
+      user.notificationPreferences.browserPushEnabled !== false ||
+      user.notificationPreferences.androidPushEnabled !== false
+    ) {
+      await sendPushToUser(user._id, {
+        title: `Good morning! Here's your day`,
+        body:  preview,
+        url:   '/app/dashboard',
+        tag:   'MORNING_BRIEF',
+      }).catch(() => undefined)
+    }
   } else {
     await markNotificationFailed(
-      user._id, 'MORNING_BRIEF', today, '', 'email provider returned non-ok'
+      user._id, 'MORNING_BRIEF', today, '', errMsg, errCategory
     )
     return { sent: false }
   }
@@ -1078,20 +1264,14 @@ async function processIncompleteTasks(
 
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
 
+  if (isQuietForUser(now, tz, prefs)) return { sent: false }
+
   const alreadySent = await checkAndRecord(
     user._id, 'TASK_INCOMPLETE_TODAY', today, '',
     targetUtc,
     'Incomplete tasks check'
   )
   if (alreadySent) return { sent: false }
-
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) {
-    await NotificationLog.deleteOne({
-      userId: user._id, type: 'TASK_INCOMPLETE_TODAY', forDate: today,
-    }).catch(() => undefined)
-    return { sent: false }
-  }
 
   const tasks = await Task.find({
     userId:    user._id,
@@ -1275,7 +1455,12 @@ async function processTomorrowPreview(
 // Covers today's tasks, habits, and expenses.
 // Not sent if there is nothing to report.
 
-async function processDailySummary(
+function resolveSummaryDeliveryTime(candidate: string | undefined): string {
+  if (!candidate) return '23:55'
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.trim()) ? candidate.trim() : '23:55'
+}
+
+export async function processDailySummary(
   user: UserRecord,
   now: Date,
   appUrl: string,
@@ -1287,15 +1472,15 @@ async function processDailySummary(
   const tz    = user.timezone
   const today = dateInTimezone(now, tz)
 
-  // Target: 23:55 local
-  const targetUtc = localTimeToUtc(today, '23:55', tz)
+  // Target: user's configured summaryDeliveryTime (default 23:55 local)
+  const targetUtc = localTimeToUtc(today, resolveSummaryDeliveryTime(prefs.summaryDeliveryTime), tz)
   if (!targetUtc) return { sent: false }
 
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: false }
+  if (isQuietForUser(now, tz, prefs)) return { sent: false }
 
+  const logKey = buildKey(user._id, 'DAILY_SUMMARY', today)
   const alreadySent = await checkAndRecord(
     user._id, 'DAILY_SUMMARY', today, '',
     targetUtc,
@@ -1303,21 +1488,48 @@ async function processDailySummary(
   )
   if (alreadySent) return { sent: false }
 
-  const [tasksCompleted, tasksRemaining, allDailyHabits, completedLogs, todayExpenses] =
-    await Promise.all([
-      Task.countDocuments({ userId: user._id, dueDate: today, completed: true }),
-      Task.countDocuments({ userId: user._id, dueDate: today, completed: false }),
-      Habit.countDocuments({ userId: user._id, frequency: 'daily' }),
-      HabitLog.countDocuments({ userId: user._id, date: today, completed: true }),
-      Expense.countDocuments({ userId: user._id, date: today }),
-    ])
+  const [ty, tm, td] = today.split('-').map(Number)
+  const nextThreeDaysEnd = new Date(Date.UTC(ty, tm - 1, td + 3)).toISOString().split('T')[0]
+
+  const [
+    tasksCompleted,
+    tasksRemaining,
+    allDailyHabits,
+    completedLogs,
+    todayExpensesDocs,
+    upcomingSubsCount,
+    todaySavingsAgg,
+  ] = await Promise.all([
+    Task.countDocuments({ userId: user._id, dueDate: today, completed: true }),
+    Task.countDocuments({ userId: user._id, dueDate: today, completed: false }),
+    Habit.countDocuments({ userId: user._id, frequency: 'daily' }),
+    HabitLog.countDocuments({ userId: user._id, date: today, completed: true }),
+    Expense.find({ userId: user._id, date: today }).select('amount entryType').lean(),
+    Subscription.countDocuments({
+      userId: user._id,
+      status: 'active',
+      nextBillingDate: { $gte: today, $lte: nextThreeDaysEnd },
+    }),
+    SavingsContribution.aggregate([
+      { $match: { userId: user._id, date: today } },
+      { $group: { _id: null, totalMinor: { $sum: '$amountMinor' }, count: { $sum: 1 } } },
+    ]),
+  ])
+
+  const todaySpent = todayExpensesDocs
+    .filter((e) => e.entryType !== 'income')
+    .reduce((sum, e) => sum + (e.amount ?? 0), 0)
+  const savingsMinorToday = todaySavingsAgg[0]?.totalMinor ?? 0
 
   const hasAnything =
-    tasksCompleted > 0 || tasksRemaining > 0 || allDailyHabits > 0 || todayExpenses > 0
+    tasksCompleted > 0 ||
+    tasksRemaining > 0 ||
+    allDailyHabits > 0 ||
+    todayExpensesDocs.length > 0 ||
+    upcomingSubsCount > 0 ||
+    savingsMinorToday > 0
   if (!hasAnything) {
-    await NotificationLog.deleteOne({
-      userId: user._id, type: 'DAILY_SUMMARY', forDate: today,
-    }).catch(() => undefined)
+    await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
     return { sent: false }
   }
 
@@ -1331,9 +1543,10 @@ async function processDailySummary(
     const agg = await Expense.aggregate([
       {
         $match: {
-          userId:   user._id,
-          category: budget.category,
-          date:     { $gte: startOfMonth, $lte: today },
+          userId:    user._id,
+          category:  budget.category,
+          entryType: { $ne: 'income' },
+          date:      { $gte: startOfMonth, $lte: today },
         },
       },
       { $group: { _id: null, total: { $sum: '$amount' } } },
@@ -1350,29 +1563,43 @@ async function processDailySummary(
     }
   }
 
-  const dateLabel    = formatDateLabel(today, tz)
-  const summaryTitle = 'Your LifeFlow daily summary'
-  const summaryMsg   = [
+  const todaySpentFormatted = todaySpent > 0 ? `₹${todaySpent.toLocaleString('en-IN')}` : undefined
+  const upcomingPaymentsSummary =
+    upcomingSubsCount > 0
+      ? `${upcomingSubsCount} subscription renewal${upcomingSubsCount > 1 ? 's' : ''} due in the next 3 days`
+      : undefined
+  const savingsSummary =
+    savingsMinorToday > 0
+      ? `Saved ₹${Math.round(savingsMinorToday / 100).toLocaleString('en-IN')} today`
+      : undefined
+
+  const dateLabel      = formatDateLabel(today, tz)
+  const summaryTitle   = 'Your LifeFlow daily summary'
+  const summaryMsg     = [
     `Tasks: ${tasksCompleted} done, ${tasksRemaining} remaining`,
     `Habits: ${completedLogs}/${allDailyHabits} completed`,
+    ...(todaySpentFormatted ? [`Spent: ${todaySpentFormatted}`] : []),
     ...(spendingNote ? [spendingNote] : []),
   ].join(' · ')
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'dailySummary', appUrl)
 
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'DAILY_SUMMARY', forDate: today },
-    { $set: { status: 'processing', contentPreview: summaryMsg.slice(0, 200) } }
+    { key: logKey },
+    { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: summaryMsg.slice(0, 200) } }
   ).catch(() => undefined)
 
   await deliver({
-    userId:       user._id,
-    lifeFlowId:   user.publicId,
+    userId:         user._id,
+    lifeFlowId:     user.publicId,
     prefs,
-    prefKey:      'dailySummary',
-    emailPrefs:   user.emailNotifications,
-    emailPrefKey: 'dailySummary',
-    userEmail:    user.email,
-    notifType:    'DAILY_SUMMARY',
-    forDate:      today,
+    prefKey:        'dailySummary',
+    emailPrefs:     user.emailNotifications,
+    emailPrefKey:   'dailySummary',
+    userEmail:      user.email,
+    emailVerified:  user.emailVerified !== false,
+    unsubscribeUrl,
+    notifType:      'DAILY_SUMMARY',
+    forDate:        today,
     inApp: {
       title:   summaryTitle,
       message: summaryMsg,
@@ -1392,6 +1619,10 @@ async function processDailySummary(
       habitsCompleted: completedLogs,
       habitsTotal:     allDailyHabits,
       spendingNote,
+      todaySpentFormatted,
+      upcomingPaymentsSummary,
+      savingsSummary,
+      unsubscribeUrl,
       appUrl,
     }),
   })
@@ -1402,7 +1633,7 @@ async function processDailySummary(
     tasksRemaining,
     habitsCompleted: completedLogs,
     habitsTotal:     allDailyHabits,
-    todayExpenses,
+    todayExpenses:   todayExpensesDocs.length,
   })
   return { sent: true }
 }
@@ -1412,19 +1643,26 @@ async function processDailySummary(
 // Sent every Sunday at 22:00 (10 PM) local time.
 // Covers the 7-day period ending today (Mon–Sun).
 
-async function processWeeklySummary(
+export async function processWeeklySummary(
   user: UserRecord,
   now: Date,
   appUrl: string,
   graceSeconds = 3600
 ): Promise<{ sent: boolean }> {
-  const tz  = user.timezone
-  const dow = localDayOfWeek(now, tz) // 0 = Sunday
+  const tz    = user.timezone
+  const dow   = localDayOfWeek(now, tz) // 0 = Sunday
+  const prefs = user.notificationPreferences
 
   if (dow !== 0) return { sent: false }
 
-  if (!user.emailNotifications.enabled)       return { sent: false }
-  if (!user.emailNotifications.weeklySummary) return { sent: false }
+  const wantInAppOrPush = prefs.weeklySummary !== false
+  const wantEmail = shouldSendEmail(
+    user.emailNotifications,
+    'weeklySummary',
+    user.email,
+    user.emailVerified !== false
+  )
+  if (!wantInAppOrPush && !wantEmail) return { sent: false }
 
   const today = dateInTimezone(now, tz)
 
@@ -1433,11 +1671,11 @@ async function processWeeklySummary(
 
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: false }
+  if (isQuietForUser(now, tz, prefs)) return { sent: false }
 
   const weekStart = subtractDays(today, 6)
   const weekKey   = `${weekStart}:${today}`
+  const logKey    = buildKey(user._id, 'WEEKLY_SUMMARY', today, weekKey)
 
   const alreadySent = await checkAndRecord(
     user._id, 'WEEKLY_SUMMARY', today, weekKey,
@@ -1446,12 +1684,16 @@ async function processWeeklySummary(
   )
   if (alreadySent) return { sent: false }
 
+  const [wy, wm, wd] = today.split('-').map(Number)
+  const nextWeekEnd  = new Date(Date.UTC(wy, wm - 1, wd + 7)).toISOString().split('T')[0]
+
   const [
     tasksCompleted,
     tasksTotal,
     allDailyHabits,
     completedHabitLogs,
     weekExpenses,
+    upcomingSubsCount,
   ] = await Promise.all([
     Task.countDocuments({
       userId: user._id, dueDate: { $gte: weekStart, $lte: today }, completed: true,
@@ -1464,22 +1706,27 @@ async function processWeeklySummary(
       userId: user._id, date: { $gte: weekStart, $lte: today }, completed: true,
     }),
     Expense.find({ userId: user._id, date: { $gte: weekStart, $lte: today } })
-      .select('category')
+      .select('category amount entryType')
       .lean(),
+    Subscription.countDocuments({
+      userId: user._id,
+      status: 'active',
+      nextBillingDate: { $gt: today, $lte: nextWeekEnd },
+    }),
   ])
 
   const habitsTotal = allDailyHabits * 7
 
-  const hasAnything = tasksTotal > 0 || habitsTotal > 0 || weekExpenses.length > 0
+  const hasAnything = tasksTotal > 0 || habitsTotal > 0 || weekExpenses.length > 0 || upcomingSubsCount > 0
   if (!hasAnything) {
-    await NotificationLog.deleteOne({
-      userId: user._id, type: 'WEEKLY_SUMMARY', forDate: today,
-    }).catch(() => undefined)
+    await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
     return { sent: false }
   }
 
+  const spendingEntries = weekExpenses.filter((e) => e.entryType !== 'income')
+  const totalSpent = spendingEntries.reduce((sum, e) => sum + (e.amount ?? 0), 0)
   const catCounts: Record<string, number> = {}
-  for (const e of weekExpenses) {
+  for (const e of spendingEntries) {
     catCounts[e.category] = (catCounts[e.category] ?? 0) + 1
   }
   const topCat = Object.entries(catCounts).sort((a, b) => b[1] - a[1])[0]?.[0]
@@ -1498,90 +1745,344 @@ async function processWeeklySummary(
   for (const h of habitLogDates) activeDaysSet.add(h.date)
   const activeDays = activeDaysSet.size
 
-  const weekLabel = weekRangeLabel(weekStart, today, tz)
-  const preview   = `Tasks ${tasksCompleted}/${tasksTotal} · Habits ${completedHabitLogs}/${habitsTotal} · ${weekExpenses.length} txn`
+  const totalSpentFormatted =
+    totalSpent > 0 ? `₹${Math.round(totalSpent).toLocaleString('en-IN')}` : undefined
+  const upcomingPaymentsSummary =
+    upcomingSubsCount > 0
+      ? `${upcomingSubsCount} upcoming subscription renewal${upcomingSubsCount > 1 ? 's' : ''} next week`
+      : undefined
+  const weekLabel      = weekRangeLabel(weekStart, today, tz)
+  const preview        = `Tasks ${tasksCompleted}/${tasksTotal} · Habits ${completedHabitLogs}/${habitsTotal} · ${spendingEntries.length} txn`
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'weeklySummary', appUrl)
 
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'WEEKLY_SUMMARY', forDate: today },
-    { $set: { status: 'processing', contentPreview: preview.slice(0, 200) } }
+    { key: logKey },
+    { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: preview.slice(0, 200) } }
   ).catch(() => undefined)
 
-  const notifier = await getNotificationService()
   const { subject, html, text } = buildWeeklySummaryEmail({
-    toName:             user.name,
+    toName:                  user.name,
     weekLabel,
     tasksCompleted,
     tasksTotal,
-    habitsCompleted:    completedHabitLogs,
+    habitsCompleted:         completedHabitLogs,
     habitsTotal,
-    expenseCount:       weekExpenses.length,
+    expenseCount:            spendingEntries.length,
     topExpenseCategory,
+    totalSpentFormatted,
+    upcomingPaymentsSummary,
     activeDays,
+    unsubscribeUrl,
     appUrl,
   })
 
   let emailOk = false
-  try {
-    const result = await notifier.send({
-      to: user.email, subject, html, text,
-    })
-    emailOk = result.ok
-    if (result.ok) {
-      logger.info('[EMAIL] sent successfully', {
-        notificationType: 'weeklySummary',
-        messageId:        result.messageId,
+  let errCategory: EmailErrorCategory | undefined
+  let errMsg = 'provider returned non-ok'
+
+  if (wantEmail) {
+    try {
+      const notifier = await getNotificationService()
+      const result   = await notifier.send({
+        to: user.email,
+        subject,
+        html,
+        text,
+        headers: {
+          'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
       })
-    } else {
+      emailOk = result.ok
+      if (result.ok) {
+        logger.info('[EMAIL] sent successfully', {
+          notificationType: 'weeklySummary',
+          messageId:        result.messageId,
+        })
+      } else {
+        errCategory = result.errorCategory
+        errMsg = result.error ?? 'provider returned non-ok'
+        logger.warn('[EMAIL] delivery failed', {
+          notificationType: 'weeklySummary',
+          error:            errMsg,
+        })
+      }
+    } catch (err: unknown) {
+      const sanitisedError = err instanceof Error
+        ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
+        : 'unexpected error'
       logger.warn('[EMAIL] delivery failed', {
         notificationType: 'weeklySummary',
-        error:            result.error ?? 'provider returned non-ok',
+        error: sanitisedError,
       })
+      await markNotificationFailed(user._id, 'WEEKLY_SUMMARY', today, weekKey, sanitisedError, 'transient')
+      return { sent: false }
     }
-  } catch (err: unknown) {
-    const sanitisedError = err instanceof Error
-      ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
-      : 'unexpected error'
-    logger.warn('[EMAIL] delivery failed', {
-      notificationType: 'weeklySummary',
-      error: sanitisedError,
-    })
-    await markNotificationFailed(user._id, 'WEEKLY_SUMMARY', today, weekKey, sanitisedError)
-    return { sent: false }
   }
 
-  if (emailOk) {
-    await markNotificationSent(
-      user._id, 'WEEKLY_SUMMARY', today, weekKey,
-      subject,
-      html,
-    )
-  } else {
+  if (wantEmail && !emailOk) {
     await markNotificationFailed(
-      user._id, 'WEEKLY_SUMMARY', today, weekKey, 'provider returned non-ok'
+      user._id, 'WEEKLY_SUMMARY', today, weekKey, errMsg, errCategory
     )
     return { sent: false }
   }
 
-  await Notification.create({
-    userId:     user._id,
-    lifeFlowId: user.publicId,
-    title:      'Your weekly summary is ready',
-    message:    preview,
-    type:       'general',
-  }).catch((err: unknown) => {
-    logger.warn('[notifScheduler] In-app weekly summary creation failed', {
-      userId:       user._id.toString(),
-      errorMessage: err instanceof Error ? err.message : String(err),
+  await markNotificationSent(
+    user._id,
+    'WEEKLY_SUMMARY',
+    today,
+    weekKey,
+    wantEmail ? subject : undefined,
+    wantEmail ? html : undefined
+  )
+
+  if (prefs.inAppEnabled !== false) {
+    await Notification.create({
+      userId:     user._id,
+      lifeFlowId: user.publicId,
+      title:      'Your weekly summary is ready',
+      message:    preview,
+      type:       'general',
+    }).catch((err: unknown) => {
+      logger.warn('[notifScheduler] In-app weekly summary creation failed', {
+        userId:       user._id.toString(),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
     })
-  })
+  }
+
+  if (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false) {
+    await sendPushToUser(user._id, {
+      title: 'Your weekly summary is ready',
+      body:  preview,
+      url:   '/app/dashboard',
+      tag:   'WEEKLY_SUMMARY',
+    }).catch(() => undefined)
+  }
 
   logger.info('[notifScheduler] WEEKLY_SUMMARY sent', {
     userId:          user._id.toString(),
     weekLabel,
     tasksCompleted,
     habitsCompleted: completedHabitLogs,
-    expenseCount:    weekExpenses.length,
+    expenseCount:    spendingEntries.length,
     activeDays,
+  })
+  return { sent: true }
+}
+
+// ─── 4B. Monthly summary (1st of month at 8 PM, reporting previous month) ───
+
+export async function processMonthlySummary(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600
+): Promise<{ sent: boolean }> {
+  const tz    = user.timezone
+  const today = dateInTimezone(now, tz)
+  const [yr, mo, day] = today.split('-').map(Number)
+  if (day !== 1) return { sent: false }
+
+  const prefs = user.notificationPreferences
+  const wantInAppOrPush = prefs.monthlySummary !== false
+  const wantEmail = shouldSendEmail(
+    user.emailNotifications,
+    'monthlySummary',
+    user.email,
+    user.emailVerified !== false
+  )
+  if (!wantInAppOrPush && !wantEmail) return { sent: false }
+
+  const targetUtc = localTimeToUtc(today, '20:00', tz)
+  if (!targetUtc) return { sent: false }
+  if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
+  if (isQuietForUser(now, tz, prefs)) return { sent: false }
+
+  // Previous calendar month bounds
+  const prevMonthDate  = new Date(Date.UTC(yr, mo - 2, 1, 12))
+  const prevYear       = prevMonthDate.getUTCFullYear()
+  const prevMonthNum   = prevMonthDate.getUTCMonth() + 1
+  const prevMonth      = `${prevYear}-${String(prevMonthNum).padStart(2, '0')}`
+  const daysInMonth    = new Date(Date.UTC(prevYear, prevMonthNum, 0)).getUTCDate()
+  const prevStart      = `${prevMonth}-01`
+  const prevEnd        = `${prevMonth}-${String(daysInMonth).padStart(2, '0')}`
+  const monthLabel     = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    month:    'long',
+    year:     'numeric',
+  }).format(prevMonthDate)
+
+  const logKey = buildKey(user._id, 'MONTHLY_SUMMARY', prevMonth)
+  const alreadySent = await checkAndRecord(
+    user._id, 'MONTHLY_SUMMARY', prevMonth, '',
+    targetUtc,
+    `Monthly summary for ${monthLabel}`
+  )
+  if (alreadySent) return { sent: false }
+
+  const [
+    tasksCompleted,
+    tasksTotal,
+    allDailyHabits,
+    completedHabitLogs,
+    monthExpenses,
+    savingsGoalCount,
+    savingsAgg,
+    upcomingSubsCount,
+  ] = await Promise.all([
+    Task.countDocuments({ userId: user._id, dueDate: { $gte: prevStart, $lte: prevEnd }, completed: true }),
+    Task.countDocuments({ userId: user._id, dueDate: { $gte: prevStart, $lte: prevEnd } }),
+    Habit.countDocuments({ userId: user._id, frequency: 'daily' }),
+    HabitLog.countDocuments({ userId: user._id, date: { $gte: prevStart, $lte: prevEnd }, completed: true }),
+    Expense.find({ userId: user._id, date: { $gte: prevStart, $lte: prevEnd } })
+      .select('category amount entryType date')
+      .lean(),
+    SavingsGoal.countDocuments({ userId: user._id }),
+    SavingsContribution.aggregate([
+      { $match: { userId: user._id, date: { $gte: prevStart, $lte: prevEnd } } },
+      { $group: { _id: null, totalMinor: { $sum: '$amountMinor' } } },
+    ]),
+    Subscription.countDocuments({ userId: user._id, status: 'active' }),
+  ])
+
+  const habitsTotal = allDailyHabits * daysInMonth
+  const savingsMinor = savingsAgg[0]?.totalMinor ?? 0
+  const hasAnything =
+    tasksTotal > 0 || habitsTotal > 0 || monthExpenses.length > 0 || savingsMinor > 0
+  if (!hasAnything) {
+    await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
+    return { sent: false }
+  }
+
+  const spendingEntries = monthExpenses.filter((e) => e.entryType !== 'income')
+  const incomeEntries   = monthExpenses.filter((e) => e.entryType === 'income')
+  const totalSpent  = spendingEntries.reduce((sum, e) => sum + (e.amount ?? 0), 0)
+  const totalIncome = incomeEntries.reduce((sum, e) => sum + (e.amount ?? 0), 0)
+
+  const catTotals: Record<string, number> = {}
+  for (const e of spendingEntries) {
+    catTotals[e.category] = (catTotals[e.category] ?? 0) + (e.amount ?? 0)
+  }
+  const topCat = Object.entries(catTotals).sort((a, b) => b[1] - a[1])[0]?.[0]
+  const topExpenseCategory = topCat ? (CATEGORY_LABELS[topCat] ?? topCat) : undefined
+
+  const activeDaysSet = new Set<string>()
+  const [taskDates, habitLogDates] = await Promise.all([
+    Task.find({ userId: user._id, dueDate: { $gte: prevStart, $lte: prevEnd }, completed: true })
+      .select('dueDate').lean(),
+    HabitLog.find({ userId: user._id, date: { $gte: prevStart, $lte: prevEnd }, completed: true })
+      .select('date').lean(),
+  ])
+  for (const t of taskDates)     { if (t.dueDate) activeDaysSet.add(t.dueDate) }
+  for (const h of habitLogDates) activeDaysSet.add(h.date)
+  const activeDays = activeDaysSet.size
+
+  const totalSpentFormatted  = `₹${Math.round(totalSpent).toLocaleString('en-IN')}`
+  const incomeTotalFormatted = totalIncome > 0 ? `₹${Math.round(totalIncome).toLocaleString('en-IN')}` : undefined
+  const savingsSummary =
+    savingsMinor > 0
+      ? `Saved ₹${Math.round(savingsMinor / 100).toLocaleString('en-IN')} across ${savingsGoalCount} goal${savingsGoalCount === 1 ? '' : 's'}`
+      : undefined
+  const upcomingPaymentsSummary =
+    upcomingSubsCount > 0
+      ? `${upcomingSubsCount} active subscription${upcomingSubsCount === 1 ? '' : 's'} tracked`
+      : undefined
+
+  const preview        = `${monthLabel}: Spent ${totalSpentFormatted} · Tasks ${tasksCompleted}/${tasksTotal} · ${activeDays} active days`
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'monthlySummary', appUrl)
+
+  await NotificationLog.updateOne(
+    { key: logKey },
+    { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: preview.slice(0, 200) } }
+  ).catch(() => undefined)
+
+  const { subject, html, text } = buildMonthlySummaryEmail({
+    toName:                  user.name,
+    monthLabel,
+    tasksCompleted,
+    tasksTotal,
+    habitsCompleted:         completedHabitLogs,
+    habitsTotal,
+    expenseCount:            spendingEntries.length,
+    totalSpentFormatted,
+    incomeTotalFormatted,
+    topExpenseCategory,
+    upcomingPaymentsSummary,
+    savingsSummary,
+    activeDays,
+    unsubscribeUrl,
+    appUrl,
+  })
+
+  let emailOk = false
+  let errCategory: EmailErrorCategory | undefined
+  let errMsg = 'provider returned non-ok'
+
+  if (wantEmail) {
+    try {
+      const notifier = await getNotificationService()
+      const result   = await notifier.send({
+        to: user.email,
+        subject,
+        html,
+        text,
+        headers: {
+          'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+      })
+      emailOk = result.ok
+      if (!result.ok) {
+        errCategory = result.errorCategory
+        errMsg = result.error ?? 'provider returned non-ok'
+      }
+    } catch (err: unknown) {
+      const sanitisedError = err instanceof Error
+        ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
+        : 'unexpected error'
+      await markNotificationFailed(user._id, 'MONTHLY_SUMMARY', prevMonth, '', sanitisedError, 'transient')
+      return { sent: false }
+    }
+  }
+
+  if (wantEmail && !emailOk) {
+    await markNotificationFailed(user._id, 'MONTHLY_SUMMARY', prevMonth, '', errMsg, errCategory)
+    return { sent: false }
+  }
+
+  await markNotificationSent(
+    user._id,
+    'MONTHLY_SUMMARY',
+    prevMonth,
+    '',
+    wantEmail ? subject : undefined,
+    wantEmail ? html : undefined
+  )
+
+  if (prefs.inAppEnabled !== false) {
+    await Notification.create({
+      userId:     user._id,
+      lifeFlowId: user.publicId,
+      title:      `Your ${monthLabel} monthly summary is ready`,
+      message:    preview,
+      type:       'general',
+    }).catch(() => undefined)
+  }
+
+  if (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false) {
+    await sendPushToUser(user._id, {
+      title: `Your ${monthLabel} monthly summary is ready`,
+      body:  preview,
+      url:   '/app/dashboard',
+      tag:   'MONTHLY_SUMMARY',
+    }).catch(() => undefined)
+  }
+
+  logger.info('[notifScheduler] MONTHLY_SUMMARY sent', {
+    userId:    user._id.toString(),
+    prevMonth,
+    totalSpent,
   })
   return { sent: true }
 }
@@ -1607,9 +2108,9 @@ async function processHabitReminder(
 
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: false }
+  if (isQuietForUser(now, tz, prefs)) return { sent: false }
 
+  const logKey = buildKey(user._id, 'HABIT_REMINDER', today)
   const alreadySent = await checkAndRecord(
     user._id, 'HABIT_REMINDER', today, '',
     targetUtc,
@@ -1622,9 +2123,7 @@ async function processHabitReminder(
     .lean()
 
   if (allDailyHabits.length === 0) {
-    await NotificationLog.deleteOne({
-      userId: user._id, type: 'HABIT_REMINDER', forDate: today,
-    }).catch(() => undefined)
+    await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
     return { sent: false }
   }
 
@@ -1638,9 +2137,7 @@ async function processHabitReminder(
   const incomplete   = allDailyHabits.filter((h) => !completedIds.has(h._id.toString()))
 
   if (incomplete.length === 0) {
-    await NotificationLog.deleteOne({
-      userId: user._id, type: 'HABIT_REMINDER', forDate: today,
-    }).catch(() => undefined)
+    await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
     return { sent: false }
   }
 
@@ -1650,20 +2147,24 @@ async function processHabitReminder(
   const todayLabel = formatDateLabel(today, tz)
 
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'HABIT_REMINDER', forDate: today },
-    { $set: { status: 'processing', contentPreview: `${count} ${habitWord} to complete` } }
+    { key: logKey },
+    { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: `${count} ${habitWord} to complete` } }
   ).catch(() => undefined)
 
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'habitReminders', appUrl)
+
   await deliver({
-    userId:       user._id,
-    lifeFlowId:   user.publicId,
+    userId:         user._id,
+    lifeFlowId:     user.publicId,
     prefs,
-    prefKey:      'habitReminders',
-    emailPrefs:   user.emailNotifications,
-    emailPrefKey: 'habitReminders',
-    userEmail:    user.email,
-    notifType:    'HABIT_REMINDER',
-    forDate:      today,
+    prefKey:        'habitReminders',
+    emailPrefs:     user.emailNotifications,
+    emailPrefKey:   'habitReminders',
+    userEmail:      user.email,
+    emailVerified:  user.emailVerified !== false,
+    unsubscribeUrl,
+    notifType:      'HABIT_REMINDER',
+    forDate:        today,
     inApp: {
       title:   `${count} ${habitWord} to complete today`,
       message: names.slice(0, 3).join(' • '),
@@ -1709,8 +2210,7 @@ async function processSpendingAlerts(
   if (!prefs.spendingAlerts) return { sent: 0 }
 
   const tz = user.timezone
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: 0 }
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
   const month = currentMonth(now, tz)
   const today = dateInTimezone(now, tz)
@@ -1769,9 +2269,10 @@ async function processSpendingAlerts(
       ? `You have exceeded your ${categoryLabel} budget this month.`
       : `Your ${categoryLabel} budget is ${percentUsed}% used.`
 
+    const spLogKey = buildKey(user._id, 'SPENDING_ALERT', month, discriminator)
     await NotificationLog.updateOne(
-      { userId: user._id, type: 'SPENDING_ALERT', forDate: month },
-      { $set: { status: 'processing' } }
+      { key: spLogKey },
+      { $set: { status: 'processing', lastAttemptAt: new Date() } }
     ).catch(() => undefined)
 
     await deliver({
@@ -1782,6 +2283,8 @@ async function processSpendingAlerts(
       emailPrefs:         user.emailNotifications,
       emailPrefKey:       'spendingAlerts',
       userEmail:          user.email,
+      emailVerified:      user.emailVerified !== false,
+      unsubscribeUrl:     buildUnsubscribeUrl(user._id.toString(), 'spendingAlerts', appUrl),
       notifType:          'SPENDING_ALERT',
       forDate:            month,
       extraDiscriminator: discriminator,
@@ -1905,8 +2408,7 @@ async function processTaskDueSoon(
   const tz    = user.timezone
   const today = dateInTimezone(now, tz)
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: 0 }
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
   let candidateTimes: string[]
 
@@ -2367,8 +2869,7 @@ async function processNoteReminders(
   if (!prefs.dailySummary) return { sent: 0 }
 
   const tz  = user.timezone
-  const hr  = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: 0 }
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
   // Find notes with pending reminders in a 2-hour look-ahead window
   const windowStart = new Date(now.getTime() - graceSeconds * 1000)
@@ -2513,8 +3014,7 @@ async function processProjectDeadlines(
   if (!targetUtc) return { sent: 0 }
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: 0 }
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: 0 }
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
   let sentCount = 0
 
@@ -2648,8 +3148,7 @@ async function processSubscriptionRenewals(
   if (!targetUtc) return { sent: 0 }
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: 0 }
 
-  const hr = localHour(now, tz)
-  if (isQuietHour(hr)) return { sent: 0 }
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
   // What nextBillingDate would trigger a reminder today?
   const [ty, tm, td] = today.split('-').map(Number)
@@ -2860,32 +3359,46 @@ async function processDailyIntelligenceMorning(
   ].filter(Boolean).join(' · ')
 
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'MORNING_INTELLIGENCE', forDate: today },
-    { $set: { contentPreview: preview.slice(0, 200), status: 'processing' } }
+    { key: buildKey(user._id, 'MORNING_INTELLIGENCE', today) },
+    { $set: { contentPreview: preview.slice(0, 200), status: 'processing', lastAttemptAt: new Date() } }
   ).catch(() => undefined)
 
-  // In-app notification (always)
-  await Notification.create({
-    userId:     user._id,
-    lifeFlowId: user.publicId,
-    title:      `Good morning! Your daily briefing is ready`,
-    message:    preview,
-    type:       'general',
-  }).catch((err: unknown) => {
-    logger.warn('[notifScheduler] MORNING_INTELLIGENCE in-app creation failed', {
-      userId: user._id.toString(),
-      errorMessage: err instanceof Error ? err.message : String(err),
+  if (user.notificationPreferences.inAppEnabled !== false) {
+    await Notification.create({
+      userId:     user._id,
+      lifeFlowId: user.publicId,
+      title:      `Good morning! Your daily briefing is ready`,
+      message:    preview,
+      type:       'general',
+    }).catch((err: unknown) => {
+      logger.warn('[notifScheduler] MORNING_INTELLIGENCE in-app creation failed', {
+        userId: user._id.toString(),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
     })
-  })
+  }
+
+  if (
+    user.notificationPreferences.browserPushEnabled !== false ||
+    user.notificationPreferences.androidPushEnabled !== false
+  ) {
+    await sendPushToUser(user._id, {
+      title: 'Good morning! Your daily briefing is ready',
+      body:  preview,
+      url:   '/app/dashboard',
+      tag:   'MORNING_INTELLIGENCE',
+    }).catch(() => undefined)
+  }
 
   // Email (when opted in)
   const wantEmail =
     (user.dailyIntelligence?.emailMorning ?? false) &&
     user.notificationsTested &&
-    shouldSendEmail(user.emailNotifications, 'dailySummary', user.email)
+    shouldSendEmail(user.emailNotifications, 'dailySummary', user.email, user.emailVerified !== false)
 
   let emailOk = false
   if (wantEmail) {
+    const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'dailySummary', appUrl)
     try {
       const { buildMorningIntelligenceEmail } = await import('@/lib/dailyIntelligence/emailTemplates')
       const todayLabel = formatDateLabel(today, tz)
@@ -2902,6 +3415,10 @@ async function processDailyIntelligenceMorning(
         subject: emailContent.subject,
         html:    emailContent.html,
         text:    emailContent.text,
+        headers: {
+          'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
       })
 
       if (result.ok) {
@@ -2909,15 +3426,16 @@ async function processDailyIntelligenceMorning(
         logger.info('[EMAIL] MORNING_INTELLIGENCE sent', { userId: user._id.toString(), messageId: result.messageId })
       } else {
         logger.warn('[EMAIL] MORNING_INTELLIGENCE failed', { userId: user._id.toString(), error: result.error })
-        await markNotificationFailed(user._id, 'MORNING_INTELLIGENCE', today, '', result.error ?? 'non-ok')
-        // In-app was created — partial success, fall through to markSent
+        await markNotificationFailed(
+          user._id, 'MORNING_INTELLIGENCE', today, '', result.error ?? 'non-ok', result.errorCategory
+        )
       }
     } catch (err: unknown) {
       const safe = err instanceof Error
         ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
         : 'unexpected error'
       logger.warn('[EMAIL] MORNING_INTELLIGENCE exception', { userId: user._id.toString(), error: safe })
-      await markNotificationFailed(user._id, 'MORNING_INTELLIGENCE', today, '', safe)
+      await markNotificationFailed(user._id, 'MORNING_INTELLIGENCE', today, '', safe, 'transient')
     }
   }
 
@@ -3013,30 +3531,45 @@ async function processDailyIntelligenceEvening(
   ].filter(Boolean).join(' · ')
 
   await NotificationLog.updateOne(
-    { userId: user._id, type: 'EVENING_INTELLIGENCE', forDate: today },
-    { $set: { contentPreview: preview.slice(0, 200), status: 'processing' } }
+    { key: buildKey(user._id, 'EVENING_INTELLIGENCE', today) },
+    { $set: { contentPreview: preview.slice(0, 200), status: 'processing', lastAttemptAt: new Date() } }
   ).catch(() => undefined)
 
-  await Notification.create({
-    userId:     user._id,
-    lifeFlowId: user.publicId,
-    title:      `Evening check-in — items still open`,
-    message:    preview,
-    type:       'general',
-  }).catch((err: unknown) => {
-    logger.warn('[notifScheduler] EVENING_INTELLIGENCE in-app creation failed', {
-      userId: user._id.toString(),
-      errorMessage: err instanceof Error ? err.message : String(err),
+  if (user.notificationPreferences.inAppEnabled !== false) {
+    await Notification.create({
+      userId:     user._id,
+      lifeFlowId: user.publicId,
+      title:      `Evening check-in — items still open`,
+      message:    preview,
+      type:       'general',
+    }).catch((err: unknown) => {
+      logger.warn('[notifScheduler] EVENING_INTELLIGENCE in-app creation failed', {
+        userId: user._id.toString(),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
     })
-  })
+  }
+
+  if (
+    user.notificationPreferences.browserPushEnabled !== false ||
+    user.notificationPreferences.androidPushEnabled !== false
+  ) {
+    await sendPushToUser(user._id, {
+      title: 'Evening check-in — items still open',
+      body:  preview,
+      url:   '/app/dashboard',
+      tag:   'EVENING_INTELLIGENCE',
+    }).catch(() => undefined)
+  }
 
   const wantEmail =
     (user.dailyIntelligence?.emailEvening ?? false) &&
     user.notificationsTested &&
-    shouldSendEmail(user.emailNotifications, 'dailySummary', user.email)
+    shouldSendEmail(user.emailNotifications, 'dailySummary', user.email, user.emailVerified !== false)
 
   let emailOk = false
   if (wantEmail) {
+    const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'dailySummary', appUrl)
     try {
       const { buildEveningIntelligenceEmail } = await import('@/lib/dailyIntelligence/emailTemplates')
       const todayLabel  = formatDateLabel(today, tz)
@@ -3053,6 +3586,10 @@ async function processDailyIntelligenceEvening(
         subject: emailContent.subject,
         html:    emailContent.html,
         text:    emailContent.text,
+        headers: {
+          'List-Unsubscribe':      `<${unsubscribeUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
       })
 
       if (result.ok) {
@@ -3060,14 +3597,16 @@ async function processDailyIntelligenceEvening(
         logger.info('[EMAIL] EVENING_INTELLIGENCE sent', { userId: user._id.toString(), messageId: result.messageId })
       } else {
         logger.warn('[EMAIL] EVENING_INTELLIGENCE failed', { userId: user._id.toString(), error: result.error })
-        await markNotificationFailed(user._id, 'EVENING_INTELLIGENCE', today, '', result.error ?? 'non-ok')
+        await markNotificationFailed(
+          user._id, 'EVENING_INTELLIGENCE', today, '', result.error ?? 'non-ok', result.errorCategory
+        )
       }
     } catch (err: unknown) {
       const safe = err instanceof Error
         ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
         : 'unexpected error'
       logger.warn('[EMAIL] EVENING_INTELLIGENCE exception', { userId: user._id.toString(), error: safe })
-      await markNotificationFailed(user._id, 'EVENING_INTELLIGENCE', today, '', safe)
+      await markNotificationFailed(user._id, 'EVENING_INTELLIGENCE', today, '', safe, 'transient')
     }
   }
 
@@ -3152,6 +3691,7 @@ async function processUser(
   await run(processTomorrowPreview)
   await run(processDailySummary)
   await run(processWeeklySummary)
+  await run(processMonthlySummary)
   await run(processHabitReminder)
   await runSpending()
   await run(processGroupBillReminder)
@@ -3280,10 +3820,14 @@ export async function runNotificationScheduler(
       { 'notificationPreferences.habitReminders': true },
       { 'notificationPreferences.spendingAlerts': true },
       { 'notificationPreferences.dailySummary':   true },
-      { 'emailNotifications.enabled': true },
+      { 'notificationPreferences.weeklySummary':  true },
+      { 'notificationPreferences.monthlySummary': true },
+      { 'notificationPreferences.savingsAlerts':  true },
+      { 'dailyIntelligence.enabled':              true },
+      { 'emailNotifications.enabled':             true },
     ],
   })
-    .select('publicId name email timezone notificationPreferences emailNotifications notificationsTested dailyIntelligence')
+    .select('publicId name email emailVerified timezone notificationPreferences emailNotifications notificationsTested dailyIntelligence')
     .lean<UserRecord[]>()
 
   logger.info('[notifScheduler] Starting run', {
@@ -3296,6 +3840,7 @@ export async function runNotificationScheduler(
     try {
       const safeUser: UserRecord = {
         ...user,
+        emailVerified:       user.emailVerified ?? true,
         notificationsTested: user.notificationsTested ?? false,
         emailNotifications: user.emailNotifications ?? {
           enabled:        false,
@@ -3304,10 +3849,14 @@ export async function runNotificationScheduler(
           spendingAlerts: true,
           dailySummary:   true,
           weeklySummary:  true,
+          monthlySummary: true,
         },
       }
       if (safeUser.emailNotifications.weeklySummary === undefined) {
         ;(safeUser.emailNotifications as EmailNotifPrefs).weeklySummary = true
+      }
+      if (safeUser.emailNotifications.monthlySummary === undefined) {
+        ;(safeUser.emailNotifications as EmailNotifPrefs).monthlySummary = true
       }
 
       const userResult = await processUser(safeUser, now, appUrl, graceSeconds)

@@ -48,6 +48,7 @@ import Expense from '@/models/Expense'
 import Notification from '@/models/Notification'
 import User from '@/models/User'
 import { paiseToRupees } from '@/lib/moneyCalculator'
+import { sendPushToUser } from '@/lib/pushSender'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -268,14 +269,24 @@ async function processSubscription(
 
         // ── Notification ────────────────────────────────────────────────────
         // One notification per expense created (not per scheduler run).
+        const amountLabel = `₹${paiseToRupees(sub.amountMinor).toLocaleString('en-IN')}`
         await Notification.create({
           userId:    sub.userId,
           lifeFlowId,
           title:     'Subscription expense added',
-          message:   `${sub.serviceName} · ₹${paiseToRupees(sub.amountMinor).toLocaleString('en-IN')} · ${billingDate}`,
+          message:   `${sub.serviceName} · ${amountLabel} · ${billingDate}`,
           type:      'expense',
         }).catch(() => {
           // Notification failure must never abort the expense creation.
+        })
+
+        await sendPushToUser(sub.userId, {
+          title: 'Subscription expense added',
+          body:  `${sub.serviceName} billed for ${billingDate}`,
+          url:   '/app/subscriptions',
+          tag:   `SUBSCRIPTION_BILLED_${sub._id.toString()}_${billingDate}`,
+        }).catch(() => {
+          // Push failure must never abort expense creation.
         })
       } catch (err: unknown) {
         // E11000 duplicate key = another worker already inserted this expense

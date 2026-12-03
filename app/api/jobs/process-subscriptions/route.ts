@@ -52,6 +52,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { runSubscriptionScheduler } from '@/lib/subscriptionScheduler'
+import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -112,10 +113,33 @@ async function handleJobRequest(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // ── Run scheduler ───────────────────────────────────────────────────────────
+  // ── Run scheduler with distributed lease lock ───────────────────────────────
   try {
-    const result = await runSubscriptionScheduler()
+    const lockRun = await withSchedulerLock(
+      'subscription_scheduler',
+      90_000,
+      () => runSubscriptionScheduler()
+    )
     const durationMs = Date.now() - t0
+
+    if (!lockRun.acquired) {
+      logger.info('[jobs/process-subscriptions] Skipped — lock held by another worker', {
+        durationMs,
+      })
+      return NextResponse.json(
+        {
+          ok: true,
+          skippedLocked: true,
+          durationMs,
+          subscriptionsChecked:  0,
+          subscriptionsActioned: 0,
+          totalExpensesCreated:  0,
+        },
+        { status: 200 }
+      )
+    }
+
+    const result = lockRun.result
 
     logger.info('[jobs/process-subscriptions] Run complete', {
       subscriptionsChecked: result.subscriptionsChecked,

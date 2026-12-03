@@ -67,6 +67,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { runNotificationScheduler } from '@/lib/notificationScheduler'
+import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -144,10 +145,39 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
 
   const graceSeconds = getGraceSeconds()
 
-  // ── Run scheduler with precise grace window ─────────────────────────────────
+  // ── Run scheduler with precise grace window & distributed lease lock ────────
   try {
-    const result = await runNotificationScheduler(graceSeconds)
+    const lockRun = await withSchedulerLock(
+      'notification_scheduler',
+      45_000,
+      () => runNotificationScheduler(graceSeconds)
+    )
     const durationMs = Date.now() - t0
+
+    if (!lockRun.acquired) {
+      logger.info('[jobs/process-notifications-precise] Skipped — lock held by another worker', {
+        durationMs,
+      })
+      return NextResponse.json(
+        {
+          ok: true,
+          skippedLocked: true,
+          graceSeconds,
+          result: {
+            usersProcessed:    0,
+            totalSent:         0,
+            totalSkipped:      0,
+            errorCount:        0,
+            errors:            [],
+            schedulerDisabled: false,
+            durationMs,
+          },
+        },
+        { status: 200 }
+      )
+    }
+
+    const result = lockRun.result
 
     logger.info('[jobs/process-notifications-precise] Run complete', {
       usersProcessed: result.usersProcessed,
@@ -163,11 +193,11 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
         ok: true,
         graceSeconds,
         result: {
-          usersProcessed:   result.usersProcessed,
-          totalSent:        result.totalSent,
-          totalSkipped:     result.totalSkipped,
-          errorCount:       result.errors.length,
-          errors:           result.errors.slice(0, 20),
+          usersProcessed:    result.usersProcessed,
+          totalSent:         result.totalSent,
+          totalSkipped:      result.totalSkipped,
+          errorCount:        result.errors.length,
+          errors:            result.errors.slice(0, 20),
           schedulerDisabled: result.schedulerDisabled ?? false,
           durationMs,
         },

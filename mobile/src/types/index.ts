@@ -26,6 +26,17 @@ export interface MobileUser {
     habitReminders: boolean
     spendingAlerts: boolean
     dailySummary: boolean
+    weeklySummary?: boolean
+    monthlySummary?: boolean
+    savingsAlerts?: boolean
+    inAppEnabled?: boolean
+    browserPushEnabled?: boolean
+    desktopPushEnabled?: boolean
+    androidPushEnabled?: boolean
+    quietHoursEnabled?: boolean
+    quietHoursStart?: string
+    quietHoursEnd?: string
+    summaryDeliveryTime?: string
   }
   emailNotifications: {
     enabled: boolean
@@ -34,6 +45,7 @@ export interface MobileUser {
     spendingAlerts: boolean
     dailySummary: boolean
     weeklySummary: boolean
+    monthlySummary?: boolean
   }
   appearancePreferences: AppearancePreferences
 }

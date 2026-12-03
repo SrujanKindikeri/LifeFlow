@@ -757,18 +757,18 @@ function buildNotifCta(href: string, label = 'Open LifeFlow'): string {
     </table>`
 }
 
-/** Standard unsubscribe footer note for notification emails. */
-const NOTIF_FOOTER = `<p style="margin:24px 0 0;
+function notifFooter(appUrl: string, unsubscribeUrl?: string): string {
+  const unsubLink = unsubscribeUrl
+    ? ` &nbsp;&middot;&nbsp; <a href="${escapeHtml(unsubscribeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#64748b;text-decoration:underline;">Unsubscribe</a>`
+    : ''
+  return `<p style="margin:24px 0 0;
               font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',
                            'Segoe UI',Arial,sans-serif;
               font-size:12px;color:#94a3b8;line-height:1.6;">
   You can manage notification preferences in your
-  <a href="${'{APP_URL}'}/app/profile" target="_blank" rel="noopener noreferrer"
-     style="color:#64748b;text-decoration:underline;">LifeFlow profile settings</a>.
+  <a href="${appUrl}/app/profile" target="_blank" rel="noopener noreferrer"
+     style="color:#64748b;text-decoration:underline;">LifeFlow profile settings</a>.${unsubLink}
 </p>`
-
-function notifFooter(appUrl: string): string {
-  return NOTIF_FOOTER.replace('{APP_URL}', appUrl)
 }
 
 // ─── Tomorrow tasks ────────────────────────────────────────────────────────────
@@ -1056,6 +1056,10 @@ export interface DailySummaryEmailOptions {
   habitsTotal: number
   /** Optional spending alert message, e.g. "Food budget is nearly full." */
   spendingNote?: string
+  todaySpentFormatted?: string
+  upcomingPaymentsSummary?: string
+  savingsSummary?: string
+  unsubscribeUrl?: string
   appUrl: string
 }
 
@@ -1072,6 +1076,10 @@ export function buildDailySummaryEmail(opts: DailySummaryEmailOptions): {
     habitsCompleted,
     habitsTotal,
     spendingNote,
+    todaySpentFormatted,
+    upcomingPaymentsSummary,
+    savingsSummary,
+    unsubscribeUrl,
     appUrl,
   } = opts
   const firstName = toName.split(' ')[0] ?? toName
@@ -1118,6 +1126,9 @@ export function buildDailySummaryEmail(opts: DailySummaryEmailOptions): {
       ${statRow('Tasks completed',  `${tasksCompleted}`)}
       ${statRow('Tasks remaining',  `${tasksRemaining}`)}
       ${statRow('Habits completed', `${habitsCompleted} / ${habitsTotal}`)}
+      ${todaySpentFormatted ? statRow("Today's spending", todaySpentFormatted) : ''}
+      ${upcomingPaymentsSummary ? statRow('Upcoming payments', upcomingPaymentsSummary) : ''}
+      ${savingsSummary ? statRow('Savings goals', savingsSummary) : ''}
     </table>
     ${spendingNote
       ? `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;
@@ -1130,7 +1141,7 @@ export function buildDailySummaryEmail(opts: DailySummaryEmailOptions): {
          </div>`
       : ''}
     ${buildNotifCta(`${appUrl}/app/dashboard`)}
-    ${notifFooter(appUrl)}
+    ${notifFooter(appUrl, unsubscribeUrl)}
   `)
 
   const text = [
@@ -1141,11 +1152,15 @@ export function buildDailySummaryEmail(opts: DailySummaryEmailOptions): {
     `Tasks completed:  ${tasksCompleted}`,
     `Tasks remaining:  ${tasksRemaining}`,
     `Habits completed: ${habitsCompleted} / ${habitsTotal}`,
+    ...(todaySpentFormatted ? [`Today's spending:  ${todaySpentFormatted}`] : []),
+    ...(upcomingPaymentsSummary ? [`Upcoming payments: ${upcomingPaymentsSummary}`] : []),
+    ...(savingsSummary ? [`Savings goals:     ${savingsSummary}`] : []),
     ...(spendingNote ? [``, spendingNote] : []),
     ``,
     `Open LifeFlow: ${appUrl}/app/dashboard`,
     ``,
     `Manage notification preferences: ${appUrl}/app/profile`,
+    ...(unsubscribeUrl ? [`Unsubscribe from daily summary: ${unsubscribeUrl}`] : []),
   ].join('\n')
 
   return { subject, html, text }
@@ -1570,8 +1585,11 @@ export interface WeeklySummaryEmailOptions {
   // Expenses
   expenseCount: number
   topExpenseCategory?: string  // e.g. "Food & Dining"
+  totalSpentFormatted?: string
+  upcomingPaymentsSummary?: string
   // Activity
   activeDays: number         // days with at least one task/habit completed
+  unsubscribeUrl?: string
   appUrl: string
 }
 
@@ -1589,7 +1607,10 @@ export function buildWeeklySummaryEmail(opts: WeeklySummaryEmailOptions): {
     habitsTotal,
     expenseCount,
     topExpenseCategory,
+    totalSpentFormatted,
+    upcomingPaymentsSummary,
     activeDays,
+    unsubscribeUrl,
     appUrl,
   } = opts
   const firstName     = toName.split(' ')[0] ?? toName
@@ -1706,7 +1727,9 @@ export function buildWeeklySummaryEmail(opts: WeeklySummaryEmailOptions): {
     ``,
     `SPENDING`,
     `  Transactions:     ${expenseCount}`,
+    ...(totalSpentFormatted ? [`  Total spent:      ${totalSpentFormatted}`] : []),
     ...(topExpenseCategory ? [`  Top category:     ${topExpenseCategory}`] : []),
+    ...(upcomingPaymentsSummary ? [`  Upcoming bills:   ${upcomingPaymentsSummary}`] : []),
     ``,
     `ACTIVITY`,
     `  Active days:      ${activeDays} / 7`,
@@ -1714,6 +1737,7 @@ export function buildWeeklySummaryEmail(opts: WeeklySummaryEmailOptions): {
     `Open LifeFlow: ${appUrl}/app/dashboard`,
     ``,
     `Manage notification preferences: ${appUrl}/app/profile`,
+    ...(unsubscribeUrl ? [`Unsubscribe from weekly summary: ${unsubscribeUrl}`] : []),
   ].join('\n')
 
   return { subject, html, text }
@@ -4120,6 +4144,161 @@ export function buildMoneyTrackingEventEmail(opts: MoneyTrackingEventEmailOption
     `Date & Time: ${dateTimeLabel}\n` +
     (detailNote ? `Details: ${detailNote}\n` : '') +
     `\nView in LifeFlow: ${actionUrl}\n\n— The ${BRAND_NAME} Team`
+
+  return { subject, html, text }
+}
+
+// ─── Monthly summary ──────────────────────────────────────────────────────────
+
+export interface MonthlySummaryEmailOptions {
+  toName: string
+  monthLabel: string
+  tasksCompleted: number
+  tasksTotal: number
+  habitsCompleted: number
+  habitsTotal: number
+  expenseCount: number
+  totalSpentFormatted: string
+  incomeTotalFormatted?: string
+  topExpenseCategory?: string
+  upcomingPaymentsSummary?: string
+  savingsSummary?: string
+  activeDays: number
+  unsubscribeUrl?: string
+  appUrl: string
+}
+
+export function buildMonthlySummaryEmail(opts: MonthlySummaryEmailOptions): {
+  subject: string
+  html: string
+  text: string
+} {
+  const {
+    toName,
+    monthLabel,
+    tasksCompleted,
+    tasksTotal,
+    habitsCompleted,
+    habitsTotal,
+    expenseCount,
+    totalSpentFormatted,
+    incomeTotalFormatted,
+    topExpenseCategory,
+    upcomingPaymentsSummary,
+    savingsSummary,
+    activeDays,
+    unsubscribeUrl,
+    appUrl,
+  } = opts
+  const firstName = toName.split(' ')[0] ?? toName
+  const taskPct = tasksTotal > 0 ? Math.round((tasksCompleted / tasksTotal) * 100) : 0
+  const habitPct = habitsTotal > 0 ? Math.round((habitsCompleted / habitsTotal) * 100) : 0
+  const subject = `Your LifeFlow monthly summary — ${monthLabel}`
+
+  function statRow(label: string, value: string): string {
+    return `
+      <tr>
+        <td style="padding:9px 0;border-bottom:1px solid #f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:14px;color:#64748b;">${escapeHtml(label)}</td>
+        <td style="padding:9px 0;border-bottom:1px solid #f1f5f9;text-align:right;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:14px;font-weight:600;color:#0f172a;">${escapeHtml(value)}</td>
+      </tr>`
+  }
+
+  const html = wrapHtml(`
+    ${buildNotificationIconHtml('09:00', 'PM', '20px', { size: 80 })}
+    <h2 style="margin:0 0 6px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Arial,sans-serif;font-size:22px;font-weight:700;color:#0f172a;letter-spacing:-0.3px;">
+      Your monthly summary
+    </h2>
+    <p style="margin:0 0 24px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:13px;color:#64748b;">
+      ${escapeHtml(monthLabel)}
+    </p>
+    <p style="margin:0 0 20px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:15px;color:#334155;line-height:1.65;">
+      Hi ${escapeHtml(firstName)}, here is your complete monthly overview across productivity and finances:
+    </p>
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 20px;">
+      ${statRow('Tasks completed', `${tasksCompleted} / ${tasksTotal} (${taskPct}%)`)}
+      ${statRow('Habits logged', `${habitsCompleted} / ${habitsTotal} (${habitPct}%)`)}
+      ${statRow('Active days', `${activeDays}`)}
+      ${statRow('Transactions', `${expenseCount}`)}
+      ${statRow('Total expenses', totalSpentFormatted)}
+      ${incomeTotalFormatted ? statRow('Income recorded', incomeTotalFormatted) : ''}
+      ${topExpenseCategory ? statRow('Top expense category', topExpenseCategory) : ''}
+      ${upcomingPaymentsSummary ? statRow('Upcoming / due payments', upcomingPaymentsSummary) : ''}
+      ${savingsSummary ? statRow('Savings progress', savingsSummary) : ''}
+    </table>
+    ${buildNotifCta(`${appUrl}/app/analytics`, 'Open Analytics')}
+    ${notifFooter(appUrl, unsubscribeUrl)}
+  `)
+
+  const text = [
+    `Your LifeFlow monthly summary — ${monthLabel}`,
+    ``,
+    `Hi ${firstName},`,
+    ``,
+    `Tasks completed: ${tasksCompleted} / ${tasksTotal} (${taskPct}%)`,
+    `Habits logged:   ${habitsCompleted} / ${habitsTotal} (${habitPct}%)`,
+    `Active days:     ${activeDays}`,
+    `Transactions:    ${expenseCount}`,
+    `Total expenses:  ${totalSpentFormatted}`,
+    ...(incomeTotalFormatted ? [`Income recorded: ${incomeTotalFormatted}`] : []),
+    ...(topExpenseCategory ? [`Top category:    ${topExpenseCategory}`] : []),
+    ...(upcomingPaymentsSummary ? [`Upcoming payments: ${upcomingPaymentsSummary}`] : []),
+    ...(savingsSummary ? [`Savings progress:  ${savingsSummary}`] : []),
+    ``,
+    `Open LifeFlow: ${appUrl}/app/analytics`,
+    `Manage preferences: ${appUrl}/app/profile`,
+    ...(unsubscribeUrl ? [`Unsubscribe from monthly summary: ${unsubscribeUrl}`] : []),
+  ].join('\n')
+
+  return { subject, html, text }
+}
+
+// ─── Security Alert ───────────────────────────────────────────────────────────
+
+export interface SecurityAlertEmailOptions {
+  toName: string
+  eventTitle: string
+  eventDescription: string
+  eventTimeLabel: string
+  appUrl: string
+}
+
+export function buildSecurityAlertEmail(opts: SecurityAlertEmailOptions): {
+  subject: string
+  html: string
+  text: string
+} {
+  const { toName, eventTitle, eventDescription, eventTimeLabel, appUrl } = opts
+  const firstName = toName.split(' ')[0] ?? toName
+  const subject = `[LifeFlow Security] ${eventTitle}`
+
+  const html = wrapHtml(`
+    <p style="margin:0 0 8px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#dc2626;">
+      Security Notice
+    </p>
+    <h2 style="margin:0 0 12px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Arial,sans-serif;font-size:21px;font-weight:700;color:#0f172a;">
+      ${escapeHtml(eventTitle)}
+    </h2>
+    <p style="margin:0 0 16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:14.5px;color:#334155;line-height:1.6;">
+      Hi ${escapeHtml(firstName)}, ${escapeHtml(eventDescription)}
+    </p>
+    <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:12px;padding:14px 16px;margin:0 0 22px;">
+      <p style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Arial,sans-serif;font-size:13px;color:#991b1b;">
+        <strong>Time:</strong> ${escapeHtml(eventTimeLabel)}<br/>
+        If this was not you, update your password and review two-factor authentication immediately.
+      </p>
+    </div>
+    ${buildNotifCta(`${appUrl}/app/profile`, 'Review Account Security')}
+  `)
+
+  const text = [
+    `[LifeFlow Security] ${eventTitle}`,
+    ``,
+    `Hi ${firstName},`,
+    `${eventDescription}`,
+    `Time: ${eventTimeLabel}`,
+    ``,
+    `If this was not you, update your password immediately: ${appUrl}/app/profile`,
+  ].join('\n')
 
   return { subject, html, text }
 }

@@ -1,90 +1,50 @@
 /**
- * lib/pushSender.ts — Server-side Web Push delivery utility.
+ * lib/pushSender.ts — Unified server-side Web Push (VAPID) + Android Expo Push sender.
  *
- * Sends push notifications to all registered devices for a given user
- * (or a specific list of subscriptions).  Uses the `web-push` package
- * with VAPID authentication.
+ * Sends push notifications to all registered devices for a given user across:
+ *   1. Web browsers via `web-push` (VAPID) — provider: 'web'
+ *   2. Android native app via Expo Push API — provider: 'expo'
  *
- * USAGE
- * ─────
- *   import { sendPushToUser } from '@/lib/pushSender'
+ * Channel preferences (`browserPushEnabled`, `androidPushEnabled`) on the User
+ * document are respected automatically when checked.
  *
- *   await sendPushToUser(userId, {
- *     title: 'Tomorrow: 3 tasks scheduled',
- *     body:  '• Complete report\n• Submit application\n• Team meeting',
- *     url:   '/app/tasks',
- *     tag:   'TASK_TOMORROW',
- *   })
- *
- * VAPID CONFIGURATION
- * ───────────────────
- * Reads from environment variables:
- *   NEXT_PUBLIC_VAPID_PUBLIC_KEY  — the public VAPID key (also used by the browser)
- *   VAPID_PRIVATE_KEY             — the private VAPID key (server-only, never logged)
- *   VAPID_SUBJECT                 — mailto: or https: URI identifying the sender
- *
- * If VAPID keys are not configured, push is silently skipped and the function
- * returns immediately.  This means in-app + email notifications still work
- * even without push keys configured.
- *
- * STALE SUBSCRIPTION CLEANUP
- * ──────────────────────────
- * When the push provider returns 404 or 410 (gone / expired), the subscription
- * is permanently invalid and is deleted from MongoDB automatically.
- *
- * PRIVACY
- * ───────
- * Payload bodies must contain only non-sensitive summaries — they can appear
- * on device lock screens.  Never include financial amounts, task descriptions,
- * tokens, or any PII in push payloads.
+ * Stale / expired subscriptions (Web 404/410, Expo DeviceNotRegistered) are
+ * automatically removed from MongoDB.
  */
 
 import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import PushSubscription from '@/models/PushSubscription'
+import User from '@/models/User'
 import logger from '@/lib/logger'
-
-// ─── Payload type ─────────────────────────────────────────────────────────────
 
 export interface PushPayload {
   /** Notification title — keep under ~50 chars for reliable OS display. */
   title: string
-  /** Notification body — keep under ~100 chars; avoid sensitive data. */
+  /** Notification body — keep under ~100 chars; avoid sensitive PII. */
   body: string
-  /**
-   * Relative path to open when the notification is clicked.
-   * The service worker resolves this against the app origin.
-   * Example: '/app/tasks'  '/app/notifications'
-   */
+  /** Relative path to open when the notification is clicked. */
   url?: string
-  /**
-   * Notification tag — groups notifications so only the latest with the same
-   * tag is shown.  Use the notification type as the tag.
-   * Example: 'TASK_TOMORROW'  'DAILY_SUMMARY'
-   */
+  /** Notification tag for grouping. */
   tag?: string
 }
-
-// ─── VAPID initialisation (singleton) ────────────────────────────────────────
 
 let vapidInitialised = false
 
 function ensureVapid(): boolean {
   if (vapidInitialised) return true
 
-  const publicKey  = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? ''
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? ''
   const privateKey = process.env.VAPID_PRIVATE_KEY ?? ''
-  const subject    = process.env.VAPID_SUBJECT
-    ?? `mailto:${process.env.EMAIL_FROM ?? 'noreply@lifeflow.app'}`
+  const subject =
+    process.env.VAPID_SUBJECT ??
+    `mailto:${process.env.EMAIL_FROM ?? 'noreply@lifeflow.app'}`
 
   if (!publicKey || !privateKey) {
-    // Push is disabled — missing VAPID keys.  Callers will skip push.
     return false
   }
 
   try {
-    // Dynamic import so web-push is only loaded server-side and is not
-    // bundled into client chunks.
     const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
     webpush.setVapidDetails(subject, publicKey, privateKey)
     vapidInitialised = true
@@ -97,109 +57,213 @@ function ensureVapid(): boolean {
   }
 }
 
-// Reset initialisation state (needed when env vars change between requests in dev).
 export function resetVapidInit(): void {
   vapidInitialised = false
 }
 
-// ─── Core sender ──────────────────────────────────────────────────────────────
-
-/**
- * Result for a single subscription delivery attempt.
- */
 interface SendResult {
-  endpoint: string   // first 60 chars only — avoid logging full endpoints
   ok: boolean
-  statusCode?: number
-  removed?: boolean  // true if subscription was deleted (stale)
+  removed?: boolean
 }
 
-/**
- * Send a push notification to all registered subscriptions for a given user.
- *
- * Returns a summary of delivery results.  Never throws — failures are logged
- * and returned but do not abort the caller.
- *
- * @param userId  MongoDB ObjectId string of the target user.
- * @param payload Notification content.
- */
+const EXPO_PUSH_ENDPOINT = 'https://exp.push.io/api/v2/push/send'
+
+async function sendExpoNotifications(
+  userId: string,
+  expoSubs: Array<{ _id: mongoose.Types.ObjectId; expoPushToken?: string; endpoint: string }>,
+  payload: PushPayload,
+): Promise<SendResult[]> {
+  if (expoSubs.length === 0) return []
+
+  const validItems = expoSubs
+    .map((s) => ({
+      sub: s,
+      token: s.expoPushToken || s.endpoint.replace(/^expo:\/\//, ''),
+    }))
+    .filter((item) => /^(ExponentPushToken|ExpoPushToken)\[.+\]$/.test(item.token))
+
+  if (validItems.length === 0) return []
+
+  const messages = validItems.map((item) => ({
+    to: item.token,
+    sound: 'default',
+    title: payload.title.slice(0, 80),
+    body: payload.body.slice(0, 180),
+    channelId: payload.tag === 'SECURITY_ALERT' ? 'lifeflow-security' : 'lifeflow-default',
+    data: {
+      url: payload.url ?? '/app/notifications',
+      tag: payload.tag ?? 'lifeflow-general',
+    },
+  }))
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Accept-Encoding': 'gzip, deflate',
+      'Content-Type': 'application/json',
+    }
+    if (process.env.EXPO_ACCESS_TOKEN) {
+      headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`
+    }
+
+    const res = await fetch(EXPO_PUSH_ENDPOINT, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(messages),
+      signal: AbortSignal.timeout(8000),
+    })
+
+    if (!res.ok) {
+      logger.warn('[pushSender] Expo Push API returned non-OK', {
+        userId,
+        status: res.status,
+      })
+      return validItems.map(() => ({ ok: false }))
+    }
+
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: Array<{
+        status?: 'ok' | 'error'
+        details?: { error?: string }
+      }>
+    }
+
+    const tickets = Array.isArray(body.data) ? body.data : []
+    const results: SendResult[] = []
+
+    for (let i = 0; i < validItems.length; i += 1) {
+      const ticket = tickets[i]
+      if (!ticket || ticket.status === 'ok') {
+        results.push({ ok: true })
+        continue
+      }
+      if (ticket.details?.error === 'DeviceNotRegistered') {
+        await PushSubscription.deleteOne({ _id: validItems[i].sub._id }).catch(() => undefined)
+        logger.info('[pushSender] Removed unregistered Expo token', { userId })
+        results.push({ ok: false, removed: true })
+      } else {
+        results.push({ ok: false })
+      }
+    }
+    return results
+  } catch (err) {
+    logger.warn('[pushSender] Expo Push request failed', {
+      userId,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    })
+    return validItems.map(() => ({ ok: false }))
+  }
+}
+
 export async function sendPushToUser(
   userId: string | mongoose.Types.ObjectId,
-  payload: PushPayload
+  payload: PushPayload,
 ): Promise<{ sent: number; failed: number; removed: number }> {
   const summary = { sent: 0, failed: 0, removed: 0 }
-
-  if (!ensureVapid()) {
-    // VAPID not configured — push silently disabled.
-    return summary
-  }
+  const uidStr = userId.toString()
 
   try {
     await connectDB()
-    const subs = await PushSubscription.find({ userId }).lean()
+
+    const [subs, userDoc] = await Promise.all([
+      PushSubscription.find({ userId }).sort({ _id: 1 }).lean(),
+      User.findById(userId)
+        .select('notificationPreferences.browserPushEnabled notificationPreferences.androidPushEnabled')
+        .lean<{
+          notificationPreferences?: {
+            browserPushEnabled?: boolean
+            androidPushEnabled?: boolean
+          }
+        } | null>(),
+    ])
 
     if (subs.length === 0) return summary
 
-    const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
+    const allowBrowserPush = userDoc?.notificationPreferences?.browserPushEnabled !== false
+    const allowAndroidPush = userDoc?.notificationPreferences?.androidPushEnabled !== false
+    const isSecurityAlert = payload.tag === 'SECURITY_ALERT'
 
-    const payloadString = JSON.stringify({
-      title: payload.title,
-      body:  payload.body,
-      url:   payload.url ?? '/app/notifications',
-      tag:   payload.tag ?? 'lifeflow-general',
-    })
-
-    const results: SendResult[] = await Promise.all(
-      subs.map(async (sub): Promise<SendResult> => {
-        const shortEndpoint = sub.endpoint.slice(0, 60)
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint:       sub.endpoint,
-              expirationTime: sub.expirationTime ?? null,
-              keys: {
-                p256dh: sub.keys.p256dh,
-                auth:   sub.keys.auth,
-              },
-            },
-            payloadString
-          )
-          return { endpoint: shortEndpoint, ok: true }
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode
-          const isGone     = statusCode === 410 || statusCode === 404
-
-          if (isGone) {
-            // Stale subscription — remove it so we don't keep trying.
-            await PushSubscription.deleteOne({ _id: sub._id }).catch(() => undefined)
-            logger.info('[pushSender] Removed stale subscription', {
-              userId: userId.toString(),
-              statusCode,
-            })
-            return { endpoint: shortEndpoint, ok: false, statusCode, removed: true }
-          }
-
-          logger.warn('[pushSender] Delivery failed for subscription', {
-            userId:       userId.toString(),
-            statusCode,
-            errorMessage: err instanceof Error ? err.message : String(err),
-          })
-          return { endpoint: shortEndpoint, ok: false, statusCode }
-        }
-      })
+    const webSubs = subs.filter(
+      (s) =>
+        (s.provider ?? 'web') !== 'expo' &&
+        s.endpoint.startsWith('https://') &&
+        (isSecurityAlert || allowBrowserPush),
     )
+    const expoSubs = subs.filter(
+      (s) =>
+        (s.provider === 'expo' || s.endpoint.startsWith('expo://')) &&
+        (isSecurityAlert || allowAndroidPush),
+    ) as unknown as Array<{ _id: mongoose.Types.ObjectId; expoPushToken?: string; endpoint: string }>
 
-    for (const r of results) {
-      if (r.ok)      summary.sent++
-      else if (r.removed) summary.removed++
-      else           summary.failed++
+    const allResults: SendResult[] = []
+
+    if (webSubs.length > 0 && ensureVapid()) {
+      const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
+      const payloadString = JSON.stringify({
+        title: payload.title,
+        body: payload.body,
+        url: payload.url ?? '/app/notifications',
+        tag: payload.tag ?? 'lifeflow-general',
+      })
+
+      const webResults = await Promise.all(
+        webSubs.map(async (sub): Promise<SendResult> => {
+          try {
+            await webpush.sendNotification(
+              {
+                endpoint: sub.endpoint,
+                expirationTime: sub.expirationTime ?? null,
+                keys: {
+                  p256dh: sub.keys.p256dh,
+                  auth: sub.keys.auth,
+                },
+              },
+              payloadString,
+            )
+            return { ok: true }
+          } catch (err: unknown) {
+            const statusCode = (err as { statusCode?: number })?.statusCode
+            const isGone = statusCode === 410 || statusCode === 404
+
+            if (isGone) {
+              await PushSubscription.deleteOne({ _id: sub._id }).catch(() => undefined)
+              logger.info('[pushSender] Removed stale web push subscription', {
+                userId: uidStr,
+                statusCode,
+              })
+              return { ok: false, removed: true }
+            }
+
+            logger.warn('[pushSender] Web Push delivery failed', {
+              userId: uidStr,
+              statusCode,
+              errorMessage: err instanceof Error ? err.message : String(err),
+            })
+            return { ok: false }
+          }
+        }),
+      )
+      allResults.push(...webResults)
     }
 
-    logger.info('[pushSender] Push delivery complete', {
-      userId:  userId.toString(),
-      tag:     payload.tag,
-      ...summary,
-    })
+    if (expoSubs.length > 0) {
+      const expoResults = await sendExpoNotifications(uidStr, expoSubs, payload)
+      allResults.push(...expoResults)
+    }
+
+    for (const r of allResults) {
+      if (r.ok) summary.sent += 1
+      else if (r.removed) summary.removed += 1
+      else summary.failed += 1
+    }
+
+    if (allResults.length > 0) {
+      logger.info('[pushSender] Push delivery complete', {
+        userId: uidStr,
+        tag: payload.tag,
+        ...summary,
+      })
+    }
   } catch (err) {
     logger.error('[pushSender] Unexpected error', {
       errorMessage: err instanceof Error ? err.message : String(err),
@@ -209,10 +273,6 @@ export async function sendPushToUser(
   return summary
 }
 
-/**
- * Convenience: check whether push is available (VAPID keys configured).
- * Use this to skip push-related work when keys are not set.
- */
 export function isPushConfigured(): boolean {
   return !!(
     process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY &&

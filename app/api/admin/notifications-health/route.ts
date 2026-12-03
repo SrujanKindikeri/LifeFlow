@@ -31,6 +31,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { connectDB }                 from '@/lib/db'
 import NotificationLog               from '@/models/NotificationLog'
 import User                          from '@/models/User'
+import { verifySmtpConnection }       from '@/lib/notifications/smtp.provider'
 import logger                        from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -54,46 +55,7 @@ function isAuthorized(req: NextRequest): boolean {
 // ─── SMTP connectivity check ──────────────────────────────────────────────────
 
 async function checkSmtp(): Promise<{ ok: boolean; message: string }> {
-  const provider = (process.env.EMAIL_PROVIDER ?? 'none').toLowerCase()
-
-  if (provider !== 'smtp') {
-    return {
-      ok:      false,
-      message: `EMAIL_PROVIDER=${provider} (not smtp — SMTP check skipped)`,
-    }
-  }
-
-  const host = process.env.SMTP_HOST ?? ''
-  const user = process.env.SMTP_USER ?? ''
-  const pass = process.env.SMTP_PASSWORD ?? process.env.SMTP_PASS ?? ''
-  const port = parseInt(process.env.SMTP_PORT ?? '587', 10)
-
-  if (!host || !user || !pass) {
-    return {
-      ok:      false,
-      message: 'SMTP not fully configured (missing SMTP_HOST / SMTP_USER / SMTP_PASSWORD)',
-    }
-  }
-
-  try {
-    const nodemailer  = await import('nodemailer')
-    const transporter = nodemailer.default.createTransport({
-      host,
-      port,
-      secure:     port === 465,
-      requireTLS: port === 587,
-      auth: { user, pass },
-    })
-    await transporter.verify()
-    return { ok: true, message: `Connected to ${host}:${port}` }
-  } catch (err) {
-    const raw  = err instanceof Error ? err.message : String(err)
-    const safe = raw
-      .replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
-      .replace(/auth[=:\s]+\S+/gi,        '[REDACTED]')
-      .slice(0, 200)
-    return { ok: false, message: safe }
-  }
+  return verifySmtpConnection()
 }
 
 // ─── Nodemailer version ───────────────────────────────────────────────────────
@@ -299,7 +261,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   // ── Derived metrics ────────────────────────────────────────────────────────
 
   const counts: Record<string, number> = {
-    pending: 0, processing: 0, sent_to_smtp: 0, failed: 0, skipped: 0,
+    pending: 0, processing: 0, sent_to_smtp: 0, failed: 0, dead_letter: 0, skipped: 0,
   }
   for (const row of statusCounts) counts[row._id] = row.count
 

@@ -172,13 +172,14 @@ export function getLocalDateAndHour(
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     }).formatToParts(now)
 
     const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00'
     const today = `${get('year')}-${get('month')}-${get('day')}`
-    const localHour = parseInt(get('hour'), 10)
-    const localTime = `${get('hour')}:${get('minute')}`
+    const parsedHr = parseInt(get('hour'), 10)
+    const localHour = parsedHr === 24 ? 0 : parsedHr
+    const localTime = `${String(localHour).padStart(2, '0')}:${get('minute')}`
     return { today, localHour, localTime }
   } catch {
     const iso = now.toISOString()

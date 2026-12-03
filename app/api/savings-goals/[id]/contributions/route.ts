@@ -4,6 +4,9 @@ import { requireAuth } from '@/lib/session'
 import SavingsGoal from '@/models/SavingsGoal'
 import SavingsContribution from '@/models/SavingsContribution'
 import Activity from '@/models/Activity'
+import Notification from '@/models/Notification'
+import NotificationLog from '@/models/NotificationLog'
+import { sendPushToUser } from '@/lib/pushSender'
 import { rupeesToPaise, paiseToRupees } from '@/lib/moneyCalculator'
 import { z } from 'zod'
 
@@ -94,6 +97,49 @@ export async function POST(
       title: `Added ₹${parsed.data.amount.toLocaleString('en-IN')} to ${goal.title}`,
       metadata: { amountMinor, goalTitle: goal.title },
     })
+
+    // Check milestone threshold crossings (50% & 100%) idempotently
+    if (goal.targetAmountMinor > 0) {
+      const totalContribs = await SavingsContribution.aggregate<{ totalMinor: number }>([
+        { $match: { userId: goal.userId, savingsGoalId: goal._id } },
+        { $group: { _id: null, totalMinor: { $sum: '$amountMinor' } } },
+      ])
+      const newTotalMinor = totalContribs[0]?.totalMinor ?? amountMinor
+      const pct = Math.round((newTotalMinor / goal.targetAmountMinor) * 100)
+      const milestone = pct >= 100 ? 100 : pct >= 50 ? 50 : null
+      if (milestone) {
+        const milestoneKey = `${userId}:SAVINGS_GOAL_ALERT:${goal._id.toString()}:${milestone}`
+        const claimed = await NotificationLog.create({
+          key: milestoneKey,
+          userId,
+          type: 'SAVINGS_GOAL_ALERT',
+          forDate: new Date().toISOString().slice(0, 10),
+          scheduledAt: new Date(),
+          sentAt: new Date(),
+          status: 'sent_to_smtp',
+          contentPreview: `${goal.title}: ${milestone}% savings milestone reached`,
+        }).catch(() => null)
+
+        if (claimed) {
+          const title = milestone >= 100 ? `Savings goal reached: ${goal.title}` : `Halfway to ${goal.title}!`
+          const msg = `You have reached ${pct}% of your ${goal.title} savings target.`
+          await Notification.create({
+            userId,
+            lifeFlowId,
+            title: title.slice(0, 100),
+            message: msg.slice(0, 500),
+            type: 'expense',
+            relatedEntityId: goal._id.toString(),
+          }).catch(() => undefined)
+          await sendPushToUser(userId, {
+            title,
+            body: `You hit ${pct}% of a savings goal.`,
+            url: '/app/savings',
+            tag: `SAVINGS_GOAL_${goal._id.toString()}`,
+          }).catch(() => undefined)
+        }
+      }
+    }
 
     return NextResponse.json({
       contribution: {

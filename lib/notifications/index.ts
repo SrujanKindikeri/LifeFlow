@@ -26,12 +26,22 @@ export interface EmailMessage {
   html?: string
   /** Sender address (defaults to EMAIL_FROM env var or noreply@lifeflow.app) */
   from?: string
+  /** Optional custom email headers (e.g. List-Unsubscribe) */
+  headers?: Record<string, string>
 }
+
+export type EmailErrorCategory =
+  | 'transient'
+  | 'permanent'
+  | 'auth'
+  | 'timeout'
+  | 'validation'
 
 export interface EmailResult {
   ok: boolean
   messageId?: string
   error?: string
+  errorCategory?: EmailErrorCategory
 }
 
 export interface NotificationProvider {
@@ -76,4 +86,10 @@ export async function getNotificationService(): Promise<NotificationProvider> {
 
 export function resetNotificationService(): void {
   _instance = null
+}
+
+export function setNotificationServiceForTesting(
+  provider: NotificationProvider | null
+): void {
+  _instance = provider
 }

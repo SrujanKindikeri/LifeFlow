@@ -2,29 +2,37 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Check, CheckCheck, Trash2, X, Bell, Flame, ListChecks, DollarSign, Clock } from 'lucide-react'
+import { Check, CheckCheck, Trash2, X, Bell, Flame, ListChecks, DollarSign, Clock, ShieldAlert } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { EmptyState, SkeletonList } from '@/components/ui/Loading'
 import { useToast } from '@/components/ui/Toast'
 import { cn, formatRelativeTime } from '@/lib/utils'
 import type { Notification } from '@/types'
 
-type TabFilter = 'all' | 'unread' | 'task' | 'habit' | 'expense'
+type TabFilter = 'all' | 'unread' | 'task' | 'habit' | 'expense' | 'reminder' | 'security'
 
 const TYPE_ICONS: Record<string, React.ReactNode> = {
-  habit:   <Flame       size={14} className="text-orange-500" />,
-  task:    <ListChecks  size={14} className="text-indigo-500" />,
-  expense: <DollarSign  size={14} className="text-emerald-500" />,
-  reminder:<Clock       size={14} className="text-sky-500" />,
-  general: <Bell        size={14} className="text-gray-400" />,
+  habit:    <Flame       size={14} className="text-orange-500" />,
+  task:     <ListChecks  size={14} className="text-indigo-500" />,
+  expense:  <DollarSign  size={14} className="text-emerald-500" />,
+  reminder: <Clock       size={14} className="text-sky-500" />,
+  security: <ShieldAlert size={14} className="text-red-500" />,
+  general:  <Bell        size={14} className="text-gray-400" />,
 }
 
 const TYPE_DOT: Record<string, string> = {
-  habit:   'bg-orange-500',
-  task:    'bg-indigo-500',
-  expense: 'bg-emerald-500',
-  reminder:'bg-sky-500',
-  general: 'bg-gray-400',
+  habit:    'bg-orange-500',
+  task:     'bg-indigo-500',
+  expense:  'bg-emerald-500',
+  reminder: 'bg-sky-500',
+  security: 'bg-red-500',
+  general:  'bg-gray-400',
+}
+
+function emitNotificationsUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lifeflow:notifications-updated'))
+  }
 }
 
 export function NotificationsClient() {
@@ -50,10 +58,12 @@ export function NotificationsClient() {
   useEffect(() => { void fetchNotifications() }, [fetchNotifications])
 
   const filtered = notifications.filter((n) => {
-    if (tab === 'unread')  return !n.read
-    if (tab === 'task')    return n.type === 'task'
-    if (tab === 'habit')   return n.type === 'habit'
-    if (tab === 'expense') return n.type === 'expense'
+    if (tab === 'unread')   return !n.read
+    if (tab === 'task')     return n.type === 'task'
+    if (tab === 'habit')    return n.type === 'habit'
+    if (tab === 'expense')  return n.type === 'expense'
+    if (tab === 'reminder') return n.type === 'reminder'
+    if (tab === 'security') return n.type === 'security' || n.type === 'general'
     return true
   })
 
@@ -63,6 +73,7 @@ export function NotificationsClient() {
     try {
       const res = await fetch('/api/notifications', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, read: !currentRead }) })
       if (!res.ok) throw new Error()
+      emitNotificationsUpdated()
     } catch {
       setNotifications((p) => p.map((n) => n._id === id ? { ...n, read: currentRead } : n))
       setUnreadCount((c) => Math.max(0, c + (currentRead ? -1 : 1)))
@@ -77,15 +88,19 @@ export function NotificationsClient() {
     try {
       const res = await fetch('/api/notifications', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'markAllRead' }) })
       if (!res.ok) throw new Error()
+      emitNotificationsUpdated()
       success('All notifications marked as read')
     } catch { await fetchNotifications(); toastError('Failed to mark all read') }
   }
 
   async function deleteNotification(id: string) {
+    const target = notifications.find((n) => n._id === id)
     setNotifications((p) => p.filter((n) => n._id !== id))
+    if (target && !target.read) setUnreadCount((c) => Math.max(0, c - 1))
     try {
       const res = await fetch(`/api/notifications?id=${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error()
+      emitNotificationsUpdated()
     } catch { await fetchNotifications(); toastError('Failed to delete notification') }
   }
 
@@ -95,17 +110,20 @@ export function NotificationsClient() {
       const res = await fetch('/api/notifications?all=true', { method: 'DELETE' })
       if (!res.ok) throw new Error()
       setNotifications([]); setUnreadCount(0)
+      emitNotificationsUpdated()
       success('All notifications cleared')
     } catch { toastError('Failed to clear notifications') }
     finally   { setClearing(false) }
   }
 
   const tabs: { key: TabFilter; label: string }[] = [
-    { key: 'all',     label: 'All' },
-    { key: 'unread',  label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
-    { key: 'task',    label: 'Tasks' },
-    { key: 'habit',   label: 'Habits' },
-    { key: 'expense', label: 'Money' },
+    { key: 'all',      label: 'All' },
+    { key: 'unread',   label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
+    { key: 'task',     label: 'Tasks' },
+    { key: 'habit',    label: 'Habits' },
+    { key: 'expense',  label: 'Money' },
+    { key: 'reminder', label: 'Reminders' },
+    { key: 'security', label: 'Security & General' },
   ]
 
   return (

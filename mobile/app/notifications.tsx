@@ -30,9 +30,9 @@ export default function NotificationsScreen() {
         notificationsApi.list(false),
         notificationsApi.history(1, 25),
       ])
-      setItems(inboxRes.notifications)
-      setLogs(histRes.logs)
-      if (db) db.saveNotifications(userId, inboxRes.notifications)
+      setItems(inboxRes.notifications ?? [])
+      setLogs(histRes.history ?? histRes.logs ?? [])
+      if (db) db.saveNotifications(userId, inboxRes.notifications ?? [])
     } catch {
       loadLocal()
     }

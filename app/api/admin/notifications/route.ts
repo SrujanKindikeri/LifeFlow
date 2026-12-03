@@ -124,8 +124,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     // Reset to pending so the worker picks it up
-    log.status       = 'pending'
-    log.errorMessage = null
+    log.status        = 'pending'
+    log.errorMessage  = null
+    log.errorCategory = null
+    log.attempts      = 0
+    log.nextRetryAt   = new Date()
     await log.save()
 
     await writeAuditLog({

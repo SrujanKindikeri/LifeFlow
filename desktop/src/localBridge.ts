@@ -3345,7 +3345,10 @@ export class DesktopLocalBridge {
           myShare: 0,
           currency: String(b.currency ?? 'INR'),
         })),
-      unreadNotifications: 0,
+      unreadNotifications: (() => {
+        const cached = this.store.getCache(userId, 'get:/api/notifications?unread=true&limit=1') as { unreadCount?: number } | null
+        return typeof cached?.unreadCount === 'number' ? cached.unreadCount : 0
+      })(),
       insights: [],
       focus: todayTasks
         .filter((t) => !t.completed)
@@ -3546,6 +3549,22 @@ export class DesktopLocalBridge {
         const cached = this.store.getCache(session.userId, cacheKey)
         if (cached !== null) {
           sendJson(res, 200, cached)
+          return
+        }
+        if (pathWithQuery.startsWith('/api/notifications')) {
+          const fallbackList = this.store.getCache(session.userId, 'get:/api/notifications?limit=100')
+          if (fallbackList !== null) {
+            sendJson(res, 200, fallbackList)
+            return
+          }
+          sendJson(res, 200, {
+            offline:       true,
+            cached:        false,
+            notifications: [],
+            history:       [],
+            unreadCount:   0,
+            total:         0,
+          })
           return
         }
         sendJson(res, 200, { offline: true, cached: false, items: [], data: [] })

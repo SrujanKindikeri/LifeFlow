@@ -51,6 +51,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { runNotificationScheduler } from '@/lib/notificationScheduler'
+import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -108,10 +109,38 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
     )
   }
 
-  // ── Run scheduler ───────────────────────────────────────────────────────────
+  // ── Run scheduler with distributed lease lock ───────────────────────────────
   try {
-    const result = await runNotificationScheduler()
+    const lockRun = await withSchedulerLock(
+      'notification_scheduler',
+      90_000,
+      () => runNotificationScheduler()
+    )
     const durationMs = Date.now() - t0
+
+    if (!lockRun.acquired) {
+      logger.info('[jobs/process-notifications] Skipped — lock held by another worker', {
+        durationMs,
+      })
+      return NextResponse.json(
+        {
+          ok: true,
+          skippedLocked: true,
+          result: {
+            usersProcessed:    0,
+            totalSent:         0,
+            totalSkipped:      0,
+            errorCount:        0,
+            errors:            [],
+            schedulerDisabled: false,
+            durationMs,
+          },
+        },
+        { status: 200 }
+      )
+    }
+
+    const result = lockRun.result
 
     logger.info('[jobs/process-notifications] Run complete', {
       usersProcessed:    result.usersProcessed,

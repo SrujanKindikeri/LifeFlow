@@ -33,6 +33,17 @@ export interface User {
     taskReminders: boolean
     spendingAlerts: boolean
     dailySummary: boolean
+    weeklySummary?: boolean
+    monthlySummary?: boolean
+    savingsAlerts?: boolean
+    inAppEnabled?: boolean
+    browserPushEnabled?: boolean
+    desktopPushEnabled?: boolean
+    androidPushEnabled?: boolean
+    quietHoursEnabled?: boolean
+    quietHoursStart?: string
+    quietHoursEnd?: string
+    summaryDeliveryTime?: string
   }
   /**
    * Per-category email notification preferences.
@@ -46,6 +57,7 @@ export interface User {
     spendingAlerts: boolean
     dailySummary: boolean
     weeklySummary: boolean
+    monthlySummary?: boolean
   }
   /**
    * True once the user has successfully received a test notification email.
@@ -225,12 +237,18 @@ export interface Notification {
   userId: string
   title: string
   message: string
-  type: 'habit' | 'task' | 'expense' | 'general' | 'reminder'
+  type: 'habit' | 'task' | 'expense' | 'general' | 'reminder' | 'security'
   read: boolean
   createdAt: string
 }
 
-export type NotificationDeliveryStatus = 'pending' | 'processing' | 'sent_to_smtp' | 'failed'
+export type NotificationDeliveryStatus =
+  | 'pending'
+  | 'processing'
+  | 'sent_to_smtp'
+  | 'failed'
+  | 'skipped'
+  | 'dead_letter'
 
 export type ScheduledNotificationType =
   | 'TASK_TOMORROW'
@@ -241,7 +259,12 @@ export type ScheduledNotificationType =
   | 'SPENDING_ALERT'
   | 'DAILY_SUMMARY'
   | 'WEEKLY_SUMMARY'
+  | 'MONTHLY_SUMMARY'
+  | 'SAVINGS_GOAL_ALERT'
+  | 'SECURITY_ALERT'
   | 'MORNING_BRIEF'
+  | 'MORNING_INTELLIGENCE'
+  | 'EVENING_INTELLIGENCE'
 
 /**
  * A serialised NotificationLog entry returned by GET /api/notifications/history.

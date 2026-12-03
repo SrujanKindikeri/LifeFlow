@@ -272,7 +272,7 @@ export const notificationsApi = {
     })
   },
   history(page = 1, limit = 25) {
-    return apiRequest<{ logs: NotificationLogEntry[]; total: number }>(
+    return apiRequest<{ history?: NotificationLogEntry[]; logs?: NotificationLogEntry[]; total: number }>(
       `/api/notifications/history?page=${page}&limit=${limit}`,
       { method: 'GET' },
     )

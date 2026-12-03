@@ -54,6 +54,17 @@ export interface IUser extends Document {
     taskReminders: boolean
     spendingAlerts: boolean
     dailySummary: boolean
+    weeklySummary?: boolean
+    monthlySummary?: boolean
+    savingsAlerts?: boolean
+    inAppEnabled?: boolean
+    browserPushEnabled?: boolean
+    desktopPushEnabled?: boolean
+    androidPushEnabled?: boolean
+    quietHoursEnabled?: boolean
+    quietHoursStart?: string
+    quietHoursEnd?: string
+    summaryDeliveryTime?: string
   }
   /**
    * Per-category email notification preferences.
@@ -74,6 +85,8 @@ export interface IUser extends Document {
     dailySummary: boolean
     /** Email for the weekly summary every Sunday at 10 PM. */
     weeklySummary: boolean
+    /** Email for the monthly summary on the 1st of each month. */
+    monthlySummary?: boolean
   }
 
   // ── Notification activation ───────────────────────────────────────────────
@@ -307,10 +320,21 @@ const UserSchema = new Schema<IUser>(
     },
 
     notificationPreferences: {
-      habitReminders: { type: Boolean, default: true },
-      taskReminders: { type: Boolean, default: true },
-      spendingAlerts: { type: Boolean, default: true },
-      dailySummary: { type: Boolean, default: false },
+      habitReminders:      { type: Boolean, default: true },
+      taskReminders:       { type: Boolean, default: true },
+      spendingAlerts:      { type: Boolean, default: true },
+      dailySummary:        { type: Boolean, default: false },
+      weeklySummary:       { type: Boolean, default: true },
+      monthlySummary:      { type: Boolean, default: true },
+      savingsAlerts:       { type: Boolean, default: true },
+      inAppEnabled:        { type: Boolean, default: true },
+      browserPushEnabled:  { type: Boolean, default: true },
+      desktopPushEnabled:  { type: Boolean, default: true },
+      androidPushEnabled:  { type: Boolean, default: true },
+      quietHoursEnabled:   { type: Boolean, default: true },
+      quietHoursStart:     { type: String,  default: '00:00' },
+      quietHoursEnd:       { type: String,  default: '07:00' },
+      summaryDeliveryTime: { type: String,  default: '23:55' },
     },
 
     // ── Email notification preferences ──────────────────────────────────────
@@ -324,6 +348,7 @@ const UserSchema = new Schema<IUser>(
       spendingAlerts: { type: Boolean, default: true  },
       dailySummary:   { type: Boolean, default: true  },
       weeklySummary:  { type: Boolean, default: true  },
+      monthlySummary: { type: Boolean, default: true  },
     },
 
     // ── Notification activation ──────────────────────────────────────────────

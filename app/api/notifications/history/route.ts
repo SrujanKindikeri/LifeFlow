@@ -46,20 +46,29 @@ import NotificationLog from '@/models/NotificationLog'
 
 /** Human-readable label for each notification type. */
 const TYPE_LABELS: Record<string, string> = {
-  MORNING_BRIEF:         'Morning Daily Brief',
-  TASK_DUE_SOON:         'Task Reminder',
-  TASK_INCOMPLETE_TODAY: 'Incomplete Tasks',
-  TASK_TOMORROW:         'Tomorrow Preview',
-  HABIT_REMINDER:        'Habit Reminder',
-  HABIT_TOMORROW:        'Tomorrow Habits',
-  SPENDING_ALERT:        'Spending Alert',
-  DAILY_SUMMARY:         'Daily Summary',
-  WEEKLY_SUMMARY:        'Weekly Summary',
+  MORNING_BRIEF:              'Morning Daily Brief',
+  TASK_DUE_SOON:              'Task Reminder',
+  TASK_INCOMPLETE_TODAY:      'Incomplete Tasks',
+  TASK_TOMORROW:              'Tomorrow Preview',
+  HABIT_REMINDER:             'Habit Reminder',
+  HABIT_TOMORROW:             'Tomorrow Habits',
+  SPENDING_ALERT:             'Spending Alert',
+  DAILY_SUMMARY:              'Daily Summary',
+  WEEKLY_SUMMARY:             'Weekly Summary',
+  MONTHLY_SUMMARY:            'Monthly Summary',
+  SAVINGS_GOAL_ALERT:         'Savings Milestone',
+  SECURITY_ALERT:             'Security Alert',
+  MORNING_INTELLIGENCE:       'Morning Briefing',
+  EVENING_INTELLIGENCE:       'Evening Check-in',
   GROUP_BILL_REMINDER:        'Group Bill Reminder',
   GROUP_BILL_MANUAL_REMINDER: 'Group Bill Manual Reminder',
-  NOTE_REMINDER:         'Note Reminder',
-  PROJECT_DEADLINE:      'Project Deadline',
-  SUBSCRIPTION_RENEWAL:  'Subscription Renewal',
+  MONEY_EXPENSE_CREATED:      'Expense Email Receipt',
+  MONEY_GROUP_BILL_CREATED:   'Group Bill Email Notice',
+  MONEY_PAYMENT_SETTLED:      'Settlement Receipt',
+  MONEY_SUBSCRIPTION_BILLED:  'Subscription Billing Receipt',
+  NOTE_REMINDER:              'Note Reminder',
+  PROJECT_DEADLINE:           'Project Deadline',
+  SUBSCRIPTION_RENEWAL:       'Subscription Renewal',
 }
 
 /** Module this notification type belongs to — shown in the history UI. */
@@ -73,8 +82,17 @@ const TYPE_MODULE: Record<string, string> = {
   SPENDING_ALERT:             'expenses',
   DAILY_SUMMARY:              'general',
   WEEKLY_SUMMARY:             'general',
+  MONTHLY_SUMMARY:            'general',
+  SAVINGS_GOAL_ALERT:         'expenses',
+  SECURITY_ALERT:             'security',
+  MORNING_INTELLIGENCE:       'general',
+  EVENING_INTELLIGENCE:       'general',
   GROUP_BILL_REMINDER:        'expenses',
   GROUP_BILL_MANUAL_REMINDER: 'expenses',
+  MONEY_EXPENSE_CREATED:      'expenses',
+  MONEY_GROUP_BILL_CREATED:   'expenses',
+  MONEY_PAYMENT_SETTLED:      'expenses',
+  MONEY_SUBSCRIPTION_BILLED:  'subscriptions',
   NOTE_REMINDER:              'notes',
   PROJECT_DEADLINE:           'projects',
   SUBSCRIPTION_RENEWAL:       'subscriptions',
@@ -145,7 +163,7 @@ export async function GET(req: NextRequest) {
     if (channel === 'email') {
       query.emailSubject = { $ne: null }
     }
-    // module=notes|tasks|habits|projects|expenses|subscriptions|general
+    // module=notes|tasks|habits|projects|expenses|subscriptions|general|security
     // Translate module name to the set of type values it covers
     if (moduleFilter) {
       const moduleTypeMap: Record<string, string[]> = {
@@ -153,9 +171,25 @@ export async function GET(req: NextRequest) {
         habits:        ['HABIT_REMINDER', 'HABIT_TOMORROW'],
         notes:         ['NOTE_REMINDER'],
         projects:      ['PROJECT_DEADLINE'],
-        expenses:      ['SPENDING_ALERT', 'GROUP_BILL_REMINDER', 'GROUP_BILL_MANUAL_REMINDER'],
-        subscriptions: ['SUBSCRIPTION_RENEWAL'],
-        general:       ['MORNING_BRIEF', 'DAILY_SUMMARY', 'WEEKLY_SUMMARY'],
+        expenses:      [
+          'SPENDING_ALERT',
+          'SAVINGS_GOAL_ALERT',
+          'GROUP_BILL_REMINDER',
+          'GROUP_BILL_MANUAL_REMINDER',
+          'MONEY_EXPENSE_CREATED',
+          'MONEY_GROUP_BILL_CREATED',
+          'MONEY_PAYMENT_SETTLED',
+        ],
+        subscriptions: ['SUBSCRIPTION_RENEWAL', 'MONEY_SUBSCRIPTION_BILLED'],
+        security:      ['SECURITY_ALERT'],
+        general:       [
+          'MORNING_BRIEF',
+          'DAILY_SUMMARY',
+          'WEEKLY_SUMMARY',
+          'MONTHLY_SUMMARY',
+          'MORNING_INTELLIGENCE',
+          'EVENING_INTELLIGENCE',
+        ],
       }
       const types = moduleTypeMap[moduleFilter.toLowerCase()]
       if (types && types.length > 0) {
