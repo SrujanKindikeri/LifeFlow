@@ -224,6 +224,11 @@ export async function getDashboardData(
   userName: string,
   userEmail: string
 ): Promise<DashboardData> {
+  const { isDesktopShellMode, getDesktopBridgeDashboard } = await import('@/lib/desktopBridge')
+  if (isDesktopShellMode()) {
+    return getDesktopBridgeDashboard()
+  }
+
   await connectDB()
 
   const now = new Date()

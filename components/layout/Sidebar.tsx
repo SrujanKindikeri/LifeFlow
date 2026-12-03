@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
 import {
   LayoutDashboard, StickyNote, CheckSquare,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
+import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { useEffect, useState } from 'react'
 
 // ── Tiny sidebar avatar ───────────────────────────────────────────────────────
@@ -96,7 +97,6 @@ const bottomItems = [
 /* ── Component ──────────────────────────────────────────────────────────── */
 export function Sidebar() {
   const pathname = usePathname()
-  const router   = useRouter()
   const { success, error } = useToast()
   const [draftCount, setDraftCount] = useState<number>(0)
 
@@ -129,9 +129,14 @@ export function Sidebar() {
     try {
       const res = await fetch('/api/auth/logout', { method: 'POST' })
       if (res.ok) {
+        broadcastTabAuthEvent({
+          type: 'logout',
+          reason: 'manual',
+          at: Date.now(),
+          senderId: 'sidebar_logout',
+        })
         success('Logged out')
-        router.push('/login')
-        router.refresh()
+        window.location.assign('/login')
       }
     } catch {
       error('Failed to logout')

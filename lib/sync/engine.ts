@@ -48,13 +48,6 @@ import type {
   SyncPushResponse,
   SyncPullResponse,
   OutboxOperation,
-  LocalNote,
-  LocalTask,
-  LocalHabit,
-  LocalHabitLog,
-  LocalExpense,
-  LocalSubscription,
-  LocalProject,
 } from '@/types/sync'
 
 // ─── Engine configuration ─────────────────────────────────────────────────────
@@ -80,6 +73,32 @@ let _lastSyncStarted = 0
 let _currentUserId: string | null = null
 let _eventsBound = false
 let _abortController: AbortController | null = null
+let _pollTimer: ReturnType<typeof setInterval> | null = null
+
+function isDesktopClient(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    navigator.userAgent.includes('LifeFlowDesktop')
+  )
+}
+
+async function fetchDesktopSyncState(): Promise<void> {
+  try {
+    const res = await fetch('/api/sync/desktop-state', { credentials: 'same-origin' })
+    if (!res.ok) return
+    const data = await res.json() as Partial<SyncState>
+    emitState({
+      online:        typeof data.online === 'boolean' ? data.online : _state.online,
+      phase:         data.phase ?? 'idle',
+      pendingCount:  typeof data.pendingCount === 'number' ? data.pendingCount : 0,
+      lastSyncedAt:  data.lastSyncedAt !== undefined ? data.lastSyncedAt : _state.lastSyncedAt,
+      lastError:     data.lastError !== undefined ? data.lastError : null,
+      conflictCount: typeof data.conflictCount === 'number' ? data.conflictCount : 0,
+    })
+  } catch {
+    // Ignore transient poll failure
+  }
+}
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
@@ -105,7 +124,26 @@ export function getSyncState(): SyncState {
 export function initSyncEngine(userId: string): void {
   _currentUserId = userId
   bindEvents()
+
+  if (isDesktopClient()) {
+    void fetchDesktopSyncState()
+    if (!_pollTimer) {
+      _pollTimer = setInterval(() => {
+        void fetchDesktopSyncState()
+      }, 5_000)
+    }
+    setTimeout(() => void triggerSync(userId), 1_500)
+    return
+  }
+
   void refreshPendingCount(userId)
+  if (!_pollTimer) {
+    _pollTimer = setInterval(() => {
+      if (_currentUserId && typeof navigator !== 'undefined' && navigator.onLine) {
+        void triggerSync(_currentUserId)
+      }
+    }, 30_000)
+  }
   // Trigger an initial sync shortly after page load
   setTimeout(() => void triggerSync(userId), 2_000)
 }
@@ -116,6 +154,10 @@ export function initSyncEngine(userId: string): void {
  */
 export function teardownSyncEngine(): void {
   unbindEvents()
+  if (_pollTimer) {
+    clearInterval(_pollTimer)
+    _pollTimer = null
+  }
   _currentUserId   = null
   _abortController?.abort()
   _abortController = null
@@ -141,6 +183,35 @@ export async function triggerSync(userId?: string): Promise<void> {
   const scopeCheck = checkAccountScope(uid)
   if (scopeCheck !== 'ok') {
     emitState({ lastError: `Account scope mismatch: ${scopeCheck}` })
+    return
+  }
+
+  if (isDesktopClient()) {
+    _syncInProgress  = true
+    _lastSyncStarted = now
+    try {
+      const res = await fetch('/api/sync/trigger', {
+        method:      'POST',
+        credentials: 'same-origin',
+      })
+      if (res.ok) {
+        const data = await res.json() as Partial<SyncState>
+        emitState({
+          online:        typeof data.online === 'boolean' ? data.online : _state.online,
+          phase:         data.phase ?? 'idle',
+          pendingCount:  typeof data.pendingCount === 'number' ? data.pendingCount : 0,
+          lastSyncedAt:  data.lastSyncedAt !== undefined ? data.lastSyncedAt : _state.lastSyncedAt,
+          lastError:     data.lastError !== undefined ? data.lastError : null,
+          conflictCount: typeof data.conflictCount === 'number' ? data.conflictCount : 0,
+        })
+      } else if (res.status === 401) {
+        emitState({ phase: 'error', lastError: 'Session expired. Please log in again.' })
+      }
+    } catch {
+      await fetchDesktopSyncState()
+    } finally {
+      _syncInProgress = false
+    }
     return
   }
 
@@ -325,8 +396,39 @@ async function handleConflictResult(
 // ─── Pull ──────────────────────────────────────────────────────────────────────
 
 const ENTITY_TYPES: SyncEntityType[] = [
-  'note', 'task', 'habit', 'habitLog', 'expense', 'subscription', 'project',
+  'note',
+  'task',
+  'habit',
+  'habitLog',
+  'expense',
+  'subscription',
+  'project',
+  'person',
+  'moneyRecord',
+  'moneyPayment',
+  'groupBill',
+  'projectMessage',
+  'profileSettings',
 ]
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function getEntityTable(db: ReturnType<typeof getOfflineDB>, entityType: SyncEntityType): any {
+  switch (entityType) {
+    case 'note':            return db.notes
+    case 'task':            return db.tasks
+    case 'habit':           return db.habits
+    case 'habitLog':        return db.habitLogs
+    case 'expense':         return db.expenses
+    case 'subscription':    return db.subscriptions
+    case 'project':         return db.projects
+    case 'person':          return db.people
+    case 'moneyRecord':     return db.moneyRecords
+    case 'moneyPayment':    return db.moneyPayments
+    case 'groupBill':       return db.groupBills
+    case 'projectMessage':  return db.projectMessages
+    case 'profileSettings': return db.profileSettings
+  }
+}
 
 async function pullAllEntities(userId: string, signal: AbortSignal): Promise<void> {
   emitState({ phase: 'pulling' })
@@ -446,30 +548,8 @@ async function applyPulledRecords(
     if (pendingIds.has(id)) continue
 
     const localRecord = { ...rec, ...meta }
-
-    switch (entityType) {
-      case 'note':
-        await db.notes.put(localRecord as LocalNote)
-        break
-      case 'task':
-        await db.tasks.put(localRecord as LocalTask)
-        break
-      case 'habit':
-        await db.habits.put(localRecord as LocalHabit)
-        break
-      case 'habitLog':
-        await db.habitLogs.put(localRecord as LocalHabitLog)
-        break
-      case 'expense':
-        await db.expenses.put(localRecord as LocalExpense)
-        break
-      case 'subscription':
-        await db.subscriptions.put(localRecord as LocalSubscription)
-        break
-      case 'project':
-        await db.projects.put(localRecord as LocalProject)
-        break
-    }
+    const table = getEntityTable(db, entityType)
+    await table.put(localRecord)
   }
 }
 
@@ -480,15 +560,7 @@ async function removeLocalRecord(
   entityId: string,
 ): Promise<void> {
   const db = getOfflineDB()
-  switch (entityType) {
-    case 'note':         await db.notes.delete(entityId);         break
-    case 'task':         await db.tasks.delete(entityId);         break
-    case 'habit':        await db.habits.delete(entityId);        break
-    case 'habitLog':     await db.habitLogs.delete(entityId);     break
-    case 'expense':      await db.expenses.delete(entityId);      break
-    case 'subscription': await db.subscriptions.delete(entityId); break
-    case 'project':      await db.projects.delete(entityId);      break
-  }
+  await getEntityTable(db, entityType).delete(entityId)
 }
 
 async function updateSyncMeta(
@@ -504,15 +576,7 @@ async function updateSyncMeta(
     lastSyncedAt:   nowIso(),
     ...(serverUpdatedAt ? { updatedAt: serverUpdatedAt } : {}),
   }
-  switch (entityType) {
-    case 'note':         await db.notes.update(entityId, update);         break
-    case 'task':         await db.tasks.update(entityId, update);         break
-    case 'habit':        await db.habits.update(entityId, update);        break
-    case 'habitLog':     await db.habitLogs.update(entityId, update);     break
-    case 'expense':      await db.expenses.update(entityId, update);      break
-    case 'subscription': await db.subscriptions.update(entityId, update); break
-    case 'project':      await db.projects.update(entityId, update);      break
-  }
+  await getEntityTable(db, entityType).update(entityId, update)
 }
 
 async function markEntityFailed(
@@ -522,15 +586,7 @@ async function markEntityFailed(
 ): Promise<void> {
   const db     = getOfflineDB()
   const update = { syncStatus: 'sync_failed' as const, lastError: reason.slice(0, 200) }
-  switch (entityType) {
-    case 'note':         await db.notes.update(entityId, update);         break
-    case 'task':         await db.tasks.update(entityId, update);         break
-    case 'habit':        await db.habits.update(entityId, update);        break
-    case 'habitLog':     await db.habitLogs.update(entityId, update);     break
-    case 'expense':      await db.expenses.update(entityId, update);      break
-    case 'subscription': await db.subscriptions.update(entityId, update); break
-    case 'project':      await db.projects.update(entityId, update);      break
-  }
+  await getEntityTable(db, entityType).update(entityId, update)
 }
 
 async function markEntityConflict(
@@ -541,21 +597,13 @@ async function markEntityConflict(
 ): Promise<void> {
   const db     = getOfflineDB()
   const update = { syncStatus: 'conflict' as const, conflictServerData: serverData }
-  switch (entityType) {
-    case 'note':         await db.notes.update(entityId, update);         break
-    case 'task':         await db.tasks.update(entityId, update);         break
-    case 'habit':        await db.habits.update(entityId, update);        break
-    case 'habitLog':     await db.habitLogs.update(entityId, update);     break
-    case 'expense':      await db.expenses.update(entityId, update);      break
-    case 'subscription': await db.subscriptions.update(entityId, update); break
-    case 'project':      await db.projects.update(entityId, update);      break
-  }
+  await getEntityTable(db, entityType).update(entityId, update)
 }
 
 /**
  * Replace a client-generated "local_xxx" ID with the real server ID.
- * This must update both the entity record and any outbox entries that
- * reference the old local ID.
+ * Updates both the entity record, child foreign-key references, and any outbox
+ * entries or queued notifications that reference the old local ID.
  */
 async function replaceLocalId(
   db: ReturnType<typeof getOfflineDB>,
@@ -573,63 +621,41 @@ async function replaceLocalId(
     ...(serverUpdatedAt ? { updatedAt: serverUpdatedAt } : {}),
   }
 
-  switch (entityType) {
-    case 'note': {
-      const rec = await db.notes.get(localId)
-      if (rec) {
-        await db.notes.delete(localId)
-        await db.notes.put({ ...rec, ...meta })
-      }
-      break
-    }
-    case 'task': {
-      const rec = await db.tasks.get(localId)
-      if (rec) {
-        await db.tasks.delete(localId)
-        await db.tasks.put({ ...rec, ...meta })
-      }
-      break
-    }
-    case 'habit': {
-      const rec = await db.habits.get(localId)
-      if (rec) {
-        await db.habits.delete(localId)
-        await db.habits.put({ ...rec, ...meta })
-      }
-      break
-    }
-    case 'expense': {
-      const rec = await db.expenses.get(localId)
-      if (rec) {
-        await db.expenses.delete(localId)
-        await db.expenses.put({ ...rec, ...meta })
-      }
-      break
-    }
-    case 'subscription': {
-      const rec = await db.subscriptions.get(localId)
-      if (rec) {
-        await db.subscriptions.delete(localId)
-        await db.subscriptions.put({ ...rec, ...meta })
-      }
-      break
-    }
-    case 'project': {
-      const rec = await db.projects.get(localId)
-      if (rec) {
-        await db.projects.delete(localId)
-        await db.projects.put({ ...rec, ...meta })
-      }
-      break
-    }
-    default: break
+  const table = getEntityTable(db, entityType)
+  const rec = await table.get(localId)
+  if (rec) {
+    await table.delete(localId)
+    await table.put({ ...rec, ...meta })
   }
 
-  // Update any remaining outbox entries that still reference the old local ID.
-  // entityId is not indexed in the v1 outbox store, so filter the collection.
+  // Cascade foreign-key remapping across child stores when parent ID resolves
+  if (entityType === 'person') {
+    await db.moneyRecords.where('personId').equals(localId).modify({ personId: serverId })
+  } else if (entityType === 'moneyRecord') {
+    await db.moneyPayments.where('moneyRecordId').equals(localId).modify({ moneyRecordId: serverId })
+  } else if (entityType === 'project') {
+    await db.tasks.filter((t) => t.projectId === localId).modify({ projectId: serverId })
+    await db.notes.filter((n) => n.projectId === localId).modify({ projectId: serverId })
+    await db.projectMessages.where('projectId').equals(localId).modify({ projectId: serverId })
+  }
+
+  // Update remaining outbox entries that reference the old local ID (entityId or payload FK)
   await db.outbox
     .toCollection()
-    .filter((entry) => entry.entityId === localId)
+    .modify((entry) => {
+      if (entry.entityId === localId) {
+        entry.entityId = serverId
+      }
+      if (entry.payload) {
+        if (entry.payload.personId === localId) entry.payload.personId = serverId
+        if (entry.payload.moneyRecordId === localId) entry.payload.moneyRecordId = serverId
+        if (entry.payload.projectId === localId) entry.payload.projectId = serverId
+      }
+    })
+
+  // Update notification outbox entityId if waiting for this record's serverId
+  await db.notificationOutbox
+    .filter((n) => n.entityId === localId)
     .modify({ entityId: serverId })
 }
 

@@ -10,19 +10,21 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getIronSession } from 'iron-session'
 import { connectDB } from '@/lib/db'
-import { publicEnv } from '@/lib/env'
 import User from '@/models/User'
 import { hashToken } from '@/lib/auth/crypto'
-import { SessionData, getSessionOptions } from '@/lib/session'
+import {
+  SessionData,
+  getSessionOptions,
+  initializeAuthenticatedSession,
+  resolvePublicOrigin,
+} from '@/lib/session'
 import logger from '@/lib/logger'
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const rawToken = searchParams.get('token')
 
-  // Always sourced from NEXT_PUBLIC_APP_URL env var — works on localhost,
-  // AWS, or Azure without any code change between deployments.
-  const redirectBase = `${publicEnv.APP_URL}/verify-email`
+  const redirectBase = `${resolvePublicOrigin(req)}/verify-email`
 
   // ── Reject missing token ──────────────────────────────────────────────────
   if (!rawToken) {
@@ -76,16 +78,17 @@ export async function GET(req: NextRequest) {
     // Set-Cookie header directly onto it.
     const redirectResponse = NextResponse.redirect(`${redirectBase}?status=success`)
 
-    const now = Date.now()
-    const session = await getIronSession<SessionData>(req, redirectResponse, getSessionOptions())
-    session.userId           = user._id.toString()
-    session.name             = user.name
-    session.email            = user.email
-    session.isLoggedIn       = true
-    session.emailVerified    = true
-    session.twoFactorPending = false
-    session.loginAt          = now
-    session.lastActiveAt     = now
+    const session = await getIronSession<SessionData>(
+      req,
+      redirectResponse,
+      getSessionOptions(req.headers),
+    )
+    initializeAuthenticatedSession(session, {
+      userId: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: true,
+    })
     await session.save()
 
     logger.info('[verify-email] Session created after verification', { userId: user._id.toString() })

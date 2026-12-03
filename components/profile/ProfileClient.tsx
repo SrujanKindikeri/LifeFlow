@@ -21,6 +21,7 @@ import { TwoFactorSection } from '@/components/profile/TwoFactorSection'
 import { useAppearance } from '@/hooks/useAppearance'
 import { useSync } from '@/hooks/useSync'
 import { prewarmAudio } from '@/lib/tonePlayer'
+import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import type { SyncPhase } from '@/types/sync'
 
 const CURRENCIES = [
@@ -433,8 +434,18 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   }
 
   async function handleLogout() {
-    try { await fetch('/api/auth/logout', { method: 'POST' }); router.push('/login') }
-    catch { toastError('Failed to log out') }
+    try {
+      const res = await fetch('/api/auth/logout', { method: 'POST' })
+      if (res.ok) {
+        broadcastTabAuthEvent({
+          type: 'logout',
+          reason: 'manual',
+          at: Date.now(),
+          senderId: 'profile_logout',
+        })
+        window.location.assign('/login')
+      }
+    } catch { toastError('Failed to log out') }
   }
 
   async function handleDeleteAccount() {

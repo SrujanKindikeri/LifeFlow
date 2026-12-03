@@ -67,8 +67,13 @@ export async function DELETE(
       return NextResponse.json({ error: 'Habit not found' }, { status: 404 })
     }
 
-    // Also remove all logs for this habit (cascading delete)
+    const logs = await HabitLog.find({ habitId: id, userId }).select('_id').lean()
     await HabitLog.deleteMany({ habitId: id, userId })
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'habit', entityId: id })
+    for (const l of logs) {
+      await recordTombstone({ userId, entityType: 'habitLog', entityId: l._id.toString() })
+    }
 
     return NextResponse.json({ message: 'Habit deleted' })
   } catch (error) {

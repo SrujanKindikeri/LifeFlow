@@ -61,7 +61,7 @@ export async function PATCH(
 
     const sub = await Subscription.findOneAndUpdate(
       { _id: id, userId },
-      { $set: update },
+      { $set: update, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -93,6 +93,8 @@ export async function DELETE(
     if (!sub) {
       return NextResponse.json({ error: 'Subscription not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'subscription', entityId: id })
 
     return NextResponse.json({ message: 'Subscription deleted' })
   } catch (error) {

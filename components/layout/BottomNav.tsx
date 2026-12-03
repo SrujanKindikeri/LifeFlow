@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, CheckSquare, Flame, Wallet,
@@ -12,6 +12,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useState, useEffect, useRef } from 'react'
 import { useToast } from '@/components/ui/Toast'
+import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 
 const mainNav = [
   { href: '/app/dashboard', icon: LayoutDashboard, label: 'Home'     },
@@ -39,7 +40,6 @@ const moreNav = [
 
 export function BottomNav() {
   const pathname = usePathname()
-  const router   = useRouter()
   const { success, error } = useToast()
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -85,9 +85,14 @@ export function BottomNav() {
     try {
       const res = await fetch('/api/auth/logout', { method: 'POST' })
       if (res.ok) {
+        broadcastTabAuthEvent({
+          type: 'logout',
+          reason: 'manual',
+          at: Date.now(),
+          senderId: 'nav_logout',
+        })
         success('Logged out')
-        router.push('/login')
-        router.refresh()
+        window.location.assign('/login')
       }
     } catch {
       error('Failed to logout')

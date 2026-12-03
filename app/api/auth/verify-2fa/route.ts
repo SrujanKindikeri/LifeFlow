@@ -174,6 +174,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Promote to full session ───────────────────────────────────────────
+    const now = Date.now()
     session.userId             = user._id.toString()
     session.name               = user.name
     session.email              = user.email
@@ -182,8 +183,8 @@ export async function POST(req: NextRequest) {
     session.twoFactorPending   = false
     session.pendingUserId      = undefined
     session.twoFactorPendingAt = undefined
-    session.lastActiveAt       = Date.now() // inactivity timer starts at successful 2FA
-    session.loginAt            = Date.now() // absolute 24-hour deadline starts at successful 2FA
+    session.lastActiveAt       = now    // inactivity timer starts at successful 2FA
+    session.loginAt            = now    // absolute deadline starts at successful 2FA
     await session.save()
 
     logger.info('[verify-2fa] 2FA verified, session created', {

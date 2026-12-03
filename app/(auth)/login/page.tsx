@@ -12,7 +12,6 @@ import { GlassInput } from '@/components/ui/GlassInput'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { OtpInput } from '@/components/ui/OtpInput'
 import { useToast } from '@/components/ui/Toast'
-import { WindowsDownloadSection } from '@/components/desktop/WindowsDownloadSection'
 
 // ── Step types ─────────────────────────────────────────────────────────────────
 type Step = 'credentials' | 'email-not-verified' | '2fa' | '2fa-email' | 'account-deleted'
@@ -25,8 +24,12 @@ function LoginPageContent() {
   // Show a one-time banner when the user is redirected here after session expiry or revocation
   useEffect(() => {
     const reason = searchParams.get('reason')
-    if (reason === 'session_expired') {
+    if (reason === 'inactivity_expired') {
       warning('Your session expired due to inactivity. Please log in again.')
+    } else if (reason === 'absolute_expired') {
+      warning('Your session reached its maximum duration. Please log in again.')
+    } else if (reason === 'session_expired') {
+      warning('Your session has expired. Please log in again.')
     } else if (reason === 'session_revoked') {
       warning('Your session was revoked. Please log in again.')
     }
@@ -224,7 +227,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      router.push('/app/dashboard')
+      window.location.assign('/app/dashboard')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -306,7 +309,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      router.push('/app/dashboard')
+      window.location.assign('/app/dashboard')
     } catch {
       setEmailOtpError('Something went wrong. Please try again.')
     } finally {
@@ -376,7 +379,7 @@ function LoginPageContent() {
       }
 
       success('Your account has been restored. Welcome back!')
-      router.push('/app/dashboard')
+      window.location.assign('/app/dashboard')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -386,7 +389,6 @@ function LoginPageContent() {
 
   // ── Card wrapper ───────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-[400px] flex flex-col items-center gap-4 my-auto">
     <motion.div
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0,  scale: 1     }}
@@ -881,9 +883,6 @@ function LoginPageContent() {
         </AnimatePresence>
       </div>
     </motion.div>
-
-    <WindowsDownloadSection variant="compact" />
-    </div>
   )
 }
 

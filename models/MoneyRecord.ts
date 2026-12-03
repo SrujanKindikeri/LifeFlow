@@ -68,6 +68,10 @@ export interface IMoneyRecord extends Document {
 
   /** Computed & cached on every payment/amount mutation. Source of truth is payments. */
   status: MoneyStatus
+  /** Monotonically-increasing revision counter — incremented on every sync write. */
+  serverRevision: number
+  /** MutationId of the last accepted sync mutation — used as an idempotency key. */
+  lastMutationId?: string
 
   createdAt: Date
   updatedAt: Date
@@ -129,6 +133,8 @@ const MoneyRecordSchema = new Schema<IMoneyRecord>(
     dueDate:             { type: String },
     note:                { type: String, trim: true, maxlength: 1000 },
     status:              { type: String, enum: ['pending', 'partially_paid', 'paid', 'overdue'], default: 'pending' },
+    serverRevision:      { type: Number, default: 0 },
+    lastMutationId:      { type: String, index: true, sparse: true },
   },
   { timestamps: true }
 )

@@ -53,23 +53,25 @@ export const dynamic = 'force-dynamic'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
-  // ── Auth ─────────────────────────────────────────────────────────────────
-  let user: { userId: string; lifeFlowId: string }
-  try {
-    user = await requireAuth()
-  } catch {
-    // Return 204 even on auth failure to avoid leaking auth state
-    return new NextResponse(null, { status: 204 })
-  }
-
-  // ── Parse body ────────────────────────────────────────────────────────────
+  // ── Parse body first so passive heartbeats don't falsely extend idle expiry ─
   let moduleRecord: string
   let sessionId: string
+  let userActive = false
   try {
     const body = await req.json()
     moduleRecord = typeof body?.module === 'string' ? body.module.trim() : ''
     sessionId    = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+    userActive   = body?.userActive === true
   } catch {
+    return new NextResponse(null, { status: 204 })
+  }
+
+  // ── Auth ─────────────────────────────────────────────────────────────────
+  let user: { userId: string; lifeFlowId: string }
+  try {
+    user = await requireAuth({ skipActivityUpdate: !userActive })
+  } catch {
+    // Return 204 even on auth failure to avoid leaking auth state
     return new NextResponse(null, { status: 204 })
   }
 

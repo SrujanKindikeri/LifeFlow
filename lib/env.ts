@@ -213,6 +213,12 @@ export function getServerEnv() {
  *
  * Optional and defaulted variables are fine to read here at any time.
  */
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
+}
+
 export const serverEnv = {
   // Database
   get MONGODB_URI()      { return process.env.MONGODB_URI ?? '' },
@@ -222,13 +228,14 @@ export const serverEnv = {
 
   // Auth
   get SESSION_SECRET()   { return process.env.SESSION_SECRET ?? '' },
+
   // Session inactivity timeout in minutes. 0 = disabled. Default 60.
   get SESSION_IDLE_TIMEOUT_MINUTES() {
-    return parseInt(process.env.SESSION_IDLE_TIMEOUT_MINUTES ?? '60', 10)
+    return parseNonNegativeInt(process.env.SESSION_IDLE_TIMEOUT_MINUTES, 60)
   },
   // Absolute session lifetime in hours from login. 0 = disabled. Default 24.
   get SESSION_ABSOLUTE_TIMEOUT_HOURS() {
-    return parseInt(process.env.SESSION_ABSOLUTE_TIMEOUT_HOURS ?? '24', 10)
+    return parseNonNegativeInt(process.env.SESSION_ABSOLUTE_TIMEOUT_HOURS, 24)
   },
 
   // Scheduler / Cron

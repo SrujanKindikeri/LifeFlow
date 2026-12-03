@@ -43,7 +43,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
-import { getSession } from '@/lib/session'
+import { getSession, initializeAuthenticatedSession } from '@/lib/session'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
 import { hashToken, safeCompare } from '@/lib/auth/crypto'
@@ -336,13 +336,12 @@ export async function POST(req: NextRequest) {
 
     // ── Issue a new full session ──────────────────────────────────────────────
     const session = await getSession()
-    session.userId           = user._id.toString()
-    session.name             = user.name
-    session.email            = user.email
-    session.isLoggedIn       = true
-    session.emailVerified    = user.emailVerified !== false
-    session.twoFactorPending = false
-    session.pendingUserId    = undefined
+    initializeAuthenticatedSession(session, {
+      userId: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: user.emailVerified !== false,
+    })
     await session.save()
 
     logger.info('[ACCOUNT RECOVERY] session issued', { userId: user._id.toString() })

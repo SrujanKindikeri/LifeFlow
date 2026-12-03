@@ -46,7 +46,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
-import { getSession } from '@/lib/session'
+import { getSession, initializeAuthenticatedSession } from '@/lib/session'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
 import { hashToken } from '@/lib/auth/crypto'
@@ -225,13 +225,12 @@ export async function POST(req: NextRequest) {
     // The account is now active — create a fresh authenticated session so the
     // user is logged in immediately after restoration.
     const session = await getSession()
-    session.userId           = user._id.toString()
-    session.name             = user.name
-    session.email            = user.email
-    session.isLoggedIn       = true
-    session.emailVerified    = user.emailVerified !== false   // preserve legacy true
-    session.twoFactorPending = false
-    session.pendingUserId    = undefined
+    initializeAuthenticatedSession(session, {
+      userId: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: user.emailVerified !== false, // preserve legacy true
+    })
     await session.save()
 
     logger.info('[restore-account] Session issued', { userId: user._id.toString() })

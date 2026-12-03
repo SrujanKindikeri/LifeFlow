@@ -77,6 +77,8 @@ export interface IGroupBill extends Document {
   // Expense integration
   savedAsExpense: boolean
   expenseId?: mongoose.Types.ObjectId
+  serverRevision: number
+  lastMutationId?: string
 
   createdAt: Date
   updatedAt: Date
@@ -161,6 +163,8 @@ const GroupBillSchema = new Schema<IGroupBill>(
 
     savedAsExpense: { type: Boolean, default: false },
     expenseId: { type: Schema.Types.ObjectId, ref: 'Expense' },
+    serverRevision: { type: Number, default: 0 },
+    lastMutationId: { type: String, index: true, sparse: true },
   },
   { timestamps: true }
 )

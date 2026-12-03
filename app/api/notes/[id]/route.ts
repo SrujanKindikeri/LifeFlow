@@ -6,6 +6,7 @@ import { noteSchema } from '@/lib/validations'
 import Note from '@/models/Note'
 import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
+import { recordTombstone } from '@/lib/sync/tombstones'
 
 function serializeNote(n: {
   _id: { toString(): string }
@@ -113,7 +114,7 @@ export async function PATCH(
 
     const note = await Note.findOneAndUpdate(
       { _id: id, userId },
-      { $set: updateData },
+      { $set: updateData, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -158,6 +159,7 @@ export async function DELETE(
         new Error('Note not found'), 404)
       return NextResponse.json({ error: 'Note not found' }, { status: 404 })
     }
+    await recordTombstone({ userId, entityType: 'note', entityId: id })
 
     trackSuccess({ userId, publicId: lifeFlowId, module: 'notes', operation: 'delete', httpStatus: 200, durationMs: Date.now() - t0 })
     return NextResponse.json({ message: 'Note deleted' })

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
-import { getSession } from '@/lib/session'
+import { getSession, initializeAuthenticatedSession, setPendingTwoFactorSession } from '@/lib/session'
 import { loginSchema } from '@/lib/validations'
 import User from '@/models/User'
 import { checkLoginLimit, checkEmailOtpLoginSendLimit, getClientIp } from '@/lib/auth/rate-limit'
@@ -192,13 +192,7 @@ export async function POST(req: NextRequest) {
     if (user.twoFactorEnabled) {
       // Issue a short-lived pending session. Client completes at /api/auth/verify-2fa.
       const session = await getSession()
-      session.isLoggedIn         = false
-      session.userId             = ''
-      session.name               = ''
-      session.email              = ''
-      session.twoFactorPending   = true
-      session.pendingUserId      = user._id.toString()
-      session.twoFactorPendingAt = Date.now()
+      setPendingTwoFactorSession(session, user._id.toString())
       await session.save()
 
       logger.info('[login] TOTP 2FA challenge issued', { userId: user._id.toString() })
@@ -259,13 +253,7 @@ export async function POST(req: NextRequest) {
 
       // Issue pending session regardless of whether OTP email was sent
       const session = await getSession()
-      session.isLoggedIn         = false
-      session.userId             = ''
-      session.name               = ''
-      session.email              = ''
-      session.twoFactorPending   = true
-      session.pendingUserId      = user._id.toString()
-      session.twoFactorPendingAt = Date.now()
+      setPendingTwoFactorSession(session, user._id.toString())
       await session.save()
 
       logger.info('[login] Email OTP 2FA challenge issued', { userId: user._id.toString() })
@@ -283,16 +271,12 @@ export async function POST(req: NextRequest) {
 
     // ── Full login (no 2FA) ──────────────────────────────────────────────────
     const session = await getSession()
-    session.userId             = user._id.toString()
-    session.name               = user.name
-    session.email              = user.email
-    session.isLoggedIn         = true
-    session.emailVerified      = true   // only verified users reach this point
-    session.twoFactorPending   = false
-    session.pendingUserId      = undefined
-    session.twoFactorPendingAt = undefined
-    session.lastActiveAt       = Date.now() // inactivity timer starts at login
-    session.loginAt            = Date.now() // absolute 24-hour deadline starts at login
+    initializeAuthenticatedSession(session, {
+      userId: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: true, // only verified users reach this point
+    })
     await session.save()
 
     logger.info('[login] Successful login', { userId: user._id.toString() })

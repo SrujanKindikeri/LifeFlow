@@ -34,23 +34,35 @@ import type { ConflictRecord, SyncEntityType } from '@/types/sync'
 // ─── Entity field labels ──────────────────────────────────────────────────────
 
 const ENTITY_LABELS: Record<SyncEntityType, string> = {
-  note:         'Note',
-  task:         'Task',
-  habit:        'Habit',
-  habitLog:     'Habit Log',
-  expense:      'Expense',
-  subscription: 'Subscription',
-  project:      'Project',
+  note:            'Note',
+  task:            'Task',
+  habit:           'Habit',
+  habitLog:        'Habit Log',
+  expense:         'Expense',
+  subscription:    'Subscription',
+  project:         'Project',
+  person:          'Person',
+  moneyRecord:     'Money Record',
+  moneyPayment:    'Payment',
+  groupBill:       'Group Bill',
+  projectMessage:  'Project Message',
+  profileSettings: 'Profile Settings',
 }
 
 const IMPORTANT_FIELDS: Record<SyncEntityType, string[]> = {
-  note:         ['title', 'content', 'tags', 'pinned', 'archived'],
-  task:         ['title', 'description', 'completed', 'priority', 'dueDate'],
-  habit:        ['name', 'description', 'frequency', 'target'],
-  habitLog:     ['completed', 'date'],
-  expense:      ['amount', 'category', 'description', 'date'],
-  subscription: ['serviceName', 'amountMinor', 'status', 'nextBillingDate'],
-  project:      ['title', 'description', 'status', 'dueDate', 'color'],
+  note:            ['title', 'content', 'tags', 'pinned', 'archived'],
+  task:            ['title', 'description', 'completed', 'priority', 'dueDate'],
+  habit:           ['name', 'description', 'frequency', 'target'],
+  habitLog:        ['completed', 'date'],
+  expense:         ['amount', 'category', 'description', 'date'],
+  subscription:    ['serviceName', 'amountMinor', 'status', 'nextBillingDate'],
+  project:         ['title', 'description', 'status', 'dueDate', 'color'],
+  person:          ['name', 'phone', 'email', 'notes'],
+  moneyRecord:     ['reason', 'originalAmountMinor', 'status', 'dueDate', 'note'],
+  moneyPayment:    ['amountMinor', 'paymentDate', 'note'],
+  groupBill:       ['name', 'date', 'total', 'splitMode'],
+  projectMessage:  ['text'],
+  profileSettings: ['name', 'currency', 'timezone'],
 }
 
 // ─── Field value formatter ────────────────────────────────────────────────────
@@ -84,10 +96,23 @@ export function ConflictResolutionModal({
   const [current, setCurrent]     = useState<ConflictRecord | null>(null)
   const [resolving, setResolving] = useState(false)
 
+  const isDesktopClient =
+    typeof navigator !== 'undefined' && navigator.userAgent.includes('LifeFlowDesktop')
+
   // Load pending conflicts
   const loadConflicts = useCallback(async () => {
     if (typeof window === 'undefined') return
     try {
+      if (isDesktopClient) {
+        const res = await fetch('/api/sync/conflicts', { credentials: 'same-origin' })
+        if (res.ok) {
+          const json = (await res.json()) as { conflicts?: ConflictRecord[] }
+          const rows = json.conflicts ?? []
+          setConflicts(rows)
+          setCurrent(rows[0] ?? null)
+        }
+        return
+      }
       const db   = getOfflineDB()
       const rows = await db.conflicts
         .where('[clientUserId+resolution]')
@@ -96,9 +121,9 @@ export function ConflictResolutionModal({
       setConflicts(rows)
       setCurrent(rows[0] ?? null)
     } catch {
-      // IndexedDB not available
+      // Storage unavailable
     }
-  }, [clientUserId])
+  }, [clientUserId, isDesktopClient])
 
   useEffect(() => {
     void loadConflicts()
@@ -112,7 +137,16 @@ export function ConflictResolutionModal({
       if (!current?.id) return
       setResolving(true)
       try {
-        await applyConflictResolution(current.id, choice)
+        if (isDesktopClient) {
+          await fetch('/api/sync/conflicts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ conflictId: current.id, choice }),
+          })
+        } else {
+          await applyConflictResolution(current.id, choice)
+        }
         await loadConflicts()
         // Trigger a sync to upload the kept-local version if needed
         void triggerSync()
@@ -120,7 +154,7 @@ export function ConflictResolutionModal({
         setResolving(false)
       }
     },
-    [current, loadConflicts],
+    [current, loadConflicts, isDesktopClient],
   )
 
   const handleDismiss = useCallback(() => {

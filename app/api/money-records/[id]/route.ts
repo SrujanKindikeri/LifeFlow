@@ -224,6 +224,7 @@ export async function PATCH(
       (payments as unknown as IMoneyPayment[]).map((p) => p.amountMinor)
     )
     record.status = deriveStatus(balance, record.dueDate)
+    record.serverRevision = (record.serverRevision ?? 0) + 1
     await record.save()
 
     // Notify affected linked recipients (non-fatal)
@@ -385,7 +386,13 @@ export async function DELETE(
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    const deletedPayments = await MoneyPayment.find({ moneyRecordId: id }).select('_id').lean()
     await MoneyPayment.deleteMany({ moneyRecordId: id })
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'moneyRecord', entityId: id })
+    for (const p of deletedPayments) {
+      await recordTombstone({ userId, entityType: 'moneyPayment', entityId: p._id.toString() })
+    }
 
     let notification = null
     if (record.personId) {

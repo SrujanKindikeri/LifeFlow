@@ -135,11 +135,19 @@ export async function autoResolve(
       return resolveTask(clientUserId, entityId, localData as LocalTask, serverData)
 
     case 'habit':
-    case 'expense':
-    case 'subscription':
-      // Server wins — update local record and clear outbox
+      // Habit definitions rarely change — server wins
       await applyServerWins(clientUserId, entityType, entityId, serverData, result.newRevision ?? 0)
       return 'auto_resolved'
+
+    case 'expense':
+    case 'subscription':
+    case 'moneyRecord':
+    case 'moneyPayment':
+    case 'groupBill':
+    case 'person':
+      // Financial records & People must NEVER be silently overwritten
+      await recordConflict(clientUserId, entityType, entityId, localData, serverData)
+      return 'needs_review'
 
     case 'habitLog':
       // Idempotent — no real conflict possible; accept server state
@@ -337,13 +345,19 @@ async function applyServerVersion(
     lastSyncedAt: nowIso(),
   }
   switch (entityType) {
-    case 'note':         await db.notes.update(entityId, update);         break
-    case 'task':         await db.tasks.update(entityId, update);         break
-    case 'habit':        await db.habits.update(entityId, update);        break
-    case 'habitLog':     await db.habitLogs.update(entityId, update);     break
-    case 'expense':      await db.expenses.update(entityId, update);      break
-    case 'subscription': await db.subscriptions.update(entityId, update); break
-    case 'project':      await db.projects.update(entityId, update);      break
+    case 'note':            await db.notes.update(entityId, update);            break
+    case 'task':            await db.tasks.update(entityId, update);            break
+    case 'habit':           await db.habits.update(entityId, update);           break
+    case 'habitLog':        await db.habitLogs.update(entityId, update);        break
+    case 'expense':         await db.expenses.update(entityId, update);         break
+    case 'subscription':    await db.subscriptions.update(entityId, update);    break
+    case 'project':         await db.projects.update(entityId, update);         break
+    case 'person':          await db.people.update(entityId, update);           break
+    case 'moneyRecord':     await db.moneyRecords.update(entityId, update);     break
+    case 'moneyPayment':    await db.moneyPayments.update(entityId, update);    break
+    case 'groupBill':       await db.groupBills.update(entityId, update);       break
+    case 'projectMessage':  await db.projectMessages.update(entityId, update);  break
+    case 'profileSettings': await db.profileSettings.update(entityId, update);  break
   }
 }
 
@@ -358,12 +372,18 @@ async function clearEntityConflict(
   const update = { syncStatus: 'synced' as const, conflictServerData: undefined }
 
   switch (entityType) {
-    case 'note':         await db.notes.update(entityId, { ...update, clientUserId });         break
-    case 'task':         await db.tasks.update(entityId, { ...update, clientUserId });         break
-    case 'habit':        await db.habits.update(entityId, { ...update, clientUserId });        break
-    case 'habitLog':     await db.habitLogs.update(entityId, { ...update, clientUserId });     break
-    case 'expense':      await db.expenses.update(entityId, { ...update, clientUserId });      break
-    case 'subscription': await db.subscriptions.update(entityId, { ...update, clientUserId }); break
-    case 'project':      await db.projects.update(entityId, { ...update, clientUserId });      break
+    case 'note':            await db.notes.update(entityId, { ...update, clientUserId });            break
+    case 'task':            await db.tasks.update(entityId, { ...update, clientUserId });            break
+    case 'habit':           await db.habits.update(entityId, { ...update, clientUserId });           break
+    case 'habitLog':        await db.habitLogs.update(entityId, { ...update, clientUserId });        break
+    case 'expense':         await db.expenses.update(entityId, { ...update, clientUserId });         break
+    case 'subscription':    await db.subscriptions.update(entityId, { ...update, clientUserId });    break
+    case 'project':         await db.projects.update(entityId, { ...update, clientUserId });         break
+    case 'person':          await db.people.update(entityId, { ...update, clientUserId });           break
+    case 'moneyRecord':     await db.moneyRecords.update(entityId, { ...update, clientUserId });     break
+    case 'moneyPayment':    await db.moneyPayments.update(entityId, { ...update, clientUserId });    break
+    case 'groupBill':       await db.groupBills.update(entityId, { ...update, clientUserId });       break
+    case 'projectMessage':  await db.projectMessages.update(entityId, { ...update, clientUserId });  break
+    case 'profileSettings': await db.profileSettings.update(entityId, { ...update, clientUserId });  break
   }
 }

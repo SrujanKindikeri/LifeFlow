@@ -25,6 +25,12 @@ export type SyncEntityType =
   | 'expense'
   | 'subscription'
   | 'project'
+  | 'person'
+  | 'moneyRecord'
+  | 'moneyPayment'
+  | 'groupBill'
+  | 'projectMessage'
+  | 'profileSettings'
 
 // ─── Mutation operations ──────────────────────────────────────────────────────
 
@@ -183,6 +189,9 @@ export interface LocalNote extends LocalEntityMeta {
   tags: string[]
   pinned: boolean
   archived: boolean
+  projectId?: string | null
+  reminderAt?: string | null
+  reminderSent?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -197,6 +206,7 @@ export interface LocalTask extends LocalEntityMeta {
   dueDate?: string
   dueTime?: string
   recurring: 'none' | 'daily' | 'weekly' | 'monthly'
+  projectId?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -264,11 +274,179 @@ export interface LocalProject extends LocalEntityMeta {
   status: 'active' | 'on_hold' | 'completed' | 'archived'
   dueDate?: string
   color: string
+  collaborationEnabled?: boolean
   taskCount?: number
   completedTaskCount?: number
   noteCount?: number
   createdAt: string
   updatedAt: string
+}
+
+export interface LocalPerson extends LocalEntityMeta {
+  _id: string
+  userId: string
+  name: string
+  phone?: string
+  email?: string
+  linkedLifeFlowId?: string
+  linkedUserId?: string
+  source: 'manual' | 'lifeflow'
+  notes?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalMoneyRecord extends LocalEntityMeta {
+  _id: string
+  userId: string
+  personId?: string
+  person: {
+    name: string
+    phone?: string
+    email?: string
+    linkedLifeFlowId?: string
+    linkedUserId?: string
+  }
+  direction: 'given' | 'borrowed'
+  originalAmountMinor: number
+  currency: string
+  additionalAmounts: Array<{
+    _id: string
+    amountMinor: number
+    reason: string
+    date: string
+    note?: string
+    createdAt: string
+  }>
+  reason: string
+  category?: string
+  givenDate: string
+  dueDate?: string
+  note?: string
+  status: 'pending' | 'partially_paid' | 'paid' | 'overdue'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalMoneyPayment extends LocalEntityMeta {
+  _id: string
+  userId: string
+  moneyRecordId: string
+  amountMinor: number
+  paymentDate: string
+  note?: string
+  idempotencyKey?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalGroupBill extends LocalEntityMeta {
+  _id: string
+  userId: string
+  name: string
+  date: string
+  currency: string
+  people: Array<{
+    id: string
+    name: string
+    paidAmount: number
+    personId?: string
+    linkedUserId?: string
+    linkedLifeFlowId?: string
+  }>
+  items: Array<{
+    id: string
+    name: string
+    price: number
+    quantity: number
+    assignedPeople: string[]
+  }>
+  splitMode: 'item' | 'equal' | 'custom'
+  customSplits: Array<{
+    personId: string
+    value: number
+    type: 'amount' | 'percent'
+  }>
+  discountType: 'amount' | 'percent'
+  discountValue: number
+  taxType: 'amount' | 'percent'
+  taxValue: number
+  serviceChargeType: 'amount' | 'percent'
+  serviceChargeValue: number
+  tipType: 'amount' | 'percent'
+  tipValue: number
+  subtotal: number
+  discountAmount: number
+  taxAmount: number
+  serviceChargeAmount: number
+  tipAmount: number
+  total: number
+  settlements: Array<{
+    fromPerson: string
+    toPerson: string
+    amount: number
+    settled: boolean
+  }>
+  savedAsExpense: boolean
+  expenseId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalProjectMessage extends LocalEntityMeta {
+  _id: string
+  userId: string
+  projectId: string
+  senderId: string
+  senderName: string
+  senderLifeFlowId: string
+  text: string
+  idempotencyKey: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalProfileSettings extends LocalEntityMeta {
+  _id: string
+  userId: string
+  publicId?: string
+  name: string
+  email?: string
+  currency: string
+  timezone: string
+  appearancePreferences?: Record<string, unknown>
+  notificationPreferences?: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export type NotificationOutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'skipped'
+
+export interface NotificationOutboxItem {
+  notificationId: string
+  clientUserId: string
+  entityType: 'moneyRecord' | 'moneyPayment' | 'groupBill'
+  entityId: string
+  eventType:
+    | 'money_record_created'
+    | 'money_record_updated'
+    | 'money_amount_added'
+    | 'money_payment_recorded'
+    | 'money_marked_overdue'
+    | 'group_bill_added'
+    | 'group_bill_updated'
+    | 'group_bill_settled'
+    | 'group_bill_removed'
+  recipientPersonId?: string
+  recipientUserId?: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  metadata?: Record<string, any>
+  status: NotificationOutboxStatus
+  attempts: number
+  retryAfter: string
+  lastError?: string
+  createdAt: string
+  sentAt?: string
 }
 
 // ─── Conflict record ──────────────────────────────────────────────────────────

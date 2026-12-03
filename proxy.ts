@@ -53,7 +53,13 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getIronSession } from 'iron-session'
-import { SessionData, getSessionOptions, getIdleTimeoutMs, getAbsoluteTimeoutMs } from '@/lib/session'
+import {
+  SessionData,
+  getSessionOptions,
+  getIdleTimeoutMs,
+  getAbsoluteTimeoutMs,
+  resolvePublicOrigin,
+} from '@/lib/session'
 import type { AdminSessionData } from '@/lib/admin-auth'
 
 // ── Routes where logged-in users should NOT be sent ───────────────────────────
@@ -122,15 +128,66 @@ async function hasValidAdminSession(req: NextRequest, response: NextResponse): P
   }
 }
 
+const LEGACY_WEB_API_MATCH_PREFIXES = [
+  '/api/notifications',
+  '/api/tasks',
+  '/api/habits',
+  '/api/expenses',
+  '/api/notes',
+  '/api/projects',
+  '/api/goals',
+  '/api/user',
+  '/api/settings',
+]
+
 // ── Main proxy function ───────────────────────────────────────────────────────
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl
 
+  // Electron Desktop Standalone Shell mode: delegate /api/* and auth checks to
+  // the main-process encrypted SQLite bridge without requiring MONGODB_URI/SESSION_SECRET.
+  const {
+    isDesktopShellMode,
+    getDesktopBridgeSession,
+    forwardApiToDesktopBridge,
+  } = await import('@/lib/desktopBridge')
+
+  const publicOrigin = resolvePublicOrigin(req)
+
+  if (isDesktopShellMode()) {
+    if (pathname.startsWith('/api/')) {
+      return forwardApiToDesktopBridge(req)
+    }
+
+    const deskSess = await getDesktopBridgeSession(req.headers.get('cookie') ?? '')
+    const isDesktopLoggedIn = deskSess.isLoggedIn === true && Boolean(deskSess.userId)
+
+    if (isDesktopLoggedIn && AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
+      return NextResponse.redirect(new URL('/app/dashboard', publicOrigin))
+    }
+
+    if (pathname.startsWith('/app') && !isDesktopLoggedIn) {
+      const loginUrl = new URL('/login', publicOrigin)
+      loginUrl.searchParams.set('from', pathname)
+      return NextResponse.redirect(loginUrl)
+    }
+
+    return NextResponse.next()
+  }
+
+  // In normal web mode, leave non-matched API routes completely untouched.
+  if (
+    pathname.startsWith('/api/') &&
+    !LEGACY_WEB_API_MATCH_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+  ) {
+    return NextResponse.next()
+  }
+
   // Read the encrypted session cookie from the incoming request.
   // We pass a NextResponse so iron-session can write a rotated cookie if needed.
   const response = NextResponse.next()
-  const session  = await getIronSession<SessionData>(req, response, getSessionOptions())
+  const session  = await getIronSession<SessionData>(req, response, getSessionOptions(req.headers))
 
   const isLoggedIn = session.isLoggedIn === true && !!session.userId
   // emailVerified is set to true in the login/verify-2fa routes.
@@ -163,7 +220,7 @@ export async function proxy(req: NextRequest) {
 
       // All other user-facing routes: redirect to the maintenance page.
       // Avoid a redirect loop — /maintenance itself is exempt above.
-      const maintenanceUrl = new URL('/maintenance', req.url)
+      const maintenanceUrl = new URL('/maintenance', publicOrigin)
       return NextResponse.redirect(maintenanceUrl)
     }
   }
@@ -186,20 +243,20 @@ export async function proxy(req: NextRequest) {
     if (idleTimeoutMs > 0 && session.lastActiveAt) {
       const idleMs = now - session.lastActiveAt
       if (idleMs > idleTimeoutMs) {
-        const clearUrl = new URL('/api/auth/clear-session', req.url)
-        clearUrl.searchParams.set('reason', 'session_expired')
+        const clearUrl = new URL('/api/auth/clear-session', publicOrigin)
+        clearUrl.searchParams.set('reason', 'inactivity_expired')
         return NextResponse.redirect(clearUrl)
       }
     }
 
     // ── Absolute expiry check ─────────────────────────────────────────────
-    // Hard 24-hour deadline from the moment of login — activity cannot extend it.
+    // Hard deadline from the moment of login — activity cannot extend it.
     const absoluteTimeoutMs = getAbsoluteTimeoutMs()
     if (absoluteTimeoutMs > 0 && session.loginAt) {
       const ageMs = now - session.loginAt
       if (ageMs > absoluteTimeoutMs) {
-        const clearUrl = new URL('/api/auth/clear-session', req.url)
-        clearUrl.searchParams.set('reason', 'session_expired')
+        const clearUrl = new URL('/api/auth/clear-session', publicOrigin)
+        clearUrl.searchParams.set('reason', 'absolute_expired')
         return NextResponse.redirect(clearUrl)
       }
     }
@@ -214,14 +271,14 @@ export async function proxy(req: NextRequest) {
   // Unverified users are deliberately NOT redirected here: they need to reach
   // /verify-email or /check-email to complete verification.
   if (isVerified && AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
-    return NextResponse.redirect(new URL('/app/dashboard', req.url))
+    return NextResponse.redirect(new URL('/app/dashboard', publicOrigin))
   }
 
   // Also redirect authenticated admins away from /login
   if (AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
     try {
       if (await hasValidAdminSession(req, response)) {
-        return NextResponse.redirect(new URL('/admin/dashboard', req.url))
+        return NextResponse.redirect(new URL('/admin/dashboard', publicOrigin))
       }
     } catch {
       // Not an admin — let the request proceed normally
@@ -232,7 +289,7 @@ export async function proxy(req: NextRequest) {
   if (pathname.startsWith('/app')) {
     if (!isLoggedIn) {
       // Not logged in at all → send to login, preserving the destination
-      const loginUrl = new URL('/login', req.url)
+      const loginUrl = new URL('/login', publicOrigin)
       loginUrl.searchParams.set('from', pathname)
       return NextResponse.redirect(loginUrl)
     }
@@ -240,7 +297,7 @@ export async function proxy(req: NextRequest) {
     if (!isVerified) {
       // Logged in but email not verified → send to verification page ONCE.
       // /verify-email is NOT in the matcher so this redirect always terminates.
-      return NextResponse.redirect(new URL('/verify-email', req.url))
+      return NextResponse.redirect(new URL('/verify-email', publicOrigin))
     }
   }
 
@@ -262,7 +319,7 @@ export async function proxy(req: NextRequest) {
         const isAdminLoggedIn = adminSession.isAdminLoggedIn === true && !!adminSession.adminId
 
         if (!isAdminLoggedIn) {
-          return NextResponse.redirect(new URL('/admin/login', req.url))
+          return NextResponse.redirect(new URL('/admin/login', publicOrigin))
         }
 
         // Lightweight expiry checks — identical to the full checks in requireAdmin()
@@ -271,18 +328,18 @@ export async function proxy(req: NextRequest) {
         const ADMIN_ABSOLUTE_MS = 8  * 60 * 60 * 1000  // 8 hours
 
         if (adminSession.lastActiveAt && (now - adminSession.lastActiveAt) > ADMIN_IDLE_MS) {
-          return NextResponse.redirect(new URL('/admin/login?reason=expired', req.url))
+          return NextResponse.redirect(new URL('/admin/login?reason=expired', publicOrigin))
         }
         if (adminSession.loginAt && (now - adminSession.loginAt) > ADMIN_ABSOLUTE_MS) {
-          return NextResponse.redirect(new URL('/admin/login?reason=expired', req.url))
+          return NextResponse.redirect(new URL('/admin/login?reason=expired', publicOrigin))
         }
       } else {
         // ADMIN_SESSION_SECRET not configured — deny access to admin area
-        return NextResponse.redirect(new URL('/admin/login?reason=misconfigured', req.url))
+        return NextResponse.redirect(new URL('/admin/login?reason=misconfigured', publicOrigin))
       }
     } catch {
       // Any cookie/session parsing error → redirect to login
-      return NextResponse.redirect(new URL('/admin/login', req.url))
+      return NextResponse.redirect(new URL('/admin/login', publicOrigin))
     }
   }
 
@@ -308,15 +365,6 @@ export const config = {
     '/signup',
     '/check-email',
     '/admin/:path*',
-    // API routes that serve user-facing functionality — not health/auth/admin
-    '/api/notifications/:path*',
-    '/api/tasks/:path*',
-    '/api/habits/:path*',
-    '/api/expenses/:path*',
-    '/api/notes/:path*',
-    '/api/projects/:path*',
-    '/api/goals/:path*',
-    '/api/user/:path*',
-    '/api/settings/:path*',
+    '/api/:path*',
   ],
 }

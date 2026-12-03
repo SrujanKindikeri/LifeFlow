@@ -146,7 +146,10 @@ export async function GET() {
       return NextResponse.json({ error: 'Account is not active' }, { status: 403 })
     }
 
-    return NextResponse.json({ user: serializeUser(userDoc) })
+    return NextResponse.json(
+      { user: serializeUser(userDoc) },
+      { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } },
+    )
   } catch (error) {
     logger.error('[me GET]', { errorMessage: error instanceof Error ? error.message : String(error) })
     return NextResponse.json({ error: 'Failed to get user' }, { status: 500 })

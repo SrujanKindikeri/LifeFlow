@@ -39,6 +39,8 @@ export interface IPerson extends Document {
    */
   source: 'manual' | 'lifeflow'
   notes?: string
+  serverRevision: number
+  lastMutationId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -64,6 +66,8 @@ const PersonSchema = new Schema<IPerson>(
     linkedUserId:     { type: Schema.Types.ObjectId, ref: 'User', sparse: true },
     source:           { type: String, enum: ['manual', 'lifeflow'], default: 'manual', required: true },
     notes:            { type: String, trim: true, maxlength: 500 },
+    serverRevision:   { type: Number, default: 0 },
+    lastMutationId:   { type: String, index: true, sparse: true },
   },
   { timestamps: true }
 )

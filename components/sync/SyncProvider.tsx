@@ -95,10 +95,18 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    function handleFocus() {
+      if (!engineStarted.current) {
+        void tryInit()
+      }
+    }
+
     window.addEventListener('online', handleOnline)
+    window.addEventListener('focus', handleFocus)
 
     return () => {
       window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', handleFocus)
       teardownSyncEngine()
       engineStarted.current = false
     }

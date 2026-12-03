@@ -87,7 +87,7 @@ export async function PATCH(
 
     const expense = await Expense.findOneAndUpdate(
       { _id: id, userId },
-      { $set: parsed.data },
+      { $set: parsed.data, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -120,6 +120,8 @@ export async function DELETE(
     if (!expense) {
       return NextResponse.json({ error: 'Expense not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'expense', entityId: id })
 
     return NextResponse.json({ message: 'Expense deleted' })
   } catch (error) {

@@ -30,6 +30,20 @@ import HabitLog      from '@/models/HabitLog'
 import Expense       from '@/models/Expense'
 import Subscription  from '@/models/Subscription'
 import Project       from '@/models/Project'
+import Person        from '@/models/Person'
+import MoneyRecord   from '@/models/MoneyRecord'
+import MoneyPayment  from '@/models/MoneyPayment'
+import GroupBill     from '@/models/GroupBill'
+import ProjectMessage from '@/models/ProjectMessage'
+import ProjectMembership from '@/models/ProjectMembership'
+import User          from '@/models/User'
+import { maskEmail } from '@/lib/auth/email-templates'
+import { pullTombstones } from '@/lib/sync/tombstones'
+import {
+  serializeGroupBillForSync,
+  serializeMoneyPaymentForSync,
+  serializeMoneyRecordForSync,
+} from '@/lib/sync/syncHandlers'
 import logger        from '@/lib/logger'
 import type { SyncEntityType, SyncPullResponse } from '@/types/sync'
 
@@ -55,7 +69,7 @@ export async function GET(req: NextRequest) {
     if (since_date && isNaN(since_date.getTime())) {
       return NextResponse.json({ error: 'Invalid since timestamp' }, { status: 400 })
     }
-    const { records, cursor, hasMore } = await pullEntityType(entityType, userId, since_date, limit)
+    const { records, cursor, hasMore } = await pullEntityTypeWithTombstones(entityType, userId, since_date, limit)
 
     const response: SyncPullResponse = { entityType, records, cursor, hasMore }
     return NextResponse.json(response)
@@ -72,10 +86,57 @@ export async function GET(req: NextRequest) {
 }
 
 function isValidEntityType(t: string): t is SyncEntityType {
-  return ['note', 'task', 'habit', 'habitLog', 'expense', 'subscription', 'project'].includes(t)
+  return [
+    'note',
+    'task',
+    'habit',
+    'habitLog',
+    'expense',
+    'subscription',
+    'project',
+    'person',
+    'moneyRecord',
+    'moneyPayment',
+    'groupBill',
+    'projectMessage',
+    'profileSettings',
+  ].includes(t)
 }
 
 // ─── Entity pull dispatch ─────────────────────────────────────────────────────
+
+async function pullEntityTypeWithTombstones(
+  entityType: SyncEntityType,
+  userId: string,
+  since: Date | undefined,
+  limit: number,
+): Promise<{ records: Record<string, unknown>[]; cursor: string | null; hasMore: boolean }> {
+  const result = await pullEntityType(entityType, userId, since, limit)
+  const tombstones = await pullTombstones({
+    userId,
+    entityType,
+    since,
+    limit,
+  })
+
+  if (tombstones.length === 0) return result
+
+  // Do not emit a tombstone for an entity already overwritten by a newer active record
+  const activeIds = new Set(result.records.map((r) => String(r._id)))
+  const filteredTombstones = tombstones.filter((t) => !activeIds.has(t._id))
+  const merged = [...result.records, ...filteredTombstones].sort((a, b) =>
+    String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? '')),
+  )
+
+  const newestCursor =
+    merged.length > 0 ? String(merged[merged.length - 1].updatedAt ?? result.cursor ?? '') : result.cursor
+
+  return {
+    records: merged,
+    cursor: newestCursor || result.cursor,
+    hasMore: result.hasMore,
+  }
+}
 
 async function pullEntityType(
   entityType: SyncEntityType,
@@ -211,10 +272,90 @@ async function pullEntityType(
         status: d.status,
         dueDate: d.dueDate,
         color: d.color,
+        collaborationEnabled: d.collaborationEnabled ?? false,
         serverRevision: d.serverRevision ?? 0,
         createdAt: d.createdAt.toISOString(),
         updatedAt: d.updatedAt.toISOString(),
       }))
+    }
+
+    case 'person': {
+      const docs = await Person.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, (d) => ({
+        _id: d._id.toString(),
+        userId: d.userId.toString(),
+        name: d.name,
+        phone: d.phone,
+        email: d.source === 'lifeflow' && d.email ? maskEmail(d.email) : d.email,
+        linkedLifeFlowId: d.linkedLifeFlowId,
+        source: d.source ?? 'manual',
+        notes: d.notes,
+        serverRevision: d.serverRevision ?? 0,
+        createdAt: d.createdAt.toISOString(),
+        updatedAt: d.updatedAt.toISOString(),
+      }))
+    }
+
+    case 'moneyRecord': {
+      const docs = await MoneyRecord.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeMoneyRecordForSync)
+    }
+
+    case 'moneyPayment': {
+      const docs = await MoneyPayment.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeMoneyPaymentForSync)
+    }
+
+    case 'groupBill': {
+      const docs = await GroupBill.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeGroupBillForSync)
+    }
+
+    case 'projectMessage': {
+      const ownedIds = (await Project.find({ userId }).select('_id').lean()).map((p) => p._id)
+      const memberIds = (await ProjectMembership.find({ userId }).select('projectId').lean()).map((m) => m.projectId)
+      const allProjectIds = [...ownedIds, ...memberIds]
+      if (allProjectIds.length === 0) return { records: [], cursor: null, hasMore: false }
+      const msgQuery: Record<string, unknown> = { projectId: { $in: allProjectIds }, deleted: { $ne: true } }
+      if (since) msgQuery.updatedAt = { $gt: since }
+      const docs = await ProjectMessage.find(msgQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, (d) => ({
+        _id: d._id.toString(),
+        userId,
+        projectId: d.projectId.toString(),
+        senderId: d.senderId.toString(),
+        senderName: d.senderName,
+        senderLifeFlowId: d.senderLifeFlowId,
+        text: d.text,
+        idempotencyKey: d.idempotencyKey,
+        serverRevision: 1,
+        createdAt: d.createdAt.toISOString(),
+        updatedAt: d.updatedAt.toISOString(),
+      }))
+    }
+
+    case 'profileSettings': {
+      const profileQuery: Record<string, unknown> = { _id: userId }
+      if (since) profileQuery.updatedAt = { $gt: since }
+      const userDoc = await User.findOne(profileQuery)
+        .select('_id publicId name email currency timezone appearancePreferences notificationPreferences createdAt updatedAt')
+        .lean()
+      if (!userDoc) return { records: [], cursor: null, hasMore: false }
+      const record = {
+        _id: userDoc._id.toString(),
+        userId: userDoc._id.toString(),
+        publicId: userDoc.publicId,
+        name: userDoc.name,
+        email: userDoc.email,
+        currency: userDoc.currency ?? 'INR',
+        timezone: userDoc.timezone ?? 'Asia/Kolkata',
+        appearancePreferences: userDoc.appearancePreferences,
+        notificationPreferences: userDoc.notificationPreferences,
+        serverRevision: 1,
+        createdAt: userDoc.createdAt.toISOString(),
+        updatedAt: userDoc.updatedAt.toISOString(),
+      }
+      return { records: [record], cursor: record.updatedAt, hasMore: false }
     }
 
     default:

@@ -55,6 +55,7 @@ export function resolveDesktopConfig(): ResolvedDesktopConfig {
   const bundled = readBundledBuildConfig()
 
   const rawUrl =
+    process.env.LIFEFLOW_REMOTE_URL?.trim() ||
     process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
     process.env.NEXT_PUBLIC_APP_URL?.trim() ||
     bundled?.appUrl?.trim() ||

@@ -11,9 +11,10 @@
 #   docker compose --profile local-mongo up
 #
 # Create .env.local from .env.example and fill in values before running.
-# docker compose automatically reads .env.local.
+# Pass `--env-file .env.local` (or maintain `.env` alongside this file) so
+# Docker Compose substitutes secrets and session settings consistently.
 #
-# The application will be available at http://localhost:3000
+# NGINX on the host proxies HTTPS/HTTP traffic to 127.0.0.1:3000.
 # ============================================================
 
 services:
@@ -55,7 +56,8 @@ services:
       dockerfile: Dockerfile
       target: runner
     ports:
-      - "3000:3000"
+      # Bind strictly to loopback so external traffic goes through NGINX on 80/443
+      - "127.0.0.1:3000:3000"
     environment:
       # ── Required ─────────────────────────────────────────────────────────────
       MONGODB_URI:       ${MONGODB_URI}
@@ -65,6 +67,10 @@ services:
       # the Atlas default when no database was specified during initial setup.
       MONGODB_DB_NAME:   ${MONGODB_DB_NAME:-test}
       SESSION_SECRET:    ${SESSION_SECRET}
+      SESSION_IDLE_TIMEOUT_MINUTES:    ${SESSION_IDLE_TIMEOUT_MINUTES:-60}
+      SESSION_ABSOLUTE_TIMEOUT_HOURS:  ${SESSION_ABSOLUTE_TIMEOUT_HOURS:-24}
+      TRUST_PROXY:       ${TRUST_PROXY:-true}
+      ALLOWED_HOSTS:     ${ALLOWED_HOSTS:-}
 
       # ── Scheduler / Cron ─────────────────────────────────────────────────────
       # Protects POST /api/jobs/process-subscriptions

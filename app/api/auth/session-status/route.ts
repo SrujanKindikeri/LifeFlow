@@ -1,105 +1,124 @@
-import { NextResponse } from 'next/server'
-import { getSession, getIdleTimeoutMs, getAbsoluteTimeoutMs } from '@/lib/session'
+import { NextRequest, NextResponse } from 'next/server'
+import {
+  getSession,
+  getIdleTimeoutMs,
+  getAbsoluteTimeoutMs,
+  getActivityUpdateThresholdMs,
+  isIdleExpired,
+  isAbsolutelyExpired,
+  updateSessionActivity,
+  type SessionData,
+} from '@/lib/session'
+
+export const dynamic = 'force-dynamic'
+
+const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate',
+}
+
+function buildSessionStatusPayload(
+  session: Partial<SessionData>,
+  now = Date.now(),
+) {
+  const idleTimeout = getIdleTimeoutMs()
+  const absoluteTimeout = getAbsoluteTimeoutMs()
+
+  if (!session.isLoggedIn || !session.userId) {
+    return {
+      active: false as const,
+      reason: 'unauthenticated' as const,
+      serverNow: now,
+    }
+  }
+
+  if (isAbsolutelyExpired(session.loginAt, absoluteTimeout, now)) {
+    return {
+      active: false as const,
+      reason: 'absolute_expired' as const,
+      serverNow: now,
+    }
+  }
+
+  if (isIdleExpired(session.lastActiveAt, idleTimeout, now)) {
+    return {
+      active: false as const,
+      reason: 'idle_expired' as const,
+      serverNow: now,
+    }
+  }
+
+  let msUntilIdleExpiry: number | null = null
+  if (idleTimeout > 0) {
+    msUntilIdleExpiry = session.lastActiveAt
+      ? Math.max(0, idleTimeout - (now - session.lastActiveAt))
+      : idleTimeout
+  }
+
+  let msUntilAbsoluteExpiry: number | null = null
+  if (absoluteTimeout > 0 && session.loginAt) {
+    msUntilAbsoluteExpiry = Math.max(0, absoluteTimeout - (now - session.loginAt))
+  }
+
+  let msUntilExpiry: number | null = null
+  if (msUntilIdleExpiry !== null && msUntilAbsoluteExpiry !== null) {
+    msUntilExpiry = Math.min(msUntilIdleExpiry, msUntilAbsoluteExpiry)
+  } else {
+    msUntilExpiry = msUntilIdleExpiry ?? msUntilAbsoluteExpiry
+  }
+
+  return {
+    active: true as const,
+    serverNow: now,
+    idleTimeoutMs: idleTimeout,
+    absoluteTimeoutMs: absoluteTimeout,
+    activityThresholdMs: getActivityUpdateThresholdMs(idleTimeout),
+    msUntilIdleExpiry,
+    msUntilAbsoluteExpiry,
+    msUntilExpiry,
+  }
+}
 
 /**
  * GET /api/auth/session-status
  *
- * Returns the current session's authentication state, inactivity deadline,
- * and absolute (24-hour) deadline.  Used exclusively by the client-side
- * SessionExpiryMonitor component.
- *
- * IMPORTANT: this route intentionally does NOT update lastActiveAt.
- * It is a lightweight read-only status check — not user activity.
- * Updating activity here would allow the client monitor's polling to
- * keep an otherwise-idle session alive indefinitely, defeating the purpose.
- *
- * Responses:
- *   200  {
- *          active: true,
- *          idleTimeoutMs:       number,
- *          msUntilIdleExpiry:   number,
- *          msUntilAbsoluteExpiry: number,
- *          msUntilExpiry:       number   // min of the two — used by the client timer
- *        }
- *   200  { active: false, reason: 'unauthenticated' | 'session_expired' }
- *
- * The client uses msUntilExpiry to set its local countdown timer and
- * msUntilAbsoluteExpiry to show the absolute deadline warning.
- * The server remains the source of truth — the client timer is only a UX
- * aid that fires slightly before the server would reject the session.
+ * Read-only check returning current session validity and remaining idle /
+ * absolute lifetimes. Never extends lastActiveAt so passive polling cannot
+ * keep an idle session alive.
  */
 export async function GET() {
-  const session         = await getSession()
-  const idleTimeout     = getIdleTimeoutMs()
-  const absoluteTimeout = getAbsoluteTimeoutMs()
-  const now             = Date.now()
+  const session = await getSession()
+  const payload = buildSessionStatusPayload(session)
+  return NextResponse.json(payload, { headers: NO_STORE_HEADERS })
+}
 
-  // Not logged in
-  if (!session.isLoggedIn || !session.userId) {
-    return NextResponse.json({ active: false, reason: 'unauthenticated' })
+/**
+ * POST /api/auth/session-status
+ *
+ * Called by client activity monitors (throttled) when a genuine user
+ * interaction occurs anywhere in /app/*. Validates that the session has not
+ * already expired (no resurrection after idle/absolute expiry), then refreshes
+ * `lastActiveAt` in the session cookie if past the server threshold.
+ */
+export async function POST(req: NextRequest) {
+  const session = await getSession()
+  const statusBefore = buildSessionStatusPayload(session)
+
+  if (!statusBefore.active) {
+    return NextResponse.json(statusBefore, { headers: NO_STORE_HEADERS })
   }
 
-  // ── Absolute expiry check ──────────────────────────────────────────────────
-  if (absoluteTimeout > 0 && session.loginAt) {
-    const msAge = now - session.loginAt
-    if (msAge > absoluteTimeout) {
-      return NextResponse.json({ active: false, reason: 'session_expired' })
-    }
+  let userActive = false
+  try {
+    const body = await req.json()
+    userActive = body?.userActive === true
+  } catch {
+    userActive = false
   }
 
-  // ── Inactivity expiry check ────────────────────────────────────────────────
-  if (idleTimeout > 0 && session.lastActiveAt) {
-    const msIdle = now - session.lastActiveAt
-    if (msIdle > idleTimeout) {
-      return NextResponse.json({ active: false, reason: 'session_expired' })
-    }
+  if (userActive) {
+    await updateSessionActivity(session)
   }
 
-  // ── Compute remaining time for each deadline ───────────────────────────────
-
-  // Inactivity: how many ms remain before the idle window closes.
-  // If the timeout is disabled (0) or lastActiveAt is absent, treat as infinite.
-  let msUntilIdleExpiry = Infinity
-  if (idleTimeout > 0) {
-    if (session.lastActiveAt) {
-      msUntilIdleExpiry = idleTimeout - (now - session.lastActiveAt)
-    } else {
-      // No lastActiveAt yet (old session) — grant the full idle window as grace.
-      msUntilIdleExpiry = idleTimeout
-    }
-  }
-
-  // Absolute: how many ms remain before the 24-hour hard deadline.
-  // If the timeout is disabled (0) or loginAt is absent (old session), treat as infinite.
-  let msUntilAbsoluteExpiry = Infinity
-  if (absoluteTimeout > 0) {
-    if (session.loginAt) {
-      msUntilAbsoluteExpiry = absoluteTimeout - (now - session.loginAt)
-    }
-    // loginAt absent → grant infinite grace (old session pre-dating this feature)
-  }
-
-  // The client timer fires at whichever deadline is earlier.
-  const msUntilExpiry = Math.min(msUntilIdleExpiry, msUntilAbsoluteExpiry)
-
-  // Inactivity timeout disabled server-side — cancel all local inactivity timers
-  // (the absolute timer still applies if set).
-  if (idleTimeout === 0 && absoluteTimeout === 0) {
-    return NextResponse.json({
-      active:               true,
-      idleTimeoutMs:        0,
-      msUntilIdleExpiry:    Infinity,
-      msUntilAbsoluteExpiry: Infinity,
-      msUntilExpiry:        Infinity,
-    })
-  }
-
-  return NextResponse.json({
-    active:               true,
-    idleTimeoutMs:        idleTimeout,
-    absoluteTimeoutMs:    absoluteTimeout,
-    msUntilIdleExpiry:    msUntilIdleExpiry === Infinity ? null : msUntilIdleExpiry,
-    msUntilAbsoluteExpiry: msUntilAbsoluteExpiry === Infinity ? null : msUntilAbsoluteExpiry,
-    msUntilExpiry:        msUntilExpiry === Infinity ? null : msUntilExpiry,
-  })
+  const payload = buildSessionStatusPayload(session)
+  return NextResponse.json(payload, { headers: NO_STORE_HEADERS })
 }

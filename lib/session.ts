@@ -1,5 +1,5 @@
 import { getIronSession, IronSession, SessionOptions } from 'iron-session'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { getServerEnv, serverEnv } from '@/lib/env'
 import { connectDB } from '@/lib/db'
 import logger from '@/lib/logger'
@@ -78,15 +78,16 @@ export function isIdleExpired(
 
 /**
  * Activity update throttle: only write a refreshed lastActiveAt cookie when the
- * previous value is older than this threshold.  This avoids a session.save() on
- * every single API request while still keeping the timestamp fresh enough that
- * a genuinely active user is never wrongly expired.
- *
- * Set to 5 minutes — with a 60-minute timeout this means at most one extra
- * cookie write per 5 minutes of activity, and the worst-case clock skew is
- * only 5 minutes (still 55 minutes of true idle time before expiry).
+ * previous value is older than this threshold. Scaling with the configured idle
+ * timeout ensures short test/production timeouts still refresh reliably before
+ * expiration while avoiding redundant Set-Cookie writes on every request.
  */
-const ACTIVITY_UPDATE_THRESHOLD_MS = 5 * 60 * 1000 // 5 minutes
+const DEFAULT_ACTIVITY_UPDATE_THRESHOLD_MS = 60 * 1000 // 1 minute
+
+export function getActivityUpdateThresholdMs(idleTimeoutMs = getIdleTimeoutMs()): number {
+  if (idleTimeoutMs <= 0) return 5 * 60 * 1000
+  return Math.min(DEFAULT_ACTIVITY_UPDATE_THRESHOLD_MS, Math.max(5_000, Math.floor(idleTimeoutMs / 4)))
+}
 
 // ─── Session data shape ───────────────────────────────────────────────────────
 
@@ -169,6 +170,195 @@ export interface AuthUser {
   lifeFlowId: string
 }
 
+// ─── Reverse-proxy protocol & origin helpers ──────────────────────────────────
+
+const WILDCARD_BIND_HOSTS = new Set(['0.0.0.0', '::', '[::]'])
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
+const SAFE_PUBLIC_HOST_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i
+
+function extractHostname(hostWithOptionalPort: string): string {
+  if (hostWithOptionalPort.startsWith('[')) {
+    const endIdx = hostWithOptionalPort.indexOf(']')
+    return (endIdx >= 0 ? hostWithOptionalPort.slice(0, endIdx + 1) : hostWithOptionalPort).toLowerCase()
+  }
+  return hostWithOptionalPort.split(':')[0].toLowerCase()
+}
+
+function isWildcardBindHost(host: string): boolean {
+  return WILDCARD_BIND_HOSTS.has(extractHostname(host))
+}
+
+function isValidPublicHost(host: string): boolean {
+  const trimmed = host.trim()
+  if (!trimmed || trimmed.length > 255) return false
+  if (!SAFE_PUBLIC_HOST_RE.test(trimmed)) return false
+  return !isWildcardBindHost(trimmed)
+}
+
+function shouldTrustForwardedHeaders(requestHeaders?: Pick<Headers, 'get'>): boolean {
+  if (!requestHeaders) return false
+  const setting = process.env.TRUST_PROXY?.trim().toLowerCase()
+  if (setting === 'false' || setting === '0') return false
+
+  // Require proxy forwarding chain or explicit TRUST_PROXY opt-in so direct
+  // clients without a proxy cannot spoof X-Forwarded-* headers alone.
+  const hasProxyHeader =
+    Boolean(requestHeaders.get('x-real-ip')?.trim()) ||
+    Boolean(requestHeaders.get('x-forwarded-for')?.trim()) ||
+    Boolean(requestHeaders.get('forwarded')?.trim())
+
+  if (setting === 'true' || setting === '1') {
+    return hasProxyHeader || Boolean(requestHeaders.get('x-forwarded-proto') || requestHeaders.get('x-forwarded-host'))
+  }
+
+  return hasProxyHeader
+}
+
+function isAllowedRedirectHost(candidateHost: string): boolean {
+  if (!isValidPublicHost(candidateHost)) return false
+
+  const candidateHostname = extractHostname(candidateHost)
+  if (LOOPBACK_HOSTNAMES.has(candidateHostname)) return true
+
+  const extraAllowed = (process.env.ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((h) => extractHostname(h.trim()))
+    .filter(Boolean)
+  if (extraAllowed.includes(candidateHostname)) return true
+
+  const configuredUrl = process.env.NEXT_PUBLIC_APP_URL?.trim()
+  if (!configuredUrl) return true
+
+  try {
+    const configuredHostname = extractHostname(new URL(configuredUrl).host)
+    // When NEXT_PUBLIC_APP_URL is still on default localhost during temporary
+    // IP/domain bring-up, allow valid public Host headers cleanly; once set to
+    // a real IP or domain, reject arbitrary spoofed hosts.
+    if (LOOPBACK_HOSTNAMES.has(configuredHostname)) return true
+    return candidateHostname === configuredHostname
+  } catch {
+    return true
+  }
+}
+
+function parseForwardedProto(requestHeaders?: Pick<Headers, 'get'>): 'http' | 'https' | null {
+  if (!requestHeaders || !shouldTrustForwardedHeaders(requestHeaders)) return null
+
+  const xForwardedProto = requestHeaders
+    .get('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  if (xForwardedProto === 'https' || xForwardedProto === 'http') {
+    return xForwardedProto
+  }
+
+  const forwarded = requestHeaders.get('forwarded')
+  if (forwarded) {
+    const match = forwarded.match(/proto=(https?)/i)
+    if (match) {
+      return match[1].toLowerCase() as 'http' | 'https'
+    }
+  }
+
+  if (requestHeaders.get('x-forwarded-ssl')?.trim().toLowerCase() === 'on') {
+    return 'https'
+  }
+
+  return null
+}
+
+/**
+ * Determine whether the session cookie should set the `Secure` attribute.
+ *
+ * Behind a trusted TLS-terminating reverse proxy (NGINX, Caddy, Traefik, Cloudflare),
+ * the Node server itself receives plain HTTP while `X-Forwarded-Proto: https`
+ * indicates the client-facing connection is HTTPS. Conversely, local HTTP
+ * Docker runs or temporary IP HTTP testing must not emit `Secure` cookies or
+ * browsers will silently discard `Set-Cookie`.
+ */
+export function shouldUseSecureCookie(requestHeaders?: Pick<Headers, 'get'>): boolean {
+  const hostHeader = requestHeaders?.get('host')?.trim() ?? ''
+  const hostOk = !hostHeader || isAllowedRedirectHost(hostHeader)
+
+  const forwardedProto = hostOk ? parseForwardedProto(requestHeaders) : null
+  if (forwardedProto === 'https') return true
+  if (forwardedProto === 'http') return false
+
+  const origin = requestHeaders?.get('origin')?.trim().toLowerCase()
+  if (origin?.startsWith('http://')) return false
+
+  const host = hostHeader.toLowerCase()
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().toLowerCase() ?? ''
+  if (
+    (host === 'localhost' ||
+      host.startsWith('localhost:') ||
+      host === '127.0.0.1' ||
+      host.startsWith('127.0.0.1:') ||
+      host === '[::1]' ||
+      host.startsWith('[::1]:')) &&
+    !appUrl.startsWith('https://localhost') &&
+    !appUrl.startsWith('https://127.0.0.1')
+  ) {
+    return false
+  }
+
+  return (
+    process.env.NODE_ENV === 'production' &&
+    appUrl.startsWith('https://')
+  )
+}
+
+/**
+ * Resolve the external origin for redirects behind trusted reverse proxies
+ * (NGINX) or inside Docker containers where `req.url` may contain `0.0.0.0`.
+ * Rejects malformed or spoofed `Host` / `X-Forwarded-Host` values when a
+ * canonical public `NEXT_PUBLIC_APP_URL` is configured.
+ */
+export function resolvePublicOrigin(req: Pick<Request, 'url' | 'headers'>): string {
+  const trustForwarded = shouldTrustForwardedHeaders(req.headers)
+  const forwardedHost = trustForwarded
+    ? req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ?? ''
+    : ''
+  const hostHeader = req.headers.get('host')?.trim() ?? ''
+
+  const candidateHost =
+    forwardedHost && isAllowedRedirectHost(forwardedHost)
+      ? forwardedHost
+      : hostHeader && isAllowedRedirectHost(hostHeader)
+        ? hostHeader
+        : ''
+
+  const urlOrigin = (() => {
+    try {
+      return new URL(req.url)
+    } catch {
+      return null
+    }
+  })()
+
+  const proto =
+    parseForwardedProto(req.headers) ??
+    (urlOrigin?.protocol ? urlOrigin.protocol.replace(/:$/, '') : null) ??
+    (process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://') ? 'https' : 'http')
+
+  if (candidateHost) {
+    return `${proto}://${candidateHost}`
+  }
+
+  const configuredUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '')
+  if (configuredUrl) {
+    try {
+      return new URL(configuredUrl).origin
+    } catch {
+      // Fall through to request URL origin
+    }
+  }
+
+  return urlOrigin?.origin ?? 'http://localhost:3000'
+}
+
 // ─── Session options ──────────────────────────────────────────────────────────
 
 /**
@@ -181,26 +371,21 @@ export interface AuthUser {
  * This keeps `next build` working in Docker / CI where SESSION_SECRET is
  * intentionally absent during the build stage.
  */
-export function getSessionOptions(): SessionOptions {
+export function getSessionOptions(requestHeaders?: Pick<Headers, 'get'>): SessionOptions {
+  const absHours = serverEnv.SESSION_ABSOLUTE_TIMEOUT_HOURS
+  const maxAge = absHours > 0 ? absHours * 60 * 60 : 7 * 24 * 60 * 60
+
   return {
     password: getServerEnv().SESSION_SECRET,
     cookieName: 'lifeflow_session',
     cookieOptions: {
-      // Only mark the cookie Secure when we are actually running over HTTPS.
-      // Using NODE_ENV === 'production' alone would break local HTTP dev if
-      // the server is ever started with NODE_ENV=production locally.
-      // This check requires BOTH production mode AND an HTTPS app URL.
-      secure:
-        process.env.NODE_ENV === 'production' &&
-        (process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://') ?? false),
+      path: '/',
+      secure: shouldUseSecureCookie(requestHeaders),
       httpOnly: true,
       sameSite: 'lax',
-      // The cookie TTL is set to match SESSION_ABSOLUTE_TIMEOUT_HOURS (default
-      // 24 hours).  Even if the absolute timeout is disabled (value 0), we
-      // cap at 7 days so a completely abandoned session still clears itself.
-      // Application-level enforcement via loginAt is the authoritative check;
-      // the cookie maxAge is a belt-and-suspenders backstop.
-      maxAge: (parseInt(process.env.SESSION_ABSOLUTE_TIMEOUT_HOURS ?? '24', 10) || 24) * 60 * 60,
+      // The cookie TTL matches SESSION_ABSOLUTE_TIMEOUT_HOURS (default 24h),
+      // or caps at 7 days when absolute expiry is disabled (0).
+      maxAge,
     },
   }
 }
@@ -208,38 +393,105 @@ export function getSessionOptions(): SessionOptions {
 // ─── Low-level session accessor ───────────────────────────────────────────────
 
 export async function getSession(): Promise<IronSession<SessionData>> {
+  const { isDesktopShellMode, getDesktopBridgeSession } = await import('@/lib/desktopBridge')
+  if (isDesktopShellMode()) {
+    const deskSess = await getDesktopBridgeSession()
+    return {
+      userId: deskSess.userId ?? '',
+      name: deskSess.name ?? '',
+      email: deskSess.email ?? '',
+      isLoggedIn: deskSess.isLoggedIn,
+      emailVerified: deskSess.isLoggedIn ? true : undefined,
+      save: async () => {},
+      destroy: () => {},
+      updateConfig: () => {},
+    } as unknown as IronSession<SessionData>
+  }
+
   const cookieStore = await cookies()
-  const session = await getIronSession<SessionData>(cookieStore, getSessionOptions())
+  let requestHeaders: Headers | undefined
+  try {
+    if (typeof headers === 'function') {
+      requestHeaders = await headers()
+    }
+  } catch {
+    requestHeaders = undefined
+  }
+  const session = await getIronSession<SessionData>(cookieStore, getSessionOptions(requestHeaders))
   return session
 }
 
-// ─── Activity helper ──────────────────────────────────────────────────────────
+// ─── Session lifecycle & activity helpers ─────────────────────────────────────
+
+/**
+ * Populate a clean authenticated session after password / 2FA / email-verify /
+ * account-restoration completes, wiping any stale pending or old timestamps.
+ */
+export function initializeAuthenticatedSession(
+  session: Partial<SessionData>,
+  user: {
+    userId: string
+    name: string
+    email: string
+    emailVerified?: boolean
+  },
+  now = Date.now(),
+): void {
+  session.userId = user.userId
+  session.name = user.name
+  session.email = user.email
+  session.isLoggedIn = true
+  session.emailVerified = user.emailVerified ?? true
+  session.twoFactorPending = false
+  session.pendingUserId = undefined
+  session.twoFactorPendingAt = undefined
+  session.lastActiveAt = now
+  session.loginAt = now
+}
+
+/**
+ * Mark a session as pending second-factor verification and clear any previous
+ * authenticated timestamps so a completed challenge starts with a fresh window.
+ */
+export function setPendingTwoFactorSession(
+  session: Partial<SessionData>,
+  pendingUserId: string,
+  now = Date.now(),
+): void {
+  session.userId = pendingUserId
+  session.name = ''
+  session.email = ''
+  session.isLoggedIn = false
+  session.emailVerified = undefined
+  session.twoFactorPending = true
+  session.pendingUserId = pendingUserId
+  session.twoFactorPendingAt = now
+  session.lastActiveAt = undefined
+  session.loginAt = undefined
+}
 
 /**
  * Refresh lastActiveAt in the session cookie when the previous value is older
- * than ACTIVITY_UPDATE_THRESHOLD_MS.  If the session is not authenticated, or
- * the timestamp is already fresh, this is a no-op (no cookie write).
- *
- * Call this from authenticated API routes that represent genuine user activity.
- * Do NOT call it from background polling routes (e.g. /api/notifications).
- *
- * @param session - A live iron-session instance already loaded from the cookie.
+ * than getActivityUpdateThresholdMs() (or when `force: true` is passed by an
+ * explicit user-activity refresh). Never touches loginAt.
  */
 export async function updateSessionActivity(
   session: IronSession<SessionData>,
-): Promise<void> {
-  if (!session.isLoggedIn || !session.userId) return
+  options?: { force?: boolean },
+): Promise<boolean> {
+  if (!session.isLoggedIn || !session.userId) return false
 
-  const now        = Date.now()
+  const now = Date.now()
   const lastActive = session.lastActiveAt ?? 0
+  const thresholdMs = getActivityUpdateThresholdMs()
 
-  // Only write if the timestamp is stale beyond the throttle threshold.
-  // This means at most one extra session.save() per ACTIVITY_UPDATE_THRESHOLD_MS
-  // across ALL API requests from this user, keeping MongoDB / cookie writes low.
-  if (now - lastActive >= ACTIVITY_UPDATE_THRESHOLD_MS) {
+  if (options?.force || now - lastActive >= thresholdMs) {
     session.lastActiveAt = now
     await session.save()
+    return true
   }
+
+  return false
 }
 
 // ─── Main auth guard ──────────────────────────────────────────────────────────
@@ -273,6 +525,11 @@ export async function updateSessionActivity(
 export async function requireAuth(
   options?: { skipActivityUpdate?: boolean }
 ): Promise<AuthUser> {
+  const { isDesktopShellMode, requireDesktopBridgeAuth } = await import('@/lib/desktopBridge')
+  if (isDesktopShellMode()) {
+    return requireDesktopBridgeAuth()
+  }
+
   const session = await getSession()
 
   if (!session.isLoggedIn || !session.userId) {

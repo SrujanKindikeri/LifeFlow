@@ -505,12 +505,17 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
     if (!bill) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'groupBill', entityId: id })
 
     // Cascade-delete the linked personal expense if the client asked for it
     let expenseDeleted = false
     if (shouldDeleteExpense && bill.savedAsExpense && bill.expenseId) {
       const deleted = await Expense.findOneAndDelete({ _id: bill.expenseId, userId })
       expenseDeleted = !!deleted
+      if (deleted) {
+        await recordTombstone({ userId, entityType: 'expense', entityId: bill.expenseId.toString() })
+      }
     }
 
     // Notify linked participants that the shared bill was removed

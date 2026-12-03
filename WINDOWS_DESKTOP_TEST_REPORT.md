@@ -51,7 +51,7 @@ Executed against the built `dist-desktop/LifeFlow-Setup.exe`:
 ## 4. Website Download Integration Tests (`localhost:3000`)
 
 Verified HTTP responses on live Next.js server:
-- `GET /login`: `200 OK`, includes `LifeFlow for Windows` download section below login card.
+- `GET /login`: `200 OK`, displays only the authentication UI (no Windows download section).
 - `GET /download`: `200 OK`, includes full **LifeFlow for Windows** page (`"Your complete LifeFlow workspace, available directly on your desktop."`).
 - `GET /api/desktop/release`: `200 OK`, returns honest `published: false` metadata (`version: "0.1.0"`, `fileName: "LifeFlow-Setup.exe"`, `releaseDate: null`, `fileSizeBytes: null`, GitHub Releases URL) while no GitHub Release tag is published yet.
 

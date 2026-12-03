@@ -1,33 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSession } from '@/lib/session'
-import { getAppUrl } from '@/lib/env'
+import { getSession, resolvePublicOrigin } from '@/lib/session'
 import logger from '@/lib/logger'
 
-/**
- * GET /api/auth/clear-session
- *
- * Route Handler that destroys the lifeflow_session cookie and redirects to
- * /login. This endpoint exists because Next.js forbids cookies().set() /
- * cookies().delete() during Server Component render — calling session.destroy()
- * there silently emits no Set-Cookie header, so the stale cookie persists and
- * the browser enters an /app/dashboard ↔ /login redirect loop.
- *
- * Route Handlers DO execute in a context where Set-Cookie headers are sent, so
- * session.destroy() here correctly expires the cookie in the browser.
- *
- * Flow:
- *   stale /app/* request
- *     → requireAuth() throws 'UserNotFound' | 'SessionExpired'
- *     → page redirects to /api/auth/clear-session[?reason=session_expired]
- *     → this handler destroys the session cookie (Set-Cookie: max-age=0)
- *     → 302 redirect to /login[?reason=session_expired]
- *     → proxy sees no valid session → /login renders cleanly
- *
- * Query params:
- *   reason  — optional string passed through to /login so the page can show
- *             a contextual message (e.g. "session_expired").
- *             Only safe values are forwarded; never reflected verbatim.
- */
+export const dynamic = 'force-dynamic'
+
+const SAFE_REASONS = [
+  'session_expired',
+  'inactivity_expired',
+  'absolute_expired',
+  'session_revoked',
+] as const
+
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession()
@@ -44,15 +27,16 @@ export async function GET(req: NextRequest) {
   // Forward a safe reason param so the login page can show a contextual message.
   // Whitelist the allowed values — never reflect arbitrary user input.
   const rawReason = new URL(req.url).searchParams.get('reason')
-  const SAFE_REASONS = ['session_expired'] as const
   const reason = SAFE_REASONS.includes(rawReason as (typeof SAFE_REASONS)[number])
     ? rawReason
     : null
 
-  const loginUrl = new URL('/login', getAppUrl())
+  const loginUrl = new URL('/login', resolvePublicOrigin(req))
   if (reason) loginUrl.searchParams.set('reason', reason)
 
   // Use a 302 (temporary) so browsers do not cache the clear-session URL as
   // a permanent redirect to /login.
-  return NextResponse.redirect(loginUrl, { status: 302 })
+  const response = NextResponse.redirect(loginUrl, { status: 302 })
+  response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+  return response
 }

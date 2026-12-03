@@ -6,17 +6,27 @@ import {
   BrowserWindow,
   Menu,
   dialog,
+  safeStorage,
   session,
   shell,
   type MenuItemConstructorOptions,
 } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { resolveDesktopConfig, type ResolvedDesktopConfig } from './config'
+import { loadOrCreateDesktopMasterKey } from './crypto'
+import { DesktopLocalBridge } from './localBridge'
 import {
   classifyNavigationTarget,
   DESKTOP_PARTITION,
   getBrowserWindowWebPreferences,
 } from './security'
+import { DesktopSqliteStore } from './sqliteStore'
+import {
+  findStandaloneDir,
+  startStandaloneNextServer,
+  type StandaloneServerHandle,
+} from './standaloneRunner'
+import { DesktopSyncWorker } from './syncWorker'
 
 const APP_USER_MODEL_ID = 'com.lifeflow.desktop'
 const ALLOWED_PERMISSIONS = new Set([
@@ -27,9 +37,16 @@ const ALLOWED_PERMISSIONS = new Set([
 
 let mainWindow: BrowserWindow | null = null
 let activeConfig: ResolvedDesktopConfig | null = null
+let activeUiUrl: string | null = null
+let activeUiOrigin: string | null = null
 let lastFailedTargetUrl: string | null = null
 let updaterInitialized = false
 let manualUpdateCheckInFlight = false
+
+let sqliteStore: DesktopSqliteStore | null = null
+let syncWorker: DesktopSyncWorker | null = null
+let localBridge: DesktopLocalBridge | null = null
+let standaloneServer: StandaloneServerHandle | null = null
 
 function resolveAssetPath(filename: string): string {
   const candidates = [
@@ -79,14 +96,12 @@ function loadOfflineScreen(
     query: {
       target: targetUrl,
       code: String(errorCode),
-      reason: errorDescription || 'Unable to reach the LifeFlow server.',
+      reason: errorDescription || 'Unable to start local LifeFlow desktop server.',
     },
   })
 }
 
-function setupSessionSecurityAndDownloads(
-  config: ResolvedDesktopConfig,
-): void {
+function setupSessionSecurityAndDownloads(uiOrigin: string): void {
   const persistentSession = session.fromPartition(DESKTOP_PARTITION)
 
   persistentSession.setPermissionRequestHandler(
@@ -95,7 +110,6 @@ function setupSessionSecurityAndDownloads(
     },
   )
 
-  // Support standard file downloads (receipts, exports) through native Save prompt
   persistentSession.on('will-download', (_event, item) => {
     item.once('done', (_doneEvent, state) => {
       if (state === 'interrupted' || state === 'cancelled') {
@@ -104,9 +118,8 @@ function setupSessionSecurityAndDownloads(
     })
   })
 
-  // Ensure navigation target origin is pre-logged cleanly in dev
   if (!app.isPackaged) {
-    console.info(`[LifeFlow Desktop] Target origin: ${config.appOrigin}`)
+    console.info(`[LifeFlow Desktop] Local UI origin: ${uiOrigin}`)
   }
 }
 
@@ -115,6 +128,13 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
     {
       label: 'File',
       submenu: [
+        {
+          label: 'Sync Now',
+          accelerator: 'CmdOrCtrl+Shift+S',
+          click: () => {
+            if (syncWorker) void syncWorker.syncNow()
+          },
+        },
         {
           label: 'Reload',
           accelerator: 'CmdOrCtrl+R',
@@ -197,7 +217,7 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
         },
         { type: 'separator' },
         {
-          label: `LifeFlow v${app.getVersion()}`,
+          label: `LifeFlow v${app.getVersion()} (Offline-First)`,
           enabled: false,
         },
       ],
@@ -218,15 +238,18 @@ function initAutoUpdater(): void {
     const manual = manualUpdateCheckInFlight
     manualUpdateCheckInFlight = false
 
-    const result = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
-      type: 'info',
-      buttons: ['Download Update', 'Later'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'LifeFlow Update Available',
-      message: `LifeFlow v${info.version} is available.`,
-      detail: 'Download the update in the background? Your current work will not be interrupted.',
-    })
+    const result = await dialog.showMessageBox(
+      mainWindow ?? (undefined as unknown as BrowserWindow),
+      {
+        type: 'info',
+        buttons: ['Download Update', 'Later'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'LifeFlow Update Available',
+        message: `LifeFlow v${info.version} is available.`,
+        detail: 'Download the update in the background? Your current work will not be interrupted.',
+      },
+    )
 
     if (result.response === 0) {
       try {
@@ -255,15 +278,18 @@ function initAutoUpdater(): void {
   })
 
   autoUpdater.on('update-downloaded', async (info) => {
-    const result = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
-      type: 'question',
-      buttons: ['Restart & Install Now', 'Install on Quit'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'Update Ready to Install',
-      message: `LifeFlow v${info.version} has finished downloading.`,
-      detail: 'You can install now or wait until you close LifeFlow.',
-    })
+    const result = await dialog.showMessageBox(
+      mainWindow ?? (undefined as unknown as BrowserWindow),
+      {
+        type: 'question',
+        buttons: ['Restart & Install Now', 'Install on Quit'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Update Ready to Install',
+        message: `LifeFlow v${info.version} has finished downloading.`,
+        detail: 'You can install now or wait until you close LifeFlow.',
+      },
+    )
 
     if (result.response === 0) {
       autoUpdater.quitAndInstall(false, true)
@@ -316,7 +342,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   }
 }
 
-function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
+function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWindow {
   const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png'
   const iconPath = resolveAssetPath(iconFile)
   const preloadPath = path.join(__dirname, 'preload.js')
@@ -336,8 +362,6 @@ function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
     webPreferences: getBrowserWindowWebPreferences(preloadPath),
   })
 
-  // Append a benign desktop marker to the standard Chromium user agent so
-  // PushRegistrar disables PWA service-worker offline shell caching inside Electron.
   const baseUa = win.webContents.userAgent.replace(/\sElectron\/[^\s]+/g, '')
   win.webContents.setUserAgent(`${baseUa} LifeFlowDesktop/${app.getVersion()}`)
 
@@ -345,12 +369,12 @@ function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
     event.preventDefault()
   })
 
-  win.webContents.on('will-navigate', (event, targetUrl) => {
-    if (isOfflinePageUrl(targetUrl, offlineFileUrl)) {
+  win.webContents.on('will-navigate', (event, navUrl) => {
+    if (isOfflinePageUrl(navUrl, offlineFileUrl)) {
       return
     }
 
-    const decision = classifyNavigationTarget(targetUrl, config.appOrigin)
+    const decision = classifyNavigationTarget(navUrl, allowedOrigin)
     if (decision.action === 'allow-internal') {
       return
     }
@@ -362,7 +386,7 @@ function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const decision = classifyNavigationTarget(url, config.appOrigin)
+    const decision = classifyNavigationTarget(url, allowedOrigin)
     if (decision.action === 'allow-internal') {
       navigateToTarget(win, decision.url)
     } else if (decision.action === 'open-external') {
@@ -375,12 +399,11 @@ function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame) return
-      // ERR_ABORTED (-3) occurs normally on client redirects or cancelled loads
       if (errorCode === -3) return
       if (validatedURL && isOfflinePageUrl(validatedURL, offlineFileUrl)) return
 
       const failedUrl =
-        validatedURL && validatedURL.startsWith('http') ? validatedURL : config.appUrl
+        validatedURL && validatedURL.startsWith('http') ? validatedURL : targetUrl
       loadOfflineScreen(win, offlinePath, failedUrl, errorCode, errorDescription)
     },
   )
@@ -392,14 +415,78 @@ function createMainWindow(config: ResolvedDesktopConfig): BrowserWindow {
     }
   })
 
+  win.on('focus', () => {
+    if (syncWorker) void syncWorker.syncNow()
+  })
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null
     }
   })
 
-  navigateToTarget(win, config.appUrl)
+  navigateToTarget(win, targetUrl)
   return win
+}
+
+async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promise<{
+  targetUrl: string
+  allowedOrigin: string
+}> {
+  const userDataDir = app.getPath('userData')
+  const masterKey = loadOrCreateDesktopMasterKey(userDataDir, safeStorage)
+  const dbPath = path.join(userDataDir, 'lifeflow-offline.db')
+
+  sqliteStore = new DesktopSqliteStore(dbPath, masterKey)
+  syncWorker = new DesktopSyncWorker({
+    store: sqliteStore,
+    remoteOrigin: config.appUrl,
+  })
+  localBridge = new DesktopLocalBridge({
+    store: sqliteStore,
+    syncWorker,
+    remoteOrigin: config.appUrl,
+  })
+
+  const bridgeInfo = await localBridge.start()
+  const standaloneDir = findStandaloneDir()
+
+  if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
+    standaloneServer = await startStandaloneNextServer({
+      bridgeUrl: bridgeInfo.baseUrl,
+      bridgeToken: bridgeInfo.token,
+      standaloneDir,
+    })
+    syncWorker.start(30_000)
+    setTimeout(() => {
+      if (syncWorker) void syncWorker.syncNow()
+    }, 1_500)
+
+    return {
+      targetUrl: standaloneServer.uiUrl,
+      allowedOrigin: standaloneServer.uiOrigin,
+    }
+  }
+
+  return {
+    targetUrl: config.appUrl,
+    allowedOrigin: config.appOrigin,
+  }
+}
+
+async function shutdownDesktopServices(): Promise<void> {
+  syncWorker?.stop()
+  syncWorker = null
+  if (standaloneServer) {
+    await standaloneServer.stop()
+    standaloneServer = null
+  }
+  if (localBridge) {
+    await localBridge.stop()
+    localBridge = null
+  }
+  sqliteStore?.close()
+  sqliteStore = null
 }
 
 if (process.platform === 'win32') {
@@ -419,23 +506,40 @@ if (!gotSingleInstanceLock) {
     }
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     activeConfig = resolveDesktopConfig()
-    setupSessionSecurityAndDownloads(activeConfig)
-    Menu.setApplicationMenu(createApplicationMenu(activeConfig))
-    mainWindow = createMainWindow(activeConfig)
+    try {
+      const target = await initOfflineDesktopServices(activeConfig)
+      activeUiUrl = target.targetUrl
+      activeUiOrigin = target.allowedOrigin
 
-    if (app.isPackaged) {
-      setTimeout(() => {
-        void checkForUpdates(false)
-      }, 8000)
+      setupSessionSecurityAndDownloads(activeUiOrigin)
+      Menu.setApplicationMenu(createApplicationMenu(activeConfig))
+      mainWindow = createMainWindow(activeUiUrl, activeUiOrigin)
+
+      if (app.isPackaged) {
+        setTimeout(() => {
+          void checkForUpdates(false)
+        }, 8000)
+      }
+    } catch (err) {
+      console.error('[LifeFlow Desktop] Startup failed:', err)
+      await dialog.showErrorBox(
+        'LifeFlow Startup Error',
+        err instanceof Error ? err.message : String(err),
+      )
+      app.quit()
     }
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0 && activeConfig) {
-        mainWindow = createMainWindow(activeConfig)
+      if (BrowserWindow.getAllWindows().length === 0 && activeUiUrl && activeUiOrigin) {
+        mainWindow = createMainWindow(activeUiUrl, activeUiOrigin)
       }
     })
+  })
+
+  app.on('before-quit', () => {
+    void shutdownDesktopServices()
   })
 
   app.on('window-all-closed', () => {

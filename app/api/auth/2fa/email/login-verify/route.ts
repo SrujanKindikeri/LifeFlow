@@ -41,7 +41,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
-import { getSession } from '@/lib/session'
+import { getSession, initializeAuthenticatedSession } from '@/lib/session'
 import User from '@/models/User'
 import { hashSubmittedOtp } from '@/lib/auth/otp'
 import { safeCompare } from '@/lib/auth/crypto'
@@ -224,15 +224,12 @@ export async function POST(req: NextRequest) {
     // ── OTP correct — clear OTP atomically and promote session ────────────────
     await clearOtpFields(user._id)
 
-    session.userId             = user._id.toString()
-    session.name               = user.name
-    session.email              = user.email
-    session.isLoggedIn         = true
-    session.emailVerified      = true
-    session.twoFactorPending   = false
-    session.pendingUserId      = undefined
-    session.twoFactorPendingAt = undefined
-    session.lastActiveAt       = Date.now() // inactivity timer starts at successful email OTP
+    initializeAuthenticatedSession(session, {
+      userId: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: true,
+    })
     await session.save()
 
     logger.info('[2FA] Email OTP login verified', { userId: user._id.toString() })

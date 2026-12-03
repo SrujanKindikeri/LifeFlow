@@ -119,7 +119,7 @@ export async function PATCH(
 
     const project = await Project.findOneAndUpdate(
       { _id: id, userId },   // only owner can edit project metadata
-      { $set: parsed.data },
+      { $set: parsed.data, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -168,6 +168,10 @@ export async function DELETE(
     await connectDB()
 
     const project = await Project.findOneAndDelete({ _id: id, userId })
+    if (project) {
+      const { recordTombstone } = await import('@/lib/sync/tombstones')
+      await recordTombstone({ userId, entityType: 'project', entityId: id })
+    }
     if (!project) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 })
     }

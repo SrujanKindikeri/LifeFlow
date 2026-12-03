@@ -255,6 +255,8 @@ export async function DELETE(
     if (!payment) {
       return NextResponse.json({ error: 'Payment not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'moneyPayment', entityId: paymentId })
 
     // Recalculate balance + status
     const remainingPayments = await MoneyPayment.find({ moneyRecordId: recordId })

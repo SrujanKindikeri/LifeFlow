@@ -14,6 +14,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     "scratch/**",
     "desktop/dist/**",
+    "desktop/standalone/**",
     "desktop/node_modules/**",
     "dist-desktop/**",
   ]),

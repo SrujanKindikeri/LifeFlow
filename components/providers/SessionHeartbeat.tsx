@@ -1,13 +1,15 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { useToast } from '@/components/ui/Toast'
 import { clearActiveUser } from '@/lib/sync/account-guard'
 import { teardownSyncEngine } from '@/lib/sync/engine'
+import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import type { ModuleName } from '@/models/ModuleEvent'
 
 const HEARTBEAT_INTERVAL_MS = 60_000
+const ACTIVE_INTERACTION_WINDOW_MS = 90_000
 const TAB_SESSION_KEY = 'lf_tab_session_id'
 
 const PATH_TO_MODULE: Array<[string, ModuleName]> = [
@@ -50,30 +52,47 @@ function getOrCreateTabSessionId(): string | null {
 
 export function SessionHeartbeat() {
   const pathname = usePathname()
-  const router = useRouter()
   const { warning } = useToast()
   const revokedRef = useRef(false)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const lastInteractionAtRef = useRef<number>(0)
   const moduleName = resolveModule(pathname)
+
+  useEffect(() => {
+    lastInteractionAtRef.current = Date.now()
+    const markInteraction = () => {
+      lastInteractionAtRef.current = Date.now()
+    }
+    const events: Array<keyof DocumentEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll']
+    events.forEach((ev) => document.addEventListener(ev, markInteraction, { passive: true }))
+    return () => {
+      events.forEach((ev) => document.removeEventListener(ev, markInteraction))
+    }
+  }, [])
 
   useEffect(() => {
     if (!moduleName || revokedRef.current) return
     const sessionId = getOrCreateTabSessionId()
     if (!sessionId) return
+    const activeSessionId: string = sessionId
 
     let cancelled = false
+    const controller = new AbortController()
 
     async function sendHeartbeat() {
       if (cancelled || revokedRef.current) return
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
 
+      const userActive = Date.now() - lastInteractionAtRef.current <= ACTIVE_INTERACTION_WINDOW_MS
+
       try {
         const res = await fetch('/api/module-heartbeat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ module: moduleName, sessionId }),
+          signal: controller.signal,
+          body: JSON.stringify({ module: moduleName, sessionId: activeSessionId, userActive }),
         })
 
         if (res.status === 410 && !revokedRef.current) {
@@ -85,13 +104,19 @@ export function SessionHeartbeat() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
-            body: JSON.stringify({ sessionId }),
+            body: JSON.stringify({ sessionId: activeSessionId }),
           }).catch(() => undefined)
+          broadcastTabAuthEvent({
+            type: 'logout',
+            reason: 'revoked',
+            at: Date.now(),
+            senderId: activeSessionId,
+          })
           warning('Your session was revoked by an administrator. Please log in again.')
-          router.replace('/login?reason=session_revoked')
+          window.location.assign('/login?reason=session_revoked')
         }
       } catch {
-        // Non-fatal network error — retry on next interval
+        // Non-fatal network error or abort — retry on next interval
       }
     }
 
@@ -102,12 +127,13 @@ export function SessionHeartbeat() {
 
     return () => {
       cancelled = true
+      controller.abort()
       if (intervalRef.current) {
         clearInterval(intervalRef.current)
         intervalRef.current = null
       }
     }
-  }, [moduleName, router, warning])
+  }, [moduleName, warning])
 
   return null
 }

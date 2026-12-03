@@ -2,6 +2,7 @@ appId: com.lifeflow.desktop
 productName: LifeFlow
 copyright: Copyright © 2026 LifeFlow
 asar: true
+afterPack: scripts/electron-after-pack.cjs
 
 directories:
   app: desktop
@@ -12,8 +13,17 @@ files:
   - assets/**/*
   - build-config.json
   - package.json
+  - "!standalone/**/*"
   - "!**/*.ts"
   - "!**/*.map"
+
+extraResources:
+  - from: desktop/standalone
+    to: standalone
+    filter:
+      - "**/*"
+      - "!**/.env*"
+      - "!**/*.pem"
 
 win:
   target:

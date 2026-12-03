@@ -27,7 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install root dependencies
@@ -36,8 +36,8 @@ jobs:
       - name: Install desktop runtime dependencies
         run: npm --prefix desktop ci
 
-      - name: Run desktop security and metadata tests
-        run: npx vitest run tests/windows-desktop.test.ts
+      - name: Run desktop security and offline-first E2E tests
+        run: npx vitest run tests/windows-desktop.test.ts tests/offline-first-e2e.test.ts
 
       - name: Resolve target LifeFlow URL
         id: resolve_url

@@ -51,6 +51,15 @@ import Subscription  from '@/models/Subscription'
 import Project       from '@/models/Project'
 import logger        from '@/lib/logger'
 import { z }         from 'zod'
+import { recordTombstone } from '@/lib/sync/tombstones'
+import {
+  applyGroupBillMutation,
+  applyMoneyPaymentMutation,
+  applyMoneyRecordMutation,
+  applyPersonMutation,
+  applyProfileSettingsMutation,
+  applyProjectMessageMutation,
+} from '@/lib/sync/syncHandlers'
 import type { SyncMutation, SyncMutationResult, SyncPushResponse } from '@/types/sync'
 
 const taskUpdateSchema = taskSchema.partial().extend({
@@ -74,7 +83,21 @@ const pushRequestSchema = z.object({
   mutations: z.array(
     z.object({
       mutationId:     z.string().uuid('mutationId must be a valid UUID'),
-      entityType:     z.enum(['note', 'task', 'habit', 'habitLog', 'expense', 'subscription', 'project']),
+      entityType:     z.enum([
+        'note',
+        'task',
+        'habit',
+        'habitLog',
+        'expense',
+        'subscription',
+        'project',
+        'person',
+        'moneyRecord',
+        'moneyPayment',
+        'groupBill',
+        'projectMessage',
+        'profileSettings',
+      ]),
       entityId:       z.string().min(1).max(100),
       op:             z.enum(['create', 'update', 'delete']),
       payload:        z.record(z.string(), z.unknown()),
@@ -147,13 +170,19 @@ async function applyMutation(
   const { mutationId, entityType, entityId, op, payload, serverRevision } = mutation
 
   switch (entityType) {
-    case 'note':         return applyNote(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
-    case 'task':         return applyTask(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
-    case 'habit':        return applyHabit(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
-    case 'habitLog':     return applyHabitLog(mutationId, entityId, op, payload, userId, lifeFlowId)
-    case 'expense':      return applyExpense(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
-    case 'subscription': return applySubscription(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
-    case 'project':      return applyProject(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'note':            return applyNote(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'task':            return applyTask(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'habit':           return applyHabit(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'habitLog':        return applyHabitLog(mutationId, entityId, op, payload, userId, lifeFlowId)
+    case 'expense':         return applyExpense(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'subscription':    return applySubscription(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'project':         return applyProject(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'person':          return applyPersonMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'moneyRecord':     return applyMoneyRecordMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'moneyPayment':    return applyMoneyPaymentMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'groupBill':       return applyGroupBillMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'projectMessage':  return applyProjectMessageMutation(mutationId, entityId, op, payload, userId)
+    case 'profileSettings': return applyProfileSettingsMutation(mutationId, entityId, op, payload, userId)
     default:
       return { mutationId, entityId, status: 'rejected', reason: 'Unknown entity type' }
   }
@@ -223,8 +252,8 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
         ? { mutationId, entityId, status: 'accepted' }
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid note ID' }
     }
-    const deleted = await Note.findOneAndDelete({ _id: entityId, userId })
-    if (!deleted) return { mutationId, entityId, status: 'accepted' } // Already gone = idempotent
+    await Note.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType: 'note', entityId, mutationId })
     return { mutationId, entityId, status: 'accepted' }
   }
 
@@ -234,7 +263,7 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function applyTask(mutationId: string, entityId: string, op: string, payload: Record<string, any>, serverRevision: number | undefined, userId: string, lifeFlowId: string): Promise<SyncMutationResult> {
   if (op === 'create') {
-    const parsed = taskSchema.safeParse(payload)
+    const parsed = taskSchema.extend({ completed: z.boolean().optional() }).safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
     if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
       return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
@@ -279,6 +308,7 @@ async function applyTask(mutationId: string, entityId: string, op: string, paylo
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid task ID' }
     }
     await Task.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType: 'task', entityId, mutationId })
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
@@ -319,7 +349,12 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid habit ID' }
     }
     await Habit.findOneAndDelete({ _id: entityId, userId })
+    const logs = await HabitLog.find({ habitId: entityId, userId }).select('_id').lean()
     await HabitLog.deleteMany({ habitId: entityId, userId })
+    await recordTombstone({ userId, entityType: 'habit', entityId, mutationId })
+    for (const l of logs) {
+      await recordTombstone({ userId, entityType: 'habitLog', entityId: l._id.toString(), mutationId })
+    }
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
@@ -339,7 +374,10 @@ async function applyHabitLog(mutationId: string, entityId: string, op: string, p
 
   if (op === 'create' || op === 'update') {
     if (!completed) {
-      await HabitLog.findOneAndDelete({ userId, habitId, date })
+      const removed = await HabitLog.findOneAndDelete({ userId, habitId, date })
+      if (removed) {
+        await recordTombstone({ userId, entityType: 'habitLog', entityId: removed._id.toString(), mutationId })
+      }
       return { mutationId, entityId, status: 'accepted' }
     }
     // Upsert — idempotent by design (unique index on userId+habitId+date)
@@ -352,7 +390,10 @@ async function applyHabitLog(mutationId: string, entityId: string, op: string, p
   }
 
   if (op === 'delete') {
-    await HabitLog.findOneAndDelete({ userId, habitId, date })
+    const removed = await HabitLog.findOneAndDelete({ userId, habitId, date })
+    if (removed) {
+      await recordTombstone({ userId, entityType: 'habitLog', entityId: removed._id.toString(), mutationId })
+    }
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
@@ -396,6 +437,7 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid expense ID' }
     }
     await Expense.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType: 'expense', entityId, mutationId })
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
@@ -409,7 +451,17 @@ async function applySubscription(mutationId: string, entityId: string, op: strin
     const existing = await Subscription.findOne({ userId, lastMutationId: mutationId })
     if (existing) return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: 1 }
 
-    const sub = await Subscription.create({ ...payload, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
+    const {
+      _id: _discardId,
+      userId: _discardUserId,
+      lifeFlowId: _discardLfId,
+      serverRevision: _discardRev,
+      lastMutationId: _discardMut,
+      createdAt: _discardCreated,
+      updatedAt: _discardUpdated,
+      ...safeSubPayload
+    } = payload
+    const sub = await Subscription.create({ ...safeSubPayload, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
     return { mutationId, entityId, serverId: sub._id.toString(), status: 'accepted', newRevision: 1 }
   }
 
@@ -441,6 +493,7 @@ async function applySubscription(mutationId: string, entityId: string, op: strin
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid subscription ID' }
     }
     await Subscription.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType: 'subscription', entityId, mutationId })
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
@@ -451,7 +504,17 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
   if (op === 'create') {
     const existing = await Project.findOne({ userId, lastMutationId: mutationId })
     if (existing) return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: 1 }
-    const project = await Project.create({ ...payload, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
+    const {
+      _id: _discardId,
+      userId: _discardUserId,
+      lifeFlowId: _discardLfId,
+      serverRevision: _discardRev,
+      lastMutationId: _discardMut,
+      createdAt: _discardCreated,
+      updatedAt: _discardUpdated,
+      ...safeProjectPayload
+    } = payload
+    const project = await Project.create({ ...safeProjectPayload, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId })
     return { mutationId, entityId, serverId: project._id.toString(), status: 'accepted', newRevision: 1 }
   }
 
@@ -480,6 +543,7 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid project ID' }
     }
     await Project.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType: 'project', entityId, mutationId })
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }

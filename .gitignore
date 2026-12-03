@@ -39,6 +39,7 @@ yarn-error.log*
 
 # windows desktop build outputs & runtime dependencies
 /desktop/dist/
+/desktop/standalone/
 /desktop/node_modules/
 /desktop/build-config.json
 /dist-desktop/

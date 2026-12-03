@@ -48,7 +48,7 @@ export async function PATCH(
     // Always filter by userId to prevent unauthorized access
     const task = await Task.findOneAndUpdate(
       { _id: id, userId },
-      { $set: update },
+      { $set: update, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -98,6 +98,8 @@ export async function DELETE(
     if (!task) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'task', entityId: id })
 
     return NextResponse.json({ message: 'Task deleted' })
   } catch (error) {

@@ -18,6 +18,10 @@ export interface IMoneyPayment extends Document {
    * network retry. Unique per userId.
    */
   idempotencyKey?: string
+  /** Monotonically-increasing revision counter — incremented on every sync write. */
+  serverRevision: number
+  /** MutationId of the last accepted sync mutation — used as an idempotency key. */
+  lastMutationId?: string
 
   createdAt: Date
   updatedAt: Date
@@ -38,6 +42,8 @@ const MoneyPaymentSchema = new Schema<IMoneyPayment>(
     paymentDate:     { type: String, required: true },
     note:            { type: String, trim: true, maxlength: 500 },
     idempotencyKey:  { type: String, maxlength: 128 },
+    serverRevision:  { type: Number, default: 0 },
+    lastMutationId:  { type: String, index: true, sparse: true },
   },
   { timestamps: true }
 )
