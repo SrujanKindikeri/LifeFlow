@@ -18,10 +18,10 @@ import {
 } from 'react-native'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
-import { Ionicons } from '@expo/vector-icons'
-import { router } from 'expo-router'
+import Ionicons from '@react-native-vector-icons/ionicons'
+import { navigateToRoute } from '../navigation/navigationRef'
 import { ApiAuthError, ApiNetworkError, setOnSessionExpiredListener } from '../api/client'
-import { authApi, profileApi } from '../api/domain'
+import { activityApi, authApi, commandCenterApi, profileApi } from '../api/domain'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
   registerAndroidPushNotifications,
@@ -33,7 +33,7 @@ import { secureStorage, type StoredUserSummary } from '../security/secureStorage
 import { subscribeToConnectivity } from '../sync/network'
 import { MobileSyncEngine } from '../sync/syncEngine'
 import { DARK_PALETTE, LIGHT_PALETTE, type ThemePalette } from '../theme/tokens'
-import type { AppTheme, MobileUser, SyncState } from '../types'
+import type { AppTheme, MobileAdminUser, MobileUser, SyncState } from '../types'
 
 // ── Theme Context ─────────────────────────────────────────────────────────────
 
@@ -77,8 +77,9 @@ export function useToast(): ToastContextValue {
 // ── Auth & Sync Context ───────────────────────────────────────────────────────
 
 interface AuthSyncContextValue {
-  status: 'loading' | 'authenticated' | 'unauthenticated'
+  status: 'loading' | 'authenticated' | 'admin_authenticated' | 'unauthenticated'
   user: MobileUser | null
+  adminUser: MobileAdminUser | null
   userSummary: StoredUserSummary | null
   userId: string | null
   biometricLocked: boolean
@@ -86,9 +87,12 @@ interface AuthSyncContextValue {
   biometricSupported: boolean
   db: MobileOfflineDatabase | null
   syncState: SyncState
+  assistantOpen: boolean
+  setAssistantOpen: (open: boolean) => void
   unlockWithBiometrics: () => Promise<boolean>
   setBiometricLockEnabled: (enabled: boolean) => Promise<void>
   completeLogin: (fallbackUser?: { name: string; email: string }) => Promise<void>
+  completeAdminLogin: (adminToken: string, admin: MobileAdminUser) => Promise<void>
   refreshProfile: () => Promise<MobileUser | null>
   syncNow: () => Promise<SyncState | null>
   signOut: (reasonMessage?: string) => Promise<void>
@@ -101,6 +105,11 @@ export function useAuthSync(): AuthSyncContextValue {
   const ctx = useContext(AuthSyncContext)
   if (!ctx) throw new Error('useAuthSync must be used inside AppProviders')
   return ctx
+}
+
+function buildMobileHeartbeatSessionId(uid: string): string {
+  const hex = uid.replace(/[^a-f0-9]/gi, '').padEnd(24, '0').slice(0, 24)
+  return `a1000000-${hex.slice(0, 4)}-4${hex.slice(4, 7)}-8${hex.slice(7, 10)}-${hex.slice(10, 22)}`
 }
 
 function toFullUserFallback(summary: StoredUserSummary): MobileUser {
@@ -155,12 +164,14 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   )
 
   const [themePreference, setThemePrefState] = useState<AppTheme>('system')
-  const [status, setStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading')
+  const [status, setStatus] = useState<'loading' | 'authenticated' | 'admin_authenticated' | 'unauthenticated'>('loading')
   const [user, setUser] = useState<MobileUser | null>(null)
+  const [adminUser, setAdminUser] = useState<MobileAdminUser | null>(null)
   const [userSummary, setUserSummary] = useState<StoredUserSummary | null>(null)
   const [biometricSupported, setBiometricSupported] = useState(false)
   const [biometricEnabled, setBiometricEnabledState] = useState(false)
   const [biometricLocked, setBiometricLocked] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(false)
   const [db, setDb] = useState<MobileOfflineDatabase | null>(null)
   const [syncState, setSyncState] = useState<SyncState>({
     isOnline: true,
@@ -234,11 +245,17 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(
     async (reasonMessage?: string) => {
       await unregisterCurrentAndroidPushToken().catch(() => undefined)
+      const adminToken = await secureStorage.getAdminSessionToken()
+      if (adminToken) {
+        await commandCenterApi.logoutAdmin().catch(() => undefined)
+      }
       await authApi.logout().catch(() => undefined)
       await secureStorage.clearAuthCredentials()
       setUser(null)
+      setAdminUser(null)
       setUserSummary(null)
       setBiometricLocked(false)
+      setAssistantOpen(false)
       setStatus('unauthenticated')
       queryClient.clear()
       if (reasonMessage) {
@@ -275,6 +292,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const completeLogin = useCallback(
     async (fallbackUser?: { name: string; email: string }) => {
+      await secureStorage.clearAdminCredentials()
+      setAdminUser(null)
       const profile = await refreshProfile()
       const uid = profile?._id ?? userSummary?.userId ?? null
       if (!profile && fallbackUser) {
@@ -291,9 +310,26 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       setBiometricLocked(false)
       setStatus('authenticated')
       await registerAndroidPushNotifications().catch(() => undefined)
+      if (uid) {
+        void activityApi.sendHeartbeat('expenses', buildMobileHeartbeatSessionId(uid)).catch(() => undefined)
+      }
       void syncNow()
     },
     [refreshProfile, syncNow, userSummary],
+  )
+
+  const completeAdminLogin = useCallback(
+    async (adminToken: string, admin: MobileAdminUser) => {
+      await secureStorage.clearAuthCredentials()
+      await secureStorage.setAdminSessionToken(adminToken)
+      await secureStorage.setAdminUser(admin)
+      setUser(null)
+      setUserSummary(null)
+      setBiometricLocked(false)
+      setAdminUser(admin)
+      setStatus('admin_authenticated')
+    },
+    [],
   )
 
   const unlockWithBiometrics = useCallback(async (): Promise<boolean> => {
@@ -368,10 +404,32 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           }
         })
 
-        const [token, summary] = await Promise.all([
+        const [token, summary, adminToken, storedAdmin] = await Promise.all([
           secureStorage.getSessionToken(),
           secureStorage.getUserSummary(),
+          secureStorage.getAdminSessionToken(),
+          secureStorage.getAdminUser(),
         ])
+
+        if (adminToken && storedAdmin && !token) {
+          if (mounted) {
+            setAdminUser(storedAdmin)
+            setStatus('admin_authenticated')
+          }
+          commandCenterApi
+            .getAdminMe()
+            .then((res) => {
+              if (mounted && res.admin) setAdminUser(res.admin)
+            })
+            .catch(async (err) => {
+              if (err instanceof ApiAuthError && mounted) {
+                await secureStorage.clearAdminCredentials()
+                setAdminUser(null)
+                setStatus('unauthenticated')
+              }
+            })
+          return
+        }
 
         if (!token || !summary) {
           if (mounted) setStatus('unauthenticated')
@@ -403,7 +461,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     let cleanupPushLifecycle: (() => void) | null = null
     void subscribeAndroidPushLifecycle((targetRoute) => {
       try {
-        router.push(targetRoute as never)
+        navigateToRoute(targetRoute)
       } catch {
         // Navigation may not be ready during initial render
       }
@@ -443,6 +501,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     const heartbeat = setInterval(() => {
       if (userIdRef.current && appStateRef.current === 'active' && syncState.isOnline) {
         void authApi.sessionKeepAlive().catch(() => undefined)
+        void activityApi
+          .sendHeartbeat('expenses', buildMobileHeartbeatSessionId(userIdRef.current))
+          .catch(() => undefined)
       }
     }, 4 * 60 * 1000)
 
@@ -468,6 +529,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     () => ({
       status,
       user,
+      adminUser,
       userSummary,
       userId: user?._id ?? userSummary?.userId ?? null,
       biometricLocked,
@@ -475,9 +537,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       biometricSupported,
       db,
       syncState,
+      assistantOpen,
+      setAssistantOpen,
       unlockWithBiometrics,
       setBiometricLockEnabled,
       completeLogin,
+      completeAdminLogin,
       refreshProfile,
       syncNow,
       signOut,
@@ -489,15 +554,19 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     [
       status,
       user,
+      adminUser,
       userSummary,
       biometricLocked,
       biometricEnabled,
       biometricSupported,
       db,
       syncState,
+      assistantOpen,
+      setAssistantOpen,
       unlockWithBiometrics,
       setBiometricLockEnabled,
       completeLogin,
+      completeAdminLogin,
       refreshProfile,
       syncNow,
       signOut,

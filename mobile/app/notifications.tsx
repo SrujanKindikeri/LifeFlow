@@ -1,14 +1,15 @@
 import React, { useCallback, useState } from 'react'
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { useFocusEffect, useRouter } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import { useFocusEffect } from '@react-navigation/native'
+import Ionicons from '@react-native-vector-icons/ionicons'
+import { useAppRouter } from '../src/navigation/navigationRef'
 import { notificationsApi } from '../src/api/domain'
 import { Badge, Button, EmptyState, GlassCard, Screen, SegmentedControl } from '../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
 import type { NotificationItem, NotificationLogEntry } from '../src/types'
 
 export default function NotificationsScreen() {
-  const router = useRouter()
+  const router = useAppRouter()
   const { palette } = useAppTheme()
   const { userId, db } = useAuthSync()
   const { showToast } = useToast()

@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, Bell, RefreshCw, Activity,
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
   UserCog, Settings, LogOut, StickyNote, CheckSquare,
-  Flame, FolderOpen, Wallet, CreditCard, UserCircle,
+  Flame, FolderOpen, Wallet, CreditCard, UserCircle, Terminal,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -21,7 +21,8 @@ const NAV_GROUPS = [
   {
     label: null,
     items: [
-      { href: '/admin/dashboard',  icon: LayoutDashboard, label: 'Overview',     roles: ['super_admin', 'admin', 'support', 'auditor'] },
+      { href: '/admin/command-center', icon: Terminal,        label: 'Command Center', roles: ['super_admin', 'admin', 'support', 'auditor'] },
+      { href: '/admin/dashboard',      icon: LayoutDashboard, label: 'Overview',       roles: ['super_admin', 'admin', 'support', 'auditor'] },
     ],
   },
   {

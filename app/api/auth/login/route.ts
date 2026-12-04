@@ -66,8 +66,8 @@ export async function POST(req: NextRequest) {
       if (adminCandidate) {
         const adminValid = await bcrypt.compare(password, adminCandidate.passwordHash)
         if (adminValid && adminCandidate.isActive) {
-          // Issue admin session using the admin-auth cookie
-          const { getAdminSession, writeAuditLog } = await import('@/lib/admin-auth')
+          // Issue admin session using the admin-auth cookie (and Bearer token for mobile)
+          const { getAdminSession, sealAdminSessionData, writeAuditLog } = await import('@/lib/admin-auth')
           const adminSession = await getAdminSession()
           adminSession.adminId         = String(adminCandidate._id)
           adminSession.adminName       = adminCandidate.name
@@ -82,7 +82,11 @@ export async function POST(req: NextRequest) {
           void AdminUser.findByIdAndUpdate(adminCandidate._id, { lastLoginAt: new Date() }).exec()
 
           const actor = { adminId: String(adminCandidate._id), name: adminCandidate.name, email: adminCandidate.email, role: adminCandidate.role as never }
-          await writeAuditLog({ actor, action: 'admin_login', result: 'success', metadata: { ip, via: 'shared_login' } })
+          await writeAuditLog({ actor, action: 'admin_login', result: 'success', metadata: { ip, via: isMobileClientRequest(req.headers) ? 'mobile_login' : 'shared_login' } })
+
+          const adminSessionToken = isMobileClientRequest(req.headers)
+            ? await sealAdminSessionData(adminSession)
+            : undefined
 
           logger.info('[login] Admin login via shared login page', { adminId: String(adminCandidate._id) })
 
@@ -90,6 +94,13 @@ export async function POST(req: NextRequest) {
             message:    'Logged in successfully',
             redirectTo: '/admin/dashboard',
             user:       { name: adminCandidate.name, email: adminCandidate.email },
+            ...(adminSessionToken
+              ? {
+                  isAdminSession: true,
+                  adminSessionToken,
+                  admin: actor,
+                }
+              : {}),
           })
         }
         // Wrong password for a known admin email — fall through to user lookup
@@ -173,6 +184,28 @@ export async function POST(req: NextRequest) {
           code: 'ACCOUNT_DELETED',
           deletedAt:                    user.deletedAt?.toISOString() ?? null,
           scheduledPermanentDeletionAt: scheduledDeletion.toISOString(),
+        },
+        { status: 403 }
+      )
+    }
+
+    if ((user.accountStatus ?? 'active') === 'suspended') {
+      void recordSecurityEvent({
+        userId: user._id.toString(),
+        publicId: user.publicId,
+        eventType: 'login_failure',
+        outcome: 'failure',
+        ip: _securityIp,
+        ipSource: _securityIpSource,
+        deviceCategory: _parsedUa.deviceCategory,
+        browser: _parsedUa.browser,
+        metadata: { reason: 'account_suspended' },
+      })
+      return NextResponse.json(
+        {
+          error: 'Your account has been suspended. Please contact support.',
+          code: 'ACCOUNT_SUSPENDED',
+          suspendedAt: user.suspendedAt?.toISOString() ?? null,
         },
         { status: 403 }
       )

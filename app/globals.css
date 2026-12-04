@@ -1651,3 +1651,51 @@ body[data-more-open="true"] .more-sheet-hide-fab {
   pointer-events: none;
   transition: opacity 0.15s ease;
 }
+
+/* ── Global Floating AI Assistant (launcher + slide-out panel) ─────────────── */
+.lf-ai-launcher {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--bottomnav-total-height, 56px) + 74px);
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  padding: 10px 14px;
+  border: 1px solid var(--glass-floating-border);
+  background: var(--glass-panel-bg);
+  color: var(--text-primary);
+  box-shadow: var(--glass-floating-shadow);
+  backdrop-filter: blur(var(--glass-floating-blur)) saturate(var(--glass-floating-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-floating-blur)) saturate(var(--glass-floating-saturate));
+  cursor: pointer;
+}
+@media (min-width: 1024px) {
+  .lf-ai-launcher {
+    right: 24px;
+    bottom: 24px;
+  }
+}
+
+.lf-ai-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 80;
+  width: 100vw;
+  max-width: 100vw;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--glass-panel-border);
+  background: var(--glass-panel-bg);
+  box-shadow: var(--glass-shadow-xl);
+  backdrop-filter: blur(var(--glass-panel-blur)) saturate(var(--glass-panel-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-panel-blur)) saturate(var(--glass-panel-saturate));
+}
+@media (min-width: 640px) {
+  .lf-ai-panel {
+    width: min(var(--lf-ai-panel-width, 420px), calc(100vw - 24px));
+  }
+}

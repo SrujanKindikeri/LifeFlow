@@ -7,10 +7,19 @@ export interface StoredUserSummary {
   timezone: string
 }
 
+export interface StoredAdminUser {
+  adminId: string
+  name: string
+  email: string
+  role: 'super_admin' | 'admin' | 'support' | 'auditor'
+}
+
 const KEYS = {
   SESSION_TOKEN: 'lifeflow_session_token',
   PENDING_AUTH_TOKEN: 'lifeflow_pending_auth_token',
   USER_SUMMARY: 'lifeflow_user_summary',
+  ADMIN_TOKEN: 'lifeflow_admin_token',
+  ADMIN_USER: 'lifeflow_admin_user',
   SERVER_OVERRIDE_URL: 'lifeflow_server_url_override',
   BIOMETRIC_PREFIX: 'lifeflow_biometric_',
   THEME_OVERRIDE: 'lifeflow_theme_override',
@@ -19,9 +28,18 @@ const KEYS = {
 // Fallback store when running in pure Node test environments without native SecureStore
 const memoryFallback = new Map<string, string>()
 
-async function getSecureStoreModule() {
+interface NativeSecureStoreBridge {
+  setItemAsync(key: string, value: string): Promise<void>
+  getItemAsync(key: string): Promise<string | null>
+  deleteItemAsync(key: string): Promise<void>
+}
+
+async function getSecureStoreModule(): Promise<NativeSecureStoreBridge | null> {
   try {
-    return await import('expo-secure-store')
+    const rn = await import('react-native')
+    const mod = (rn?.NativeModules as { LifeFlowSecureStore?: NativeSecureStoreBridge } | undefined)
+      ?.LifeFlowSecureStore
+    return mod ?? null
   } catch {
     return null
   }
@@ -126,11 +144,39 @@ export const secureStorage = {
     return null
   },
 
+  async setAdminSessionToken(token: string): Promise<void> {
+    await setItem(KEYS.ADMIN_TOKEN, token)
+  },
+
+  async getAdminSessionToken(): Promise<string | null> {
+    return getItem(KEYS.ADMIN_TOKEN)
+  },
+
+  async setAdminUser(admin: StoredAdminUser): Promise<void> {
+    await setItem(KEYS.ADMIN_USER, JSON.stringify(admin))
+  },
+
+  async getAdminUser(): Promise<StoredAdminUser | null> {
+    const raw = await getItem(KEYS.ADMIN_USER)
+    if (!raw) return null
+    try {
+      return JSON.parse(raw) as StoredAdminUser
+    } catch {
+      return null
+    }
+  },
+
+  async clearAdminCredentials(): Promise<void> {
+    await Promise.all([deleteItem(KEYS.ADMIN_TOKEN), deleteItem(KEYS.ADMIN_USER)])
+  },
+
   async clearAuthCredentials(): Promise<void> {
     await Promise.all([
       deleteItem(KEYS.SESSION_TOKEN),
       deleteItem(KEYS.PENDING_AUTH_TOKEN),
       deleteItem(KEYS.USER_SUMMARY),
+      deleteItem(KEYS.ADMIN_TOKEN),
+      deleteItem(KEYS.ADMIN_USER),
     ])
   },
 }

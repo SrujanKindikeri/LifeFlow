@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { useFocusEffect, useRouter } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import { useFocusEffect } from '@react-navigation/native'
+import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
+import { useAppRouter } from '../../src/navigation/navigationRef'
 import { dashboardApi } from '../../src/api/domain'
 import { Badge, GlassCard, Screen, SyncBanner } from '../../src/components/ui'
 import { useAppTheme, useAuthSync } from '../../src/providers/AppProviders'
@@ -9,9 +10,9 @@ import { EXPENSE_CATEGORY_META, formatMoney } from '../../src/theme/tokens'
 import type { DashboardPayload } from '../../src/types'
 
 export default function DashboardScreen() {
-  const router = useRouter()
+  const router = useAppRouter()
   const { palette } = useAppTheme()
-  const { user, userId, db, syncState, syncNow } = useAuthSync()
+  const { user, userId, db, syncState, syncNow, setAssistantOpen } = useAuthSync()
 
   const [refreshing, setRefreshing] = useState(false)
   const [overview, setOverview] = useState<DashboardPayload | null>(null)
@@ -230,6 +231,30 @@ export default function DashboardScreen() {
         </TouchableOpacity>
       </View>
 
+      {/* AI Assistant & Secure Document Vault */}
+      <View style={[styles.quickRow, { marginTop: -4 }]}>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => setAssistantOpen(true)}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="sparkles-outline" size={20} color={palette.accent} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>AI Assistant</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/vault')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.warningSoft }]}>
+            <Ionicons name="lock-closed-outline" size={20} color={palette.warning} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Document Vault</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Budgets Snapshot */}
       <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: palette.text }]}>Monthly Budgets</Text>
@@ -296,7 +321,7 @@ export default function DashboardScreen() {
                   ]}
                 >
                   <Ionicons
-                    name={(meta?.icon as keyof typeof Ionicons.glyphMap) || 'cash-outline'}
+                    name={(meta?.icon as IoniconsIconName) || 'cash-outline'}
                     size={18}
                     color={isIncome ? palette.success : palette.accent}
                   />

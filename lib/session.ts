@@ -215,11 +215,25 @@ function shouldTrustForwardedHeaders(requestHeaders?: Pick<Headers, 'get'>): boo
   return hasProxyHeader
 }
 
+function isPrivateLanOrTunnelInDev(hostname: string): boolean {
+  if (process.env.NODE_ENV === 'production') return false
+  if (hostname.endsWith('.devtunnels.ms')) return true
+  if (
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(hostname)
+  ) {
+    return true
+  }
+  return false
+}
+
 function isAllowedRedirectHost(candidateHost: string): boolean {
   if (!isValidPublicHost(candidateHost)) return false
 
   const candidateHostname = extractHostname(candidateHost)
   if (LOOPBACK_HOSTNAMES.has(candidateHostname)) return true
+  if (isPrivateLanOrTunnelInDev(candidateHostname)) return true
 
   const extraAllowed = (process.env.ALLOWED_HOSTS ?? '')
     .split(',')

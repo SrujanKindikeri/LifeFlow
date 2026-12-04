@@ -19,6 +19,7 @@ import {
   type DesktopSessionUser,
 } from './sqliteStore'
 import { DesktopSyncWorker } from './syncWorker'
+import type { DesktopConnectionManager } from './connectionManager'
 
 export const DESKTOP_SID_COOKIE = 'lifeflow_desktop_sid'
 export const DESKTOP_PENDING_AUTH_COOKIE = 'lifeflow_desktop_pending'
@@ -58,6 +59,7 @@ function sendJson(
 export class DesktopLocalBridge {
   private readonly store: DesktopSqliteStore
   private readonly syncWorker: DesktopSyncWorker
+  private readonly connectionManager?: DesktopConnectionManager
   private remoteOrigin: string
   private readonly bridgeToken: string
   private readonly fetchImpl: typeof fetch
@@ -69,14 +71,36 @@ export class DesktopLocalBridge {
     store: DesktopSqliteStore
     syncWorker: DesktopSyncWorker
     remoteOrigin: string
+    connectionManager?: DesktopConnectionManager
     bridgeToken?: string
     fetchImpl?: typeof fetch
   }) {
     this.store = params.store
     this.syncWorker = params.syncWorker
+    this.connectionManager = params.connectionManager
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.bridgeToken = params.bridgeToken ?? randomTokenHex(32)
     this.fetchImpl = params.fetchImpl ?? fetch
+  }
+
+  private async fetchRemoteWithFailover(
+    pathWithQuery: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    const attemptOrigin = this.remoteOrigin
+    try {
+      return await this.fetchImpl(`${attemptOrigin}${pathWithQuery}`, init)
+    } catch (err) {
+      if (!this.connectionManager) throw err
+      const nextOrigin = await this.connectionManager
+        .handleNetworkFailure(attemptOrigin)
+        .catch(() => null)
+      if (!nextOrigin || nextOrigin === attemptOrigin) {
+        throw err
+      }
+      this.setRemoteOrigin(nextOrigin)
+      return await this.fetchImpl(`${nextOrigin}${pathWithQuery}`, init)
+    }
   }
 
   getToken(): string {
@@ -193,7 +217,30 @@ export class DesktopLocalBridge {
           status: 'ok',
           runtime: 'lifeflow-desktop-sqlite',
           remoteOrigin: this.remoteOrigin,
+          connection: this.connectionManager?.getDiagnostics() ?? null,
         })
+        return
+      }
+
+      if (pathname === '/api/desktop/bridge/connection') {
+        if (method === 'POST' && this.connectionManager) {
+          const diag = await this.connectionManager.selectBestBackend({ force: true })
+          this.setRemoteOrigin(diag.activeOrigin)
+          sendJson(res, 200, diag)
+          return
+        }
+        sendJson(
+          res,
+          200,
+          this.connectionManager?.getDiagnostics() ?? {
+            activeOrigin: this.remoteOrigin,
+            activeLabel: 'static',
+            reachable: true,
+            lastCheckedAt: null,
+            switchesCount: 0,
+            candidates: [],
+          },
+        )
         return
       }
 
@@ -204,11 +251,12 @@ export class DesktopLocalBridge {
           return
         }
         try {
-          const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/module-heartbeat`, {
+          const remoteRes = await this.fetchRemoteWithFailover('/api/module-heartbeat', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Cookie: session.remoteCookieHeader,
+              'User-Agent': 'LifeFlowDesktop',
             },
             body: bodyBuf.length > 0 ? new Uint8Array(bodyBuf) : '{}',
             signal: AbortSignal.timeout(5_000),
@@ -228,6 +276,12 @@ export class DesktopLocalBridge {
           sendJson(res, 200, { ok: true, offline: true })
           return
         }
+      }
+
+      // ── 1b. Admin Command Center & Auth endpoints (online-only) ──────────────
+      if (pathname.startsWith('/api/admin/')) {
+        await this.proxyAdminOnlineRequest(req, res, pathname + url.search, method, bodyBuf)
+        return
       }
 
       // ── 2. Remote authentication endpoints (must proxy online) ──────────────
@@ -465,6 +519,12 @@ export class DesktopLocalBridge {
         return
       }
 
+      // ── 15b. Document Vault & AI Assistant (strict online-only, zero cache) ─
+      if (pathname.startsWith('/api/vault/') || pathname.startsWith('/api/ai-assistant')) {
+        await this.proxyOnlineStrict(req, res, session, pathname + url.search, method, bodyBuf)
+        return
+      }
+
       // ── 16. Generic proxy with SQLite KV cache fallback for remaining GETs ──
       await this.proxyGenericWithCache(req, res, session, pathname + url.search, method, bodyBuf)
     } catch (err) {
@@ -520,7 +580,7 @@ export class DesktopLocalBridge {
     payload?: Record<string, unknown>
   }> {
     try {
-      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/auth/session-status`, {
+      const remoteRes = await this.fetchRemoteWithFailover('/api/auth/session-status', {
         method: 'GET',
         headers: {
           Cookie: session.remoteCookieHeader,
@@ -569,7 +629,7 @@ export class DesktopLocalBridge {
     }
 
     try {
-      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/auth/session-status`, {
+      const remoteRes = await this.fetchRemoteWithFailover('/api/auth/session-status', {
         method,
         headers: {
           Cookie: session.remoteCookieHeader,
@@ -649,7 +709,7 @@ export class DesktopLocalBridge {
 
     let remoteRes: Response
     try {
-      remoteRes = await this.fetchImpl(`${this.remoteOrigin}${pathWithQuery}`, {
+      remoteRes = await this.fetchRemoteWithFailover(pathWithQuery, {
         method,
         headers: forwardHeaders,
         body: ['GET', 'HEAD'].includes(method) ? undefined : new Uint8Array(bodyBuf),
@@ -746,6 +806,13 @@ export class DesktopLocalBridge {
           `${DESKTOP_SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${14 * 24 * 60 * 60}`,
         )
         void this.syncWorker.syncNow(sid)
+      }
+    }
+
+    // Forward admin cookie if admin logged in via shared /api/auth/login
+    for (const sc of setCookies) {
+      if (sc.startsWith('lifeflow_admin_session=')) {
+        outSetCookies.push(sc.replace(/;\s*Secure\b/gi, ''))
       }
     }
 
@@ -1562,8 +1629,8 @@ export class DesktopLocalBridge {
       .find((p) => String(p.linkedLifeFlowId ?? '').toUpperCase() === q)
 
     try {
-      const remoteRes = await this.fetchImpl(
-        `${this.remoteOrigin}/api/people/lookup${url.search}`,
+      const remoteRes = await this.fetchRemoteWithFailover(
+        `/api/people/lookup${url.search}`,
         {
           headers: { Cookie: session.remoteCookieHeader, Accept: 'application/json' },
           signal: AbortSignal.timeout(8_000),
@@ -1677,11 +1744,12 @@ export class DesktopLocalBridge {
       const source = String(jsonBody?.source ?? 'manual')
       if (source === 'lifeflow') {
         try {
-          const remoteRes = await this.fetchImpl(`${this.remoteOrigin}/api/people`, {
+          const remoteRes = await this.fetchRemoteWithFailover('/api/people', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Cookie: session.remoteCookieHeader,
+              'User-Agent': 'LifeFlowDesktop',
             },
             body: JSON.stringify(jsonBody),
             signal: AbortSignal.timeout(10_000),
@@ -3473,7 +3541,7 @@ export class DesktopLocalBridge {
     fallbackFactory: () => unknown,
   ): Promise<void> {
     try {
-      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}${pathWithQuery}`, {
+      const remoteRes = await this.fetchRemoteWithFailover(pathWithQuery, {
         method: 'GET',
         headers: { Cookie: session.remoteCookieHeader, Accept: 'application/json' },
         signal: AbortSignal.timeout(8_000),
@@ -3509,7 +3577,7 @@ export class DesktopLocalBridge {
     }
 
     try {
-      const remoteRes = await this.fetchImpl(`${this.remoteOrigin}${pathWithQuery}`, {
+      const remoteRes = await this.fetchRemoteWithFailover(pathWithQuery, {
         method,
         headers,
         body: ['GET', 'HEAD'].includes(method) ? undefined : new Uint8Array(bodyBuf),
@@ -3572,6 +3640,104 @@ export class DesktopLocalBridge {
       }
       sendJson(res, 503, {
         error: 'This operation requires an internet connection and could not be completed offline.',
+      })
+    }
+  }
+
+  private async proxyOnlineStrict(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    pathWithQuery: string,
+    method: string,
+    bodyBuf: Buffer,
+  ): Promise<void> {
+    const headers: Record<string, string> = {
+      Cookie: session.remoteCookieHeader,
+      Accept: String(req.headers.accept ?? '*/*'),
+      'User-Agent': String(req.headers['user-agent'] || 'LifeFlowDesktop'),
+    }
+    if (req.headers['content-type']) {
+      headers['Content-Type'] = String(req.headers['content-type'])
+    }
+    if (req.headers['x-vault-ticket']) {
+      headers['x-vault-ticket'] = String(req.headers['x-vault-ticket'])
+    }
+    if (req.headers['x-vault-folder-ticket']) {
+      headers['x-vault-folder-ticket'] = String(req.headers['x-vault-folder-ticket'])
+    }
+
+    try {
+      const remoteRes = await this.fetchRemoteWithFailover(pathWithQuery, {
+        method,
+        headers,
+        body: ['GET', 'HEAD'].includes(method) ? undefined : new Uint8Array(bodyBuf),
+        signal: AbortSignal.timeout(45_000),
+      })
+
+      this.persistRefreshedRemoteCookies(session, remoteRes)
+
+      const outHeaders: Record<string, string> = {
+        'Content-Type': remoteRes.headers.get('content-type') ?? 'application/json',
+        'Cache-Control': 'private, no-store, no-cache',
+      }
+      const cd = remoteRes.headers.get('content-disposition')
+      if (cd) outHeaders['Content-Disposition'] = cd
+
+      const rawBuf = Buffer.from(await remoteRes.arrayBuffer())
+      res.writeHead(remoteRes.status, outHeaders)
+      res.end(rawBuf)
+    } catch {
+      sendJson(res, 503, {
+        error: 'Online connection required. Private vault and AI services are disabled offline to protect your data.',
+      })
+    }
+  }
+
+  private async proxyAdminOnlineRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    pathWithQuery: string,
+    method: string,
+    bodyBuf: Buffer,
+  ): Promise<void> {
+    const headers: Record<string, string> = {
+      Accept: String(req.headers.accept ?? 'application/json'),
+      'User-Agent': String(req.headers['user-agent'] || 'LifeFlowDesktop'),
+    }
+    const desktopCookie = req.headers['x-desktop-cookie']
+    if (typeof desktopCookie === 'string' && desktopCookie.trim()) {
+      headers.Cookie = desktopCookie
+    }
+    if (req.headers['content-type']) {
+      headers['Content-Type'] = String(req.headers['content-type'])
+    }
+
+    try {
+      const remoteRes = await this.fetchRemoteWithFailover(pathWithQuery, {
+        method,
+        headers,
+        body: ['GET', 'HEAD'].includes(method) ? undefined : new Uint8Array(bodyBuf),
+        signal: AbortSignal.timeout(30_000),
+      })
+
+      const outHeaders: Record<string, string | string[]> = {
+        'Content-Type': remoteRes.headers.get('content-type') ?? 'application/json',
+        'Cache-Control': 'no-store',
+      }
+      const setCookies = extractSetCookieList(remoteRes.headers).map((sc) =>
+        sc.replace(/;\s*Secure\b/gi, ''),
+      )
+      if (setCookies.length > 0) {
+        outHeaders['Set-Cookie'] = setCookies
+      }
+
+      const rawBuf = Buffer.from(await remoteRes.arrayBuffer())
+      res.writeHead(remoteRes.status, outHeaders)
+      res.end(rawBuf)
+    } catch {
+      sendJson(res, 503, {
+        error: 'Command Center requires a live connection to the LifeFlow server.',
       })
     }
   }

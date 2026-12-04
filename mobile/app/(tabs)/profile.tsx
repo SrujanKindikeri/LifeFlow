@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
-import { useRouter } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@react-native-vector-icons/ionicons'
+import { useAppRouter } from '../../src/navigation/navigationRef'
 import { getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
 import { profileApi } from '../../src/api/domain'
 import { registerAndroidPushNotifications } from '../../src/notifications/push'
@@ -17,7 +17,7 @@ import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProvi
 import type { AppTheme } from '../../src/types'
 
 export default function ProfileScreen() {
-  const router = useRouter()
+  const router = useAppRouter()
   const { palette, themePreference, setThemePreference } = useAppTheme()
   const {
     user,
@@ -29,6 +29,7 @@ export default function ProfileScreen() {
     syncNow,
     signOut,
     updateUserLocal,
+    setAssistantOpen,
   } = useAuthSync()
   const { showToast } = useToast()
 
@@ -175,9 +176,9 @@ export default function ProfileScreen() {
     const res = await registerAndroidPushNotifications()
     setPushTokenStatus(
       res.token
-        ? 'Registered with Expo Push'
+        ? 'Registered for remote push'
         : res.granted
-          ? 'Granted (local notifications ready)'
+          ? 'Local alerts active (FCM requires google-services.json)'
           : res.error || 'Permission denied',
     )
     showToast(res.granted ? 'Android notifications active' : res.error || 'Permission required', res.granted ? 'success' : 'warning')
@@ -307,7 +308,7 @@ export default function ProfileScreen() {
               scope: 'notif' as const,
               key: 'androidPushEnabled' as const,
               label: 'Receive Android Push',
-              sub: 'Deliver alerts to this device via Expo Push',
+              sub: 'Deliver alerts to this Android device',
               value: user?.notificationPreferences?.androidPushEnabled ?? true,
             },
             {
@@ -386,6 +387,32 @@ export default function ProfileScreen() {
             style={{ height: 38, paddingHorizontal: 12 }}
           />
         </View>
+
+        <TouchableOpacity
+          onPress={() => setAssistantOpen(true)}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>LifeFlow AI Assistant</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              Read-only personal spending, budget, and document insights
+            </Text>
+          </View>
+          <Ionicons name="sparkles-outline" size={18} color={palette.accent} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={() => router.push('/vault')}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Secure Document Vault</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              AES-256 encrypted files & optional PIN protection
+            </Text>
+          </View>
+          <Ionicons name="lock-closed-outline" size={18} color={palette.warning} />
+        </TouchableOpacity>
 
         <TouchableOpacity
           onPress={() => setServerModal(true)}

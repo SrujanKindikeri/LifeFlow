@@ -1,17 +1,17 @@
-# Learn more https://docs.github.com/en/get-started/ignoring-files/ignoring-files
-
 # dependencies
 node_modules/
 
-# Expo
-.expo/
+# Bundler / build artifacts
 dist/
 web-build/
-expo-env.d.ts
-
-# Native generated folders
+android/build/
+android/.gradle/
+android/app/build/
+android/app/.cxx/
 /ios
-/android
+
+# Machine-local Android config
+android/local.properties
 
 # Signing keys and secrets — NEVER commit
 *.orig.*

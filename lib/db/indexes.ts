@@ -287,6 +287,45 @@ const INDEX_SPECS: IndexSpec[] = [
       { key: { lifeFlowId: 1 } },
     ],
   },
+
+  // ── Secure Document Vault ────────────────────────────────────────────────
+  {
+    collection: 'vaultfolders',
+    indexes: [
+      { key: { userId: 1, deleted: 1, parentId: 1, name: 1 } },
+    ],
+  },
+  {
+    collection: 'vaultdocuments',
+    indexes: [
+      { key: { userId: 1, deleted: 1, updatedAt: -1 } },
+      { key: { userId: 1, deleted: 1, folderId: 1 } },
+      { key: { userId: 1, deleted: 1, tags: 1 } },
+      { key: { storageKey: 1 }, options: { unique: true } },
+    ],
+  },
+  {
+    collection: 'vaultblobchunks',
+    indexes: [
+      { key: { storageKey: 1, chunkIndex: 1 }, options: { unique: true } },
+      { key: { userId: 1, storageKey: 1 } },
+    ],
+  },
+  {
+    collection: 'vaultaccesslogs',
+    indexes: [
+      { key: { userId: 1, createdAt: -1 } },
+      { key: { outcome: 1, action: 1, createdAt: -1 } },
+    ],
+  },
+
+  // ── LifeFlow AI Assistant Chat Messages ──────────────────────────────────
+  {
+    collection: 'aichatmessages',
+    indexes: [
+      { key: { userId: 1, createdAt: 1 } },
+    ],
+  },
 ]
 
 // ─── Executor ────────────────────────────────────────────────────────────────

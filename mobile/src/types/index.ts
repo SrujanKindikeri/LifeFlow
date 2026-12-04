@@ -200,3 +200,292 @@ export interface SyncState {
   lastSyncedAt: string | null
   lastError: string | null
 }
+
+// ── Secure Document Vault ─────────────────────────────────────────────────────
+
+export interface VaultFolderItem {
+  id: string
+  name: string
+  parentId: string | null
+  color: string
+  pinProtected: boolean
+  pinVersion: number
+  createdAt?: string
+}
+
+export interface VaultDocumentItem {
+  id: string
+  folderId: string | null
+  title: string
+  originalFilename: string
+  extension: string
+  mimeType: string
+  sizeBytes: number
+  checksumSha256: string
+  tags: string[]
+  description: string
+  textPreview: string | null
+  pinProtected: boolean
+  folderPinProtected: boolean
+  pinVersion: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface VaultUsageSummary {
+  documentCount: number
+  folderCount: number
+  protectedCount: number
+  usedBytes: number
+  encryptedUsedBytes: number
+  quotaBytes: number
+  maxFileBytes: number
+  utilizationPct: number
+  autoLockMinutes: number
+  storageProvider: string
+}
+
+export interface VaultAccessLogItem {
+  _id: string
+  action: string
+  outcome: 'success' | 'failure' | 'denied'
+  platform: 'web' | 'desktop' | 'android'
+  reason?: string | null
+  sizeBytes?: number | null
+  createdAt: string
+}
+
+// ── LifeFlow AI Assistant ─────────────────────────────────────────────────────
+
+export type AssistantPeriod = 'daily' | 'weekly' | 'monthly'
+
+export interface AiProviderStatus {
+  configured: boolean
+  providerKind: 'openai-compatible' | 'ollama' | 'none'
+  model: string | null
+  configurationMessage: string
+}
+
+export interface PersonalAiContext {
+  period: AssistantPeriod
+  periodLabel: string
+  startDate: string
+  endDate: string
+  currency: string
+  userFirstName: string
+  spending: {
+    incomeTotal: number
+    expenseTotal: number
+    netSavings: number
+    transactionCount: number
+    previousPeriodExpenseTotal: number
+    expenseChangePct: number | null
+    topCategories: Array<{ category: string; amount: number; sharePct: number }>
+  }
+  budgets: {
+    month: string
+    totalBudgeted: number
+    totalSpent: number
+    overallUtilizationPct: number
+    items: Array<{
+      category: string
+      budgeted: number
+      spent: number
+      utilizationPct: number
+      overBudget: boolean
+    }>
+  }
+  activities: {
+    totalInPeriod: number
+    byType: Record<string, number>
+    recentTitles: string[]
+  }
+  tasksAndHabits: {
+    pendingTasks: number
+    completedInPeriod: number
+    overdueTasks: number
+    activeHabits: number
+    habitCheckinsInPeriod: number
+    upcomingTaskTitles: string[]
+  }
+  notes: {
+    activeCount: number
+    pinnedCount: number
+    topTags: string[]
+    recentNotes: Array<{ title: string; snippet: string; updatedAt: string }>
+  }
+  documents: {
+    totalCount: number
+    accessibleCount: number
+    lockedExcludedCount: number
+    byExtension: Record<string, number>
+    items: Array<{
+      title: string
+      extension: string
+      sizeBytes: number
+      tags: string[]
+      preview: string | null
+    }>
+  }
+  trends: string[]
+  dataTransparency: {
+    userIdScoped: true
+    readOnly: true
+    sourcesUsed: Array<{ source: string; recordCount: number }>
+    note: string
+  }
+}
+
+export interface AiChatMessageItem {
+  _id: string
+  role: 'user' | 'assistant'
+  content: string
+  period: AssistantPeriod
+  mode?: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
+  createdAt: string
+}
+
+export interface AiQueryResponse {
+  userId?: string
+  question: string
+  context: PersonalAiContext
+  providerStatus: AiProviderStatus
+  answer: string | null
+  providerConfigured: boolean
+  providerError?: string
+  configurationMessage: string
+  mode: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
+  messages?: AiChatMessageItem[]
+}
+
+// ── Admin Command Center ──────────────────────────────────────────────────────
+
+export type AdminRole = 'super_admin' | 'admin' | 'support' | 'auditor'
+
+export interface MobileAdminUser {
+  adminId: string
+  name: string
+  email: string
+  role: AdminRole
+}
+
+export interface CommandCenterOverview {
+  generatedAt: string
+  overview: {
+    users: {
+      total: number
+      active: number
+      suspended: number
+      deleted: number
+      newLast24h: number
+      activeNow: number
+      activeSessions: number
+    }
+    health: {
+      dbConnected: boolean
+      maintenanceMode: boolean
+      apiEvents24h: number
+      apiFailures24h: number
+      storageBackend: string
+      storageHealthy: boolean
+    }
+    backgroundJobs: {
+      pendingNotifications: number
+      failedNotifications24h: number
+      schedulerLocks: Array<{ key: string; lockedUntil: string | null }>
+    }
+    systemErrors: Array<{
+      _id: string
+      module: string
+      event: string
+      message?: string
+      createdAt: string
+    }>
+  }
+  monitoring: {
+    platforms: Array<{
+      platform: 'web' | 'desktop' | 'android'
+      activeSessions15m: number
+      sessions24h: number
+      versions: string[]
+      telemetryAvailable: boolean
+    }>
+  }
+  security: {
+    failedLogins24h: number
+    revokedSessions24h: number
+    suspiciousIps: Array<{ ip: string; failures24h: number }>
+    recentEvents: Array<{
+      _id: string
+      type: string
+      ip: string
+      severity?: string
+      createdAt: string
+    }>
+  }
+  storage: {
+    backend: string
+    totalCombinedBytes: number
+    vault: {
+      documentCount: number
+      plainBytes: number
+      encryptedBytes: number
+      pinProtectedCount: number
+    }
+    proofs: {
+      count: number
+      bytes: number
+    }
+    uploadFailures24h: number
+    capacityWarning: boolean
+    userQuotaBytes: number
+    perUserUsage: Array<{
+      userId: string
+      publicId: string
+      documentCount: number
+      usedBytes: number
+      quotaPct: number
+    }>
+  }
+  operations: {
+    maintenanceMode: boolean
+    lastBackupVerifiedAt: string | null
+    collectionCount: number
+    announcements: Array<{
+      id: string
+      title: string
+      type: string
+      status: string
+      createdAt: string
+    }>
+  }
+  auditLogs: Array<{
+    _id: string
+    actorEmail?: string
+    actorRole?: string
+    action: string
+    result: string
+    createdAt: string
+  }>
+}
+
+export interface AdminDirectoryUser {
+  _id: string
+  publicId: string
+  name: string
+  email: string
+  accountStatus: 'active' | 'suspended' | 'deleted'
+  suspendedReason?: string | null
+  emailVerified?: boolean
+  twoFactorEnabled?: boolean
+  createdAt: string
+}
+
+export interface AdminOperatorItem {
+  _id: string
+  name: string
+  email: string
+  role: AdminRole
+  isActive: boolean
+  createdAt: string
+}

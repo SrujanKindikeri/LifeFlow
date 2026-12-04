@@ -1,16 +1,45 @@
-import { Platform } from 'react-native'
+import { NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native'
 import { notificationsApi } from '../api/domain'
 
 export interface PushSetupResult {
   granted: boolean
   token: string | null
+  localNotificationsReady?: boolean
+  remotePushConfigured?: boolean
   error?: string
 }
 
-let activeExpoPushToken: string | null = null
+interface NativeNotificationsBridge {
+  ensureChannelsAsync(): Promise<boolean>
+  areNotificationsEnabledAsync(): Promise<boolean>
+  showLocalNotificationAsync(
+    tag: string | null,
+    title: string,
+    body: string,
+    channelId: string,
+    dataJson: string | null,
+  ): Promise<boolean>
+  getInitialNotificationDataAsync(): Promise<string | null>
+  addListener?(eventName: string): void
+  removeListeners?(count: number): void
+}
+
+let activePushToken: string | null = null
 
 export function getCurrentExpoPushToken(): string | null {
-  return activeExpoPushToken
+  return activePushToken
+}
+
+export function getPushInfrastructureStatus(): {
+  localNotificationsSupported: boolean
+  remotePushConfigured: boolean
+  provider: 'native-local'
+} {
+  return {
+    localNotificationsSupported: Platform.OS === 'android',
+    remotePushConfigured: false,
+    provider: 'native-local',
+  }
 }
 
 export function mapNotificationUrlToMobileRoute(rawUrl: unknown): string {
@@ -31,112 +60,142 @@ export function mapNotificationUrlToMobileRoute(rawUrl: unknown): string {
 }
 
 export async function unregisterCurrentAndroidPushToken(): Promise<void> {
-  const token = activeExpoPushToken
+  const token = activePushToken
   if (!token) return
-  activeExpoPushToken = null
+  activePushToken = null
   await notificationsApi.unregisterExpoPushToken(token).catch(() => undefined)
+}
+
+function getNativeNotifications(): NativeNotificationsBridge | null {
+  if (Platform.OS !== 'android') return null
+  const mod = (
+    NativeModules as { LifeFlowNotifications?: NativeNotificationsBridge } | undefined
+  )?.LifeFlowNotifications
+  return mod ?? null
 }
 
 export async function registerAndroidPushNotifications(): Promise<PushSetupResult> {
   try {
-    const Notifications = await import('expo-notifications')
-    const Device = await import('expo-device')
-    const Constants = (await import('expo-constants')).default
-
-    Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowAlert: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-        shouldShowBanner: true,
-        shouldShowList: true,
-      }),
-    })
-
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('lifeflow-default', {
-        name: 'LifeFlow Reminders & Alerts',
-        importance: Notifications.AndroidImportance.HIGH,
-        vibrationPattern: [0, 220, 120, 220],
-        lightColor: '#2563EB',
-      })
-      await Notifications.setNotificationChannelAsync('lifeflow-security', {
-        name: 'Security Alerts',
-        importance: Notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 300, 150, 300],
-        lightColor: '#DC2626',
-      })
+    const nativeNotif = getNativeNotifications()
+    if (!nativeNotif) {
+      return {
+        granted: false,
+        token: null,
+        localNotificationsReady: false,
+        remotePushConfigured: false,
+        error: 'Native Android notifications module unavailable',
+      }
     }
 
-    const perms = await Notifications.getPermissionsAsync()
-    let status = perms.status
-    if (status !== 'granted') {
-      const req = await Notifications.requestPermissionsAsync()
-      status = req.status
-    }
-    if (status !== 'granted') {
-      return { granted: false, token: null, error: 'Notifications permission not granted' }
+    await nativeNotif.ensureChannelsAsync()
+
+    const sdkVersion = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version) || 0
+    if (sdkVersion >= 33) {
+      const postPerm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+      const alreadyGranted = await PermissionsAndroid.check(postPerm)
+      if (!alreadyGranted) {
+        const result = await PermissionsAndroid.request(postPerm, {
+          title: 'Enable LifeFlow Notifications',
+          message: 'Allow LifeFlow to show local budget, task, and security alerts on your Android device.',
+          buttonPositive: 'Allow',
+          buttonNegative: 'Not Now',
+        })
+        if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+          return {
+            granted: false,
+            token: null,
+            localNotificationsReady: false,
+            remotePushConfigured: false,
+            error: 'Notifications permission not granted',
+          }
+        }
+      }
     }
 
-    if (!Device.isDevice) {
-      return { granted: true, token: null }
+    const enabled = await nativeNotif.areNotificationsEnabledAsync()
+    if (!enabled) {
+      return {
+        granted: false,
+        token: null,
+        localNotificationsReady: false,
+        remotePushConfigured: false,
+        error: 'Android system notifications are disabled for LifeFlow',
+      }
     }
 
-    const projectId =
-      Constants.expoConfig?.extra?.eas?.projectId ??
-      (Constants as { easConfig?: { projectId?: string } }).easConfig?.projectId
-
-    const pushToken = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined,
-    )
-    const token = pushToken?.data ?? null
-    if (token) {
-      activeExpoPushToken = token
-      await notificationsApi.registerExpoPushToken(token).catch(() => undefined)
+    // Bare RN APK uses native Android local notifications without Firebase Cloud Messaging (google-services.json).
+    return {
+      granted: true,
+      token: null,
+      localNotificationsReady: true,
+      remotePushConfigured: false,
     }
-    return { granted: true, token }
   } catch (err) {
     return {
       granted: false,
       token: null,
-      error: err instanceof Error ? err.message : 'Push setup unavailable',
+      localNotificationsReady: false,
+      remotePushConfigured: false,
+      error: err instanceof Error ? err.message : 'Notification setup unavailable',
     }
   }
 }
 
-/**
- * Subscribe to Expo push token refreshes and notification tap responses.
- * Returns an unsubscribe cleanup callback.
- */
+export async function showLocalAndroidNotification(options: {
+  tag?: string
+  title: string
+  body: string
+  channelId?: 'lifeflow-default' | 'lifeflow-security'
+  data?: Record<string, unknown>
+}): Promise<boolean> {
+  const nativeNotif = getNativeNotifications()
+  if (!nativeNotif) return false
+  try {
+    return await nativeNotif.showLocalNotificationAsync(
+      options.tag ?? null,
+      options.title,
+      options.body,
+      options.channelId ?? 'lifeflow-default',
+      options.data ? JSON.stringify(options.data) : null,
+    )
+  } catch {
+    return false
+  }
+}
+
 export async function subscribeAndroidPushLifecycle(
   onNavigate: (route: string) => void,
 ): Promise<() => void> {
+  const nativeNotif = getNativeNotifications()
+  if (!nativeNotif) return () => undefined
+
   try {
-    const Notifications = await import('expo-notifications')
-
-    const responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response?.notification?.request?.content?.data as Record<string, unknown> | undefined
-      onNavigate(mapNotificationUrlToMobileRoute(data?.url))
-    })
-
-    const tokenSub = Notifications.addPushTokenListener((nextToken) => {
-      const raw = typeof nextToken?.data === 'string' ? nextToken.data : null
-      if (raw && raw.startsWith('ExponentPushToken[')) {
-        activeExpoPushToken = raw
-        void notificationsApi.registerExpoPushToken(raw).catch(() => undefined)
+    const emitter = new NativeEventEmitter(nativeNotif as never)
+    const sub = emitter.addListener('LifeFlowNotificationTapped', (rawJson: unknown) => {
+      if (typeof rawJson === 'string') {
+        try {
+          const data = JSON.parse(rawJson) as Record<string, unknown>
+          onNavigate(mapNotificationUrlToMobileRoute(data?.url))
+          return
+        } catch {
+          // Ignore malformed payload
+        }
       }
+      onNavigate('/notifications')
     })
 
-    // Cold-start tap check
-    const initial = await Notifications.getLastNotificationResponseAsync().catch(() => null)
-    if (initial?.notification?.request?.content?.data) {
-      const data = initial.notification.request.content.data as Record<string, unknown>
-      onNavigate(mapNotificationUrlToMobileRoute(data?.url))
+    const initialRaw = await nativeNotif.getInitialNotificationDataAsync().catch(() => null)
+    if (initialRaw) {
+      try {
+        const data = JSON.parse(initialRaw) as Record<string, unknown>
+        onNavigate(mapNotificationUrlToMobileRoute(data?.url))
+      } catch {
+        onNavigate('/notifications')
+      }
     }
 
     return () => {
-      responseSub.remove()
-      tokenSub.remove()
+      sub.remove()
     }
   } catch {
     return () => undefined

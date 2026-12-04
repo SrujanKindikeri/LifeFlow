@@ -86,6 +86,11 @@ export interface IActivityHeartbeat extends Document {
    */
   sessionStartedAt: Date
 
+  /** Client platform derived from verified headers/payload */
+  platform?: 'web' | 'desktop' | 'android'
+  /** Client app version if supplied */
+  appVersion?: string | null
+
   createdAt: Date
   updatedAt: Date
 }
@@ -120,6 +125,17 @@ const ActivityHeartbeatSchema = new Schema<IActivityHeartbeat>(
     sessionStartedAt: {
       type:     Date,
       required: true,
+    },
+    platform: {
+      type:    String,
+      enum:    ['web', 'desktop', 'android'],
+      default: 'web',
+      index:   true,
+    },
+    appVersion: {
+      type:      String,
+      default:   null,
+      maxlength: 40,
     },
   },
   {

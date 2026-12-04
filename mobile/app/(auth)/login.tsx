@@ -1,16 +1,16 @@
 import React, { useEffect, useState } from 'react'
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { useRouter } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@react-native-vector-icons/ionicons'
+import { useAppRouter } from '../../src/navigation/navigationRef'
 import { ApiHttpError, getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
 import { authApi } from '../../src/api/domain'
 import { Button, GlassCard, InputField, Screen } from '../../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
 
 export default function LoginScreen() {
-  const router = useRouter()
+  const router = useAppRouter()
   const { palette } = useAppTheme()
-  const { completeLogin } = useAuthSync()
+  const { completeLogin, completeAdminLogin } = useAuthSync()
   const { showToast } = useToast()
 
   const [email, setEmail] = useState('')
@@ -42,6 +42,11 @@ export default function LoginScreen() {
     setLoading(true)
     try {
       const res = await authApi.login(cleanEmail, password)
+      if (res.isAdminSession && res.adminSessionToken && res.admin) {
+        await completeAdminLogin(res.adminSessionToken, res.admin)
+        showToast(`Signed in as ${res.admin.role.replace('_', ' ')}`, 'success')
+        return
+      }
       if (res.twoFactorRequired) {
         router.push({
           pathname: '/(auth)/2fa',

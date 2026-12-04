@@ -130,6 +130,18 @@ export async function forwardApiToDesktopBridge(req: NextRequest): Promise<NextR
   if (contentType) {
     headers['Content-Type'] = contentType
   }
+  const vaultTicket = req.headers.get('x-vault-ticket')
+  if (vaultTicket) {
+    headers['x-vault-ticket'] = vaultTicket
+  }
+  const folderTicket = req.headers.get('x-vault-folder-ticket')
+  if (folderTicket) {
+    headers['x-vault-folder-ticket'] = folderTicket
+  }
+  const ua = req.headers.get('user-agent')
+  if (ua) {
+    headers['user-agent'] = ua
+  }
 
   const body = ['GET', 'HEAD'].includes(method)
     ? undefined
@@ -164,4 +176,49 @@ export async function forwardApiToDesktopBridge(req: NextRequest): Promise<NextR
   }
 
   return nextRes
+}
+
+export async function requireDesktopBridgeAdminAuth(options?: {
+  requiredRole?: string | string[]
+}): Promise<{ adminId: string; name: string; email: string; role: string }> {
+  const { url, token } = getBridgeConfig()
+  const cookieHeader = await resolveCookieHeader()
+
+  const res = await fetch(`${url}/api/admin/auth/me`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-Desktop-Cookie': cookieHeader,
+      Accept: 'application/json',
+    },
+    cache: 'no-store',
+  })
+
+  if (!res.ok) {
+    throw new Error('AdminUnauthorized')
+  }
+
+  const data = (await res.json()) as {
+    admin?: { adminId?: string; id?: string; name?: string; email?: string; role?: string }
+  }
+  const adm = data?.admin
+  if (!adm || !(adm.adminId || adm.id) || !adm.role) {
+    throw new Error('AdminUnauthorized')
+  }
+
+  if (options?.requiredRole) {
+    const allowed = Array.isArray(options.requiredRole)
+      ? options.requiredRole
+      : [options.requiredRole]
+    if (!allowed.includes(adm.role)) {
+      throw new Error('AdminForbidden')
+    }
+  }
+
+  return {
+    adminId: String(adm.adminId ?? adm.id),
+    name: String(adm.name ?? 'Admin'),
+    email: String(adm.email ?? ''),
+    role: adm.role,
+  }
 }

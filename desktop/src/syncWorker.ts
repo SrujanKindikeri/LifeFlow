@@ -58,6 +58,7 @@ export class DesktopSyncWorker {
   private readonly store: DesktopSqliteStore
   private remoteOrigin: string
   private readonly fetchImpl: typeof fetch
+  private readonly onNetworkUnavailable?: (failedOrigin: string) => Promise<string | null>
   private timer: ReturnType<typeof setInterval> | null = null
   private inFlightBySid = new Map<string, Promise<DesktopSyncState>>()
   private state: DesktopSyncState = {
@@ -74,10 +75,12 @@ export class DesktopSyncWorker {
     store: DesktopSqliteStore
     remoteOrigin: string
     fetchImpl?: typeof fetch
+    onNetworkUnavailable?: (failedOrigin: string) => Promise<string | null>
   }) {
     this.store = params.store
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.fetchImpl = params.fetchImpl ?? fetch
+    this.onNetworkUnavailable = params.onNetworkUnavailable
   }
 
   setRemoteOrigin(origin: string): void {
@@ -138,13 +141,32 @@ export class DesktopSyncWorker {
 
     try {
       // 1. Verify remote session & check connectivity
-      const authStatus = await this.verifyRemoteSession(session)
+      let authStatus = await this.verifyRemoteSession(session)
+      if (authStatus === 'offline' && this.onNetworkUnavailable) {
+        const nextOrigin = await this.onNetworkUnavailable(this.remoteOrigin).catch(() => null)
+        if (nextOrigin && nextOrigin !== this.remoteOrigin) {
+          this.setRemoteOrigin(nextOrigin)
+          authStatus = await this.verifyRemoteSession(session)
+        }
+      }
       if (this.store.isClosed()) return { ...this.state }
       if (authStatus === 'offline') {
         this.state = {
           ...this.state,
           online: false,
           phase: 'idle',
+          pendingCount: this.store.countPendingOutbox(userId),
+          pendingNotifications: this.store.countPendingNotifications(userId),
+          conflictCount: this.store.countPendingConflicts(userId),
+        }
+        return { ...this.state }
+      }
+
+      if (authStatus === 'server_error') {
+        this.state = {
+          ...this.state,
+          online: true,
+          phase: 'error',
           pendingCount: this.store.countPendingOutbox(userId),
           pendingNotifications: this.store.countPendingNotifications(userId),
           conflictCount: this.store.countPendingConflicts(userId),
@@ -223,7 +245,7 @@ export class DesktopSyncWorker {
 
   private async verifyRemoteSession(
     session: DesktopSessionRecord,
-  ): Promise<'ok' | 'unauthorized' | 'offline'> {
+  ): Promise<'ok' | 'unauthorized' | 'server_error' | 'offline'> {
     try {
       const res = await this.fetchImpl(`${this.remoteOrigin}/api/auth/me`, {
         method: 'GET',
@@ -237,7 +259,7 @@ export class DesktopSyncWorker {
         return 'unauthorized'
       }
       if (!res.ok) {
-        return 'offline'
+        return 'server_error'
       }
       this.persistRefreshedCookies(session, res)
       const data = (await res.json()) as { user?: Record<string, unknown> }

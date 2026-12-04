@@ -19,6 +19,7 @@ export const dynamic = 'force-dynamic'
 const SAFE_PROJECTION = {
   publicId: 1, name: 1, email: 1, avatar: 1,
   currency: 1, timezone: 1, accountStatus: 1,
+  suspendedAt: 1, suspendedReason: 1,
   emailVerified: 1, notificationsTested: 1,
   twoFactorEnabled: 1, emailOtpEnabled: 1,
   deletedAt: 1, scheduledPermanentDeletionAt: 1,
@@ -41,8 +42,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     // Build filter
     const filter: Record<string, unknown> = {}
-    if (status === 'active')  filter.accountStatus = 'active'
-    if (status === 'deleted') filter.accountStatus = 'deleted'
+    if (status === 'active')    filter.accountStatus = 'active'
+    if (status === 'suspended') filter.accountStatus = 'suspended'
+    if (status === 'deleted')   filter.accountStatus = 'deleted'
 
     if (q) {
       const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

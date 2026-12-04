@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
-import { useFocusEffect } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import { useFocusEffect } from '@react-navigation/native'
+import Ionicons from '@react-native-vector-icons/ionicons'
 import { notesApi } from '../../src/api/domain'
 import {
   Badge,

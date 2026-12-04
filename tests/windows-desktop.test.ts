@@ -4,11 +4,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+  DEFAULT_DEV_TUNNEL_URL,
   DEFAULT_LOCAL_APP_URL,
   DEFAULT_PRODUCTION_APP_URL,
   isLoopbackHostname,
+  resolveDesktopBackendCandidates,
   resolveDesktopConfig,
 } from '../desktop/src/config'
+import { DesktopConnectionManager } from '../desktop/src/connectionManager'
 import { loadOrCreateDesktopMasterKey } from '../desktop/src/crypto'
 import {
   DesktopLocalBridge,
@@ -428,6 +431,185 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
       if (bridge1) await bridge1.stop()
       if (store1 && !store1.isClosed()) store1.close()
       await new Promise<void>((resolve) => remoteServer.close(() => resolve()))
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('selects Localhost -> Dev Tunnel -> AWS cleanly, ignores 302 tunnel auth redirects, and fails over only on transport errors', async () => {
+    const candidates = resolveDesktopBackendCandidates({ isPackaged: false, includeLanCandidates: false })
+    expect(candidates.map((c) => c.origin)).toEqual([
+      DEFAULT_LOCAL_APP_URL,
+      DEFAULT_DEV_TUNNEL_URL,
+      DEFAULT_PRODUCTION_APP_URL,
+    ])
+
+    // 1. Local backend healthy -> selects localhost over Dev Tunnel and AWS
+    const mgrLocal = new DesktopConnectionManager({
+      candidates,
+      fetchImpl: (async (url) => {
+        const u = String(url)
+        if (u.startsWith(DEFAULT_LOCAL_APP_URL)) {
+          return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const localDiag = await mgrLocal.selectBestBackend({ force: true })
+    expect(localDiag.activeOrigin).toBe(DEFAULT_LOCAL_APP_URL)
+    expect(localDiag.activeLabel).toBe('localhost')
+    expect(localDiag.reachable).toBe(true)
+
+    // 2. Local down, Dev Tunnel healthy -> selects Dev Tunnel
+    const mgrTunnel = new DesktopConnectionManager({
+      candidates,
+      fetchImpl: (async (url) => {
+        const u = String(url)
+        if (u.startsWith(DEFAULT_LOCAL_APP_URL)) throw new Error('ECONNREFUSED')
+        return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const tunnelDiag = await mgrTunnel.selectBestBackend({ force: true })
+    expect(tunnelDiag.activeOrigin).toBe(DEFAULT_DEV_TUNNEL_URL)
+    expect(tunnelDiag.activeLabel).toBe('dev-tunnel')
+
+    // 3. Local down, Dev Tunnel returns 302 GitHub auth redirect -> selects AWS
+    const mgrAws = new DesktopConnectionManager({
+      candidates,
+      fetchImpl: (async (url) => {
+        const u = String(url)
+        if (u.startsWith(DEFAULT_LOCAL_APP_URL)) throw new Error('ECONNREFUSED')
+        if (u.startsWith(DEFAULT_DEV_TUNNEL_URL)) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: 'https://global.rel.tunnels.api.visualstudio.com/auth/github' },
+          })
+        }
+        return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const awsDiag = await mgrAws.selectBestBackend({ force: true })
+    expect(awsDiag.activeOrigin).toBe(DEFAULT_PRODUCTION_APP_URL)
+    expect(awsDiag.activeLabel).toBe('aws')
+
+    // 4. Real DesktopLocalBridge live failover + 401/500 non-switch guarantee
+    let primaryHits = 0
+    let backupHits = 0
+    let primaryReturnStatus = 200
+
+    const primaryServer = http.createServer((req, res) => {
+      primaryHits++
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok', database: 'connected' }))
+        return
+      }
+      if (req.url === '/api/auth/login') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'lifeflow_session=srv_a; Path=/; HttpOnly',
+        })
+        res.end(JSON.stringify({ user: { _id: 'u1', name: 'A', email: 'a@example.com' } }))
+        return
+      }
+      if (req.url === '/api/budgets') {
+        res.writeHead(primaryReturnStatus, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(primaryReturnStatus === 200 ? { budgets: ['local-budget'] } : { error: 'err' }))
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    const backupServer = http.createServer((req, res) => {
+      backupHits++
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok', database: 'connected' }))
+        return
+      }
+      if (req.url === '/api/budgets') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ budgets: ['backup-budget'] }))
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    await new Promise<void>((r) => primaryServer.listen(0, '127.0.0.1', () => r()))
+    await new Promise<void>((r) => backupServer.listen(0, '127.0.0.1', () => r()))
+
+    const primaryOrigin = `http://127.0.0.1:${(primaryServer.address() as { port: number }).port}`
+    const backupOrigin = `http://127.0.0.1:${(backupServer.address() as { port: number }).port}`
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeflow-conn-'))
+    const store = new DesktopSqliteStore(path.join(tmpDir, 'db.sqlite'), loadOrCreateDesktopMasterKey(tmpDir))
+    const connMgr = new DesktopConnectionManager({
+      candidates: [
+        { origin: primaryOrigin, label: 'localhost', timeoutMs: 1500 },
+        { origin: backupOrigin, label: 'aws', timeoutMs: 1500 },
+      ],
+      failoverCooldownMs: 0,
+    })
+    await connMgr.selectBestBackend({ force: true })
+    const syncWorker = new DesktopSyncWorker({
+      store,
+      remoteOrigin: connMgr.getActiveOrigin(),
+      onNetworkUnavailable: (failed) => connMgr.handleNetworkFailure(failed),
+    })
+    const bridge = new DesktopLocalBridge({
+      store,
+      syncWorker,
+      remoteOrigin: connMgr.getActiveOrigin(),
+      connectionManager: connMgr,
+    })
+    connMgr.onOriginChange((o) => bridge.setRemoteOrigin(o))
+    const { baseUrl, token } = await bridge.start()
+
+    try {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'a@example.com', password: 'x' }),
+      })
+      const sidCookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]
+
+      const switchesBefore = connMgr.getDiagnostics().switchesCount
+
+      // 500 error from primary must NOT switch servers
+      primaryReturnStatus = 500
+      const err500 = await fetch(`${baseUrl}/api/budgets`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-Desktop-Cookie': sidCookie },
+      })
+      expect(err500.status).toBe(500)
+      expect(connMgr.getActiveOrigin()).toBe(primaryOrigin)
+      expect(connMgr.getDiagnostics().switchesCount).toBe(switchesBefore)
+
+      // Shut down primary -> transport failure triggers automatic failover to backup
+      await new Promise<void>((r) => primaryServer.close(() => r()))
+      const failoverRes = await fetch(`${baseUrl}/api/budgets`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-Desktop-Cookie': sidCookie },
+      })
+      expect(failoverRes.status).toBe(200)
+      expect(await failoverRes.json()).toEqual({ budgets: ['backup-budget'] })
+      expect(connMgr.getActiveOrigin()).toBe(backupOrigin)
+      expect(connMgr.getDiagnostics().switchesCount).toBe(switchesBefore + 1)
+      expect(primaryHits).toBeGreaterThan(0)
+      expect(backupHits).toBeGreaterThan(0)
+    } finally {
+      await bridge.stop()
+      store.close()
+      await new Promise<void>((r) => backupServer.close(() => r())).catch(() => undefined)
+      await new Promise<void>((r) => primaryServer.close(() => r())).catch(() => undefined)
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })

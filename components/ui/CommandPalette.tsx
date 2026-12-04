@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import {
   Search, LayoutDashboard, CheckSquare, Flame, Wallet, StickyNote,
   BarChart3, Bell, User, Target, FolderOpen, CreditCard,
-  PiggyBank, Users, Calendar, TrendingUp, Activity, Plus, BookOpen,
+  PiggyBank, Users, Calendar, TrendingUp, Activity, Plus, BookOpen, Sparkles, ShieldCheck,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -30,6 +30,8 @@ export function CommandPalette() {
   const commands: Command[] = [
     // Navigation
     { id: 'nav-dashboard',    label: 'Dashboard',           icon: <LayoutDashboard size={14}/>, group: 'navigate', action: () => router.push('/app/dashboard'),       keywords: ['home'] },
+    { id: 'nav-assistant',    label: 'Open LifeFlow AI',    icon: <Sparkles        size={14}/>, group: 'navigate', action: () => window.dispatchEvent(new CustomEvent('lifeflow:open-assistant')), keywords: ['ai', 'assistant', 'summary', 'intelligence'] },
+    { id: 'nav-vault',        label: 'Document Vault',      icon: <ShieldCheck     size={14}/>, group: 'navigate', action: () => router.push('/app/vault'),           keywords: ['vault', 'files', 'documents'] },
     { id: 'nav-notes',        label: 'Notes',               icon: <StickyNote   size={14}/>, group: 'navigate', action: () => router.push('/app/notes')            },
     { id: 'nav-tasks',        label: 'Tasks',               icon: <CheckSquare  size={14}/>, group: 'navigate', action: () => router.push('/app/tasks')            },
     { id: 'nav-habits',       label: 'Habits',              icon: <Flame        size={14}/>, group: 'navigate', action: () => router.push('/app/habits')           },

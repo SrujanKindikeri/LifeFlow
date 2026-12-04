@@ -3,12 +3,19 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import {
   DEFAULT_DEV_ANDROID_API_URL,
+  DEFAULT_DEV_TUNNEL_URL,
   DEFAULT_PRODUCTION_API_URL,
+  extractLanApiUrlFromHostUri,
   isHttpsUrl,
   isLoopbackOrPrivateDevUrl,
   resolveApiBaseUrl,
   validateApiUrl,
 } from '../src/config/env'
+import {
+  buildMobileBackendCandidates,
+  MobileConnectionManager,
+  mobileConnectionManager,
+} from '../src/config/connectionManager'
 import {
   ApiAuthError,
   ApiForbiddenError,
@@ -332,5 +339,224 @@ describe('Theme & Money Formatting Helpers', () => {
     expect(EXPENSE_CATEGORY_META.some((c) => c.value === 'food' && c.forType === 'expense')).toBe(
       true,
     )
+  })
+})
+
+describe('Android Automatic Backend Connection Selection', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    mobileConnectionManager.resetForTests()
+  })
+
+  it('extracts LAN API URL from Expo hostUri while excluding loopback and tunnel hosts', () => {
+    expect(extractLanApiUrlFromHostUri('172.21.163.101:8081')).toBe('http://172.21.163.101:3000')
+    expect(extractLanApiUrlFromHostUri('localhost:8081')).toBeNull()
+    expect(extractLanApiUrlFromHostUri('127.0.0.1:8081')).toBeNull()
+    expect(extractLanApiUrlFromHostUri('u1-abc.exp.direct:80')).toBeNull()
+  })
+
+  it('uses 10.0.2.2:3000 on Android emulator and excludes localhost/10.0.2.2 on physical devices', () => {
+    const emulatorCandidates = buildMobileBackendCandidates({
+      platformOs: 'android',
+      deviceKind: 'android-emulator',
+      isDev: true,
+      hostUri: null,
+      extraLanApiUrl: null,
+      extraDevTunnelUrl: DEFAULT_DEV_TUNNEL_URL,
+      extraApiUrl: DEFAULT_PRODUCTION_API_URL,
+    })
+    expect(emulatorCandidates[0]?.origin).toBe('http://10.0.2.2:3000')
+    expect(emulatorCandidates.some((c) => c.origin.includes('localhost'))).toBe(false)
+
+    const physicalCandidates = buildMobileBackendCandidates({
+      platformOs: 'android',
+      deviceKind: 'android-physical',
+      isDev: true,
+      hostUri: '172.21.163.101:8081',
+      extraLanApiUrl: 'http://172.21.163.101:3000',
+      extraDevTunnelUrl: DEFAULT_DEV_TUNNEL_URL,
+      extraApiUrl: 'http://localhost:3000',
+    })
+    expect(physicalCandidates.map((c) => c.origin)).toEqual([
+      'http://172.21.163.101:3000',
+      DEFAULT_DEV_TUNNEL_URL,
+      DEFAULT_PRODUCTION_API_URL,
+    ])
+  })
+
+  it('selects LAN -> Dev Tunnel -> AWS cleanly and rejects private 302 Dev Tunnel redirects', async () => {
+    const physicalEnv = async () => ({
+      platformOs: 'android',
+      deviceKind: 'android-physical' as const,
+      isDev: true,
+      hostUri: '172.21.163.101:8081',
+      extraLanApiUrl: 'http://172.21.163.101:3000',
+      extraDevTunnelUrl: DEFAULT_DEV_TUNNEL_URL,
+      extraApiUrl: DEFAULT_PRODUCTION_API_URL,
+    })
+
+    // Physical device with LAN healthy -> selects LAN
+    const mgrLan = new MobileConnectionManager({
+      runtimeDetector: physicalEnv,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    })
+    const diagLan = await mgrLan.selectBestBackend({ force: true })
+    expect(diagLan.activeOrigin).toBe('http://172.21.163.101:3000')
+    expect(diagLan.activeLabel).toBe('lan')
+
+    // LAN unreachable, Dev Tunnel healthy -> selects Dev Tunnel
+    const mgrTunnel = new MobileConnectionManager({
+      runtimeDetector: physicalEnv,
+      fetchImpl: (async (url) => {
+        if (String(url).includes('172.21.163.101')) throw new Error('ECONNREFUSED')
+        return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const diagTunnel = await mgrTunnel.selectBestBackend({ force: true })
+    expect(diagTunnel.activeOrigin).toBe(DEFAULT_DEV_TUNNEL_URL)
+    expect(diagTunnel.activeLabel).toBe('dev-tunnel')
+
+    // LAN unreachable, Dev Tunnel 302 auth redirect -> selects AWS
+    const mgrAws = new MobileConnectionManager({
+      runtimeDetector: physicalEnv,
+      fetchImpl: (async (url) => {
+        if (String(url).includes('172.21.163.101')) throw new Error('ECONNREFUSED')
+        if (String(url).startsWith(DEFAULT_DEV_TUNNEL_URL)) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: 'https://global.rel.tunnels.api.visualstudio.com/auth/github' },
+          })
+        }
+        return new Response(JSON.stringify({ status: 'ok', database: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const diagAws = await mgrAws.selectBestBackend({ force: true })
+    expect(diagAws.activeOrigin).toBe(DEFAULT_PRODUCTION_API_URL)
+    expect(diagAws.activeLabel).toBe('aws')
+  })
+
+  it('fails over on transport errors during apiRequest without switching on 500 responses', async () => {
+    await secureStorage.clearAuthCredentials()
+    mobileConnectionManager.resetForTests()
+
+    // Stub initial selection -> Dev Tunnel healthy, AWS healthy
+    let tunnelAlive = true
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.startsWith(DEFAULT_DEV_TUNNEL_URL) && u.endsWith('/api/health')) {
+        if (!tunnelAlive) throw new Error('Connection reset')
+        return new Response(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (u.startsWith(DEFAULT_PRODUCTION_API_URL) && u.endsWith('/api/health')) {
+        return new Response(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (u.startsWith(DEFAULT_DEV_TUNNEL_URL) && u.endsWith('/api/tasks')) {
+        if (!tunnelAlive) throw new Error('Network connection lost')
+        return new Response(JSON.stringify({ error: 'Server bug' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (u.startsWith(DEFAULT_PRODUCTION_API_URL) && u.endsWith('/api/tasks')) {
+        return new Response(JSON.stringify({ ok: true, tasks: ['aws-task'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error('ECONNREFUSED')
+    })
+
+    // Clearing manual override triggers automatic selection -> picks healthy Dev Tunnel
+    const resolved = await setConfiguredApiOverrideUrl(null)
+    expect(resolved).toBe(DEFAULT_DEV_TUNNEL_URL)
+    expect(mobileConnectionManager.getActiveOriginSync()).toBe(DEFAULT_DEV_TUNNEL_URL)
+
+    // HTTP 500 must NOT switch backends
+    await expect(apiRequest('/api/tasks', { retries: 0 })).rejects.toThrow('Server bug')
+    expect(mobileConnectionManager.getActiveOriginSync()).toBe(DEFAULT_DEV_TUNNEL_URL)
+
+    // Now Dev Tunnel drops at transport layer -> automatically fails over to AWS and succeeds
+    tunnelAlive = false
+    const res = await apiRequest<{ ok: boolean; tasks: string[] }>('/api/tasks', { retries: 0 })
+    expect(res).toEqual({ ok: true, tasks: ['aws-task'] })
+    expect(mobileConnectionManager.getActiveOriginSync()).toBe(DEFAULT_PRODUCTION_API_URL)
+  })
+})
+
+describe('Bare React Native Route Mapping', () => {
+  it('maps auth, tab, and notification routes accurately for React Navigation', async () => {
+    const { parseAppRouteTarget } = await import('../src/navigation/routeMapper')
+
+    expect(parseAppRouteTarget('/(auth)/login')).toEqual({
+      rootScreen: 'Auth',
+      nestedScreen: 'Login',
+    })
+    expect(
+      parseAppRouteTarget({
+        pathname: '/(auth)/2fa',
+        params: { method: 'email_otp', maskedEmail: 'a***@b.com' },
+      }),
+    ).toEqual({
+      rootScreen: 'Auth',
+      nestedScreen: 'TwoFactor',
+      params: { method: 'email_otp', maskedEmail: 'a***@b.com' },
+    })
+    expect(parseAppRouteTarget('/(tabs)')).toEqual({
+      rootScreen: 'MainTabs',
+      nestedScreen: 'Home',
+    })
+    expect(parseAppRouteTarget('/(tabs)/money')).toEqual({
+      rootScreen: 'MainTabs',
+      nestedScreen: 'Money',
+    })
+    expect(parseAppRouteTarget('/(tabs)/profile')).toEqual({
+      rootScreen: 'MainTabs',
+      nestedScreen: 'Profile',
+    })
+    expect(parseAppRouteTarget('/notifications')).toEqual({
+      rootScreen: 'Notifications',
+    })
+    expect(parseAppRouteTarget('/vault')).toEqual({
+      rootScreen: 'Vault',
+    })
+    expect(parseAppRouteTarget('/assistant')).toEqual({
+      rootScreen: 'Assistant',
+    })
+    expect(parseAppRouteTarget('/command-center')).toEqual({
+      rootScreen: 'CommandCenter',
+    })
+  })
+
+  it('stores and clears admin credentials cleanly alongside user credentials', async () => {
+    await secureStorage.setAdminSessionToken('admin-tok-123')
+    await secureStorage.setAdminUser({
+      adminId: 'adm-1',
+      name: 'Ops Admin',
+      email: 'ops@lifeflow.app',
+      role: 'super_admin',
+    })
+
+    expect(await secureStorage.getAdminSessionToken()).toBe('admin-tok-123')
+    expect((await secureStorage.getAdminUser())?.role).toBe('super_admin')
+
+    await secureStorage.clearAuthCredentials()
+    expect(await secureStorage.getAdminSessionToken()).toBeNull()
+    expect(await secureStorage.getAdminUser()).toBeNull()
   })
 })

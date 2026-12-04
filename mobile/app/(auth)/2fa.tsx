@@ -1,14 +1,14 @@
 import React, { useState } from 'react'
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
-import { useLocalSearchParams, useRouter } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@react-native-vector-icons/ionicons'
+import { useAppRouter, useRouteParams } from '../../src/navigation/navigationRef'
 import { authApi } from '../../src/api/domain'
 import { Button, GlassCard, InputField, Screen } from '../../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
 
 export default function TwoFactorScreen() {
-  const params = useLocalSearchParams<{ method?: string; maskedEmail?: string }>()
-  const router = useRouter()
+  const params = useRouteParams<{ method?: string; maskedEmail?: string }>()
+  const router = useAppRouter()
   const { palette } = useAppTheme()
   const { completeLogin } = useAuthSync()
   const { showToast } = useToast()

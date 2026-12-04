@@ -44,6 +44,9 @@ yarn-error.log*
 /desktop/build-config.json
 /dist-desktop/
 
+# local encrypted vault storage (outside public)
+/.vault-storage/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

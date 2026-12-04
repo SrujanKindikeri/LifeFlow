@@ -1,5 +1,5 @@
 import NetInfo, { type NetInfoState } from '@react-native-community/netinfo'
-import { getConfiguredApiBaseUrl } from '../api/client'
+import { getConfiguredApiBaseUrl, refreshBackendConnection } from '../api/client'
 
 export function isNetInfoOnline(state: NetInfoState): boolean {
   if (state.isConnected === false) return false
@@ -15,10 +15,12 @@ export async function probeServerReachability(timeoutMs = 3500): Promise<boolean
     try {
       const res = await fetch(`${baseUrl}/api/health`, {
         method: 'GET',
+        redirect: 'manual',
         headers: { Accept: 'application/json', 'X-LifeFlow-Client': 'mobile' },
         signal: controller.signal,
       })
-      return res.ok || res.status < 500
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase()
+      return res.status === 200 && ct.includes('application/json')
     } finally {
       clearTimeout(timer)
     }
@@ -47,8 +49,8 @@ export function subscribeToConnectivity(
         notify(false)
         return
       }
-      const reachable = await probeServerReachability()
-      notify(reachable || basic)
+      const diag = await refreshBackendConnection().catch(() => null)
+      notify(Boolean(diag?.reachable) || basic)
     })
     .catch(() => {
       notify(false)
@@ -60,8 +62,13 @@ export function subscribeToConnectivity(
       notify(false)
       return
     }
-    const reachable = await probeServerReachability()
-    notify(reachable)
+    const diag = await refreshBackendConnection().catch(() => null)
+    if (diag) {
+      notify(diag.reachable)
+    } else {
+      const reachable = await probeServerReachability()
+      notify(reachable)
+    }
   })
 
   return () => {

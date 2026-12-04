@@ -17,12 +17,14 @@ import { requireAdmin, handleAdminAuthError,
          writeAuditLog, hasRole }                      from '@/lib/admin-auth'
 import { connectDB }                                   from '@/lib/db'
 import User                                            from '@/models/User'
+import UserSession                                     from '@/models/UserSession'
 
 export const dynamic = 'force-dynamic'
 
 const SAFE_PROJECTION = {
   publicId: 1, name: 1, email: 1, avatar: 1,
   currency: 1, timezone: 1, accountStatus: 1,
+  suspendedAt: 1, suspendedReason: 1, suspendedBy: 1,
   emailVerified: 1, notificationsTested: 1, notificationsTestedAt: 1,
   twoFactorEnabled: 1, emailOtpEnabled: 1, twoFactorEnabledAt: 1,
   deletedAt: 1, scheduledPermanentDeletionAt: 1,
@@ -102,7 +104,7 @@ export async function POST(
     }
 
     await connectDB()
-    const user = await User.findById(id).select('publicId name email accountStatus deletedAt scheduledPermanentDeletionAt')
+    const user = await User.findById(id).select('publicId name email accountStatus deletedAt scheduledPermanentDeletionAt suspendedAt suspendedReason suspendedBy')
 
     if (!user) {
       return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'User not found.' } }, { status: 404 })
@@ -113,18 +115,32 @@ export async function POST(
 
     if (action === 'suspend') {
       if (user.accountStatus === 'deleted') {
-        return NextResponse.json({ error: { code: 'CONFLICT', message: 'Account is already deleted/suspended.' } }, { status: 409 })
+        return NextResponse.json({ error: { code: 'CONFLICT', message: 'Account is already deleted.' } }, { status: 409 })
       }
-      user.accountStatus = 'deleted'
-      user.deletedAt = now
-      user.scheduledPermanentDeletionAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
+      if (user.accountStatus === 'suspended') {
+        return NextResponse.json({ error: { code: 'CONFLICT', message: 'Account is already suspended.' } }, { status: 409 })
+      }
+      const reason = typeof body.reason === 'string' && body.reason.trim()
+        ? body.reason.trim().slice(0, 300)
+        : null
+      user.accountStatus = 'suspended'
+      user.suspendedAt = now
+      user.suspendedReason = reason
+      user.suspendedBy = admin.adminId
       await user.save()
+      await UserSession.updateMany(
+        { userId: user._id, status: { $in: ['active', 'idle'] } },
+        { $set: { status: 'revoked', revokedAt: now, revokedBy: admin.adminId, revokeReason: 'account_suspended' } },
+      )
       await writeAuditLog({ actor: admin, action: 'user_suspended', result: 'success', target: targetRef,
-        metadata: { userEmail: user.email, userName: user.name } })
+        metadata: { userEmail: user.email, userName: user.name, ...(reason ? { reason } : {}) } })
     }
 
     else if (action === 'activate') {
       user.accountStatus = 'active'
+      user.suspendedAt = null
+      user.suspendedReason = null
+      user.suspendedBy = null
       user.deletedAt = null
       user.scheduledPermanentDeletionAt = null
       await user.save()

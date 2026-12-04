@@ -8,8 +8,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native'
-import { useFocusEffect } from 'expo-router'
-import { Ionicons } from '@expo/vector-icons'
+import { useFocusEffect } from '@react-navigation/native'
+import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
 import { dashboardApi, moneyApi } from '../../src/api/domain'
 import {
   Badge,
@@ -400,7 +400,7 @@ export default function MoneyScreen() {
                       ]}
                     >
                       <Ionicons
-                        name={(meta?.icon as keyof typeof Ionicons.glyphMap) || 'cash-outline'}
+                        name={(meta?.icon as IoniconsIconName) || 'cash-outline'}
                         size={18}
                         color={isIncome ? palette.success : palette.accent}
                       />

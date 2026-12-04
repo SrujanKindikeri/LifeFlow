@@ -57,14 +57,27 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   let moduleRecord: string
   let sessionId: string
   let userActive = false
+  let bodyPlatform: string | null = null
+  let bodyVersion: string | null = null
   try {
     const body = await req.json()
     moduleRecord = typeof body?.module === 'string' ? body.module.trim() : ''
     sessionId    = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
     userActive   = body?.userActive === true
+    bodyPlatform = typeof body?.platform === 'string' ? body.platform.trim().toLowerCase() : null
+    bodyVersion  = typeof body?.appVersion === 'string' ? body.appVersion.trim().slice(0, 40) : null
   } catch {
     return new NextResponse(null, { status: 204 })
   }
+
+  const clientHeader = req.headers.get('x-lifeflow-client')?.trim().toLowerCase()
+  const ua = req.headers.get('user-agent') ?? ''
+  const platform: 'web' | 'desktop' | 'android' =
+    clientHeader === 'mobile' || bodyPlatform === 'android'
+      ? 'android'
+      : ua.includes('LifeFlowDesktop') || bodyPlatform === 'desktop'
+        ? 'desktop'
+        : 'web'
 
   // ── Auth ─────────────────────────────────────────────────────────────────
   let user: { userId: string; lifeFlowId: string }
@@ -95,6 +108,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         $set: {
           module: moduleRecord,
           lastSeenAt: now,
+          platform,
+          ...(bodyVersion ? { appVersion: bodyVersion } : {}),
         },
         $setOnInsert: {
           publicId:       user.lifeFlowId,

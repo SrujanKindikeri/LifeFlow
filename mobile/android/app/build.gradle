@@ -1,0 +1,151 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+def discoverHostLanApiUrl(int port = 3000) {
+    def explicit = System.getenv("LIFEFLOW_LAN_API_URL")?.trim()
+    if (explicit) return explicit.replaceAll("/\$", "")
+    if (System.getenv("CI") == "true") return ""
+    try {
+        def ranked = []
+        NetworkInterface.getNetworkInterfaces().each { iface ->
+            if (!iface.isUp() || iface.isLoopback() || iface.isVirtual()) return
+            def lower = (iface.displayName ?: iface.name ?: "").toLowerCase()
+            if (
+                lower.contains("vethernet") ||
+                lower.contains("wsl") ||
+                lower.contains("hyper-v") ||
+                lower.contains("virtualbox") ||
+                lower.contains("vmware") ||
+                lower.contains("docker")
+            ) {
+                return
+            }
+            iface.getInetAddresses().each { addr ->
+                if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) return
+                def ip = addr.hostAddress
+                if (ip.startsWith("127.") || ip.startsWith("169.254.") || ip.startsWith("192.168.56.")) return
+                def score = (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") || lower.contains("wireless")) ? 2 : 1
+                ranked.add([score: score, url: "http://${ip}:${port}"])
+            }
+        }
+        ranked.sort { a, b -> b.score <=> a.score }
+        if (!ranked.isEmpty()) return ranked[0].url
+    } catch (Throwable ignored) {
+    }
+    return ""
+}
+
+def resolvedProdApiUrl = (System.getenv("LIFEFLOW_API_URL") ?: "http://52.65.104.110").trim().replaceAll("/\$", "")
+def resolvedDevTunnelUrl = (System.getenv("LIFEFLOW_DEV_TUNNEL_URL") ?: "https://45s898db-3000.inc1.devtunnels.ms").trim().replaceAll("/\$", "")
+def resolvedLanApiUrl = discoverHostLanApiUrl(3000)
+
+react {
+    entryFile = file("../../index.js")
+    reactNativeDir = new File(["node", "--print", "require.resolve('react-native/package.json')"].execute(null, rootDir).text.trim()).getParentFile().getAbsoluteFile()
+    hermesCommand = new File(["node", "--print", "require.resolve('hermes-compiler/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim()).getParentFile().getAbsolutePath() + "/hermesc/%OS-BIN%/hermesc"
+    codegenDir = new File(["node", "--print", "require.resolve('@react-native/codegen/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim()).getParentFile().getAbsoluteFile()
+
+    enableBundleCompression = (findProperty('android.enableBundleCompression') ?: false).toBoolean()
+
+    /* Autolinking */
+    autolinkLibrariesWithApp()
+}
+
+def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
+def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace 'com.lifeflow.app'
+    defaultConfig {
+        applicationId 'com.lifeflow.app'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+
+        buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        buildConfigField "String", "PROD_API_URL", "\"${resolvedProdApiUrl}\""
+        buildConfigField "String", "DEV_TUNNEL_URL", "\"${resolvedDevTunnelUrl}\""
+        buildConfigField "String", "BUILD_LAN_API_URL", "\"${resolvedLanApiUrl}\""
+    }
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
+            def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
+            shrinkResources enableShrinkResources.toBoolean()
+            minifyEnabled enableMinifyInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            def enablePngCrunchInRelease = findProperty('android.enablePngCrunchInReleaseBuilds') ?: 'true'
+            crunchPngs enablePngCrunchInRelease.toBoolean()
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+    androidResources {
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+    def cxxStagingDir = findProperty('cxxStagingDir')
+    if (!cxxStagingDir && org.apache.tools.ant.taskdefs.condition.Os.isFamily(org.apache.tools.ant.taskdefs.condition.Os.FAMILY_WINDOWS)) {
+        // Keep CMake object dir short on Windows so hashed RelWithDebInfo paths stay below MAX_PATH (260)
+        def androidRoot = System.getenv('ANDROID_HOME') ? new File(System.getenv('ANDROID_HOME')).parentFile : null
+        cxxStagingDir = (androidRoot != null && androidRoot.canWrite())
+            ? new File(androidRoot, "c").absolutePath
+            : new File(System.getProperty("java.io.tmpdir"), "c").absolutePath
+    }
+    if (cxxStagingDir) {
+        externalNativeBuild {
+            cmake {
+                buildStagingDirectory file(cxxStagingDir.toString())
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.core:core-ktx:1.17.0")
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+}

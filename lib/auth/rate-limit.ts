@@ -825,3 +825,66 @@ export function checkChatMessageLimit(ip: string | null, userId: string, project
 
   return checkIpLimit(ip, 'chat-msg:ip', 300, 60 * 60 * 1000, burst)
 }
+
+/**
+ * Rate limit for POST /api/vault/documents/[id]/unlock and PIN change/remove.
+ * Max 5 attempts per 15 min per (userId, docId), plus 25 per IP per 15 min.
+ */
+export function checkVaultPinLimit(
+  ip: string | null,
+  userId: string,
+  docId: string,
+): RateLimitResult {
+  const perDoc = checkRateLimit({
+    key:      `vault-pin:doc:${userId}:${docId}`,
+    limit:    5,
+    windowMs: 15 * 60 * 1000,
+  })
+  if (!perDoc.allowed) return perDoc
+
+  return checkIpLimit(ip, 'vault-pin:ip', 25, 15 * 60 * 1000, perDoc)
+}
+
+/**
+ * Rate limit for POST /api/vault/documents (file uploads).
+ * Max 40 uploads per 15 minutes per user, plus 80 per IP.
+ */
+export function checkVaultUploadLimit(ip: string | null, userId: string): RateLimitResult {
+  const perUser = checkRateLimit({
+    key:      `vault-upload:user:${userId}`,
+    limit:    40,
+    windowMs: 15 * 60 * 1000,
+  })
+  if (!perUser.allowed) return perUser
+
+  return checkIpLimit(ip, 'vault-upload:ip', 80, 15 * 60 * 1000, perUser)
+}
+
+/**
+ * Rate limit for POST /api/ai-assistant.
+ * Max 20 requests/min and 150 requests/hour per user.
+ */
+export function checkAiAssistantLimit(ip: string | null, userId: string): RateLimitResult {
+  const perMinute = checkRateLimit({
+    key:      `ai-assistant:min:${userId}`,
+    limit:    20,
+    windowMs: 60 * 1000,
+  })
+  if (!perMinute.allowed) return perMinute
+
+  const hourly = checkRateLimit({
+    key:      `ai-assistant:hour:${userId}`,
+    limit:    150,
+    windowMs: 60 * 60 * 1000,
+  })
+  if (!hourly.allowed) return hourly
+
+  return checkIpLimit(ip, 'ai-assistant:ip', 250, 60 * 60 * 1000, hourly)
+}
+
+/**
+ * Reset in-memory rate-limit counters (intended exclusively for Vitest suites).
+ */
+export function resetRateLimitsForTests(): void {
+  store.clear()
+}

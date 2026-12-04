@@ -9,7 +9,7 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
  *             can be started until the account is restored.
  *             All user data is preserved in MongoDB during this window.
  */
-export type AccountStatus = 'active' | 'deleted'
+export type AccountStatus = 'active' | 'suspended' | 'deleted'
 
 export type AppTheme = 'light' | 'dark' | 'system'
 
@@ -234,6 +234,9 @@ export interface IUser extends Document {
    *             Data is preserved.  Sessions are invalidated on deletion.
    */
   accountStatus: AccountStatus
+  suspendedAt?: Date | null
+  suspendedReason?: string | null
+  suspendedBy?: string | null
   /**
    * UTC timestamp when the account was soft-deleted.
    * Null for active accounts.
@@ -503,9 +506,22 @@ const UserSchema = new Schema<IUser>(
     // The scheduler and requireAuth() filter on accountStatus: 'active'.
     accountStatus: {
       type:    String,
-      enum:    ['active', 'deleted'],
+      enum:    ['active', 'suspended', 'deleted'],
       default: 'active',
       index:   true,
+    },
+    suspendedAt: {
+      type:    Date,
+      default: null,
+    },
+    suspendedReason: {
+      type:      String,
+      default:   null,
+      maxlength: 300,
+    },
+    suspendedBy: {
+      type:    String,
+      default: null,
     },
     deletedAt: {
       type:    Date,

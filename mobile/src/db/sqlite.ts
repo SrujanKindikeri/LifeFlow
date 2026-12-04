@@ -1101,22 +1101,43 @@ function safeParseJson<T>(raw: string, fallback: T): T {
   }
 }
 
+const DB_NAME = 'lifeflow_mobile.db'
+
+interface NativeSqliteBridge {
+  openDatabase(dbName: string): boolean
+  execSync(dbName: string, sql: string): boolean
+  runSync(dbName: string, sql: string, paramsJson: string): string
+  getFirstSync(dbName: string, sql: string, paramsJson: string): string | null
+  getAllSync(dbName: string, sql: string, paramsJson: string): string
+}
+
 let cachedDbInstance: MobileOfflineDatabase | null = null
 
 export async function getMobileDatabase(): Promise<MobileOfflineDatabase> {
   if (cachedDbInstance) return cachedDbInstance
-  const SQLite = await import('expo-sqlite')
-  const nativeDb = SQLite.openDatabaseSync('lifeflow_mobile.db')
+  const { NativeModules } = await import('react-native')
+  const nativeDb = (NativeModules as { LifeFlowSqlite?: NativeSqliteBridge }).LifeFlowSqlite
+  if (!nativeDb) {
+    throw new Error('Native LifeFlowSqlite module is unavailable on this runtime.')
+  }
+  nativeDb.openDatabase(DB_NAME)
   cachedDbInstance = new MobileOfflineDatabase({
-    execSync: (sql) => nativeDb.execSync(sql),
-    runSync: (sql, ...params) => {
-      const res = nativeDb.runSync(sql, ...(params as never[]))
-      return { changes: res.changes, lastInsertRowId: res.lastInsertRowId }
+    execSync: (sql) => {
+      nativeDb.execSync(DB_NAME, sql)
     },
-    getFirstSync: <T,>(sql: string, ...params: unknown[]) =>
-      nativeDb.getFirstSync<T>(sql, ...(params as never[])),
-    getAllSync: <T,>(sql: string, ...params: unknown[]) =>
-      nativeDb.getAllSync<T>(sql, ...(params as never[])),
+    runSync: (sql, ...params) => {
+      const raw = nativeDb.runSync(DB_NAME, sql, JSON.stringify(params))
+      return JSON.parse(raw) as { changes: number; lastInsertRowId?: number }
+    },
+    getFirstSync: <T,>(sql: string, ...params: unknown[]) => {
+      const raw = nativeDb.getFirstSync(DB_NAME, sql, JSON.stringify(params))
+      if (!raw) return null
+      return JSON.parse(raw) as T
+    },
+    getAllSync: <T,>(sql: string, ...params: unknown[]) => {
+      const raw = nativeDb.getAllSync(DB_NAME, sql, JSON.stringify(params))
+      return JSON.parse(raw) as T[]
+    },
   })
   return cachedDbInstance
 }

@@ -7,7 +7,7 @@ import {
   LayoutDashboard, CheckSquare, Flame, Wallet,
   MoreHorizontal, StickyNote, BarChart3, Bell, User, LogOut,
   FolderOpen, Calendar, Activity, PiggyBank,
-  Users, TrendingUp, CreditCard, BarChart2, BookOpen, Mail,
+  Users, TrendingUp, CreditCard, BarChart2, BookOpen, Mail, ShieldCheck,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useState, useEffect, useRef } from 'react'
@@ -22,6 +22,7 @@ const mainNav = [
 ]
 
 const moreNav = [
+  { href: '/app/vault',            icon: ShieldCheck, label: 'Document Vault'   },
   { href: '/app/notes',            icon: StickyNote,  label: 'Notes'            },
   { href: '/app/projects',         icon: FolderOpen,   label: 'Projects'         },
   { href: '/app/invitations',      icon: Mail,         label: 'Invitations'      },

@@ -7,6 +7,7 @@ import { InactivityMonitor }         from '@/components/providers/InactivityMoni
 import { SessionHeartbeat }          from '@/components/providers/SessionHeartbeat'
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
+import { FloatingAssistant }         from '@/components/ai/FloatingAssistant'
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -47,6 +48,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
       {/* Global command palette — overlay portal, outside the flex row */}
       <CommandPalette />
+
+      {/* Globally accessible floating LifeFlow AI Assistant */}
+      <FloatingAssistant />
 
       {/*
         Service worker registration.

@@ -68,6 +68,12 @@ export type AuditAction =
   | 'intelligence_profile_viewed'
   | 'intelligence_data_exported'
   | 'session_revocation_viewed'
+  // Command Center operations
+  | 'command_center_viewed'
+  | 'vault_storage_viewed'
+  | 'system_job_triggered'
+  | 'admin_reauth_verified'
+  | 'admin_reauth_failed'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -132,6 +138,12 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'intelligence_profile_viewed',
         'intelligence_data_exported',
         'session_revocation_viewed',
+        // Command Center operations
+        'command_center_viewed',
+        'vault_storage_viewed',
+        'system_job_triggered',
+        'admin_reauth_verified',
+        'admin_reauth_failed',
       ],
       required: true,
       index: true,

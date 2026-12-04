@@ -12,7 +12,12 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { resolveDesktopConfig, type ResolvedDesktopConfig } from './config'
+import {
+  resolveDesktopBackendCandidates,
+  resolveDesktopConfig,
+  type ResolvedDesktopConfig,
+} from './config'
+import { DesktopConnectionManager } from './connectionManager'
 import { loadOrCreateDesktopMasterKey } from './crypto'
 import { DesktopLocalBridge } from './localBridge'
 import {
@@ -46,6 +51,7 @@ let manualUpdateCheckInFlight = false
 let sqliteStore: DesktopSqliteStore | null = null
 let syncWorker: DesktopSyncWorker | null = null
 let localBridge: DesktopLocalBridge | null = null
+let connectionManager: DesktopConnectionManager | null = null
 let standaloneServer: StandaloneServerHandle | null = null
 
 function resolveAssetPath(filename: string): string {
@@ -416,6 +422,9 @@ function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWind
   })
 
   win.on('focus', () => {
+    if (connectionManager) {
+      void connectionManager.ensureFresh({ maxAgeMs: 60_000 })
+    }
     if (syncWorker) void syncWorker.syncNow()
   })
 
@@ -437,15 +446,33 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   const masterKey = loadOrCreateDesktopMasterKey(userDataDir, safeStorage)
   const dbPath = path.join(userDataDir, 'lifeflow-offline.db')
 
+  const candidates = resolveDesktopBackendCandidates({
+    isPackaged: app.isPackaged,
+    userDataDir,
+  })
+  connectionManager = new DesktopConnectionManager({
+    candidates,
+    fallbackOrigin: config.appUrl,
+  })
+  const initialDiag = await connectionManager.selectBestBackend({ force: true })
+  const activeRemoteOrigin = initialDiag.activeOrigin
+
   sqliteStore = new DesktopSqliteStore(dbPath, masterKey)
   syncWorker = new DesktopSyncWorker({
     store: sqliteStore,
-    remoteOrigin: config.appUrl,
+    remoteOrigin: activeRemoteOrigin,
+    onNetworkUnavailable: (failedOrigin) =>
+      connectionManager ? connectionManager.handleNetworkFailure(failedOrigin) : Promise.resolve(null),
   })
   localBridge = new DesktopLocalBridge({
     store: sqliteStore,
     syncWorker,
-    remoteOrigin: config.appUrl,
+    remoteOrigin: activeRemoteOrigin,
+    connectionManager,
+  })
+
+  connectionManager.onOriginChange((nextOrigin) => {
+    localBridge?.setRemoteOrigin(nextOrigin)
   })
 
   const bridgeInfo = await localBridge.start()
@@ -469,14 +496,15 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   }
 
   return {
-    targetUrl: config.appUrl,
-    allowedOrigin: config.appOrigin,
+    targetUrl: activeRemoteOrigin,
+    allowedOrigin: new URL(activeRemoteOrigin).origin,
   }
 }
 
 async function shutdownDesktopServices(): Promise<void> {
   syncWorker?.stop()
   syncWorker = null
+  connectionManager = null
   if (standaloneServer) {
     await standaloneServer.stop()
     standaloneServer = null

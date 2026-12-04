@@ -26,8 +26,9 @@
  *   const admin = await requireRole(['support', 'admin', 'super_admin'])
  */
 
-import { getIronSession, IronSession, SessionOptions } from 'iron-session'
-import { cookies }                                     from 'next/headers'
+import { getIronSession, IronSession, SessionOptions, sealData, unsealData } from 'iron-session'
+import { cookies, headers }                          from 'next/headers'
+import bcrypt                                        from 'bcryptjs'
 import { connectDB }                                   from '@/lib/db'
 import logger                                          from '@/lib/logger'
 import type { AdminRole }                              from '@/models/AdminUser'
@@ -78,9 +79,87 @@ export function getAdminSessionOptions(): SessionOptions {
   }
 }
 
+export async function sealAdminSessionData(
+  sessionData: Partial<AdminSessionData>,
+): Promise<string> {
+  const opts = getAdminSessionOptions()
+  return sealData(
+    {
+      adminId: sessionData.adminId ?? '',
+      adminName: sessionData.adminName ?? '',
+      adminEmail: sessionData.adminEmail ?? '',
+      adminRole: sessionData.adminRole ?? 'auditor',
+      isAdminLoggedIn: Boolean(sessionData.isAdminLoggedIn),
+      loginAt: sessionData.loginAt,
+      lastActiveAt: sessionData.lastActiveAt,
+    },
+    {
+      password: opts.password,
+      ttl: opts.cookieOptions?.maxAge,
+    },
+  )
+}
+
+export async function unsealAdminSessionToken(
+  token: string,
+): Promise<Partial<AdminSessionData> | null> {
+  try {
+    const trimmed = token.trim()
+    if (!trimmed) return null
+    const opts = getAdminSessionOptions()
+    const data = await unsealData<Partial<AdminSessionData>>(trimmed, {
+      password: opts.password,
+      ttl: opts.cookieOptions?.maxAge,
+    })
+    if (!data || typeof data !== 'object' || !data.adminId || !data.isAdminLoggedIn) {
+      return null
+    }
+    return data
+  } catch {
+    return null
+  }
+}
+
 export async function getAdminSession(): Promise<IronSession<AdminSessionData>> {
   const cookieStore = await cookies()
-  return getIronSession<AdminSessionData>(cookieStore, getAdminSessionOptions())
+  const session = await getIronSession<AdminSessionData>(cookieStore, getAdminSessionOptions())
+
+  if (!session.isAdminLoggedIn) {
+    let requestHeaders: Headers | null = null
+    try {
+      requestHeaders = await headers()
+    } catch {
+      requestHeaders = null
+    }
+    const authHeader = requestHeaders?.get('authorization') ?? ''
+    if (authHeader.startsWith('Bearer ')) {
+      const unsealed = await unsealAdminSessionToken(authHeader.slice(7))
+      if (unsealed?.isAdminLoggedIn && unsealed.adminId) {
+        const bearerSession: Partial<AdminSessionData> & {
+          save: () => Promise<void>
+          destroy: () => void
+          updateConfig: () => void
+        } = {
+          adminId: unsealed.adminId,
+          adminName: unsealed.adminName ?? '',
+          adminEmail: unsealed.adminEmail ?? '',
+          adminRole: unsealed.adminRole ?? 'auditor',
+          isAdminLoggedIn: true,
+          loginAt: unsealed.loginAt,
+          lastActiveAt: unsealed.lastActiveAt,
+          save: async () => {},
+          destroy: () => {
+            bearerSession.isAdminLoggedIn = false
+            bearerSession.adminId = ''
+          },
+          updateConfig: () => {},
+        }
+        return bearerSession as unknown as IronSession<AdminSessionData>
+      }
+    }
+  }
+
+  return session
 }
 
 // ── Activity throttle ─────────────────────────────────────────────────────────
@@ -114,6 +193,19 @@ export async function requireAdmin(options?: {
   skipActivityUpdate?: boolean
   requiredRole?: AdminRole | AdminRole[]
 }): Promise<AdminUser> {
+  const { isDesktopShellMode, requireDesktopBridgeAdminAuth } = await import('@/lib/desktopBridge')
+  if (isDesktopShellMode()) {
+    const deskAdmin = await requireDesktopBridgeAdminAuth({
+      requiredRole: options?.requiredRole,
+    })
+    return {
+      adminId: deskAdmin.adminId,
+      name: deskAdmin.name,
+      email: deskAdmin.email,
+      role: deskAdmin.role as AdminRole,
+    }
+  }
+
   const session = await getAdminSession()
 
   if (!session.isAdminLoggedIn || !session.adminId) {
@@ -212,6 +304,21 @@ export async function requireRole(minimum: AdminRole, options?: { skipActivityUp
     throw new Error('AdminForbidden')
   }
   return admin
+}
+
+/**
+ * Re-verify the administrator's current password for sensitive Command Center
+ * operations (e.g. toggling maintenance mode, revoking super/admin roles).
+ */
+export async function verifyAdminPassword(adminId: string, password: string): Promise<boolean> {
+  if (!password || !adminId) return false
+  const { default: AdminUserModel } = await import('@/models/AdminUser')
+  await connectDB()
+  const admin = await AdminUserModel.findById(adminId)
+    .select('passwordHash isActive')
+    .lean<{ passwordHash?: string; isActive?: boolean } | null>()
+  if (!admin || !admin.isActive || !admin.passwordHash) return false
+  return bcrypt.compare(password, admin.passwordHash)
 }
 
 // ── Audit log writer ─────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { parseAllowedHttpUrl } from './security'
 
@@ -6,6 +7,15 @@ export const GITHUB_REPO_OWNER = 'SrujanKindikeri'
 export const GITHUB_REPO_NAME = 'LifeFlow'
 export const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
 export const DEFAULT_PRODUCTION_APP_URL = 'http://52.65.104.110'
+export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
+
+export type DesktopCandidateLabel = 'override' | 'localhost' | 'lan' | 'dev-tunnel' | 'aws'
+
+export interface DesktopBackendCandidate {
+  origin: string
+  label: DesktopCandidateLabel
+  timeoutMs: number
+}
 
 export interface DesktopBuildConfig {
   appUrl: string
@@ -167,4 +177,103 @@ export function resolveDesktopConfig(
     githubRepo,
     releasesUrl: `https://github.com/${githubOwner}/${githubRepo}/releases`,
   }
+}
+
+function isVirtualInterfaceName(ifaceName: string, address = ''): boolean {
+  const lower = ifaceName.toLowerCase()
+  return (
+    address.startsWith('192.168.56.') ||
+    lower.includes('vethernet') ||
+    lower.includes('wsl') ||
+    lower.includes('hyper-v') ||
+    lower.includes('virtualbox') ||
+    lower.includes('vmware') ||
+    lower.includes('docker') ||
+    lower.includes('loopback')
+  )
+}
+
+/**
+ * Discover non-internal IPv4 LAN origins on port 3000 for this machine,
+ * prioritizing Wi-Fi / physical Ethernet adapters over virtual/host-only adapters.
+ */
+export function discoverLocalLanAppUrls(port = 3000): string[] {
+  const interfaces = os.networkInterfaces()
+  const wifi: string[] = []
+  const physical: string[] = []
+  const virtual: string[] = []
+
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!addrs) continue
+    const lower = name.toLowerCase()
+    for (const addr of addrs) {
+      if (addr.family !== 'IPv4' || addr.internal) continue
+      if (addr.address.startsWith('127.') || addr.address.startsWith('169.254.')) continue
+      const candidate = `http://${addr.address}:${port}`
+      if (isVirtualInterfaceName(name, addr.address)) {
+        virtual.push(candidate)
+      } else if (lower.includes('wi-fi') || lower.includes('wifi') || lower.includes('wlan') || lower.includes('wireless')) {
+        wifi.push(candidate)
+      } else {
+        physical.push(candidate)
+      }
+    }
+  }
+
+  return [...wifi, ...physical].slice(0, 2).concat(virtual.length > 0 && wifi.length === 0 && physical.length === 0 ? virtual.slice(0, 1) : [])
+}
+
+/**
+ * Build the prioritized backend candidate list for Windows Desktop:
+ *  1. Explicit override (env or runtime server-config.json), if configured
+ *  2. Localhost (http://localhost:3000)
+ *  3. Local LAN IP(s) on port 3000 (optional/when reachable)
+ *  4. Verified Dev Tunnel (https://45s898db-3000.inc1.devtunnels.ms)
+ *  5. AWS production fallback (http://52.65.104.110 or bundled build URL)
+ */
+export function resolveDesktopBackendCandidates(
+  options?: ResolveDesktopConfigOptions & { includeLanCandidates?: boolean },
+): DesktopBackendCandidate[] {
+  const resolved = resolveDesktopConfig(options)
+  const rawList: DesktopBackendCandidate[] = []
+  const seen = new Set<string>()
+
+  const pushCandidate = (rawUrl: string | undefined | null, label: DesktopCandidateLabel, timeoutMs: number) => {
+    const trimmed = rawUrl?.trim()
+    if (!trimmed) return
+    try {
+      const parsed = parseAllowedHttpUrl(trimmed)
+      const origin = parsed.origin.replace(/\/$/, '')
+      if (seen.has(origin)) return
+      seen.add(origin)
+      rawList.push({ origin, label, timeoutMs })
+    } catch {
+      // Ignore malformed candidate URL
+    }
+  }
+
+  if (resolved.configSource === 'env' || resolved.configSource === 'runtime-file') {
+    pushCandidate(resolved.appOrigin, 'override', 3500)
+  }
+
+  pushCandidate(DEFAULT_LOCAL_APP_URL, 'localhost', 2000)
+
+  const envLan = process.env.LIFEFLOW_LAN_URL?.trim()
+  if (envLan) {
+    pushCandidate(envLan, 'lan', 2000)
+  } else if (options?.includeLanCandidates !== false) {
+    for (const lanUrl of discoverLocalLanAppUrls(3000)) {
+      pushCandidate(lanUrl, 'lan', 2000)
+    }
+  }
+
+  const devTunnelUrl = process.env.LIFEFLOW_DEV_TUNNEL_URL?.trim() || DEFAULT_DEV_TUNNEL_URL
+  pushCandidate(devTunnelUrl, 'dev-tunnel', 4000)
+
+  if (resolved.configSource === 'build-config') {
+    pushCandidate(resolved.appOrigin, 'aws', 4000)
+  }
+  pushCandidate(DEFAULT_PRODUCTION_APP_URL, 'aws', 4000)
+
+  return rawList
 }

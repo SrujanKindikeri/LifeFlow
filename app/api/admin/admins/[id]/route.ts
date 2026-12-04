@@ -35,6 +35,14 @@ export async function PATCH(
       return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Administrator not found.' } }, { status: 404 })
     }
 
+    // Prevent self-modification / self-escalation / self-deactivation
+    if (id === actor.adminId) {
+      return NextResponse.json(
+        { error: { code: 'CONFLICT', message: 'You cannot modify your own role or active status.' } },
+        { status: 409 }
+      )
+    }
+
     const body   = await req.json().catch(() => ({}))
     const parsed = patchSchema.safeParse(body)
     if (!parsed.success) {

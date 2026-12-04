@@ -1,5 +1,6 @@
 export const DEFAULT_PRODUCTION_API_URL = 'http://52.65.104.110'
 export const DEFAULT_DEV_ANDROID_API_URL = 'http://10.0.2.2:3000'
+export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
 
 export function isLoopbackOrPrivateDevUrl(hostname: string): boolean {
   const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase()
@@ -10,6 +11,38 @@ export function isLoopbackOrPrivateDevUrl(hostname: string): boolean {
     clean === '0.0.0.0' ||
     clean === '10.0.2.2'
   )
+}
+
+/**
+ * Extract an HTTP LAN backend URL on port 3000 from an Expo hostUri
+ * (e.g. "172.21.163.101:8081" -> "http://172.21.163.101:3000").
+ * Ignores loopback, emulator, and remote tunnel hosts.
+ */
+export function extractLanApiUrlFromHostUri(
+  hostUri: string | null | undefined,
+  apiPort = 3000,
+): string | null {
+  if (!hostUri || typeof hostUri !== 'string') return null
+  const trimmed = hostUri.trim()
+  if (!trimmed) return null
+
+  const normalized = trimmed.includes('://') ? trimmed : `http://${trimmed}`
+  try {
+    const parsed = new URL(normalized)
+    const host = parsed.hostname.toLowerCase()
+    if (!host || isLoopbackOrPrivateDevUrl(host)) return null
+    if (
+      host.endsWith('.exp.direct') ||
+      host.endsWith('.ngrok.io') ||
+      host.endsWith('.ngrok-free.app') ||
+      host.endsWith('.devtunnels.ms')
+    ) {
+      return null
+    }
+    return `http://${host}:${apiPort}`
+  } catch {
+    return null
+  }
 }
 
 export function validateApiUrl(rawUrl: string): string {
@@ -49,7 +82,7 @@ export function resolveApiBaseUrl(options?: ApiUrlResolutionOptions): string {
   const envUrl =
     options?.envUrl !== undefined
       ? options.envUrl?.trim()
-      : process.env.EXPO_PUBLIC_API_URL?.trim()
+      : process.env.LIFEFLOW_API_URL?.trim() || process.env.EXPO_PUBLIC_API_URL?.trim()
 
   const overrideUrl = options?.runtimeOverrideUrl?.trim()
   const rawCandidate =

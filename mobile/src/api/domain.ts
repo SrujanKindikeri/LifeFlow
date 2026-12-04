@@ -1,15 +1,29 @@
-import { apiRequest } from './client'
+import { adminApiRequest, apiDownloadBase64, apiMultipartUpload, apiRequest } from './client'
 import type {
   ActivityRecord,
+  AdminDirectoryUser,
+  AdminOperatorItem,
+  AdminRole,
+  AiChatMessageItem,
+  AiQueryResponse,
+  AiProviderStatus,
+  AssistantPeriod,
   BudgetSummary,
+  CommandCenterOverview,
   DashboardPayload,
   ExpenseCategory,
+  MobileAdminUser,
   MobileUser,
   NoteRecord,
   NotificationItem,
   NotificationLogEntry,
   PaymentMethod,
+  PersonalAiContext,
   TransactionRecord,
+  VaultAccessLogItem,
+  VaultDocumentItem,
+  VaultFolderItem,
+  VaultUsageSummary,
 } from '../types'
 
 // ── Auth & Account Lifecycle ──────────────────────────────────────────────────
@@ -21,6 +35,9 @@ export interface LoginResponse {
   maskedEmail?: string
   sessionToken?: string
   user?: { name: string; email: string }
+  isAdminSession?: boolean
+  adminSessionToken?: string
+  admin?: MobileAdminUser
 }
 
 export const authApi = {
@@ -242,7 +259,7 @@ export const activityApi = {
   sendHeartbeat(module: 'notes' | 'tasks' | 'habits' | 'projects' | 'expenses' | 'subscriptions', sessionId: string) {
     return apiRequest<void>('/api/module-heartbeat', {
       method: 'POST',
-      body: { module, sessionId, userActive: true },
+      body: { module, sessionId, userActive: true, platform: 'android', appVersion: '1.0.0' },
     })
   },
 }
@@ -362,5 +379,218 @@ export const profileApi = {
       method: 'POST',
       body: { otp },
     })
+  },
+}
+
+// ── Secure Document Vault ─────────────────────────────────────────────────────
+
+export const vaultApi = {
+  listDocuments(params?: { q?: string; folderId?: string; tag?: string; extension?: string }) {
+    const qs = new URLSearchParams()
+    if (params?.q) qs.set('q', params.q)
+    if (params?.folderId) qs.set('folderId', params.folderId)
+    if (params?.tag) qs.set('tag', params.tag)
+    if (params?.extension) qs.set('extension', params.extension)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return apiRequest<{
+      documents: VaultDocumentItem[]
+      folders: VaultFolderItem[]
+      usage: VaultUsageSummary
+    }>(`/api/vault/documents${suffix}`, { method: 'GET' })
+  },
+  uploadDocuments(input: {
+    files: Array<{ uri: string; name: string; type?: string }>
+    folderId?: string | null
+    description?: string
+    tags?: string
+    pin?: string
+    title?: string
+  }) {
+    const form = new FormData()
+    for (const f of input.files) {
+      form.append('files', {
+        uri: f.uri,
+        name: f.name || 'document',
+        type: f.type || 'application/octet-stream',
+      } as unknown as Blob)
+    }
+    if (input.folderId) form.append('folderId', input.folderId)
+    if (input.description) form.append('description', input.description)
+    if (input.tags) form.append('tags', input.tags)
+    if (input.pin) form.append('pin', input.pin)
+    if (input.title && input.files.length === 1) form.append('title', input.title)
+
+    return apiMultipartUpload<{
+      documents: VaultDocumentItem[]
+      rejectedFiles: Array<{ filename: string; reason: string }>
+      usage: VaultUsageSummary
+    }>('/api/vault/documents', form)
+  },
+  updateDocument(
+    id: string,
+    patch: Partial<{ title: string; description: string; tags: string[]; folderId: string | null }>,
+  ) {
+    return apiRequest<{ document: VaultDocumentItem }>(`/api/vault/documents/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  deleteDocument(id: string) {
+    return apiRequest<{ message?: string; usage?: VaultUsageSummary }>(`/api/vault/documents/${id}`, {
+      method: 'DELETE',
+    })
+  },
+  manageDocumentPin(
+    id: string,
+    input: { action: 'set' | 'change' | 'remove'; newPin?: string; currentPin?: string; accountPassword?: string },
+  ) {
+    return apiRequest<{ document: VaultDocumentItem }>(`/api/vault/documents/${id}/pin`, {
+      method: 'POST',
+      body: input,
+    })
+  },
+  unlockDocument(id: string, pin: string) {
+    return apiRequest<{ unlocked: boolean; ticket: string; expiresInSeconds: number; textPreview: string | null }>(
+      `/api/vault/documents/${id}/unlock`,
+      { method: 'POST', body: { pin } },
+    )
+  },
+  downloadDocument(
+    id: string,
+    options?: { mode?: 'inline' | 'attachment'; docTicket?: string; folderTicket?: string },
+  ) {
+    const headers: Record<string, string> = {}
+    if (options?.docTicket) headers['x-vault-ticket'] = options.docTicket
+    if (options?.folderTicket) headers['x-vault-folder-ticket'] = options.folderTicket
+    const mode = options?.mode === 'inline' ? 'inline' : 'attachment'
+    return apiDownloadBase64(`/api/vault/documents/${id}/download?mode=${mode}`, headers)
+  },
+  createFolder(input: { name: string; parentId?: string | null; color?: string; pin?: string }) {
+    return apiRequest<{ folder: VaultFolderItem }>('/api/vault/folders', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  deleteFolder(id: string) {
+    return apiRequest<{ message?: string }>(`/api/vault/folders/${id}`, { method: 'DELETE' })
+  },
+  manageFolderPin(
+    id: string,
+    input: { action: 'set' | 'change' | 'remove'; newPin?: string; currentPin?: string; accountPassword?: string },
+  ) {
+    return apiRequest<{ folder: VaultFolderItem }>(`/api/vault/folders/${id}/pin`, {
+      method: 'POST',
+      body: input,
+    })
+  },
+  unlockFolder(id: string, pin: string) {
+    return apiRequest<{ unlocked: boolean; folderTicket: string; expiresInSeconds: number }>(
+      `/api/vault/folders/${id}/unlock`,
+      { method: 'POST', body: { pin } },
+    )
+  },
+  getUsage() {
+    return apiRequest<{ usage: VaultUsageSummary; recentLogs: VaultAccessLogItem[] }>('/api/vault/usage', {
+      method: 'GET',
+    })
+  },
+  updateAutoLock(autoLockMinutes: number) {
+    return apiRequest<{ usage: VaultUsageSummary }>('/api/vault/usage', {
+      method: 'PATCH',
+      body: { autoLockMinutes },
+    })
+  },
+}
+
+// ── LifeFlow AI Assistant (Read-only Personal Intelligence) ───────────────────
+
+export const aiAssistantApi = {
+  getContext(period: AssistantPeriod = 'monthly') {
+    return apiRequest<{
+      userId?: string
+      context: PersonalAiContext
+      providerStatus: AiProviderStatus
+      messages?: AiChatMessageItem[]
+    }>(`/api/ai-assistant?period=${period}`, { method: 'GET' })
+  },
+  ask(input: {
+    question?: string
+    period: AssistantPeriod
+    summaryOnly?: boolean
+    docTickets?: Record<string, string>
+    folderTickets?: Record<string, string>
+  }) {
+    return apiRequest<AiQueryResponse>('/api/ai-assistant', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  clearHistory() {
+    return apiRequest<{ cleared: boolean; messages: AiChatMessageItem[] }>('/api/ai-assistant', {
+      method: 'DELETE',
+    })
+  },
+}
+
+// ── Admin Command Center (Admin-only) ─────────────────────────────────────────
+
+export const commandCenterApi = {
+  getAdminMe() {
+    return adminApiRequest<{ admin: MobileAdminUser }>('/api/admin/auth/me', { method: 'GET' })
+  },
+  logoutAdmin() {
+    return adminApiRequest<{ ok?: boolean }>('/api/admin/auth/logout', { method: 'POST', body: {} })
+  },
+  getOverview(audit = true) {
+    return adminApiRequest<CommandCenterOverview>(
+      `/api/admin/command-center/overview${audit ? '' : '?audit=0'}`,
+      { method: 'GET' },
+    )
+  },
+  listUsers(params?: { q?: string; status?: 'all' | 'active' | 'suspended' | 'deleted'; page?: number; limit?: number }) {
+    const qs = new URLSearchParams()
+    if (params?.q) qs.set('q', params.q)
+    if (params?.status) qs.set('status', params.status)
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.limit) qs.set('limit', String(params.limit))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return adminApiRequest<{ users: AdminDirectoryUser[]; total: number; hasMore: boolean }>(
+      `/api/admin/users${suffix}`,
+      { method: 'GET' },
+    )
+  },
+  actOnUser(userId: string, action: 'suspend' | 'activate' | 'delete' | 'restore', reason?: string) {
+    return adminApiRequest<{ ok: boolean; user?: AdminDirectoryUser }>(`/api/admin/users/${userId}`, {
+      method: 'POST',
+      body: { action, ...(reason ? { reason } : {}) },
+    })
+  },
+  listAdmins() {
+    return adminApiRequest<{ admins: AdminOperatorItem[] }>('/api/admin/admins', { method: 'GET' })
+  },
+  updateAdmin(id: string, patch: { role?: AdminRole; isActive?: boolean }) {
+    return adminApiRequest<{ ok: boolean }>(`/api/admin/admins/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  runOperation(input: {
+    operation:
+      | 'toggle_maintenance'
+      | 'create_announcement'
+      | 'trigger_job'
+      | 'record_backup_check'
+      | 'revoke_user_sessions'
+    confirm: true
+    adminPassword?: string
+    maintenanceEnabled?: boolean
+    announcement?: { title: string; body: string; type: 'info' | 'warning' | 'feature' }
+    job?: 'notifications' | 'subscriptions'
+    targetUserId?: string
+  }) {
+    return adminApiRequest<{ ok: boolean; result?: unknown; message?: string }>(
+      '/api/admin/command-center/operations',
+      { method: 'POST', body: input },
+    )
   },
 }

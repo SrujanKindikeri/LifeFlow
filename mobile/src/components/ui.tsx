@@ -15,7 +15,7 @@ import {
   type ViewStyle,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
 import { useAppTheme } from '../providers/AppProviders'
 import type { SyncState } from '../types'
 
@@ -109,7 +109,7 @@ export function Button({
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
   loading?: boolean
   disabled?: boolean
-  icon?: keyof typeof Ionicons.glyphMap
+  icon?: IoniconsIconName
   style?: StyleProp<ViewStyle>
 }) {
   const { palette } = useAppTheme()
@@ -317,7 +317,7 @@ export function SyncBanner({
 
   let bg = palette.accentSoft
   let fg = palette.accent
-  let icon: keyof typeof Ionicons.glyphMap = 'cloud-done-outline'
+  let icon: IoniconsIconName = 'cloud-done-outline'
   let label = 'All changes synced'
 
   if (!syncState.isOnline) {
@@ -371,7 +371,7 @@ export function EmptyState({
   actionLabel,
   onAction,
 }: {
-  icon: keyof typeof Ionicons.glyphMap
+  icon: IoniconsIconName
   title: string
   subtitle: string
   actionLabel?: string
