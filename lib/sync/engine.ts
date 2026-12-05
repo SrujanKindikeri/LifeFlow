@@ -409,6 +409,7 @@ const ENTITY_TYPES: SyncEntityType[] = [
   'groupBill',
   'projectMessage',
   'profileSettings',
+  'calendarEvent',
 ]
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -427,6 +428,7 @@ function getEntityTable(db: ReturnType<typeof getOfflineDB>, entityType: SyncEnt
     case 'groupBill':       return db.groupBills
     case 'projectMessage':  return db.projectMessages
     case 'profileSettings': return db.profileSettings
+    case 'calendarEvent':   return db.calendarEvents
   }
 }
 

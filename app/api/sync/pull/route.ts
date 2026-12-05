@@ -37,7 +37,9 @@ import GroupBill     from '@/models/GroupBill'
 import ProjectMessage from '@/models/ProjectMessage'
 import ProjectMembership from '@/models/ProjectMembership'
 import User          from '@/models/User'
+import CalendarEvent from '@/models/CalendarEvent'
 import { maskEmail } from '@/lib/auth/email-templates'
+import { serializeCalendarEvent } from '@/lib/calendar/server'
 import { pullTombstones } from '@/lib/sync/tombstones'
 import {
   serializeGroupBillForSync,
@@ -100,6 +102,7 @@ function isValidEntityType(t: string): t is SyncEntityType {
     'groupBill',
     'projectMessage',
     'profileSettings',
+    'calendarEvent',
   ].includes(t)
 }
 
@@ -357,6 +360,11 @@ async function pullEntityType(
         updatedAt: userDoc.updatedAt.toISOString(),
       }
       return { records: [record], cursor: record.updatedAt, hasMore: false }
+    }
+
+    case 'calendarEvent': {
+      const docs = await CalendarEvent.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeCalendarEvent)
     }
 
     default:

@@ -541,6 +541,68 @@ describe('Bare React Native Route Mapping', () => {
     expect(parseAppRouteTarget('/command-center')).toEqual({
       rootScreen: 'CommandCenter',
     })
+    expect(parseAppRouteTarget('/calendar')).toEqual({
+      rootScreen: 'Calendar',
+    })
+  })
+
+  it('supports offline Calendar CRUD, recurring expansion, task integration, and deleted tombstones in SQLite', async () => {
+    const { buildMobileOfflineCalendar } = await import('../src/calendar/engine')
+    const db = new MobileOfflineDatabase(createNodeSqliteAdapter())
+
+    const created = db.createCalendarEventOffline('user-cal', {
+      title: 'Mobile Biology Class',
+      category: 'class',
+      location: 'Lab A',
+      startAt: '2026-12-07T09:00:00.000Z',
+      endAt: '2026-12-07T10:00:00.000Z',
+      startDate: '2026-12-07',
+      endDate: '2026-12-07',
+      startTime: '09:00',
+      endTime: '10:00',
+      allDay: false,
+      timezone: 'Asia/Kolkata',
+      recurrence: { frequency: 'weekly', interval: 1, daysOfWeek: [1, 3], endDate: '2026-12-16', count: null },
+      excludedDates: [],
+      reminderMinutesBefore: [15],
+    })
+    expect(created.syncStatus).toBe('pending_sync')
+
+    const timeline = buildMobileOfflineCalendar(db, 'user-cal', '2026-12-01', '2026-12-31', '2026-12-05')
+    expect(Object.keys(timeline.byDate).sort()).toEqual(['2026-12-07', '2026-12-09', '2026-12-14', '2026-12-16'])
+
+    // Verify pull tombstone handling when server returns { deleted: true } inside records
+    const mockReq = vi.fn(async (url: string, opts?: { method?: string }) => {
+      if (url === '/api/sync' && opts?.method === 'POST') {
+        return {
+          results: db.getDueMutations('user-cal').map((m) => ({
+            mutationId: m.mutationId,
+            entityId: m.entityId,
+            serverId: '675111111111111111111111',
+            status: 'accepted',
+            newRevision: 1,
+          })),
+        }
+      }
+      if (url.includes('entityType=calendarEvent')) {
+        return {
+          entityType: 'calendarEvent',
+          records: [
+            { _id: '675111111111111111111111', deleted: true, updatedAt: '2026-12-08T00:00:00.000Z' },
+          ],
+          cursor: '2026-12-08T00:00:00.000Z',
+          hasMore: false,
+        }
+      }
+      return { entityType: 'expense', records: [], cursor: '2026-12-08T00:00:00.000Z', hasMore: false }
+    })
+
+    const engine = new MobileSyncEngine({
+      db,
+      requestFn: mockReq as unknown as typeof apiRequest,
+    })
+    await engine.syncNow('user-cal')
+    expect(db.listCalendarEvents('user-cal')).toHaveLength(0)
   })
 
   it('stores and clears admin credentials cleanly alongside user credentials', async () => {

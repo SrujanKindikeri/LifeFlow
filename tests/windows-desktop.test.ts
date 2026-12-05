@@ -613,4 +613,89 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('supports offline Calendar CRUD, recurrence expansion, and /api/calendar parity in DesktopLocalBridge', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lifeflow-cal-bridge-'))
+    const store = new DesktopSqliteStore(path.join(tmpDir, 'db.sqlite'), loadOrCreateDesktopMasterKey(tmpDir))
+    const syncWorker = new DesktopSyncWorker({
+      store,
+      remoteOrigin: 'http://127.0.0.1:59999',
+    })
+    const bridge = new DesktopLocalBridge({
+      store,
+      syncWorker,
+      remoteOrigin: 'http://127.0.0.1:59999',
+    })
+    const { baseUrl, token } = await bridge.start()
+
+    try {
+      store.createOrUpdateSession({
+        sid: 'sid-cal-1',
+        user: {
+          userId: 'user-desktop-cal',
+          lifeFlowId: 'LF-DESKCAL',
+          name: 'Desktop User',
+          email: 'desk@test.com',
+          timezone: 'Asia/Kolkata',
+        },
+        remoteCookieHeader: 'lifeflow_session=offline',
+      })
+
+      const cookie = `${DESKTOP_SID_COOKIE}=sid-cal-1`
+      const createRes = await fetch(`${baseUrl}/api/calendar/events`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Desktop-Cookie': cookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Desktop Weekly Class',
+          category: 'class',
+          location: 'Room 404',
+          startDate: '2026-12-07',
+          endDate: '2026-12-07',
+          startTime: '11:00',
+          endTime: '12:00',
+          recurrence: { frequency: 'weekly', interval: 1, daysOfWeek: [1, 3], endDate: '2026-12-16' },
+          reminderMinutesBefore: [15],
+        }),
+      })
+      expect(createRes.status).toBe(201)
+      const { event } = await createRes.json()
+
+      const calRes = await fetch(`${baseUrl}/api/calendar?from=2026-12-01&to=2026-12-31`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-Desktop-Cookie': cookie },
+      })
+      expect(calRes.status).toBe(200)
+      const calJson = await calRes.json()
+      expect(calJson.from).toBe('2026-12-01')
+      expect(calJson.to).toBe('2026-12-31')
+      expect(Object.keys(calJson.byDate).sort()).toEqual(['2026-12-07', '2026-12-09', '2026-12-14', '2026-12-16'])
+
+      const delOcc = await fetch(
+        `${baseUrl}/api/calendar/events/${event._id}?scope=occurrence&occurrenceDate=2026-12-09`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}`, 'X-Desktop-Cookie': cookie },
+        },
+      )
+      expect(delOcc.status).toBe(200)
+
+      const calAfter = await fetch(`${baseUrl}/api/calendar?from=2026-12-01&to=2026-12-31`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-Desktop-Cookie': cookie },
+      })
+      const afterJson = await calAfter.json()
+      expect(Object.keys(afterJson.byDate).sort()).toEqual(['2026-12-07', '2026-12-14', '2026-12-16'])
+      expect(store.countPendingOutbox('user-desktop-cal')).toBe(1)
+      const coalesced = store.getDueOutbox('user-desktop-cal')
+      expect(coalesced[0]?.operation).toBe('create')
+      expect(coalesced[0]?.payload?.title).toBe('Desktop Weekly Class')
+      expect(coalesced[0]?.payload?.excludedDates).toEqual(['2026-12-09'])
+    } finally {
+      await bridge.stop()
+      store.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
 })

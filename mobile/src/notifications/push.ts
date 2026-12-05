@@ -20,6 +20,15 @@ interface NativeNotificationsBridge {
     dataJson: string | null,
   ): Promise<boolean>
   getInitialNotificationDataAsync(): Promise<string | null>
+  scheduleLocalReminderAsync?(
+    id: string,
+    triggerAtMs: number,
+    title: string,
+    body: string,
+    channelId: string,
+    dataJson: string | null,
+  ): Promise<boolean>
+  cancelLocalReminderAsync?(id: string): Promise<boolean>
   addListener?(eventName: string): void
   removeListeners?(count: number): void
 }
@@ -45,6 +54,7 @@ export function getPushInfrastructureStatus(): {
 export function mapNotificationUrlToMobileRoute(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '/notifications'
   const url = rawUrl.trim()
+  if (url.includes('/calendar')) return '/calendar'
   if (url.includes('/profile')) return '/(tabs)/profile'
   if (url.includes('/tasks') || url.includes('/habits') || url.includes('/projects')) return '/(tabs)/index'
   if (
@@ -199,5 +209,40 @@ export async function subscribeAndroidPushLifecycle(
     }
   } catch {
     return () => undefined
+  }
+}
+
+export async function scheduleLocalAndroidReminder(options: {
+  id: string
+  triggerAtMs: number
+  title: string
+  body: string
+  channelId?: 'lifeflow-default' | 'lifeflow-security'
+  data?: Record<string, unknown>
+}): Promise<boolean> {
+  const nativeNotif = getNativeNotifications()
+  if (!nativeNotif?.scheduleLocalReminderAsync) return false
+  if (!Number.isFinite(options.triggerAtMs) || options.triggerAtMs <= Date.now()) return false
+  try {
+    return await nativeNotif.scheduleLocalReminderAsync(
+      options.id,
+      options.triggerAtMs,
+      options.title,
+      options.body,
+      options.channelId ?? 'lifeflow-default',
+      options.data ? JSON.stringify(options.data) : null,
+    )
+  } catch {
+    return false
+  }
+}
+
+export async function cancelLocalAndroidReminder(id: string): Promise<boolean> {
+  const nativeNotif = getNativeNotifications()
+  if (!nativeNotif?.cancelLocalReminderAsync) return false
+  try {
+    return await nativeNotif.cancelLocalReminderAsync(id)
+  } catch {
+    return false
   }
 }

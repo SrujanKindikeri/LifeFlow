@@ -91,6 +91,11 @@ export type ScheduledNotificationType =
    */
   | 'NOTE_REMINDER'
   /**
+   * Reminder for a scheduled CalendarEvent (one-off or recurring occurrence).
+   * Key format: "<userId>:CALENDAR_REMINDER:<occurrenceDate>:<eventObjectId>_<minutesBefore>m"
+   */
+  | 'CALENDAR_REMINDER'
+  /**
    * Deadline reminder for an active project that has a dueDate set.
    * Sent 24 hours before the project's dueDate at 09:00 AM local time.
    * Key format: "<userId>:PROJECT_DEADLINE:<dueDate>:<projectObjectId>"
@@ -244,6 +249,7 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'GROUP_BILL_REMINDER',
         'GROUP_BILL_MANUAL_REMINDER',
         'NOTE_REMINDER',
+        'CALENDAR_REMINDER',
         'PROJECT_DEADLINE',
         'SUBSCRIPTION_RENEWAL',
         'MORNING_INTELLIGENCE',

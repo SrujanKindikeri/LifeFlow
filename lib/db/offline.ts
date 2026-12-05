@@ -43,6 +43,7 @@ import type {
   LocalGroupBill,
   LocalProjectMessage,
   LocalProfileSettings,
+  LocalCalendarEvent,
   NotificationOutboxItem,
   OutboxOperation,
   SyncCursor,
@@ -66,6 +67,7 @@ export class LifeFlowOfflineDB extends Dexie {
   groupBills!:    EntityTable<LocalGroupBill,    '_id'>
   projectMessages!: EntityTable<LocalProjectMessage, '_id'>
   profileSettings!: EntityTable<LocalProfileSettings, '_id'>
+  calendarEvents!:  EntityTable<LocalCalendarEvent,  '_id'>
 
   // Sync infrastructure
   outbox!:             EntityTable<OutboxOperation,        'id'>
@@ -121,6 +123,27 @@ export class LifeFlowOfflineDB extends Dexie {
       groupBills:         '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date]',
       projectMessages:    '_id, clientUserId, [clientUserId+projectId+createdAt], [clientUserId+syncStatus]',
       profileSettings:    '_id, clientUserId',
+      outbox:             '++id, &mutationId, clientUserId, [clientUserId+entityType], retryAfter',
+      cursors:            'id, clientUserId',
+      conflicts:          '++id, clientUserId, [clientUserId+entityType], [clientUserId+resolution], entityId',
+      notificationOutbox: '&notificationId, clientUserId, [clientUserId+status], retryAfter',
+    })
+
+    this.version(3).stores({
+      notes:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+pinned+updatedAt]',
+      tasks:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+completed+dueDate]',
+      habits:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt]',
+      habitLogs:          '_id, clientUserId, [clientUserId+habitId+date], [clientUserId+date], [clientUserId+syncStatus]',
+      expenses:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date], [clientUserId+category+date]',
+      subscriptions:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+nextBillingDate]',
+      projects:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+updatedAt]',
+      people:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+name]',
+      moneyRecords:       '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+personId], [clientUserId+direction+status]',
+      moneyPayments:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+moneyRecordId]',
+      groupBills:         '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date]',
+      projectMessages:    '_id, clientUserId, [clientUserId+projectId+createdAt], [clientUserId+syncStatus]',
+      profileSettings:    '_id, clientUserId',
+      calendarEvents:     '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+startDate], [clientUserId+updatedAt]',
       outbox:             '++id, &mutationId, clientUserId, [clientUserId+entityType], retryAfter',
       cursors:            'id, clientUserId',
       conflicts:          '++id, clientUserId, [clientUserId+entityType], [clientUserId+resolution], entityId',

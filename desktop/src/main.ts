@@ -5,6 +5,7 @@ import {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   dialog,
   safeStorage,
   session,
@@ -12,6 +13,12 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import {
+  addDaysYmd,
+  expandDesktopEventOccurrences,
+  formatYmdInTz,
+  localDateTimeToUtc,
+} from './calendarEngine'
 import {
   resolveDesktopBackendCandidates,
   resolveDesktopConfig,
@@ -485,6 +492,7 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       standaloneDir,
     })
     syncWorker.start(30_000)
+    startDesktopReminderTicker()
     setTimeout(() => {
       if (syncWorker) void syncWorker.syncNow()
     }, 1_500)
@@ -501,7 +509,56 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   }
 }
 
+let reminderTicker: ReturnType<typeof setInterval> | null = null
+
+function startDesktopReminderTicker(): void {
+  if (reminderTicker) return
+  const runTick = () => {
+    if (!sqliteStore || sqliteStore.isClosed()) return
+    const active = sqliteStore.getActiveSession()
+    if (!active || !Notification.isSupported()) return
+    const userId = active.userId
+    const tz = active.user.timezone || 'Asia/Kolkata'
+    const now = new Date()
+    const nowMs = now.getTime()
+    const todayYmd = formatYmdInTz(now, tz)
+    const fromYmd = addDaysYmd(todayYmd, -1)
+    const toYmd = addDaysYmd(todayYmd, 7)
+
+    const calEvents = sqliteStore.listEntities(userId, 'calendarEvent')
+    for (const ev of calEvents) {
+      const offsets: number[] = Array.isArray(ev.reminderMinutesBefore) ? ev.reminderMinutesBefore : []
+      if (offsets.length === 0) continue
+      const occs = expandDesktopEventOccurrences(ev, fromYmd, toYmd)
+      const startHm = ev.allDay ? '09:00' : String(ev.startTime || '09:00')
+      const eventTz = String(ev.timezone || tz)
+      for (const occ of occs) {
+        const occStart = localDateTimeToUtc(String(occ.date), startHm, eventTz)
+        for (const mins of offsets) {
+          const triggerMs = occStart.getTime() - Number(mins) * 60_000
+          if (nowMs >= triggerMs && nowMs - triggerMs <= 90_000) {
+            const cacheKey = `desktop_rem:${ev._id}:${occ.date}:${mins}`
+            if (sqliteStore.getCache(userId, cacheKey)) continue
+            sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
+            new Notification({
+              title: `Calendar: ${ev.title}`,
+              body: `${occ.date}${ev.startTime ? ` at ${ev.startTime}` : ''}${ev.location ? ` · ${ev.location}` : ''}`,
+            }).show()
+          }
+        }
+      }
+    }
+  }
+
+  reminderTicker = setInterval(runTick, 30_000)
+  if (typeof reminderTicker.unref === 'function') reminderTicker.unref()
+}
+
 async function shutdownDesktopServices(): Promise<void> {
+  if (reminderTicker) {
+    clearInterval(reminderTicker)
+    reminderTicker = null
+  }
   syncWorker?.stop()
   syncWorker = null
   connectionManager = null

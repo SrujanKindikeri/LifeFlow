@@ -24,6 +24,7 @@ import NotesScreen from '../app/(tabs)/notes'
 import ActivityScreen from '../app/(tabs)/activity'
 import ProfileScreen from '../app/(tabs)/profile'
 import NotificationsScreen from '../app/notifications'
+import CalendarScreen from '../app/calendar'
 import VaultScreen from '../app/vault'
 import AssistantScreen from '../app/assistant'
 import CommandCenterScreen from '../app/command-center'
@@ -40,6 +41,7 @@ type NavRootParamList = {
   Auth: NavigatorScreenParams<AuthStackParamList>
   MainTabs: NavigatorScreenParams<MainTabsParamList>
   Notifications: undefined
+  Calendar: undefined
   Vault: undefined
   Assistant: undefined
   CommandCenter: undefined
@@ -72,6 +74,7 @@ const LINKING_CONFIG: LinkingOptions<NavRootParamList> = {
         },
       },
       Notifications: 'notifications',
+      Calendar: 'calendar',
       Vault: 'vault',
       Assistant: 'assistant',
       CommandCenter: 'command-center',
@@ -255,6 +258,7 @@ function RootNavigationGate() {
                 component={NotificationsScreen}
                 options={{ presentation: 'modal', headerShown: false }}
               />
+              <RootStack.Screen name="Calendar" component={CalendarScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Vault" component={VaultScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Assistant" component={AssistantScreen} options={{ headerShown: false }} />
             </>

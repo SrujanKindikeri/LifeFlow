@@ -7,7 +7,13 @@ import GroupBill from '@/models/GroupBill'
 import Project from '@/models/Project'
 import ProjectMembership from '@/models/ProjectMembership'
 import ProjectMessage from '@/models/ProjectMessage'
-import { groupBillSchema, moneyRecordSchema, moneyPaymentSchema } from '@/lib/validations'
+import CalendarEvent from '@/models/CalendarEvent'
+import { groupBillSchema, moneyRecordSchema, moneyPaymentSchema, calendarEventSchema, calendarEventPatchSchema } from '@/lib/validations'
+import {
+  buildValidatedEventFields,
+  serializeCalendarEvent,
+  applyScopedEventDelete,
+} from '@/lib/calendar/server'
 import { calcBalance, deriveStatus, rupeesToPaise } from '@/lib/moneyCalculator'
 import { calculateBill } from '@/lib/billCalculator'
 import { maskEmail } from '@/lib/auth/email-templates'
@@ -1120,4 +1126,134 @@ export async function applyProfileSettingsMutation(
     newRevision: 1,
     serverUpdatedAt: updated.updatedAt.toISOString(),
   }
+}
+
+// ─── Calendar Events ──────────────────────────────────────────────────────────
+
+export async function applyCalendarEventMutation(
+  mutationId: string,
+  entityId: string,
+  op: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: Record<string, any>,
+  serverRevision: number | undefined,
+  userId: string,
+  lifeFlowId: string,
+): Promise<SyncMutationResult> {
+  if (op === 'create') {
+    const parsed = calendarEventSchema.safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+
+    const existing = await CalendarEvent.findOne({ userId, lastMutationId: mutationId })
+    if (existing) {
+      return {
+        mutationId,
+        entityId: existing._id.toString(),
+        serverId: existing._id.toString(),
+        status: 'accepted',
+        newRevision: existing.serverRevision ?? 1,
+      }
+    }
+
+    const validated = await buildValidatedEventFields(parsed.data, {}, userId)
+    if (!validated.ok) {
+      return { mutationId, entityId, status: 'rejected', reason: validated.error }
+    }
+
+    const created = await CalendarEvent.create({
+      ...validated.fields,
+      userId,
+      lifeFlowId,
+      serverRevision: 1,
+      lastMutationId: mutationId,
+    })
+
+    return {
+      mutationId,
+      entityId,
+      serverId: created._id.toString(),
+      status: 'accepted',
+      newRevision: 1,
+      serverUpdatedAt: created.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'update') {
+    if (!isValidObjectId(entityId)) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid event ID' }
+    }
+    const parsed = calendarEventPatchSchema.safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+
+    const current = await CalendarEvent.findOne({ _id: entityId, userId })
+    if (!current) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Calendar event not found' }
+    }
+    if (current.lastMutationId === mutationId) {
+      return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
+    }
+
+    const currentRev = current.serverRevision ?? 0
+    if (serverRevision !== undefined && currentRev > serverRevision) {
+      return {
+        mutationId,
+        entityId,
+        status: 'conflict',
+        reason: 'Concurrent modification',
+        serverRecord: serializeCalendarEvent(current),
+        newRevision: currentRev,
+      }
+    }
+
+    const validated = await buildValidatedEventFields(
+      parsed.data,
+      {
+        startDate: current.startDate,
+        endDate: current.endDate,
+        startTime: current.startTime,
+        endTime: current.endTime,
+        allDay: current.allDay,
+        timezone: current.timezone,
+        category: current.category,
+      },
+      userId,
+    )
+    if (!validated.ok) {
+      return { mutationId, entityId, status: 'rejected', reason: validated.error }
+    }
+
+    const newRev = currentRev + 1
+    const updated = await CalendarEvent.findOneAndUpdate(
+      { _id: entityId, userId },
+      { $set: { ...validated.fields, serverRevision: newRev, lastMutationId: mutationId } },
+      { returnDocument: 'after' },
+    )
+    if (!updated) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Calendar event not found' }
+    }
+
+    return {
+      mutationId,
+      entityId,
+      status: 'accepted',
+      newRevision: newRev,
+      serverUpdatedAt: updated.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid event ID' }
+    }
+    await applyScopedEventDelete({ id: entityId, userId, scope: 'series' })
+    return { mutationId, entityId, status: 'accepted' }
+  }
+
+  return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }

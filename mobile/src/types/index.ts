@@ -174,8 +174,113 @@ export interface DashboardPayload {
   insights: Array<{ text: string; icon: string }>
 }
 
-export type SyncEntityType = 'expense' | 'note'
+export type SyncEntityType = 'expense' | 'note' | 'task' | 'calendarEvent'
 export type MutationOp = 'create' | 'update' | 'delete'
+
+export type TaskPriority = 'low' | 'medium' | 'high'
+export type TaskRecurring = 'none' | 'daily' | 'weekly' | 'monthly'
+
+export interface TaskRecord {
+  _id: string
+  userId: string
+  title: string
+  description?: string
+  completed: boolean
+  priority: TaskPriority
+  dueDate?: string
+  dueTime?: string
+  recurring: TaskRecurring
+  projectId?: string | null
+  serverRevision: number
+  syncStatus?: SyncStatus
+  createdAt: string
+  updatedAt: string
+}
+
+export type CalendarCategory =
+  | 'personal'
+  | 'class'
+  | 'meeting'
+  | 'appointment'
+  | 'deadline'
+  | 'work'
+  | 'health'
+  | 'other'
+
+export type RecurrenceFrequency = 'none' | 'daily' | 'weekly' | 'monthly' | 'custom'
+
+export interface CalendarRecurrence {
+  frequency: RecurrenceFrequency
+  interval: number
+  daysOfWeek: number[]
+  endDate?: string | null
+  count?: number | null
+}
+
+export interface CalendarAttendee {
+  name: string
+  email?: string
+  personId?: string
+  lifeFlowId?: string
+}
+
+export interface CalendarEventRecord {
+  _id: string
+  userId: string
+  title: string
+  description?: string
+  category: CalendarCategory
+  color?: string
+  location?: string
+  startAt: string
+  endAt: string
+  startDate: string
+  endDate: string
+  startTime?: string
+  endTime?: string
+  allDay: boolean
+  timezone: string
+  attendees?: CalendarAttendee[]
+  recurrence: CalendarRecurrence
+  excludedDates: string[]
+  seriesMasterId?: string | null
+  occurrenceDate?: string | null
+  reminderMinutesBefore: number[]
+  remindersSent?: string[]
+  lastReminderStatus?: string | null
+  lastReminderAt?: string | null
+  serverRevision: number
+  syncStatus?: SyncStatus
+  createdAt: string
+  updatedAt: string
+}
+
+export interface UnifiedMobileCalendarItem {
+  occurrenceId: string
+  id: string
+  date: string
+  endDate?: string
+  type: 'calendar_event' | 'task' | 'habit' | 'money' | 'group_bill' | 'subscription' | 'goal' | 'project'
+  category?: string
+  title: string
+  description?: string
+  location?: string
+  startTime?: string
+  endTime?: string
+  allDay?: boolean
+  timezone?: string
+  color?: string
+  status?: string
+  overdue?: boolean
+  isRecurring?: boolean
+  recurrence?: CalendarRecurrence
+  occurrenceDate?: string
+  seriesMasterId?: string | null
+  reminderMinutesBefore?: number[]
+  lastReminderStatus?: string | null
+  attendees?: CalendarAttendee[]
+  metadata?: Record<string, unknown>
+}
 
 export interface PendingMutation {
   id: number

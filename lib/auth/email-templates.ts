@@ -3672,6 +3672,72 @@ export function buildNoteReminderEmail(opts: NoteReminderEmailOptions): {
   return { subject, html, text }
 }
 
+// ─── Calendar Event Reminder ──────────────────────────────────────────────────
+
+export interface CalendarReminderEmailOptions {
+  toName: string
+  eventTitle: string
+  categoryLabel: string
+  whenLabel: string
+  location?: string
+  minutesBefore: number
+  appUrl: string
+}
+
+export function buildCalendarReminderEmail(opts: CalendarReminderEmailOptions): {
+  subject: string; html: string; text: string
+} {
+  const { toName, eventTitle, categoryLabel, whenLabel, location, minutesBefore, appUrl } = opts
+  const firstName = toName.split(' ')[0] ?? toName
+  const timingText =
+    minutesBefore === 0
+      ? 'Starting now'
+      : minutesBefore < 60
+        ? `Starts in ${minutesBefore} min`
+        : `Starts in ${Math.round((minutesBefore / 60) * 10) / 10} hr`
+  const subject = `Calendar reminder: ${eventTitle} (${timingText})`
+
+  const html = wrapHtml(`
+    ${buildNotificationIconHtml('📅', 'AM' as const, '20px', { size: 72 })}
+
+    <h2 style="margin:0 0 4px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;
+               font-size:20px;font-weight:700;color:#0f172a;">
+      ${escapeHtml(timingText)}
+    </h2>
+    <p style="margin:0 0 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;
+              font-size:14px;color:#64748b;">
+      ${escapeHtml(whenLabel)}
+    </p>
+
+    <table width="100%" cellpadding="0" cellspacing="0"
+           style="border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;margin:0 0 24px;">
+      <tr>
+        <td style="padding:20px 24px;">
+          <p style="margin:0 0 6px;font-size:11px;font-weight:600;color:#94a3b8;
+                    text-transform:uppercase;letter-spacing:0.7px;">${escapeHtml(categoryLabel)}</p>
+          <p style="margin:0 0 ${location ? '8px' : '0'};font-size:16px;font-weight:600;
+                    color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;">
+            ${escapeHtml(eventTitle)}
+          </p>
+          ${location ? `<p style="margin:0;font-size:13px;color:#475569;">Location: ${escapeHtml(location)}</p>` : ''}
+        </td>
+      </tr>
+    </table>
+
+    ${buildNotifCta(`${appUrl}/app/calendar`, 'Open Calendar')}
+    ${notifFooter(appUrl)}
+  `)
+
+  const text =
+    `Hi ${firstName},\n\n` +
+    `${timingText}: ${eventTitle} (${categoryLabel})\n` +
+    `When: ${whenLabel}\n` +
+    (location ? `Location: ${location}\n` : '') +
+    `\nOpen Calendar: ${appUrl}/app/calendar\n\n— The LifeFlow Team`
+
+  return { subject, html, text }
+}
+
 // ─── Project Deadline Reminder ────────────────────────────────────────────────
 
 export interface ProjectDeadlineEmailOptions {

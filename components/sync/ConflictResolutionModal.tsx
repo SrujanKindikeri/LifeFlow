@@ -47,6 +47,7 @@ const ENTITY_LABELS: Record<SyncEntityType, string> = {
   groupBill:       'Group Bill',
   projectMessage:  'Project Message',
   profileSettings: 'Profile Settings',
+  calendarEvent:   'Calendar Event',
 }
 
 const IMPORTANT_FIELDS: Record<SyncEntityType, string[]> = {
@@ -63,6 +64,7 @@ const IMPORTANT_FIELDS: Record<SyncEntityType, string[]> = {
   groupBill:       ['name', 'date', 'total', 'splitMode'],
   projectMessage:  ['text'],
   profileSettings: ['name', 'currency', 'timezone'],
+  calendarEvent:   ['title', 'category', 'startDate', 'startTime', 'location'],
 }
 
 // ─── Field value formatter ────────────────────────────────────────────────────

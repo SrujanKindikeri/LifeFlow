@@ -9,6 +9,7 @@ import type {
   AiProviderStatus,
   AssistantPeriod,
   BudgetSummary,
+  CalendarEventRecord,
   CommandCenterOverview,
   DashboardPayload,
   ExpenseCategory,
@@ -19,7 +20,9 @@ import type {
   NotificationLogEntry,
   PaymentMethod,
   PersonalAiContext,
+  TaskRecord,
   TransactionRecord,
+  UnifiedMobileCalendarItem,
   VaultAccessLogItem,
   VaultDocumentItem,
   VaultFolderItem,
@@ -592,5 +595,72 @@ export const commandCenterApi = {
       '/api/admin/command-center/operations',
       { method: 'POST', body: input },
     )
+  },
+}
+
+// ── Tasks & Calendar ──────────────────────────────────────────────────────────
+
+export const tasksApi = {
+  list(params?: { completed?: boolean; date?: string }) {
+    const qs = new URLSearchParams()
+    if (params?.completed !== undefined) qs.set('completed', String(params.completed))
+    if (params?.date) qs.set('date', params.date)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${suffix}`, { method: 'GET' })
+  },
+  update(
+    id: string,
+    patch: Partial<{
+      title: string
+      description: string
+      completed: boolean
+      priority: TaskRecord['priority']
+      dueDate: string
+      dueTime: string
+      recurring: TaskRecord['recurring']
+    }>,
+  ) {
+    return apiRequest<{ task: TaskRecord }>(`/api/tasks/${id}`, { method: 'PATCH', body: patch })
+  },
+}
+
+export const calendarApi = {
+  getTimeline(params: { from: string; to: string; tz?: string; q?: string; category?: string }) {
+    const qs = new URLSearchParams({ from: params.from, to: params.to })
+    if (params.tz) qs.set('tz', params.tz)
+    if (params.q) qs.set('q', params.q)
+    if (params.category && params.category !== 'all') qs.set('category', params.category)
+    return apiRequest<{
+      events: UnifiedMobileCalendarItem[]
+      byDate: Record<string, UnifiedMobileCalendarItem[]>
+      from: string
+      to: string
+      today?: string
+      timezone?: string
+      upcoming?: UnifiedMobileCalendarItem[]
+      overdueTasks?: TaskRecord[]
+      unscheduledTasks?: TaskRecord[]
+    }>(`/api/calendar?${qs.toString()}`, { method: 'GET' })
+  },
+  createEvent(input: Record<string, unknown>) {
+    return apiRequest<{ event: CalendarEventRecord }>('/api/calendar/events', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  updateEvent(id: string, patch: Record<string, unknown>) {
+    return apiRequest<{ event: CalendarEventRecord }>(`/api/calendar/events/${id}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  deleteEvent(id: string, params?: { scope?: 'series' | 'occurrence'; occurrenceDate?: string }) {
+    const qs = new URLSearchParams()
+    if (params?.scope) qs.set('scope', params.scope)
+    if (params?.occurrenceDate) qs.set('occurrenceDate', params.occurrenceDate)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return apiRequest<{ message: string; deletedMode?: string }>(`/api/calendar/events/${id}${suffix}`, {
+      method: 'DELETE',
+    })
   },
 }

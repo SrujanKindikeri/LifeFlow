@@ -21,6 +21,7 @@ export const ALL_SYNC_ENTITY_TYPES: DesktopEntityType[] = [
   'groupBill',
   'projectMessage',
   'profileSettings',
+  'calendarEvent',
 ]
 
 export interface DesktopSyncState {

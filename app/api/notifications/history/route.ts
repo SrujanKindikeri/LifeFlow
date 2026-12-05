@@ -67,6 +67,7 @@ const TYPE_LABELS: Record<string, string> = {
   MONEY_PAYMENT_SETTLED:      'Settlement Receipt',
   MONEY_SUBSCRIPTION_BILLED:  'Subscription Billing Receipt',
   NOTE_REMINDER:              'Note Reminder',
+  CALENDAR_REMINDER:          'Calendar Reminder',
   PROJECT_DEADLINE:           'Project Deadline',
   SUBSCRIPTION_RENEWAL:       'Subscription Renewal',
 }
@@ -94,6 +95,7 @@ const TYPE_MODULE: Record<string, string> = {
   MONEY_PAYMENT_SETTLED:      'expenses',
   MONEY_SUBSCRIPTION_BILLED:  'subscriptions',
   NOTE_REMINDER:              'notes',
+  CALENDAR_REMINDER:          'calendar',
   PROJECT_DEADLINE:           'projects',
   SUBSCRIPTION_RENEWAL:       'subscriptions',
 }
@@ -170,6 +172,7 @@ export async function GET(req: NextRequest) {
         tasks:         ['TASK_DUE_SOON', 'TASK_INCOMPLETE_TODAY', 'TASK_TOMORROW'],
         habits:        ['HABIT_REMINDER', 'HABIT_TOMORROW'],
         notes:         ['NOTE_REMINDER'],
+        calendar:      ['CALENDAR_REMINDER'],
         projects:      ['PROJECT_DEADLINE'],
         expenses:      [
           'SPENDING_ALERT',

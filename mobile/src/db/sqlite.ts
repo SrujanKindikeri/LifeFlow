@@ -1,6 +1,7 @@
 import type {
   ActivityRecord,
   BudgetSummary,
+  CalendarEventRecord,
   DashboardPayload,
   MutationOp,
   NoteRecord,
@@ -8,6 +9,7 @@ import type {
   PendingMutation,
   SyncEntityType,
   SyncStatus,
+  TaskRecord,
   TransactionRecord,
 } from '../types'
 
@@ -181,7 +183,79 @@ export class MobileOfflineDatabase {
         detected_at TEXT NOT NULL,
         resolution TEXT NOT NULL DEFAULT 'pending'
       );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        completed INTEGER NOT NULL DEFAULT 0,
+        priority TEXT NOT NULL DEFAULT 'medium',
+        due_date TEXT,
+        due_time TEXT,
+        recurring TEXT NOT NULL DEFAULT 'none',
+        project_id TEXT,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_user_due
+        ON tasks(user_id, deleted, completed, due_date);
+
+      CREATE TABLE IF NOT EXISTS calendar_events (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        category TEXT NOT NULL DEFAULT 'personal',
+        color TEXT,
+        location TEXT,
+        start_at TEXT NOT NULL,
+        end_at TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        start_time TEXT,
+        end_time TEXT,
+        all_day INTEGER NOT NULL DEFAULT 0,
+        timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+        attendees_json TEXT NOT NULL DEFAULT '[]',
+        recurrence_json TEXT NOT NULL DEFAULT '{}',
+        excluded_dates_json TEXT NOT NULL DEFAULT '[]',
+        series_master_id TEXT,
+        occurrence_date TEXT,
+        reminder_minutes_json TEXT NOT NULL DEFAULT '[15]',
+        reminders_sent_json TEXT NOT NULL DEFAULT '[]',
+        last_reminder_status TEXT,
+        last_reminder_at TEXT,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cal_user_start
+        ON calendar_events(user_id, deleted, start_date);
     `)
+  }
+
+  private tableForEntity(entityType: SyncEntityType): 'transactions' | 'notes' | 'tasks' | 'calendar_events' {
+    switch (entityType) {
+      case 'expense':
+        return 'transactions'
+      case 'task':
+        return 'tasks'
+      case 'calendarEvent':
+        return 'calendar_events'
+      case 'note':
+      default:
+        return 'notes'
+    }
   }
 
   // ── Sync metadata & cursors ─────────────────────────────────────────────────
@@ -636,6 +710,351 @@ export class MobileOfflineDatabase {
     this.enqueueMutation(userId, 'note', id, 'delete', {}, 0)
   }
 
+  // ── Tasks ───────────────────────────────────────────────────────────────────
+
+  listTasks(userId: string): TaskRecord[] {
+    const rows = this.db.getAllSync<{
+      user_id: string
+      id: string
+      title: string
+      description: string | null
+      completed: number
+      priority: TaskRecord['priority']
+      due_date: string | null
+      due_time: string | null
+      recurring: TaskRecord['recurring']
+      project_id: string | null
+      server_revision: number
+      sync_status: SyncStatus
+      created_at: string
+      updated_at: string
+    }>(
+      `SELECT * FROM tasks WHERE user_id = ? AND deleted = 0 ORDER BY due_date ASC, updated_at DESC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      _id: r.id,
+      userId: r.user_id,
+      title: r.title,
+      description: r.description ?? undefined,
+      completed: Boolean(r.completed),
+      priority: r.priority ?? 'medium',
+      dueDate: r.due_date ?? undefined,
+      dueTime: r.due_time ?? undefined,
+      recurring: r.recurring ?? 'none',
+      projectId: r.project_id ?? null,
+      serverRevision: r.server_revision ?? 0,
+      syncStatus: r.sync_status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }))
+  }
+
+  upsertSyncedTasks(userId: string, items: TaskRecord[]): void {
+    for (const t of items) {
+      if (this.hasTombstone(userId, 'task', t._id)) continue
+      const existing = this.db.getFirstSync<{ sync_status: string }>(
+        'SELECT sync_status FROM tasks WHERE user_id = ? AND id = ?',
+        userId,
+        t._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO tasks (
+          user_id, id, title, description, completed, priority, due_date, due_time,
+          recurring, project_id, server_revision, sync_status, deleted, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?)
+        ON CONFLICT(user_id, id) DO UPDATE SET
+          title = excluded.title,
+          description = excluded.description,
+          completed = excluded.completed,
+          priority = excluded.priority,
+          due_date = excluded.due_date,
+          due_time = excluded.due_time,
+          recurring = excluded.recurring,
+          project_id = excluded.project_id,
+          server_revision = excluded.server_revision,
+          sync_status = 'synced',
+          deleted = 0,
+          updated_at = excluded.updated_at`,
+        userId,
+        t._id,
+        t.title,
+        t.description ?? null,
+        t.completed ? 1 : 0,
+        t.priority ?? 'medium',
+        t.dueDate ?? null,
+        t.dueTime ?? null,
+        t.recurring ?? 'none',
+        t.projectId ?? null,
+        t.serverRevision ?? 0,
+        t.createdAt ?? new Date().toISOString(),
+        t.updatedAt ?? new Date().toISOString(),
+      )
+    }
+  }
+
+  updateTaskOffline(
+    userId: string,
+    id: string,
+    patch: Partial<{ completed: boolean; dueDate: string; dueTime: string; recurring: TaskRecord['recurring'] }>,
+  ): TaskRecord | null {
+    const existing = this.listTasks(userId).find((t) => t._id === id)
+    if (!existing) return null
+    const nowIso = new Date().toISOString()
+    const merged: TaskRecord = { ...existing, ...patch, syncStatus: 'pending_sync', updatedAt: nowIso }
+    this.db.runSync(
+      `UPDATE tasks
+       SET completed = ?, due_date = ?, due_time = ?, recurring = ?, sync_status = 'pending_sync', updated_at = ?
+       WHERE user_id = ? AND id = ?`,
+      merged.completed ? 1 : 0,
+      merged.dueDate ?? null,
+      merged.dueTime ?? null,
+      merged.recurring ?? 'none',
+      nowIso,
+      userId,
+      id,
+    )
+    this.enqueueMutation(userId, 'task', id, 'update', patch, existing.serverRevision ?? 0)
+    return merged
+  }
+
+  // ── Calendar Events ─────────────────────────────────────────────────────────
+
+  listCalendarEvents(userId: string): CalendarEventRecord[] {
+    const rows = this.db.getAllSync<{
+      user_id: string
+      id: string
+      title: string
+      description: string | null
+      category: CalendarEventRecord['category']
+      color: string | null
+      location: string | null
+      start_at: string
+      end_at: string
+      start_date: string
+      end_date: string
+      start_time: string | null
+      end_time: string | null
+      all_day: number
+      timezone: string
+      attendees_json: string
+      recurrence_json: string
+      excluded_dates_json: string
+      series_master_id: string | null
+      occurrence_date: string | null
+      reminder_minutes_json: string
+      reminders_sent_json: string
+      last_reminder_status: string | null
+      last_reminder_at: string | null
+      server_revision: number
+      sync_status: SyncStatus
+      created_at: string
+      updated_at: string
+    }>(
+      `SELECT * FROM calendar_events WHERE user_id = ? AND deleted = 0 ORDER BY start_date ASC, start_time ASC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      _id: r.id,
+      userId: r.user_id,
+      title: r.title,
+      description: r.description ?? undefined,
+      category: r.category ?? 'personal',
+      color: r.color ?? undefined,
+      location: r.location ?? undefined,
+      startAt: r.start_at,
+      endAt: r.end_at,
+      startDate: r.start_date,
+      endDate: r.end_date,
+      startTime: r.start_time ?? undefined,
+      endTime: r.end_time ?? undefined,
+      allDay: Boolean(r.all_day),
+      timezone: r.timezone || 'Asia/Kolkata',
+      attendees: safeParseJson(r.attendees_json, []),
+      recurrence: safeParseJson(r.recurrence_json, { frequency: 'none', interval: 1, daysOfWeek: [] }),
+      excludedDates: safeParseJson(r.excluded_dates_json, []),
+      seriesMasterId: r.series_master_id ?? null,
+      occurrenceDate: r.occurrence_date ?? null,
+      reminderMinutesBefore: safeParseJson(r.reminder_minutes_json, [15]),
+      remindersSent: safeParseJson(r.reminders_sent_json, []),
+      lastReminderStatus: r.last_reminder_status ?? null,
+      lastReminderAt: r.last_reminder_at ?? null,
+      serverRevision: r.server_revision ?? 0,
+      syncStatus: r.sync_status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }))
+  }
+
+  upsertSyncedCalendarEvents(userId: string, items: CalendarEventRecord[]): void {
+    for (const ev of items) {
+      if (this.hasTombstone(userId, 'calendarEvent', ev._id)) continue
+      const existing = this.db.getFirstSync<{ sync_status: string }>(
+        'SELECT sync_status FROM calendar_events WHERE user_id = ? AND id = ?',
+        userId,
+        ev._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO calendar_events (
+          user_id, id, title, description, category, color, location,
+          start_at, end_at, start_date, end_date, start_time, end_time, all_day, timezone,
+          attendees_json, recurrence_json, excluded_dates_json, series_master_id, occurrence_date,
+          reminder_minutes_json, reminders_sent_json, last_reminder_status, last_reminder_at,
+          server_revision, sync_status, deleted, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?)
+        ON CONFLICT(user_id, id) DO UPDATE SET
+          title = excluded.title,
+          description = excluded.description,
+          category = excluded.category,
+          color = excluded.color,
+          location = excluded.location,
+          start_at = excluded.start_at,
+          end_at = excluded.end_at,
+          start_date = excluded.start_date,
+          end_date = excluded.end_date,
+          start_time = excluded.start_time,
+          end_time = excluded.end_time,
+          all_day = excluded.all_day,
+          timezone = excluded.timezone,
+          attendees_json = excluded.attendees_json,
+          recurrence_json = excluded.recurrence_json,
+          excluded_dates_json = excluded.excluded_dates_json,
+          series_master_id = excluded.series_master_id,
+          occurrence_date = excluded.occurrence_date,
+          reminder_minutes_json = excluded.reminder_minutes_json,
+          reminders_sent_json = excluded.reminders_sent_json,
+          last_reminder_status = excluded.last_reminder_status,
+          last_reminder_at = excluded.last_reminder_at,
+          server_revision = excluded.server_revision,
+          sync_status = 'synced',
+          deleted = 0,
+          updated_at = excluded.updated_at`,
+        userId,
+        ev._id,
+        ev.title,
+        ev.description ?? '',
+        ev.category ?? 'personal',
+        ev.color ?? null,
+        ev.location ?? '',
+        ev.startAt ?? ev.createdAt,
+        ev.endAt ?? ev.createdAt,
+        ev.startDate,
+        ev.endDate ?? ev.startDate,
+        ev.startTime ?? null,
+        ev.endTime ?? null,
+        ev.allDay ? 1 : 0,
+        ev.timezone || 'Asia/Kolkata',
+        JSON.stringify(ev.attendees ?? []),
+        JSON.stringify(ev.recurrence ?? { frequency: 'none', interval: 1, daysOfWeek: [] }),
+        JSON.stringify(ev.excludedDates ?? []),
+        ev.seriesMasterId ?? null,
+        ev.occurrenceDate ?? null,
+        JSON.stringify(ev.reminderMinutesBefore ?? [15]),
+        JSON.stringify(ev.remindersSent ?? []),
+        ev.lastReminderStatus ?? null,
+        ev.lastReminderAt ?? null,
+        ev.serverRevision ?? 0,
+        ev.createdAt ?? new Date().toISOString(),
+        ev.updatedAt ?? new Date().toISOString(),
+      )
+    }
+  }
+
+  createCalendarEventOffline(
+    userId: string,
+    input: Omit<CalendarEventRecord, '_id' | 'userId' | 'serverRevision' | 'syncStatus' | 'createdAt' | 'updatedAt'>,
+  ): CalendarEventRecord {
+    const id = newLocalEntityId()
+    const nowIso = new Date().toISOString()
+    const record: CalendarEventRecord = {
+      ...input,
+      _id: id,
+      userId,
+      serverRevision: 0,
+      syncStatus: 'pending_sync',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    this.upsertSyncedCalendarEvents(userId, [record])
+    this.db.runSync(
+      `UPDATE calendar_events SET sync_status = 'pending_sync' WHERE user_id = ? AND id = ?`,
+      userId,
+      id,
+    )
+    this.enqueueMutation(userId, 'calendarEvent', id, 'create', input as Record<string, unknown>, 0)
+    return record
+  }
+
+  updateCalendarEventOffline(
+    userId: string,
+    id: string,
+    patch: Partial<CalendarEventRecord>,
+  ): CalendarEventRecord | null {
+    const existing = this.listCalendarEvents(userId).find((e) => e._id === id)
+    if (!existing) return null
+    const nowIso = new Date().toISOString()
+    const merged: CalendarEventRecord = {
+      ...existing,
+      ...patch,
+      syncStatus: 'pending_sync',
+      updatedAt: nowIso,
+    }
+    this.db.runSync(
+      `UPDATE calendar_events
+       SET title = ?, description = ?, category = ?, color = ?, location = ?,
+           start_date = ?, end_date = ?, start_time = ?, end_time = ?, all_day = ?,
+           timezone = ?, attendees_json = ?, recurrence_json = ?, excluded_dates_json = ?,
+           reminder_minutes_json = ?, sync_status = 'pending_sync', updated_at = ?
+       WHERE user_id = ? AND id = ?`,
+      merged.title,
+      merged.description ?? '',
+      merged.category,
+      merged.color ?? null,
+      merged.location ?? '',
+      merged.startDate,
+      merged.endDate,
+      merged.startTime ?? null,
+      merged.endTime ?? null,
+      merged.allDay ? 1 : 0,
+      merged.timezone,
+      JSON.stringify(merged.attendees ?? []),
+      JSON.stringify(merged.recurrence),
+      JSON.stringify(merged.excludedDates ?? []),
+      JSON.stringify(merged.reminderMinutesBefore ?? [15]),
+      nowIso,
+      userId,
+      id,
+    )
+    if (id.startsWith('local_')) {
+      this.coalesceLocalCreate(userId, 'calendarEvent', id, merged as unknown as Record<string, unknown>)
+    } else {
+      this.enqueueMutation(userId, 'calendarEvent', id, 'update', patch as Record<string, unknown>, existing.serverRevision ?? 0)
+    }
+    return merged
+  }
+
+  deleteCalendarEventOffline(userId: string, id: string): void {
+    const nowIso = new Date().toISOString()
+    this.db.runSync(
+      `UPDATE calendar_events SET deleted = 1, sync_status = 'pending_sync', updated_at = ? WHERE user_id = ? AND id = ?`,
+      nowIso,
+      userId,
+      id,
+    )
+    this.recordTombstone(userId, 'calendarEvent', id, nowIso)
+    if (id.startsWith('local_')) {
+      this.db.runSync(
+        `DELETE FROM pending_mutations WHERE user_id = ? AND entity_type = 'calendarEvent' AND entity_id = ?`,
+        userId,
+        id,
+      )
+      return
+    }
+    this.enqueueMutation(userId, 'calendarEvent', id, 'delete', {}, 0)
+  }
+
   // ── Cached read views (Budgets, Notifications, Activities, Dashboard) ───────
 
   saveBudgets(userId: string, month: string, items: BudgetSummary[]): void {
@@ -919,7 +1338,7 @@ export class MobileOfflineDatabase {
     newRevision: number,
     serverUpdatedAt?: string,
   ): void {
-    const table = entityType === 'expense' ? 'transactions' : 'notes'
+    const table = this.tableForEntity(entityType)
     const updatedAt = serverUpdatedAt ?? new Date().toISOString()
     this.db.runSync(
       `UPDATE ${table}
@@ -949,7 +1368,7 @@ export class MobileOfflineDatabase {
     newRevision: number,
     serverUpdatedAt?: string,
   ): void {
-    const table = entityType === 'expense' ? 'transactions' : 'notes'
+    const table = this.tableForEntity(entityType)
     this.db.runSync(
       `UPDATE ${table}
        SET server_revision = ?, sync_status = 'synced', updated_at = COALESCE(?, updated_at)
@@ -962,7 +1381,7 @@ export class MobileOfflineDatabase {
   }
 
   applyRemoteTombstones(userId: string, entityType: SyncEntityType, deletedIds: string[]): void {
-    const table = entityType === 'expense' ? 'transactions' : 'notes'
+    const table = this.tableForEntity(entityType)
     const nowIso = new Date().toISOString()
     for (const id of deletedIds) {
       this.recordTombstone(userId, entityType, id, nowIso)
@@ -1009,7 +1428,7 @@ export class MobileOfflineDatabase {
     localData: Record<string, unknown>,
     serverData: Record<string, unknown>,
   ): void {
-    const table = entityType === 'expense' ? 'transactions' : 'notes'
+    const table = this.tableForEntity(entityType)
     this.db.runSync(
       `UPDATE ${table} SET sync_status = 'conflict' WHERE user_id = ? AND id = ?`,
       userId,
@@ -1078,6 +1497,8 @@ export class MobileOfflineDatabase {
     const tables = [
       'transactions',
       'notes',
+      'tasks',
+      'calendar_events',
       'budgets',
       'notifications',
       'activities',

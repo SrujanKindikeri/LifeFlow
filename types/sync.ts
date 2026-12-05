@@ -31,6 +31,7 @@ export type SyncEntityType =
   | 'groupBill'
   | 'projectMessage'
   | 'profileSettings'
+  | 'calendarEvent'
 
 // ─── Mutation operations ──────────────────────────────────────────────────────
 
@@ -416,6 +417,41 @@ export interface LocalProfileSettings extends LocalEntityMeta {
   timezone: string
   appearancePreferences?: Record<string, unknown>
   notificationPreferences?: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalCalendarEvent extends LocalEntityMeta {
+  _id: string
+  userId: string
+  title: string
+  description?: string
+  category: 'personal' | 'class' | 'meeting' | 'appointment' | 'deadline' | 'work' | 'health' | 'other'
+  color?: string
+  location?: string
+  startAt: string
+  endAt: string
+  startDate: string
+  endDate: string
+  startTime?: string
+  endTime?: string
+  allDay: boolean
+  timezone: string
+  attendees: Array<{ name: string; email?: string; personId?: string; lifeFlowId?: string }>
+  recurrence: {
+    frequency: 'none' | 'daily' | 'weekly' | 'monthly' | 'custom'
+    interval: number
+    daysOfWeek: number[]
+    endDate?: string | null
+    count?: number | null
+  }
+  excludedDates: string[]
+  seriesMasterId?: string | null
+  occurrenceDate?: string | null
+  reminderMinutesBefore: number[]
+  remindersSent?: string[]
+  lastReminderStatus?: string | null
+  lastReminderAt?: string | null
   createdAt: string
   updatedAt: string
 }

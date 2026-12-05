@@ -17,6 +17,7 @@ export type DesktopEntityType =
   | 'groupBill'
   | 'projectMessage'
   | 'profileSettings'
+  | 'calendarEvent'
 
 export type SyncStatus = 'synced' | 'pending' | 'sync_failed' | 'conflict'
 export type MutationOp = 'create' | 'update' | 'delete'

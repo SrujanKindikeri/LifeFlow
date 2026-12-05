@@ -284,9 +284,17 @@ export default function ProfileScreen() {
       </GlassCard>
 
       {/* Notifications & Sync */}
-      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Notifications & Sync</Text>
+      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Notifications &amp; Sync</Text>
       <GlassCard style={{ marginBottom: 14 }}>
-        <TouchableOpacity onPress={() => router.push('/notifications')} style={styles.settingRow}>
+        <TouchableOpacity onPress={() => router.push('/calendar')} style={styles.settingRow}>
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Open LifeFlow Calendar</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={() => router.push('/notifications')}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
           <Text style={[styles.settingTitle, { color: palette.text }]}>Open Notification Center</Text>
           <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
         </TouchableOpacity>

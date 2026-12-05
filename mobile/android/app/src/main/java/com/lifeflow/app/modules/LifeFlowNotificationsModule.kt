@@ -194,6 +194,54 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun scheduleLocalReminderAsync(
+    id: String,
+    triggerAtMs: Double,
+    title: String,
+    body: String,
+    channelId: String?,
+    dataJson: String?,
+    promise: Promise
+  ) {
+    try {
+      createNotificationChannels()
+      if (!hasRuntimePermission()) {
+        promise.resolve(false)
+        return
+      }
+      val triggerMsLong = triggerAtMs.toLong()
+      if (triggerMsLong <= System.currentTimeMillis()) {
+        promise.resolve(false)
+        return
+      }
+      val resolvedChannel =
+        if (channelId == CHANNEL_SECURITY) CHANNEL_SECURITY else CHANNEL_DEFAULT
+      CalendarReminderReceiver.scheduleAlarm(
+        context = reactApplicationContext,
+        id = id,
+        triggerAtMs = triggerMsLong,
+        title = title,
+        body = body,
+        channelId = resolvedChannel,
+        dataJson = dataJson,
+      )
+      promise.resolve(true)
+    } catch (t: Throwable) {
+      promise.reject("E_NOTIF_SCHEDULE", t.message, t)
+    }
+  }
+
+  @ReactMethod
+  fun cancelLocalReminderAsync(id: String, promise: Promise) {
+    try {
+      CalendarReminderReceiver.cancelAlarm(reactApplicationContext, id)
+      promise.resolve(true)
+    } catch (t: Throwable) {
+      promise.reject("E_NOTIF_CANCEL", t.message, t)
+    }
+  }
+
+  @ReactMethod
   fun addListener(eventName: String) {
     // Required by React Native NativeEventEmitter contract.
   }

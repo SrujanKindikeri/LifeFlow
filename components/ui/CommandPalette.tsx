@@ -52,6 +52,7 @@ export function CommandPalette() {
     { id: 'nav-drafts',       label: 'Drafts',              icon: <BookOpen     size={14}/>, group: 'navigate', action: () => router.push('/app/drafts'),           keywords: ['draft', 'unfinished', 'continue'] },
     { id: 'search-drafts',    label: 'Search Drafts',       icon: <BookOpen     size={14}/>, group: 'navigate', action: () => router.push('/app/drafts'),           keywords: ['search draft', 'find draft'] },
     // Quick add (navigate to page with ?new=1 to trigger modal)
+    { id: 'new-calendar',     label: 'Add Calendar Event',  icon: <Plus         size={14}/>, group: 'create', action: () => router.push('/app/calendar?new=1'),     keywords: ['create event', 'class', 'meeting', 'schedule'] },
     { id: 'new-task',         label: 'Add Task',            icon: <Plus         size={14}/>, group: 'create', action: () => router.push('/app/tasks?new=1'),        keywords: ['create task'] },
     { id: 'new-note',         label: 'Add Note',            icon: <Plus         size={14}/>, group: 'create', action: () => router.push('/app/notes?new=1'),        keywords: ['create note'] },
     { id: 'new-habit',        label: 'Add Habit',           icon: <Plus         size={14}/>, group: 'create', action: () => router.push('/app/habits?new=1'),       keywords: ['create habit'] },

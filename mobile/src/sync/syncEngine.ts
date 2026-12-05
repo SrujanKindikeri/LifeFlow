@@ -1,6 +1,14 @@
 import { apiRequest, ApiAuthError, ApiNetworkError } from '../api/client'
 import type { MobileOfflineDatabase } from '../db/sqlite'
-import type { NoteRecord, SyncEntityType, SyncState, TransactionRecord } from '../types'
+import { syncDeviceCalendarReminders } from '../calendar/engine'
+import type {
+  CalendarEventRecord,
+  NoteRecord,
+  SyncEntityType,
+  SyncState,
+  TaskRecord,
+  TransactionRecord,
+} from '../types'
 
 interface RemoteSyncResult {
   mutationId: string
@@ -96,6 +104,9 @@ export class MobileSyncEngine {
       await this.pushDueMutations(userId)
       await this.pullEntityUpdates(userId, 'expense')
       await this.pullEntityUpdates(userId, 'note')
+      await this.pullEntityUpdates(userId, 'task')
+      await this.pullEntityUpdates(userId, 'calendarEvent')
+      await syncDeviceCalendarReminders(this.db, userId).catch(() => undefined)
 
       const syncedAt = new Date().toISOString()
       this.db.setMeta(userId, 'lastSyncedAt', syncedAt)
@@ -230,12 +241,19 @@ export class MobileSyncEngine {
         method: 'GET',
       })
 
-      if (res.deletedIds && res.deletedIds.length > 0) {
-        this.db.applyRemoteTombstones(userId, entityType, res.deletedIds)
+      const rawRecords = res.records ?? []
+      const deletedFromRecords = rawRecords
+        .filter((r) => Boolean(r.deleted))
+        .map((r) => String(r._id))
+      const allDeleted = Array.from(new Set([...(res.deletedIds ?? []), ...deletedFromRecords]))
+      if (allDeleted.length > 0) {
+        this.db.applyRemoteTombstones(userId, entityType, allDeleted)
       }
 
+      const activeRecords = rawRecords.filter((r) => !r.deleted)
+
       if (entityType === 'expense') {
-        const items: TransactionRecord[] = (res.records ?? []).map((r) => ({
+        const items: TransactionRecord[] = activeRecords.map((r) => ({
           _id: String(r._id),
           userId: String(r.userId ?? userId),
           amount: Number(r.amount ?? 0),
@@ -251,8 +269,63 @@ export class MobileSyncEngine {
           updatedAt: String(r.updatedAt ?? new Date().toISOString()),
         }))
         this.db.upsertSyncedTransactions(userId, items)
+      } else if (entityType === 'task') {
+        const items: TaskRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          title: String(r.title ?? ''),
+          description: typeof r.description === 'string' ? r.description : undefined,
+          completed: Boolean(r.completed),
+          priority: (r.priority as TaskRecord['priority']) ?? 'medium',
+          dueDate: typeof r.dueDate === 'string' ? r.dueDate : undefined,
+          dueTime: typeof r.dueTime === 'string' ? r.dueTime : undefined,
+          recurring: (r.recurring as TaskRecord['recurring']) ?? 'none',
+          projectId: typeof r.projectId === 'string' ? r.projectId : null,
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedTasks(userId, items)
+      } else if (entityType === 'calendarEvent') {
+        const items: CalendarEventRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          title: String(r.title ?? ''),
+          description: typeof r.description === 'string' ? r.description : undefined,
+          category: (r.category as CalendarEventRecord['category']) ?? 'personal',
+          color: typeof r.color === 'string' ? r.color : undefined,
+          location: typeof r.location === 'string' ? r.location : undefined,
+          startAt: String(r.startAt ?? r.createdAt ?? new Date().toISOString()),
+          endAt: String(r.endAt ?? r.createdAt ?? new Date().toISOString()),
+          startDate: String(r.startDate ?? new Date().toISOString().slice(0, 10)),
+          endDate: String(r.endDate ?? r.startDate ?? new Date().toISOString().slice(0, 10)),
+          startTime: typeof r.startTime === 'string' ? r.startTime : undefined,
+          endTime: typeof r.endTime === 'string' ? r.endTime : undefined,
+          allDay: Boolean(r.allDay),
+          timezone: String(r.timezone ?? 'Asia/Kolkata'),
+          attendees: Array.isArray(r.attendees) ? (r.attendees as CalendarEventRecord['attendees']) : [],
+          recurrence:
+            r.recurrence && typeof r.recurrence === 'object'
+              ? (r.recurrence as CalendarEventRecord['recurrence'])
+              : { frequency: 'none', interval: 1, daysOfWeek: [] },
+          excludedDates: Array.isArray(r.excludedDates) ? (r.excludedDates as string[]) : [],
+          seriesMasterId: typeof r.seriesMasterId === 'string' ? r.seriesMasterId : null,
+          occurrenceDate: typeof r.occurrenceDate === 'string' ? r.occurrenceDate : null,
+          reminderMinutesBefore: Array.isArray(r.reminderMinutesBefore)
+            ? (r.reminderMinutesBefore as number[])
+            : [15],
+          remindersSent: Array.isArray(r.remindersSent) ? (r.remindersSent as string[]) : [],
+          lastReminderStatus: typeof r.lastReminderStatus === 'string' ? r.lastReminderStatus : null,
+          lastReminderAt: typeof r.lastReminderAt === 'string' ? r.lastReminderAt : null,
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedCalendarEvents(userId, items)
       } else {
-        const items: NoteRecord[] = (res.records ?? []).map((r) => ({
+        const items: NoteRecord[] = activeRecords.map((r) => ({
           _id: String(r._id),
           userId: String(r.userId ?? userId),
           title: String(r.title ?? ''),

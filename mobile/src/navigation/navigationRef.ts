@@ -17,11 +17,17 @@ function dispatchNavigate(target: AppRouteInput, replaceMode: boolean): void {
   if (!navigationRef.isReady()) return
   const parsed = parseAppRouteTarget(target)
 
-  if (parsed.rootScreen === 'Notifications') {
+  if (
+    parsed.rootScreen === 'Notifications' ||
+    parsed.rootScreen === 'Calendar' ||
+    parsed.rootScreen === 'Vault' ||
+    parsed.rootScreen === 'Assistant' ||
+    parsed.rootScreen === 'CommandCenter'
+  ) {
     if (replaceMode) {
-      navigationRef.dispatch(StackActions.replace('Notifications'))
+      navigationRef.dispatch(StackActions.replace(parsed.rootScreen))
     } else {
-      navigationRef.navigate('Notifications')
+      navigationRef.navigate(parsed.rootScreen as never)
     }
     return
   }

@@ -20,6 +20,17 @@ import {
 } from './sqliteStore'
 import { DesktopSyncWorker } from './syncWorker'
 import type { DesktopConnectionManager } from './connectionManager'
+import {
+  addDaysYmd,
+  DESKTOP_CATEGORY_COLORS,
+  expandDesktopEventOccurrences,
+  formatYmdInTz,
+  isValidHm,
+  isValidIanaTz,
+  isValidYmd,
+  localDateTimeToUtc,
+  type DesktopCalendarCategory,
+} from './calendarEngine'
 
 export const DESKTOP_SID_COOKIE = 'lifeflow_desktop_sid'
 export const DESKTOP_PENDING_AUTH_COOKIE = 'lifeflow_desktop_pending'
@@ -514,8 +525,17 @@ export class DesktopLocalBridge {
 
       if (pathname === '/api/calendar' && method === 'GET') {
         await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () =>
-          this.buildOfflineCalendar(session),
+          this.buildOfflineCalendar(session, url.searchParams),
         )
+        return
+      }
+      if (pathname === '/api/calendar/events') {
+        await this.handleCalendarEventsCollection(res, session, method, url, jsonBody)
+        return
+      }
+      if (pathname.startsWith('/api/calendar/events/')) {
+        const id = decodeURIComponent(pathname.slice('/api/calendar/events/'.length))
+        await this.handleCalendarEventItem(res, session, method, url, id, jsonBody)
         return
       }
 
@@ -3521,15 +3541,498 @@ export class DesktopLocalBridge {
     return { results: matches.slice(0, 25) }
   }
 
-  private buildOfflineCalendar(session: DesktopSessionRecord) {
+  private async handleCalendarEventsCollection(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    method: string,
+    url: URL,
+    jsonBody: Record<string, unknown> | null,
+  ): Promise<void> {
     const userId = session.userId
+    if (method === 'GET') {
+      const cat = (url.searchParams.get('category') ?? 'all').trim().toLowerCase()
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      let events = this.store.listEntities(userId, 'calendarEvent')
+      if (cat && cat !== 'all') {
+        events = events.filter((e) => String(e.category ?? '').toLowerCase() === cat)
+      }
+      if (q) {
+        events = events.filter((e) =>
+          `${e.title ?? ''} ${e.description ?? ''} ${e.location ?? ''}`.toLowerCase().includes(q),
+        )
+      }
+      events.sort((a, b) => String(a.startDate ?? '').localeCompare(String(b.startDate ?? '')))
+      sendJson(res, 200, { events })
+      return
+    }
+
+    if (method === 'POST') {
+      const title = String(jsonBody?.title ?? '').trim()
+      const startDate = String(jsonBody?.startDate ?? '')
+      const endDate = String(jsonBody?.endDate ?? startDate)
+      if (!title || !isValidYmd(startDate) || !isValidYmd(endDate) || endDate < startDate) {
+        sendJson(res, 400, { error: 'Valid title, startDate, and endDate are required' })
+        return
+      }
+      const allDay = Boolean(jsonBody?.allDay)
+      const tzRaw = String(jsonBody?.timezone ?? session.user.timezone ?? 'Asia/Kolkata')
+      const timezone = isValidIanaTz(tzRaw) ? tzRaw : 'Asia/Kolkata'
+      const startTime = allDay ? undefined : String(jsonBody?.startTime || '09:00')
+      const endTime = allDay ? undefined : String(jsonBody?.endTime || startTime || '10:00')
+      if (!allDay && (!isValidHm(startTime ?? '') || !isValidHm(endTime ?? ''))) {
+        sendJson(res, 400, { error: 'Invalid time format (expected HH:MM)' })
+        return
+      }
+      const startAt = localDateTimeToUtc(startDate, allDay ? '00:00' : startTime!, timezone)
+      const endAt = localDateTimeToUtc(endDate, allDay ? '23:59' : endTime!, timezone)
+      if (endAt.getTime() < startAt.getTime()) {
+        sendJson(res, 400, { error: 'End time cannot be earlier than start time' })
+        return
+      }
+
+      const category = String(jsonBody?.category ?? 'personal') as DesktopCalendarCategory
+      const color =
+        typeof jsonBody?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(jsonBody.color)
+          ? jsonBody.color
+          : DESKTOP_CATEGORY_COLORS[category] ?? '#2563eb'
+      const nowIso = new Date().toISOString()
+      const id = newLocalId()
+      const eventRecord = {
+        _id: id,
+        userId,
+        title,
+        description: String(jsonBody?.description ?? ''),
+        category,
+        color,
+        location: String(jsonBody?.location ?? ''),
+        startAt: startAt.toISOString(),
+        endAt: endAt.toISOString(),
+        startDate,
+        endDate,
+        ...(startTime ? { startTime } : {}),
+        ...(endTime ? { endTime } : {}),
+        allDay,
+        timezone,
+        attendees: Array.isArray(jsonBody?.attendees) ? jsonBody.attendees : [],
+        recurrence:
+          jsonBody?.recurrence && typeof jsonBody.recurrence === 'object'
+            ? jsonBody.recurrence
+            : { frequency: 'none', interval: 1, daysOfWeek: [], endDate: null, count: null },
+        excludedDates: [],
+        reminderMinutesBefore: Array.isArray(jsonBody?.reminderMinutesBefore)
+          ? jsonBody.reminderMinutesBefore
+          : [15],
+        remindersSent: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        serverRevision: 0,
+      }
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'calendarEvent',
+        entityId: id,
+        operation: 'create',
+        recordData: eventRecord,
+        outboxPayload: eventRecord,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 201, { event: eventRecord })
+      return
+    }
+    sendJson(res, 405, { error: 'Method not allowed' })
+  }
+
+  private async handleCalendarEventItem(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    method: string,
+    url: URL,
+    id: string,
+    jsonBody: Record<string, unknown> | null,
+  ): Promise<void> {
+    const userId = session.userId
+    const existing = this.store.getEntity(userId, 'calendarEvent', id)
+    if (!existing) {
+      sendJson(res, 404, { error: 'Event not found' })
+      return
+    }
+    const resolvedId = existing._id
+
+    if (method === 'GET') {
+      sendJson(res, 200, { event: existing })
+      return
+    }
+
+    if (method === 'PATCH') {
+      const scope = jsonBody?.scope === 'occurrence' ? 'occurrence' : 'series'
+      const occDate = typeof jsonBody?.occurrenceDate === 'string' ? jsonBody.occurrenceDate : ''
+      const nowIso = new Date().toISOString()
+
+      if (scope === 'occurrence' && existing.recurrence?.frequency && existing.recurrence.frequency !== 'none') {
+        if (!isValidYmd(occDate)) {
+          sendJson(res, 400, { error: 'Valid occurrenceDate is required' })
+          return
+        }
+        const nextExcluded = Array.from(
+          new Set([...(Array.isArray(existing.excludedDates) ? existing.excludedDates : []), occDate]),
+        )
+        const updatedMaster = {
+          ...existing,
+          excludedDates: nextExcluded,
+          updatedAt: nowIso,
+        }
+        this.store.queueLocalMutation({
+          userId,
+          entityType: 'calendarEvent',
+          entityId: resolvedId,
+          operation: 'update',
+          recordData: updatedMaster,
+          outboxPayload: updatedMaster,
+          baseRevision: existing.serverRevision,
+        })
+
+        const overrideId = newLocalId()
+        const allDay = typeof jsonBody?.allDay === 'boolean' ? jsonBody.allDay : Boolean(existing.allDay)
+        const startDate = String(jsonBody?.startDate ?? occDate)
+        const endDate = String(jsonBody?.endDate ?? startDate)
+        const timezone = String(jsonBody?.timezone ?? existing.timezone ?? 'Asia/Kolkata')
+        const startTime = allDay ? undefined : String(jsonBody?.startTime ?? existing.startTime ?? '09:00')
+        const endTime = allDay ? undefined : String(jsonBody?.endTime ?? existing.endTime ?? startTime ?? '10:00')
+        const overrideRecord = {
+          ...existing,
+          ...(jsonBody ?? {}),
+          _id: overrideId,
+          userId,
+          startDate,
+          endDate,
+          startAt: localDateTimeToUtc(startDate, allDay ? '00:00' : startTime!, timezone).toISOString(),
+          endAt: localDateTimeToUtc(endDate, allDay ? '23:59' : endTime!, timezone).toISOString(),
+          ...(startTime ? { startTime } : {}),
+          ...(endTime ? { endTime } : {}),
+          allDay,
+          timezone,
+          recurrence: { frequency: 'none', interval: 1, daysOfWeek: [], endDate: null, count: null },
+          excludedDates: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          serverRevision: 0,
+        }
+        this.store.queueLocalMutation({
+          userId,
+          entityType: 'calendarEvent',
+          entityId: overrideId,
+          operation: 'create',
+          recordData: overrideRecord,
+          outboxPayload: overrideRecord,
+        })
+        void this.syncWorker.syncNow(session.sid)
+        sendJson(res, 200, { event: overrideRecord, overrideCreated: true })
+        return
+      }
+
+      const nextAllDay = typeof jsonBody?.allDay === 'boolean' ? jsonBody.allDay : Boolean(existing.allDay)
+      const nextStartDate = String(jsonBody?.startDate ?? existing.startDate)
+      const nextEndDate = String(jsonBody?.endDate ?? existing.endDate ?? nextStartDate)
+      const nextTz = String(jsonBody?.timezone ?? existing.timezone ?? 'Asia/Kolkata')
+      const nextStartTime = nextAllDay ? undefined : String(jsonBody?.startTime ?? existing.startTime ?? '09:00')
+      const nextEndTime = nextAllDay ? undefined : String(jsonBody?.endTime ?? existing.endTime ?? nextStartTime ?? '10:00')
+      if (!isValidYmd(nextStartDate) || !isValidYmd(nextEndDate) || nextEndDate < nextStartDate) {
+        sendJson(res, 400, { error: 'Invalid date range' })
+        return
+      }
+      const nextStartAt = localDateTimeToUtc(nextStartDate, nextAllDay ? '00:00' : nextStartTime!, nextTz)
+      const nextEndAt = localDateTimeToUtc(nextEndDate, nextAllDay ? '23:59' : nextEndTime!, nextTz)
+      if (nextEndAt.getTime() < nextStartAt.getTime()) {
+        sendJson(res, 400, { error: 'End time cannot precede start time' })
+        return
+      }
+
+      const updated = {
+        ...existing,
+        ...(jsonBody ?? {}),
+        _id: resolvedId,
+        userId,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        startAt: nextStartAt.toISOString(),
+        endAt: nextEndAt.toISOString(),
+        ...(nextStartTime ? { startTime: nextStartTime } : { startTime: undefined }),
+        ...(nextEndTime ? { endTime: nextEndTime } : { endTime: undefined }),
+        allDay: nextAllDay,
+        timezone: nextTz,
+        updatedAt: nowIso,
+      }
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'calendarEvent',
+        entityId: resolvedId,
+        operation: 'update',
+        recordData: updated,
+        outboxPayload: updated,
+        baseRevision: existing.serverRevision,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 200, { event: updated })
+      return
+    }
+
+    if (method === 'DELETE') {
+      const scope = url.searchParams.get('scope') === 'occurrence' ? 'occurrence' : 'series'
+      const occDate = url.searchParams.get('occurrenceDate') ?? ''
+      if (scope === 'occurrence' && existing.recurrence?.frequency && existing.recurrence.frequency !== 'none') {
+        if (!isValidYmd(occDate)) {
+          sendJson(res, 400, { error: 'Valid occurrenceDate is required' })
+          return
+        }
+        const nextExcluded = Array.from(
+          new Set([...(Array.isArray(existing.excludedDates) ? existing.excludedDates : []), occDate]),
+        )
+        const updatedMaster = {
+          ...existing,
+          excludedDates: nextExcluded,
+          updatedAt: new Date().toISOString(),
+        }
+        this.store.queueLocalMutation({
+          userId,
+          entityType: 'calendarEvent',
+          entityId: resolvedId,
+          operation: 'update',
+          recordData: updatedMaster,
+          outboxPayload: updatedMaster,
+          baseRevision: existing.serverRevision,
+        })
+        void this.syncWorker.syncNow(session.sid)
+        sendJson(res, 200, { message: 'Occurrence deleted', deletedMode: 'occurrence' })
+        return
+      }
+
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'calendarEvent',
+        entityId: resolvedId,
+        operation: 'delete',
+        recordData: existing,
+        outboxPayload: {},
+        baseRevision: existing.serverRevision,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 200, { message: 'Event deleted', deletedMode: 'series' })
+      return
+    }
+
+    sendJson(res, 405, { error: 'Method not allowed' })
+  }
+
+  private buildOfflineCalendar(session: DesktopSessionRecord, searchParams?: URLSearchParams) {
+    const userId = session.userId
+    const tz = session.user.timezone || 'Asia/Kolkata'
+    const todayStr = formatYmdInTz(new Date(), tz)
+    const defaultFrom = `${todayStr.slice(0, 7)}-01`
+    const rawFrom = searchParams?.get('from') ?? defaultFrom
+    const from = isValidYmd(rawFrom) ? rawFrom : defaultFrom
+    const rawTo = searchParams?.get('to')
+    const to =
+      rawTo && isValidYmd(rawTo) && rawTo >= from
+        ? rawTo
+        : (() => {
+            const [y, m] = from.split('-').map(Number)
+            const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate()
+            return `${from.slice(0, 7)}-${String(lastDay).padStart(2, '0')}`
+          })()
+    const q = (searchParams?.get('q') ?? '').trim().toLowerCase()
+    const categoryFilter = (searchParams?.get('category') ?? 'all').trim().toLowerCase()
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const events: Array<Record<string, any>> = []
+    const seen = new Set<string>()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pushItem = (item: Record<string, any>) => {
+      if (seen.has(item.occurrenceId)) return
+      seen.add(item.occurrenceId)
+      events.push(item)
+    }
+
+    for (const ev of this.store.listEntities(userId, 'calendarEvent')) {
+      for (const occ of expandDesktopEventOccurrences(ev, from, to)) {
+        pushItem(occ)
+      }
+    }
+
+    const allTasks = this.store.listEntities(userId, 'task')
+    for (const t of allTasks) {
+      if (!t.dueDate || typeof t.dueDate !== 'string') continue
+      const occs =
+        t.recurring && t.recurring !== 'none' && !t.completed
+          ? expandDesktopEventOccurrences(
+              {
+                _id: t._id,
+                title: t.title,
+                category: 'personal',
+                startDate: t.dueDate,
+                endDate: t.dueDate,
+                allDay: true,
+                recurrence: {
+                  frequency: t.recurring,
+                  interval: 1,
+                  daysOfWeek: [],
+                  count: 60,
+                },
+              },
+              from,
+              to,
+            ).map((o) => String(o.date))
+          : t.dueDate >= from && t.dueDate <= to
+            ? [t.dueDate]
+            : []
+
+      for (const d of occs) {
+        const isOverdue = !t.completed && d < todayStr
+        pushItem({
+          occurrenceId: `task::${t._id}::${d}`,
+          date: d,
+          endDate: d,
+          type: 'task',
+          category: 'task',
+          id: t._id,
+          title: t.title,
+          description: t.description,
+          startTime: t.dueTime || undefined,
+          allDay: !t.dueTime,
+          timezone: tz,
+          color: isOverdue ? '#dc2626' : '#3b82f6',
+          status: t.completed ? 'completed' : isOverdue ? 'overdue' : 'pending',
+          overdue: isOverdue,
+          isRecurring: Boolean(t.recurring && t.recurring !== 'none'),
+          metadata: { priority: t.priority, dueTime: t.dueTime ?? null },
+        })
+      }
+    }
+
+    const habitMap = new Map(this.store.listEntities(userId, 'habit').map((h) => [h._id, h]))
+    for (const l of this.store.listEntities(userId, 'habitLog')) {
+      if (!l.completed || !l.date || l.date < from || l.date > to) continue
+      const habit = habitMap.get(String(l.habitId))
+      if (habit) {
+        pushItem({
+          occurrenceId: `habit::${habit._id}::${l.date}`,
+          date: l.date,
+          type: 'habit',
+          category: 'habit',
+          id: habit._id,
+          title: `${habit.icon ?? ''} ${habit.name}`.trim(),
+          allDay: true,
+          color: '#f97316',
+          status: 'completed',
+        })
+      }
+    }
+
+    for (const r of this.store.listEntities(userId, 'moneyRecord')) {
+      if (r.dueDate && r.dueDate >= from && r.dueDate <= to) {
+        const isOverdue = r.status !== 'paid' && r.dueDate < todayStr
+        pushItem({
+          occurrenceId: `money::${r._id}::${r.dueDate}`,
+          date: r.dueDate,
+          type: 'money',
+          category: 'money',
+          id: r._id,
+          title: r.direction === 'given' ? `${r.person?.name} owes you` : `You owe ${r.person?.name}`,
+          allDay: true,
+          color: isOverdue ? '#dc2626' : '#10b981',
+          status: r.status,
+          overdue: isOverdue,
+        })
+      }
+    }
+
+    for (const b of this.store.listEntities(userId, 'groupBill')) {
+      if (b.date && b.date >= from && b.date <= to) {
+        pushItem({
+          occurrenceId: `group_bill::${b._id}::${b.date}`,
+          date: b.date,
+          type: 'group_bill',
+          category: 'group_bill',
+          id: b._id,
+          title: b.name,
+          allDay: true,
+          color: '#0ea5e9',
+          metadata: { total: b.total },
+        })
+      }
+    }
+
+    for (const s of this.store.listEntities(userId, 'subscription')) {
+      if (s.status === 'active' && s.nextBillingDate && s.nextBillingDate >= from && s.nextBillingDate <= to) {
+        pushItem({
+          occurrenceId: `subscription::${s._id}::${s.nextBillingDate}`,
+          date: s.nextBillingDate,
+          type: 'subscription',
+          category: 'subscription',
+          id: s._id,
+          title: `${s.serviceName} renewal`,
+          allDay: true,
+          color: '#8b5cf6',
+          metadata: { amountMinor: s.amountMinor, billingCycle: s.billingCycle },
+        })
+      }
+    }
+
+    for (const p of this.store.listEntities(userId, 'project')) {
+      if (p.dueDate && p.dueDate >= from && p.dueDate <= to) {
+        pushItem({
+          occurrenceId: `project::${p._id}::${p.dueDate}`,
+          date: p.dueDate,
+          type: 'project',
+          category: 'project',
+          id: p._id,
+          title: `Project: ${p.title}`,
+          allDay: true,
+          color: p.color || '#ec4899',
+          status: p.status,
+        })
+      }
+    }
+
+    const filtered = events.filter((e) => {
+      if (categoryFilter && categoryFilter !== 'all') {
+        if (categoryFilter === 'money_all') {
+          if (!['money', 'group_bill', 'subscription'].includes(String(e.type))) return false
+        } else if (categoryFilter === 'goals_projects') {
+          if (!['goal', 'project'].includes(String(e.type))) return false
+        } else if (e.type !== categoryFilter && String(e.category ?? '').toLowerCase() !== categoryFilter) {
+          return false
+        }
+      }
+      if (q) {
+        const hay = `${e.title ?? ''} ${e.description ?? ''} ${e.location ?? ''} ${e.category ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+
+    filtered.sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const byDate: Record<string, Array<Record<string, any>>> = {}
+    for (const e of filtered) {
+      if (!byDate[e.date]) byDate[e.date] = []
+      byDate[e.date].push(e)
+    }
+
+    const horizon = addDaysYmd(todayStr, 14)
+    const upcoming = filtered.filter((e) => e.date >= todayStr && e.date <= horizon && e.status !== 'completed').slice(0, 20)
+    const overdueTasks = allTasks.filter((t) => !t.completed && t.dueDate && t.dueDate < todayStr)
+    const unscheduledTasks = allTasks.filter((t) => !t.completed && !t.dueDate)
+
     return {
-      tasks: this.store.listEntities(userId, 'task').filter((t) => Boolean(t.dueDate)),
-      expenses: this.store.listEntities(userId, 'expense'),
-      subscriptions: this.store.listEntities(userId, 'subscription'),
-      moneyRecords: this.store
-        .listEntities(userId, 'moneyRecord')
-        .filter((r) => Boolean(r.dueDate)),
+      events: filtered,
+      byDate,
+      from,
+      to,
+      today: todayStr,
+      timezone: tz,
+      upcoming,
+      overdueTasks,
+      unscheduledTasks,
     }
   }
 

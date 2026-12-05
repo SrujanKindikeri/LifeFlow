@@ -336,6 +336,73 @@ export type MoneyRecordInput      = z.infer<typeof moneyRecordSchema>
 export type MoneyPaymentInput     = z.infer<typeof moneyPaymentSchema>
 export type MoneyAddAmountInput   = z.infer<typeof moneyAddAmountSchema>
 
+// ─── Calendar Events ──────────────────────────────────────────────────────────
+
+const ymdDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD')
+const hmTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM (24h)')
+
+export const calendarAttendeeSchema = z.object({
+  name: z.string().min(1, 'Attendee name required').max(100),
+  email: z.string().email().max(200).optional().or(z.literal('')),
+  personId: z.string().regex(/^[0-9a-f]{24}$/i).optional(),
+  lifeFlowId: z.string().max(20).optional(),
+})
+
+export const calendarRecurrenceSchema = z.object({
+  frequency: z.enum(['none', 'daily', 'weekly', 'monthly', 'custom']).default('none'),
+  interval: z.number().int().min(1).max(365).default(1),
+  daysOfWeek: z.array(z.number().int().min(0).max(6)).max(7).optional().default([]),
+  endDate: ymdDateSchema.nullable().optional(),
+  count: z.number().int().min(1).max(365).nullable().optional(),
+})
+
+export const calendarEventSchema = z.object({
+  title: z.string().min(1, 'Event title is required').max(200, 'Title is too long'),
+  description: z.string().max(2000, 'Description is too long').optional().default(''),
+  category: z.enum(['personal', 'class', 'meeting', 'appointment', 'deadline', 'work', 'health', 'other']).default('personal'),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  location: z.string().max(200, 'Location is too long').optional().default(''),
+  startDate: ymdDateSchema,
+  endDate: ymdDateSchema.optional(),
+  startTime: hmTimeSchema.optional().or(z.literal('')),
+  endTime: hmTimeSchema.optional().or(z.literal('')),
+  allDay: z.boolean().optional().default(false),
+  timezone: z.string().max(80).optional().default('Asia/Kolkata'),
+  attendees: z.array(calendarAttendeeSchema).max(20).optional().default([]),
+  recurrence: calendarRecurrenceSchema.optional().default({
+    frequency: 'none',
+    interval: 1,
+    daysOfWeek: [],
+    endDate: null,
+    count: null,
+  }),
+  excludedDates: z.array(ymdDateSchema).max(500).optional(),
+  reminderMinutesBefore: z.array(z.number().int().min(0).max(10080)).max(5).optional().default([15]),
+})
+
+export const calendarEventPatchSchema = z.object({
+  title: z.string().min(1, 'Event title is required').max(200, 'Title is too long').optional(),
+  description: z.string().max(2000, 'Description is too long').optional(),
+  category: z.enum(['personal', 'class', 'meeting', 'appointment', 'deadline', 'work', 'health', 'other']).optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  location: z.string().max(200, 'Location is too long').optional(),
+  startDate: ymdDateSchema.optional(),
+  endDate: ymdDateSchema.optional(),
+  startTime: hmTimeSchema.optional().or(z.literal('')),
+  endTime: hmTimeSchema.optional().or(z.literal('')),
+  allDay: z.boolean().optional(),
+  timezone: z.string().max(80).optional(),
+  attendees: z.array(calendarAttendeeSchema).max(20).optional(),
+  recurrence: calendarRecurrenceSchema.optional(),
+  excludedDates: z.array(ymdDateSchema).max(500).optional(),
+  reminderMinutesBefore: z.array(z.number().int().min(0).max(10080)).max(5).optional(),
+  scope: z.enum(['series', 'occurrence']).optional().default('series'),
+  occurrenceDate: ymdDateSchema.optional(),
+})
+
+export type CalendarEventInput = z.infer<typeof calendarEventSchema>
+export type CalendarEventPatchInput = z.infer<typeof calendarEventPatchSchema>
+
 // ─── Legacy type exports ──────────────────────────────────────────────────────
 
 export type SignupInput = z.infer<typeof signupSchema>

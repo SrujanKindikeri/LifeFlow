@@ -137,9 +137,17 @@ import {
   buildMorningBriefEmail,
   buildGroupBillReminderEmail,
   buildNoteReminderEmail,
+  buildCalendarReminderEmail,
   buildProjectDeadlineEmail,
   buildSubscriptionRenewalEmail,
 } from '@/lib/auth/email-templates'
+import CalendarEvent from '@/models/CalendarEvent'
+import {
+  addDaysYmd,
+  CALENDAR_CATEGORY_META,
+  expandUpcomingOccurrenceDates,
+  localDateTimeToUtc,
+} from '@/lib/calendar/engine'
 import GroupBill from '@/models/GroupBill'
 import Person    from '@/models/Person'
 import Note       from '@/models/Note'
@@ -876,9 +884,10 @@ interface DeliveryOptions {
   forDate:         string
   extraDiscriminator?: string
   inApp: {
-    title:   string
-    message: string
-    type:    'task' | 'habit' | 'expense' | 'general' | 'reminder'
+    title:           string
+    message:         string
+    type:            'task' | 'habit' | 'expense' | 'general' | 'reminder'
+    relatedEntityId?: string
   }
   push?: {
     title: string
@@ -921,6 +930,7 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
       title:   inApp.title,
       message: inApp.message,
       type:    inApp.type,
+      ...(inApp.relatedEntityId ? { relatedEntityId: inApp.relatedEntityId } : {}),
     }).catch((err: unknown) => {
       logger.warn('[notifScheduler] In-app creation failed', {
         userId: userId.toString(),
@@ -2988,6 +2998,167 @@ async function processNoteReminders(
   return { sent: sentCount }
 }
 
+// ─── 7b. Calendar Event Reminders ─────────────────────────────────────────────
+
+export async function processCalendarReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders && !prefs.dailySummary) return { sent: 0 }
+
+  const tz = user.timezone || 'Asia/Kolkata'
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const todayYmd = dateInTimezone(now, tz)
+  const rangeFrom = addDaysYmd(todayYmd, -1)
+  const rangeTo = addDaysYmd(todayYmd, 8)
+
+  const events = await CalendarEvent.find({
+    userId: user._id,
+    'reminderMinutesBefore.0': { $exists: true },
+  })
+    .limit(100)
+    .lean()
+
+  if (events.length === 0) return { sent: 0 }
+
+  let sentCount = 0
+
+  for (const ev of events) {
+    const offsets = Array.isArray(ev.reminderMinutesBefore) ? ev.reminderMinutesBefore : []
+    if (offsets.length === 0) continue
+
+    const eventTz = ev.timezone || tz
+    const occDates = expandUpcomingOccurrenceDates(
+      {
+        _id: ev._id.toString(),
+        title: ev.title,
+        category: ev.category,
+        startDate: ev.startDate,
+        endDate: ev.endDate,
+        startTime: ev.startTime,
+        endTime: ev.endTime,
+        allDay: ev.allDay,
+        timezone: eventTz,
+        recurrence: ev.recurrence,
+        excludedDates: ev.excludedDates,
+      },
+      rangeFrom,
+      rangeTo,
+    )
+
+    const alreadySentKeys = new Set(ev.remindersSent ?? [])
+    const startHm = ev.allDay ? '09:00' : (ev.startTime || '09:00')
+    const eventIdStr = ev._id.toString()
+    const categoryLabel = CALENDAR_CATEGORY_META[ev.category]?.label ?? 'Event'
+
+    for (const occDate of occDates) {
+      const occStartUtc = localDateTimeToUtc(occDate, startHm, eventTz)
+
+      for (const mins of offsets) {
+        const dedupeToken = `${occDate}:${mins}`
+        if (alreadySentKeys.has(dedupeToken)) continue
+
+        const reminderUtc = new Date(occStartUtc.getTime() - mins * 60_000)
+        if (!isWithinGraceWindow(now, reminderUtc, graceSeconds)) continue
+
+        const extraDisc = `${eventIdStr}_${mins}m`
+        const preview = `"${ev.title}" (${occDate}${ev.startTime ? ` ${ev.startTime}` : ''})`
+
+        const claimedBefore = await checkAndRecord(
+          user._id,
+          'CALENDAR_REMINDER',
+          occDate,
+          extraDisc,
+          reminderUtc,
+          preview,
+        )
+        if (claimedBefore) continue
+
+        await NotificationLog.updateOne(
+          { key: buildKey(user._id, 'CALENDAR_REMINDER', occDate, extraDisc) },
+          { $set: { status: 'processing', relatedEntityId: eventIdStr } },
+        ).catch(() => undefined)
+
+        const whenLabel = `${occDate}${ev.allDay ? ' (All day)' : ev.startTime ? ` at ${formatTime12h(ev.startTime)}` : ''}`
+        const offsetText =
+          mins === 0
+            ? 'Starting now'
+            : mins < 60
+              ? `In ${mins} min`
+              : `In ${Math.round((mins / 60) * 10) / 10} hr`
+
+        await deliver({
+          userId: user._id,
+          lifeFlowId: user.publicId,
+          prefs,
+          prefKey: prefs.taskReminders ? 'taskReminders' : 'dailySummary',
+          emailPrefs: user.emailNotifications,
+          emailPrefKey: prefs.taskReminders ? 'taskReminders' : 'dailySummary',
+          userEmail: user.email,
+          notifType: 'CALENDAR_REMINDER',
+          forDate: occDate,
+          extraDiscriminator: extraDisc,
+          inApp: {
+            title: `${categoryLabel} reminder: ${ev.title}`,
+            message: `${offsetText} · ${whenLabel}${ev.location ? ` · ${ev.location}` : ''}`,
+            type: 'reminder',
+            relatedEntityId: eventIdStr,
+          },
+          push: {
+            title: `${categoryLabel}: ${ev.title}`,
+            body: `${offsetText} (${whenLabel})`,
+            url: '/app/calendar',
+            tag: `CALENDAR_REMINDER_${eventIdStr}_${occDate}_${mins}`,
+          },
+          email: buildCalendarReminderEmail({
+            toName: user.name,
+            eventTitle: ev.title,
+            categoryLabel,
+            whenLabel,
+            location: ev.location || undefined,
+            minutesBefore: mins,
+            appUrl,
+          }),
+        })
+
+        const emailWasSent = shouldSendEmail(
+          user.emailNotifications,
+          prefs.taskReminders ? 'taskReminders' : 'dailySummary',
+          user.email,
+          true,
+        )
+        const deliveryStatus = emailWasSent
+          ? 'sent_to_smtp'
+          : (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false)
+            ? 'sent_push'
+            : 'sent_in_app'
+
+        await CalendarEvent.updateOne(
+          { _id: ev._id, userId: user._id },
+          {
+            $addToSet: { remindersSent: dedupeToken },
+            $set: { lastReminderStatus: deliveryStatus, lastReminderAt: now },
+          },
+        ).catch(() => undefined)
+
+        sentCount++
+        logger.info('[notifScheduler] CALENDAR_REMINDER sent', {
+          userId: user._id.toString(),
+          eventId: eventIdStr,
+          occDate,
+          minutesBefore: mins,
+        })
+      }
+    }
+  }
+
+  return { sent: sentCount }
+}
+
 // ─── 8. Project Deadline Reminders ───────────────────────────────────────────
 //
 // Sent at 09:00 AM local time, 1 day and 3 days before a project's dueDate.
@@ -3709,6 +3880,7 @@ async function processUser(
     }
   }
   await runMulti(processNoteReminders)
+  await runMulti(processCalendarReminders)
   await runMulti(processProjectDeadlines)
   await runMulti(processSubscriptionRenewals)
 

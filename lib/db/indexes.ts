@@ -326,6 +326,27 @@ const INDEX_SPECS: IndexSpec[] = [
       { key: { userId: 1, createdAt: 1 } },
     ],
   },
+
+  // ── Calendar Events ──────────────────────────────────────────────────────
+  {
+    collection: 'calendarevents',
+    indexes: [
+      { key: { userId: 1, startDate: 1 } },
+      { key: { userId: 1, 'recurrence.frequency': 1, startDate: 1 } },
+      { key: { userId: 1, category: 1, startDate: 1 } },
+      { key: { lifeFlowId: 1, startDate: 1 } },
+      {
+        key: { userId: 1, seriesMasterId: 1, occurrenceDate: 1 },
+        options: {
+          unique: true,
+          partialFilterExpression: {
+            seriesMasterId: { $type: 'objectId' },
+            occurrenceDate: { $type: 'string' },
+          },
+        },
+      },
+    ],
+  },
 ]
 
 // ─── Executor ────────────────────────────────────────────────────────────────

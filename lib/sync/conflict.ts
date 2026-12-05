@@ -358,6 +358,7 @@ async function applyServerVersion(
     case 'groupBill':       await db.groupBills.update(entityId, update);       break
     case 'projectMessage':  await db.projectMessages.update(entityId, update);  break
     case 'profileSettings': await db.profileSettings.update(entityId, update);  break
+    case 'calendarEvent':   await db.calendarEvents.update(entityId, update);   break
   }
 }
 
@@ -385,5 +386,6 @@ async function clearEntityConflict(
     case 'groupBill':       await db.groupBills.update(entityId, { ...update, clientUserId });       break
     case 'projectMessage':  await db.projectMessages.update(entityId, { ...update, clientUserId });  break
     case 'profileSettings': await db.profileSettings.update(entityId, { ...update, clientUserId });  break
+    case 'calendarEvent':   await db.calendarEvents.update(entityId, { ...update, clientUserId });   break
   }
 }

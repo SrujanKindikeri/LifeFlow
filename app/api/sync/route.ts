@@ -59,6 +59,7 @@ import {
   applyPersonMutation,
   applyProfileSettingsMutation,
   applyProjectMessageMutation,
+  applyCalendarEventMutation,
 } from '@/lib/sync/syncHandlers'
 import type { SyncMutation, SyncMutationResult, SyncPushResponse } from '@/types/sync'
 
@@ -97,6 +98,7 @@ const pushRequestSchema = z.object({
         'groupBill',
         'projectMessage',
         'profileSettings',
+        'calendarEvent',
       ]),
       entityId:       z.string().min(1).max(100),
       op:             z.enum(['create', 'update', 'delete']),
@@ -183,6 +185,7 @@ async function applyMutation(
     case 'groupBill':       return applyGroupBillMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
     case 'projectMessage':  return applyProjectMessageMutation(mutationId, entityId, op, payload, userId)
     case 'profileSettings': return applyProfileSettingsMutation(mutationId, entityId, op, payload, userId)
+    case 'calendarEvent':   return applyCalendarEventMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
     default:
       return { mutationId, entityId, status: 'rejected', reason: 'Unknown entity type' }
   }

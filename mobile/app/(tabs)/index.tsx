@@ -235,6 +235,16 @@ export default function DashboardScreen() {
       <View style={[styles.quickRow, { marginTop: -4 }]}>
         <TouchableOpacity
           activeOpacity={0.85}
+          onPress={() => router.push('/calendar')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="calendar-outline" size={20} color={palette.accent} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Calendar</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
           onPress={() => setAssistantOpen(true)}
           style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
         >
