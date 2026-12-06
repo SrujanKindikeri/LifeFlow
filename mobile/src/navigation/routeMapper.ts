@@ -22,6 +22,8 @@ export type RootStackParamList = {
   MainTabs: { screen?: TabScreenName } | undefined
   Notifications: undefined
   Calendar: undefined
+  Habits: undefined
+  Academic: undefined
   Vault: undefined
   Assistant: undefined
   CommandCenter: undefined
@@ -81,6 +83,10 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
       return { rootScreen: 'Notifications' }
     case '/calendar':
       return { rootScreen: 'Calendar' }
+    case '/habits':
+      return { rootScreen: 'Habits' }
+    case '/academic':
+      return { rootScreen: 'Academic' }
     case '/vault':
       return { rootScreen: 'Vault' }
     case '/assistant':

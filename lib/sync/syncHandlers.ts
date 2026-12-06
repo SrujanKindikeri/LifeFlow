@@ -8,12 +8,36 @@ import Project from '@/models/Project'
 import ProjectMembership from '@/models/ProjectMembership'
 import ProjectMessage from '@/models/ProjectMessage'
 import CalendarEvent from '@/models/CalendarEvent'
-import { groupBillSchema, moneyRecordSchema, moneyPaymentSchema, calendarEventSchema, calendarEventPatchSchema } from '@/lib/validations'
+import Routine from '@/models/Routine'
+import RoutineLog from '@/models/RoutineLog'
+import AttendanceSession from '@/models/AttendanceSession'
+import AcademicAssignment from '@/models/AcademicAssignment'
+import StudySession from '@/models/StudySession'
+import FlashcardDeck from '@/models/FlashcardDeck'
+import {
+  attendanceRecordSchema,
+  academicAssignmentSchema,
+  studySessionSchema,
+  flashcardDeckSchema,
+} from '@/lib/academic/validations'
+import { serializeDoc } from '@/lib/academic/server'
+import {
+  groupBillSchema,
+  moneyRecordSchema,
+  moneyPaymentSchema,
+  calendarEventSchema,
+  calendarEventPatchSchema,
+  routineSchema,
+  routinePatchSchema,
+  routineLogSchema,
+} from '@/lib/validations'
 import {
   buildValidatedEventFields,
   serializeCalendarEvent,
   applyScopedEventDelete,
 } from '@/lib/calendar/server'
+import { serializeRoutine } from '@/lib/habits/server'
+import { formatYmdInTimezone } from '@/lib/habits/engine'
 import { calcBalance, deriveStatus, rupeesToPaise } from '@/lib/moneyCalculator'
 import { calculateBill } from '@/lib/billCalculator'
 import { maskEmail } from '@/lib/auth/email-templates'
@@ -341,6 +365,7 @@ export async function applyPersonMutation(
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }
 
+
 // ─── MoneyRecord ──────────────────────────────────────────────────────────────
 
 export async function applyMoneyRecordMutation(
@@ -609,6 +634,7 @@ export async function applyMoneyRecordMutation(
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }
 
+
 // ─── MoneyPayment ─────────────────────────────────────────────────────────────
 
 export async function applyMoneyPaymentMutation(
@@ -754,6 +780,7 @@ export async function applyMoneyPaymentMutation(
 
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }
+
 
 // ─── GroupBill ────────────────────────────────────────────────────────────────
 
@@ -966,6 +993,7 @@ export async function applyGroupBillMutation(
 
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }
+
 
 // ─── ProjectMessage ───────────────────────────────────────────────────────────
 
@@ -1257,3 +1285,314 @@ export async function applyCalendarEventMutation(
 
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
 }
+
+
+// ─── Routine & RoutineLog Sync Handlers ───────────────────────────────────────
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function applyRoutineMutation(
+  mutationId: string,
+  entityId: string,
+  op: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: Record<string, any>,
+  serverRevision: number | undefined,
+  userId: string,
+  lifeFlowId: string,
+): Promise<SyncMutationResult> {
+  if (op === 'create') {
+    const parsed = routineSchema.safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+    const existing = await Routine.findOne({ userId, lastMutationId: mutationId })
+    if (existing) {
+      return {
+        mutationId,
+        entityId: existing._id.toString(),
+        serverId: existing._id.toString(),
+        status: 'accepted',
+        newRevision: existing.serverRevision ?? 1,
+      }
+    }
+    const routine = await Routine.create({
+      ...parsed.data,
+      userId,
+      lifeFlowId,
+      serverRevision: 1,
+      lastMutationId: mutationId,
+    })
+    return {
+      mutationId,
+      entityId,
+      serverId: routine._id.toString(),
+      status: 'accepted',
+      newRevision: 1,
+      serverUpdatedAt: routine.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'update') {
+    if (!isValidObjectId(entityId)) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid routine ID' }
+    }
+    const parsed = routinePatchSchema.safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+    const current = await Routine.findOne({ _id: entityId, userId })
+    if (!current) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Routine not found' }
+    }
+    if (current.lastMutationId === mutationId) {
+      return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
+    }
+    const currentRev = current.serverRevision ?? 0
+    if (serverRevision !== undefined && currentRev > serverRevision) {
+      return {
+        mutationId,
+        entityId,
+        status: 'conflict',
+        reason: 'Concurrent modification',
+        serverRecord: serializeRoutine(current),
+        newRevision: currentRev,
+      }
+    }
+    const newRev = currentRev + 1
+    const updated = await Routine.findOneAndUpdate(
+      { _id: entityId, userId },
+      { $set: { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId } },
+      { returnDocument: 'after' },
+    )
+    if (!updated) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Routine not found' }
+    }
+    return {
+      mutationId,
+      entityId,
+      status: 'accepted',
+      newRevision: newRev,
+      serverUpdatedAt: updated.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid routine ID' }
+    }
+    await Routine.findOneAndDelete({ _id: entityId, userId })
+    const logs = await RoutineLog.find({ routineId: entityId, userId }).select('_id').lean()
+    await RoutineLog.deleteMany({ routineId: entityId, userId })
+    await recordTombstone({ userId, entityType: 'routine', entityId, mutationId })
+    for (const l of logs) {
+      await recordTombstone({ userId, entityType: 'routineLog', entityId: l._id.toString(), mutationId })
+    }
+    return { mutationId, entityId, status: 'accepted' }
+  }
+
+  return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
+}
+
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function applyRoutineLogMutation(
+  mutationId: string,
+  entityId: string,
+  op: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: Record<string, any>,
+  userId: string,
+  lifeFlowId: string,
+): Promise<SyncMutationResult> {
+  const parsed = routineLogSchema.safeParse(payload)
+  if (!parsed.success) {
+    return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+  }
+  const { routineId, date, activityId, status, note, entries, timezone } = parsed.data
+  if (!isValidObjectId(routineId)) {
+    return { mutationId, entityId, status: 'rejected', reason: 'Valid routineId required' }
+  }
+
+  const routine = await Routine.findOne({ _id: routineId, userId })
+  if (!routine) {
+    return { mutationId, entityId, status: 'rejected', reason: 'Routine not found' }
+  }
+
+  const userDoc = await User.findById(userId).select('timezone').lean()
+  const todayYmd = formatYmdInTimezone(new Date(), timezone || userDoc?.timezone || 'Asia/Kolkata')
+  const logDate = date || todayYmd
+  if (logDate > todayYmd) {
+    return { mutationId, entityId, status: 'rejected', reason: 'Future routine dates cannot be logged' }
+  }
+
+  if (op === 'delete') {
+    const removed = await RoutineLog.findOneAndDelete({ userId, routineId, date: logDate })
+    if (removed) {
+      await recordTombstone({ userId, entityType: 'routineLog', entityId: removed._id.toString(), mutationId })
+    }
+    return { mutationId, entityId, status: 'accepted' }
+  }
+
+  if (op === 'create' || op === 'update') {
+    const existing = await RoutineLog.findOne({ userId, routineId, date: logDate })
+    let nextEntries = existing ? existing.entries.map((e) => ({
+      activityId: e.activityId,
+      status: e.status,
+      completedAt: e.completedAt,
+      note: e.note,
+    })) : []
+
+    if (Array.isArray(entries)) {
+      nextEntries = entries.map((e) => ({
+        activityId: e.activityId,
+        status: e.status,
+        completedAt: e.completedAt ?? (e.status === 'completed' ? new Date().toISOString() : undefined),
+        note: e.note,
+      }))
+    } else if (activityId) {
+      nextEntries = nextEntries.filter((e) => e.activityId !== activityId)
+      if (status && status !== 'pending') {
+        nextEntries.push({
+          activityId,
+          status,
+          completedAt: status === 'completed' ? new Date().toISOString() : undefined,
+          note,
+        })
+      }
+    }
+
+    const saved = await RoutineLog.findOneAndUpdate(
+      { userId, routineId, date: logDate },
+      {
+        $set: { entries: nextEntries, lastMutationId: mutationId },
+        $inc: { serverRevision: 1 },
+        $setOnInsert: { lifeFlowId },
+      },
+      { upsert: true, returnDocument: 'after' },
+    )
+    return {
+      mutationId,
+      entityId,
+      serverId: saved._id.toString(),
+      status: 'accepted',
+      newRevision: saved.serverRevision ?? 1,
+      serverUpdatedAt: saved.updatedAt.toISOString(),
+    }
+  }
+
+  return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
+}
+
+// ─── Academic Sync Handler ────────────────────────────────────────────────────
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function applyAcademicSyncMutation(
+  entityType: 'attendanceRecord' | 'academicAssignment' | 'studySession' | 'flashcardDeck',
+  mutationId: string,
+  entityId: string,
+  op: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: Record<string, any>,
+  serverRevision: number | undefined,
+  userId: string,
+  lifeFlowId: string,
+): Promise<SyncMutationResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const modelMap: Record<typeof entityType, { model: any; schema: any }> = {
+    attendanceRecord: { model: AttendanceSession, schema: attendanceRecordSchema },
+    academicAssignment: { model: AcademicAssignment, schema: academicAssignmentSchema },
+    studySession: { model: StudySession, schema: studySessionSchema },
+    flashcardDeck: { model: FlashcardDeck, schema: flashcardDeckSchema },
+  }
+  const { model, schema } = modelMap[entityType]
+
+  if (op === 'create') {
+    const parsed = schema.safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+    const existing = await model.findOne({ userId, lastMutationId: mutationId })
+    if (existing) {
+      return {
+        mutationId,
+        entityId: existing._id.toString(),
+        serverId: existing._id.toString(),
+        status: 'accepted',
+        newRevision: existing.serverRevision ?? 1,
+      }
+    }
+    const created = await model.create({
+      ...parsed.data,
+      userId,
+      lifeFlowId,
+      serverRevision: 1,
+      lastMutationId: mutationId,
+    })
+    return {
+      mutationId,
+      entityId,
+      serverId: created._id.toString(),
+      status: 'accepted',
+      newRevision: 1,
+      serverUpdatedAt: created.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'update') {
+    if (!isValidObjectId(entityId)) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Invalid ID' }
+    }
+    const parsed = schema.partial().safeParse(payload)
+    if (!parsed.success) {
+      return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
+    }
+    const current = await model.findOne({ _id: entityId, userId })
+    if (!current) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Record not found' }
+    }
+    if (current.lastMutationId === mutationId) {
+      return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
+    }
+    const currentRev = current.serverRevision ?? 0
+    if (serverRevision !== undefined && currentRev > serverRevision) {
+      return {
+        mutationId,
+        entityId,
+        status: 'conflict',
+        reason: 'Concurrent modification',
+        serverRecord: serializeDoc(current),
+        newRevision: currentRev,
+      }
+    }
+    const newRev = currentRev + 1
+    const updated = await model.findOneAndUpdate(
+      { _id: entityId, userId },
+      { $set: { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId } },
+      { returnDocument: 'after' },
+    )
+    if (!updated) return { mutationId, entityId, status: 'rejected', reason: 'Record not found' }
+    return {
+      mutationId,
+      entityId,
+      status: 'accepted',
+      newRevision: newRev,
+      serverUpdatedAt: updated.updatedAt.toISOString(),
+    }
+  }
+
+  if (op === 'delete') {
+    if (!isValidObjectId(entityId)) {
+      return entityId.startsWith('local_')
+        ? { mutationId, entityId, status: 'accepted' }
+        : { mutationId, entityId, status: 'rejected', reason: 'Invalid ID' }
+    }
+    await model.findOneAndDelete({ _id: entityId, userId })
+    await recordTombstone({ userId, entityType, entityId, mutationId })
+    return { mutationId, entityId, status: 'accepted' }
+  }
+
+  return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }
+}
+

@@ -5,7 +5,7 @@
  *
  * Architecture:
  *   Receipt image
- *     ↓ Ollama vision-language model (if available) OR Tesseract + spatial parser
+ *     ↓ AI Vision API (if configured) OR Tesseract + spatial parser
  *     ↓ ReceiptExtraction  (structured JSON — never raw OCR text)
  *     ↓ reconcileExtraction()
  *     ↓ ScanPipelineResult  (to review screen)
@@ -152,7 +152,7 @@ export interface ReceiptExtraction {
   overallConfidence:  ConfidenceScore
 
   /** Which provider produced this extraction. */
-  provider:           'ai' | 'ollama' | 'tesseract'
+  provider:           'ai' | 'tesseract'
 }
 
 // ─── Provider interface ────────────────────────────────────────────────────

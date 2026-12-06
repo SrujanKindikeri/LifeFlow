@@ -17,11 +17,12 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 // ── Role hierarchy ────────────────────────────────────────────────────────────
-// super_admin  — full access including admin management and global settings
-// admin        — full operational access, cannot manage other admins
-// support      — read access to user data, can view tickets and audit logs
-// auditor      — read-only access to audit logs and system health
-export type AdminRole = 'super_admin' | 'admin' | 'support' | 'auditor'
+// super_admin     — full access including admin management and global settings
+// admin           — full operational access, cannot manage other admins
+// placement_admin — placement portal management only (companies, drives, applications)
+// support         — read access to user data, can view tickets and audit logs
+// auditor         — read-only access to audit logs and system health
+export type AdminRole = 'super_admin' | 'admin' | 'placement_admin' | 'support' | 'auditor'
 
 export interface IAdminUser extends Document {
   _id: mongoose.Types.ObjectId
@@ -67,7 +68,7 @@ const AdminUserSchema = new Schema<IAdminUser>(
     },
     role: {
       type: String,
-      enum: ['super_admin', 'admin', 'support', 'auditor'],
+      enum: ['super_admin', 'admin', 'placement_admin', 'support', 'auditor'],
       default: 'admin',
       index: true,
     },

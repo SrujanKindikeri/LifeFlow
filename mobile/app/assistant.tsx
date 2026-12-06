@@ -13,6 +13,7 @@ import {
   SegmentedControl,
 } from '../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
+import { AiMarkdownMessage } from '../src/components/AiMarkdownMessage'
 import { formatMoney } from '../src/theme/tokens'
 import type { AiProviderStatus, AiQueryResponse, AssistantPeriod, PersonalAiContext } from '../src/types'
 
@@ -156,9 +157,11 @@ export default function AssistantScreen() {
               tone={response.mode === 'ai_provider' ? 'success' : 'warning'}
             />
           </View>
-          <Text style={[styles.bodyText, { color: palette.text, marginTop: 8 }]}>
-            {response.answer || response.providerError || response.configurationMessage}
-          </Text>
+          <View style={{ marginTop: 8 }}>
+            <AiMarkdownMessage
+              content={response.answer || response.providerError || response.configurationMessage}
+            />
+          </View>
         </GlassCard>
       ) : null}
 

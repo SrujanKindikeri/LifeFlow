@@ -15,6 +15,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { aiAssistantApi } from '../api/domain'
+import { AiMarkdownMessage } from './AiMarkdownMessage'
 import { Badge } from './ui'
 import { useAppTheme, useAuthSync, useToast } from '../providers/AppProviders'
 import type {
@@ -351,9 +352,13 @@ export function FloatingAssistant() {
                                   : 'NOTICE'}
                           </Text>
                         ) : null}
-                        <Text style={{ color: isUser ? '#FFFFFF' : palette.text, fontSize: 13.5, lineHeight: 19 }}>
-                          {msg.content}
-                        </Text>
+                        {isUser ? (
+                          <Text style={{ color: '#FFFFFF', fontSize: 13.5, lineHeight: 19 }}>
+                            {msg.content}
+                          </Text>
+                        ) : (
+                          <AiMarkdownMessage content={msg.content} compact />
+                        )}
                       </View>
                     </View>
                   )

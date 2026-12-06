@@ -65,12 +65,112 @@ export const taskSchema = z.object({
   projectId: z.string().nullable().optional(),
 })
 
+export const habitCategoryEnum = z.enum([
+  'health',
+  'fitness',
+  'learning',
+  'mindfulness',
+  'productivity',
+  'sleep',
+  'nutrition',
+  'other',
+])
+
 export const habitSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100, 'Name is too long'),
   icon: z.string().max(10, 'Icon is too long').optional().default('⭐'),
   description: z.string().max(500, 'Description is too long').optional(),
   frequency: z.enum(['daily', 'weekly']).default('daily'),
   target: z.number().int().min(1).max(100).default(1),
+  category: habitCategoryEnum.optional().default('other'),
+  scheduleType: z.enum(['daily', 'weekdays', 'custom']).optional().default('daily'),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional().default([]),
+  intervalDays: z.number().int().min(1).max(365).optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid start date (YYYY-MM-DD)').optional(),
+  paused: z.boolean().optional().default(false),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  reminderEnabled: z.boolean().optional().default(false),
+  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  routineId: z.string().max(64).nullable().optional(),
+})
+
+export const habitPatchSchema = z.object({
+  name: z.string().min(1, 'Name is required').max(100, 'Name is too long').optional(),
+  icon: z.string().max(10, 'Icon is too long').optional(),
+  description: z.string().max(500, 'Description is too long').optional(),
+  frequency: z.enum(['daily', 'weekly']).optional(),
+  target: z.number().int().min(1).max(100).optional(),
+  category: habitCategoryEnum.optional(),
+  scheduleType: z.enum(['daily', 'weekdays', 'custom']).optional(),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  intervalDays: z.number().int().min(1).max(365).nullable().optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid start date (YYYY-MM-DD)').optional(),
+  paused: z.boolean().optional(),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  reminderEnabled: z.boolean().optional(),
+  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  routineId: z.string().max(64).nullable().optional(),
+})
+
+export const habitLogSchema = z.object({
+  habitId: z.string().min(1, 'habitId is required'),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)').optional(),
+  completed: z.boolean().optional().default(true),
+  status: z.enum(['completed', 'skipped']).optional(),
+  value: z.number().min(0).max(1000).optional(),
+  note: z.string().max(500, 'Note is too long').optional(),
+  timezone: z.string().max(80).optional(),
+})
+
+export const routineActivitySchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1, 'Activity title is required').max(140),
+  icon: z.string().max(10).optional().default('✨'),
+  durationMinutes: z.number().int().min(1).max(480).optional(),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  order: z.number().int().min(0).max(200).default(0),
+  habitId: z.string().max(64).optional(),
+})
+
+export const routineSchema = z.object({
+  name: z.string().min(1, 'Routine name is required').max(100, 'Name is too long'),
+  type: z.enum(['morning', 'evening', 'custom']).default('morning'),
+  description: z.string().max(500).optional().default(''),
+  icon: z.string().max(10).optional().default('🌅'),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  reminderEnabled: z.boolean().optional().default(false),
+  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional().default([]),
+  paused: z.boolean().optional().default(false),
+  activities: z.array(routineActivitySchema).max(50).optional().default([]),
+})
+
+export const routinePatchSchema = z.object({
+  name: z.string().min(1, 'Routine name is required').max(100, 'Name is too long').optional(),
+  type: z.enum(['morning', 'evening', 'custom']).optional(),
+  description: z.string().max(500).optional(),
+  icon: z.string().max(10).optional(),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  reminderEnabled: z.boolean().optional(),
+  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().or(z.literal('')),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  paused: z.boolean().optional(),
+  activities: z.array(routineActivitySchema).max(50).optional(),
+})
+
+export const routineLogSchema = z.object({
+  routineId: z.string().min(1, 'routineId is required'),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)').optional(),
+  activityId: z.string().min(1).max(64).optional(),
+  status: z.enum(['completed', 'skipped', 'missed', 'pending']).optional(),
+  note: z.string().max(500).optional(),
+  entries: z.array(z.object({
+    activityId: z.string().min(1).max(64),
+    status: z.enum(['completed', 'skipped', 'missed']),
+    completedAt: z.string().optional(),
+    note: z.string().max(500).optional(),
+  })).max(50).optional(),
+  timezone: z.string().max(80).optional(),
 })
 
 // ─── Transaction Capture sub-schemas ─────────────────────────────────────────

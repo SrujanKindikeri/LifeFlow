@@ -84,6 +84,133 @@ const INDEX_SPECS: IndexSpec[] = [
     ],
   },
 
+  // ── Academic Section ──────────────────────────────────────────────────────
+  {
+    collection: 'academicinstitutions',
+    indexes: [{ key: { userId: 1, isCurrent: -1, createdAt: -1 } }],
+  },
+  {
+    collection: 'academicsemesters',
+    indexes: [{ key: { userId: 1, isActive: -1, createdAt: -1 } }],
+  },
+  {
+    collection: 'academicsubjects',
+    indexes: [
+      { key: { userId: 1, semesterId: 1, code: 1 }, options: { unique: true } },
+      { key: { userId: 1, status: 1 } },
+    ],
+  },
+  {
+    collection: 'attendancesessions',
+    indexes: [
+      { key: { userId: 1, subjectId: 1, date: 1, sessionLabel: 1 }, options: { unique: true } },
+      { key: { userId: 1, semesterId: 1, date: -1 } },
+    ],
+  },
+  {
+    collection: 'academicassignments',
+    indexes: [
+      { key: { userId: 1, semesterId: 1, dueDate: 1 } },
+      { key: { userId: 1, status: 1 } },
+    ],
+  },
+  {
+    collection: 'academicexams',
+    indexes: [{ key: { userId: 1, semesterId: 1, date: 1 } }],
+  },
+  {
+    collection: 'academicgrades',
+    indexes: [{ key: { userId: 1, semesterId: 1 } }],
+  },
+  {
+    collection: 'studysessions',
+    indexes: [
+      { key: { userId: 1, date: -1 } },
+      { key: { userId: 1, subjectId: 1, date: -1 } },
+    ],
+  },
+  {
+    collection: 'careeritems',
+    indexes: [{ key: { userId: 1, kind: 1, updatedAt: -1 } }],
+  },
+  {
+    collection: 'flashcarddecks',
+    indexes: [{ key: { userId: 1, subjectId: 1, updatedAt: -1 } }],
+  },
+
+  // ── Routines ──────────────────────────────────────────────────────────────
+  {
+    collection: 'routines',
+    indexes: [
+      { key: { userId: 1, type: 1, createdAt: 1 } },
+      { key: { lifeFlowId: 1 } },
+    ],
+  },
+
+  // ── RoutineLogs ───────────────────────────────────────────────────────────
+  {
+    collection: 'routinelogs',
+    indexes: [
+      { key: { userId: 1, routineId: 1, date: 1 }, options: { unique: true } },
+      { key: { userId: 1, date: 1 } },
+      { key: { lifeFlowId: 1, date: 1 } },
+    ],
+  },
+
+  // ── Academic Section ──────────────────────────────────────────────────────
+  {
+    collection: 'academicinstitutions',
+    indexes: [{ key: { userId: 1, isCurrent: -1, createdAt: -1 } }],
+  },
+  {
+    collection: 'academicsemesters',
+    indexes: [{ key: { userId: 1, isActive: -1, createdAt: -1 } }],
+  },
+  {
+    collection: 'academicsubjects',
+    indexes: [
+      { key: { userId: 1, semesterId: 1, code: 1 }, options: { unique: true } },
+      { key: { userId: 1, status: 1 } },
+    ],
+  },
+  {
+    collection: 'attendancesessions',
+    indexes: [
+      { key: { userId: 1, subjectId: 1, date: 1, sessionLabel: 1 }, options: { unique: true } },
+      { key: { userId: 1, semesterId: 1, date: -1 } },
+    ],
+  },
+  {
+    collection: 'academicassignments',
+    indexes: [
+      { key: { userId: 1, semesterId: 1, dueDate: 1 } },
+      { key: { userId: 1, status: 1 } },
+    ],
+  },
+  {
+    collection: 'academicexams',
+    indexes: [{ key: { userId: 1, semesterId: 1, date: 1 } }],
+  },
+  {
+    collection: 'academicgrades',
+    indexes: [{ key: { userId: 1, semesterId: 1 } }],
+  },
+  {
+    collection: 'studysessions',
+    indexes: [
+      { key: { userId: 1, date: -1 } },
+      { key: { userId: 1, subjectId: 1, date: -1 } },
+    ],
+  },
+  {
+    collection: 'careeritems',
+    indexes: [{ key: { userId: 1, kind: 1, updatedAt: -1 } }],
+  },
+  {
+    collection: 'flashcarddecks',
+    indexes: [{ key: { userId: 1, subjectId: 1, updatedAt: -1 } }],
+  },
+
   // ── Notes ─────────────────────────────────────────────────────────────────
   {
     collection: 'notes',

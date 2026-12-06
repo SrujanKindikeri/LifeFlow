@@ -3,7 +3,7 @@
  *
  * Configurable AI Vision provider for the Group Bills receipt scanner.
  *
- * Connects to any OpenAI-compatible vision API endpoint — OpenAI, Azure OpenAI,
+ * Connects to any OpenAI-compatible vision API endpoint — NVIDIA API, OpenAI,
  * Groq, Together AI, Fireworks, local LM Studio, and so on.
  *
  * Configuration (server-side only — NEVER NEXT_PUBLIC_*):
@@ -15,10 +15,6 @@
  *
  *   OpenAI (GPT-4o)
  *     GROUP_BILL_AI_BASE_URL=https://api.openai.com/v1
- *     GROUP_BILL_AI_MODEL=gpt-4o
- *
- *   Azure OpenAI
- *     GROUP_BILL_AI_BASE_URL=https://<resource>.openai.azure.com/openai/deployments/<deployment>
  *     GROUP_BILL_AI_MODEL=gpt-4o
  *
  *   Groq (llama-3.2-vision)
@@ -37,7 +33,7 @@
  *   - extractReceipt() accepts image as base64 string + MIME type.
  *   - Returns ReceiptExtraction on success.
  *   - Throws ReceiptVisionError on any failure so the factory can fall through
- *     to Ollama or Tesseract transparently.
+ *     to Tesseract transparently.
  *
  * Security invariants — MUST hold at all times:
  *   - GROUP_BILL_AI_API_KEY is read from process.env at runtime.

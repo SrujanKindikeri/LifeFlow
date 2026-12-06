@@ -20,6 +20,8 @@ function dispatchNavigate(target: AppRouteInput, replaceMode: boolean): void {
   if (
     parsed.rootScreen === 'Notifications' ||
     parsed.rootScreen === 'Calendar' ||
+    parsed.rootScreen === 'Habits' ||
+    parsed.rootScreen === 'Academic' ||
     parsed.rootScreen === 'Vault' ||
     parsed.rootScreen === 'Assistant' ||
     parsed.rootScreen === 'CommandCenter'

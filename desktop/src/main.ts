@@ -548,6 +548,45 @@ function startDesktopReminderTicker(): void {
         }
       }
     }
+
+    // Habit & Routine local reminders
+    const habitLogsToday = new Set(
+      sqliteStore
+        .listEntities(userId, 'habitLog')
+        .filter((l) => l.date === todayYmd && (l.completed || l.status === 'completed' || l.status === 'skipped'))
+        .map((l) => String(l.habitId)),
+    )
+    for (const h of sqliteStore.listEntities(userId, 'habit')) {
+      if (h.paused || !h.reminderEnabled || habitLogsToday.has(String(h._id))) continue
+      const hm = String(h.reminderTime || h.preferredTime || '09:00')
+      if (!/^\d{2}:\d{2}$/.test(hm)) continue
+      const triggerMs = localDateTimeToUtc(todayYmd, hm, tz).getTime()
+      if (nowMs >= triggerMs && nowMs - triggerMs <= 90_000) {
+        const cacheKey = `desktop_habit_rem:${h._id}:${todayYmd}:${hm}`
+        if (sqliteStore.getCache(userId, cacheKey)) continue
+        sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
+        new Notification({
+          title: `Habit: ${h.icon ?? '⭐'} ${h.name}`,
+          body: h.description ? String(h.description) : `Scheduled at ${hm}`,
+        }).show()
+      }
+    }
+
+    for (const r of sqliteStore.listEntities(userId, 'routine')) {
+      if (r.paused || !r.reminderEnabled) continue
+      const hm = String(r.reminderTime || r.preferredTime || (r.type === 'evening' ? '21:00' : '07:30'))
+      if (!/^\d{2}:\d{2}$/.test(hm)) continue
+      const triggerMs = localDateTimeToUtc(todayYmd, hm, tz).getTime()
+      if (nowMs >= triggerMs && nowMs - triggerMs <= 90_000) {
+        const cacheKey = `desktop_routine_rem:${r._id}:${todayYmd}:${hm}`
+        if (sqliteStore.getCache(userId, cacheKey)) continue
+        sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
+        new Notification({
+          title: `${r.icon ?? '🌅'} ${r.name}`,
+          body: `Time for your ${r.type} routine (${hm})`,
+        }).show()
+      }
+    }
   }
 
   reminderTicker = setInterval(runTick, 30_000)

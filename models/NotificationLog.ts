@@ -59,6 +59,8 @@ export type ScheduledNotificationType =
   | 'TASK_DUE_SOON'
   | 'HABIT_TOMORROW'
   | 'HABIT_REMINDER'
+  | 'ROUTINE_REMINDER'
+  | 'ACADEMIC_REMINDER'
   | 'SPENDING_ALERT'
   | 'DAILY_SUMMARY'
   | 'WEEKLY_SUMMARY'
@@ -239,6 +241,8 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'TASK_DUE_SOON',
         'HABIT_TOMORROW',
         'HABIT_REMINDER',
+        'ROUTINE_REMINDER',
+        'ACADEMIC_REMINDER',
         'SPENDING_ALERT',
         'DAILY_SUMMARY',
         'WEEKLY_SUMMARY',

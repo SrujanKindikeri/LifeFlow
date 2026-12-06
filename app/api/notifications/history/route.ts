@@ -51,6 +51,8 @@ const TYPE_LABELS: Record<string, string> = {
   TASK_INCOMPLETE_TODAY:      'Incomplete Tasks',
   TASK_TOMORROW:              'Tomorrow Preview',
   HABIT_REMINDER:             'Habit Reminder',
+  ROUTINE_REMINDER:           'Routine Reminder',
+  ACADEMIC_REMINDER:          'Academic Reminder',
   HABIT_TOMORROW:             'Tomorrow Habits',
   SPENDING_ALERT:             'Spending Alert',
   DAILY_SUMMARY:              'Daily Summary',
@@ -79,6 +81,8 @@ const TYPE_MODULE: Record<string, string> = {
   TASK_INCOMPLETE_TODAY:      'tasks',
   TASK_TOMORROW:              'tasks',
   HABIT_REMINDER:             'habits',
+  ROUTINE_REMINDER:           'habits',
+  ACADEMIC_REMINDER:          'academic',
   HABIT_TOMORROW:             'habits',
   SPENDING_ALERT:             'expenses',
   DAILY_SUMMARY:              'general',
@@ -170,7 +174,8 @@ export async function GET(req: NextRequest) {
     if (moduleFilter) {
       const moduleTypeMap: Record<string, string[]> = {
         tasks:         ['TASK_DUE_SOON', 'TASK_INCOMPLETE_TODAY', 'TASK_TOMORROW'],
-        habits:        ['HABIT_REMINDER', 'HABIT_TOMORROW'],
+        habits:        ['HABIT_REMINDER', 'ROUTINE_REMINDER', 'HABIT_TOMORROW'],
+        academic:      ['ACADEMIC_REMINDER'],
         notes:         ['NOTE_REMINDER'],
         calendar:      ['CALENDAR_REMINDER'],
         projects:      ['PROJECT_DEADLINE'],

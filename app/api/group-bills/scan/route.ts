@@ -4,10 +4,9 @@
  * Context-aware receipt scanner for Group Bills.
  * Accepts multipart/form-data with field name "image".
  *
- * Three-tier provider pipeline:
+ * Two-tier provider pipeline:
  *   Tier 1 — AI Vision API   (GROUP_BILL_AI_* env vars)
- *   Tier 2 — Ollama           (OLLAMA_BASE_URL env var)
- *   Tier 3 — Tesseract        (always available)
+ *   Tier 2 — Tesseract       (always available)
  *
  * Full pipeline per request:
  *   1.  Validate authentication
@@ -36,7 +35,7 @@
  *   - Requires authenticated session (requireAuth).
  *   - userId is sourced from the session only — never from the request body.
  *   - OCR text and image data are NEVER returned or logged.
- *   - AI/Ollama configuration (URLs, model names) is never returned to the client.
+ *   - AI configuration (URLs, model names) is never returned to the client.
  *   - The AI API key is never logged, stored, or included in any response.
  *   - Max file size: 10 MB.
  */
@@ -178,8 +177,8 @@ export async function POST(req: NextRequest) {
         const tesseract = getTesseractProvider()
         primaryExtraction = await tesseract.extractFromBuffer(buffer)
         actualProviderName = PROVIDER_NAMES.TESSERACT
-        // Attach fallback notice only when AI was configured — if neither AI
-        // nor Ollama were set up, Tesseract is the expected path, not a fallback.
+        // Attach fallback notice only when AI was configured — if AI was not
+        // set up, Tesseract is the expected path, not a fallback.
         fallbackMessage = isAiProviderConfigured() ? AI_FALLBACK_MESSAGE : null
       } catch (tessErr) {
         // Tesseract itself failed — nothing left to fall back to

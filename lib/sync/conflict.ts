@@ -359,6 +359,12 @@ async function applyServerVersion(
     case 'projectMessage':  await db.projectMessages.update(entityId, update);  break
     case 'profileSettings': await db.profileSettings.update(entityId, update);  break
     case 'calendarEvent':   await db.calendarEvents.update(entityId, update);   break
+    case 'routine':            await db.routines.update(entityId, update);            break
+    case 'routineLog':         await db.routineLogs.update(entityId, update);         break
+    case 'attendanceRecord':   await db.attendanceRecords.update(entityId, update);   break
+    case 'academicAssignment': await db.academicAssignments.update(entityId, update); break
+    case 'studySession':       await db.studySessions.update(entityId, update);       break
+    case 'flashcardDeck':      await db.flashcardDecks.update(entityId, update);      break
   }
 }
 
@@ -387,5 +393,11 @@ async function clearEntityConflict(
     case 'projectMessage':  await db.projectMessages.update(entityId, { ...update, clientUserId });  break
     case 'profileSettings': await db.profileSettings.update(entityId, { ...update, clientUserId });  break
     case 'calendarEvent':   await db.calendarEvents.update(entityId, { ...update, clientUserId });   break
+    case 'routine':            await db.routines.update(entityId, { ...update, clientUserId });            break
+    case 'routineLog':         await db.routineLogs.update(entityId, { ...update, clientUserId });         break
+    case 'attendanceRecord':   await db.attendanceRecords.update(entityId, { ...update, clientUserId });   break
+    case 'academicAssignment': await db.academicAssignments.update(entityId, { ...update, clientUserId }); break
+    case 'studySession':       await db.studySessions.update(entityId, { ...update, clientUserId });       break
+    case 'flashcardDeck':      await db.flashcardDecks.update(entityId, { ...update, clientUserId });      break
   }
 }

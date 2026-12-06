@@ -126,6 +126,16 @@ export interface Habit {
   description?: string
   frequency: 'daily' | 'weekly'
   target: number
+  category?: 'health' | 'fitness' | 'learning' | 'mindfulness' | 'productivity' | 'sleep' | 'nutrition' | 'other'
+  scheduleType?: 'daily' | 'weekdays' | 'custom'
+  scheduledDays?: number[]
+  intervalDays?: number
+  startDate?: string
+  paused?: boolean
+  preferredTime?: string
+  reminderEnabled?: boolean
+  reminderTime?: string
+  routineId?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -136,6 +146,53 @@ export interface HabitLog {
   habitId: string
   date: string
   completed: boolean
+  status?: 'completed' | 'skipped'
+  value?: number
+  note?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RoutineActivity {
+  id: string
+  title: string
+  icon?: string
+  durationMinutes?: number
+  preferredTime?: string
+  order: number
+  habitId?: string
+}
+
+export interface Routine {
+  _id: string
+  userId: string
+  name: string
+  type: 'morning' | 'evening' | 'custom'
+  description?: string
+  icon: string
+  preferredTime?: string
+  reminderEnabled: boolean
+  reminderTime?: string
+  scheduledDays: number[]
+  paused: boolean
+  activities: RoutineActivity[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RoutineActivityLogEntry {
+  activityId: string
+  status: 'completed' | 'skipped' | 'missed'
+  completedAt?: string
+  note?: string
+}
+
+export interface RoutineLog {
+  _id: string
+  userId: string
+  routineId: string
+  date: string
+  entries: RoutineActivityLogEntry[]
   createdAt: string
   updatedAt: string
 }
@@ -256,6 +313,7 @@ export type ScheduledNotificationType =
   | 'TASK_DUE_SOON'
   | 'HABIT_TOMORROW'
   | 'HABIT_REMINDER'
+  | 'ROUTINE_REMINDER'
   | 'SPENDING_ALERT'
   | 'DAILY_SUMMARY'
   | 'WEEKLY_SUMMARY'

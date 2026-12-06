@@ -48,17 +48,19 @@ function getInitials(name: string): string {
 }
 
 const ROLE_LABELS: Record<AdminRole, string> = {
-  super_admin: 'Super Admin',
-  admin:       'Admin',
-  support:     'Support',
-  auditor:     'Auditor',
+  super_admin:     'Super Admin',
+  admin:           'Admin',
+  placement_admin: 'Placement Admin',
+  support:         'Support',
+  auditor:         'Auditor',
 }
 
 const ROLE_COLORS: Record<AdminRole, string> = {
-  super_admin: '#dc2626',
-  admin:       '#2563eb',
-  support:     '#16a34a',
-  auditor:     '#d97706',
+  super_admin:     '#dc2626',
+  admin:           '#2563eb',
+  placement_admin: '#7c3aed',
+  support:         '#16a34a',
+  auditor:         '#d97706',
 }
 
 // ── Feedback banner ───────────────────────────────────────────────────────────

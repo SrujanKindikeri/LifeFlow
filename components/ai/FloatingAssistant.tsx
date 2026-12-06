@@ -14,9 +14,13 @@ import {
   CalendarDays,
   CalendarRange,
   GripVertical,
+  Paperclip,
+  CheckCircle2,
+  FolderLock,
 } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
 import { subscribeTabAuthEvents } from '@/lib/auth/session-sync'
+import { AiMarkdownMessage } from './AiMarkdownMessage'
 import type { AssistantPeriod, PersonalAiContext } from '@/lib/ai/context'
 import type { AiProviderStatus } from '@/lib/ai/provider'
 
@@ -58,6 +62,24 @@ export function FloatingAssistant() {
   const [sending, setSending] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [inputValue, setInputValue] = useState('')
+  const [pendingAction, setPendingAction] = useState<{
+    id: string
+    toolName: string
+    summary: string
+    affectedPreview: string[]
+  } | null>(null)
+  const [uploadedBatch, setUploadedBatch] = useState<{
+    _id: string
+    documents: Array<{ filename: string; classifications: string[]; status: string }>
+    fields: Array<{ fieldId: string; targetModule: string; fieldName: string; originalValue: unknown; validationStatus: string }>
+    conflicts: Array<{ id: string; message: string }>
+  } | null>(null)
+  const [uploadingDocs, setUploadingDocs] = useState(false)
+  const [vaultOpen, setVaultOpen] = useState(false)
+  const [vaultDocs, setVaultDocs] = useState<Array<{ _id: string; title: string; extension: string; pinProtected: boolean }>>([])
+  const [activeVaultPerms, setActiveVaultPerms] = useState<Array<{ _id: string; documentIds: string[]; scope: string }>>([])
+  const [selectedVaultIds, setSelectedVaultIds] = useState<string[]>([])
+  const [vaultScope, setVaultScope] = useState<'request' | 'conversation'>('request')
 
   const scrollEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -85,6 +107,7 @@ export function FloatingAssistant() {
         context: PersonalAiContext
         providerStatus: AiProviderStatus
         messages?: ChatMessageItem[]
+        pendingActions?: Array<{ id: string; toolName: string; summary: string; affectedPreview: string[] }>
       }
       setAuthKnownLoggedOut(false)
       if (expectedUserId && data.userId !== expectedUserId) {
@@ -94,6 +117,7 @@ export function FloatingAssistant() {
       setContext(data.context)
       setProviderStatus(data.providerStatus)
       setMessages(Array.isArray(data.messages) ? data.messages : [])
+      setPendingAction(data.pendingActions?.[0] ?? null)
     } catch {
       setErrorText('Connection error while reaching LifeFlow AI.')
     } finally {
@@ -219,6 +243,7 @@ export function FloatingAssistant() {
         context?: PersonalAiContext
         providerStatus?: AiProviderStatus
         messages?: ChatMessageItem[]
+        pendingAction?: { id: string; toolName: string; summary: string; affectedPreview: string[] } | null
       }
 
       if (!res.ok) {
@@ -230,10 +255,132 @@ export function FloatingAssistant() {
       if (data.context) setContext(data.context)
       if (data.providerStatus) setProviderStatus(data.providerStatus)
       if (Array.isArray(data.messages)) setMessages(data.messages)
+      setPendingAction(data.pendingAction ?? null)
     } catch {
       setErrorText('Failed to communicate with LifeFlow AI.')
     } finally {
       setSending(false)
+    }
+  }
+
+  const handleConfirmPendingAction = async (decision: 'confirm' | 'cancel') => {
+    if (!pendingAction || sending) return
+    setSending(true)
+    setErrorText(null)
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmPendingActionId: pendingAction.id,
+          decision,
+          idempotencyKey: `confirm_${pendingAction.id}_${decision}`,
+          period,
+        }),
+      })
+      const data = (await res.json()) as { error?: string; messages?: ChatMessageItem[] }
+      if (!res.ok) {
+        setErrorText(data.error || 'Confirmation failed.')
+        return
+      }
+      setPendingAction(null)
+      if (Array.isArray(data.messages)) setMessages(data.messages)
+    } catch {
+      setErrorText('Failed to execute confirmed action.')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleDocumentUpload = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || uploadingDocs) return
+    setUploadingDocs(true)
+    setErrorText(null)
+    try {
+      const form = new FormData()
+      Array.from(fileList).forEach((f) => form.append('files', f))
+      const res = await fetch('/api/academic/document-intelligence', { method: 'POST', body: form })
+      const data = await res.json()
+      if (!res.ok) {
+        setErrorText(data.error || 'Document processing failed.')
+        return
+      }
+      setUploadedBatch(data.batch)
+    } catch {
+      setErrorText('Failed to process uploaded documents.')
+    } finally {
+      setUploadingDocs(false)
+    }
+  }
+
+  const loadVaultPermissions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/vault/ai-permission', { cache: 'no-store' })
+      if (!res.ok) return
+      const d = await res.json()
+      setVaultDocs(d.vaultDocuments ?? [])
+      setActiveVaultPerms(d.activePermissions ?? [])
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const grantVaultAccess = async () => {
+    if (selectedVaultIds.length === 0) return
+    try {
+      const res = await fetch('/api/vault/ai-permission', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentIds: selectedVaultIds,
+          scope: vaultScope,
+          purpose: 'Analyze selected Document Vault files in LifeFlow AI',
+        }),
+      })
+      if (!res.ok) {
+        const d = await res.json()
+        setErrorText(d.error || 'Failed to grant Vault access.')
+        return
+      }
+      setSelectedVaultIds([])
+      setVaultOpen(false)
+      await loadVaultPermissions()
+    } catch {
+      setErrorText('Failed to grant Vault access.')
+    }
+  }
+
+  const revokeVaultAccess = async (permissionId?: string) => {
+    try {
+      const qs = permissionId ? `?permissionId=${encodeURIComponent(permissionId)}` : ''
+      await fetch(`/api/vault/ai-permission${qs}`, { method: 'DELETE' })
+      await loadVaultPermissions()
+    } catch {
+      setErrorText('Failed to revoke Vault access.')
+    }
+  }
+
+  const handleApproveBatch = async () => {
+    if (!uploadedBatch || uploadingDocs) return
+    setUploadingDocs(true)
+    setErrorText(null)
+    try {
+      const res = await fetch(`/api/academic/document-intelligence/${uploadedBatch._id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey: `ai_batch_${uploadedBatch._id}_${Date.now()}` }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setErrorText(data.error || 'Approval commit failed.')
+        return
+      }
+      setUploadedBatch(null)
+      await sendMessage({ question: 'Summarize what was just saved from my uploaded academic documents.' })
+    } catch {
+      setErrorText('Failed to save approved records.')
+    } finally {
+      setUploadingDocs(false)
     }
   }
 
@@ -380,7 +527,7 @@ export function FloatingAssistant() {
                       className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full glass-subtle shrink-0"
                       style={{ color: 'var(--accent)' }}
                     >
-                      Read-Only
+                      Central Agent
                     </span>
                   </div>
                   <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
@@ -460,8 +607,89 @@ export function FloatingAssistant() {
                   <span className="leading-snug">
                     {providerStatus.configured
                       ? `Scoped to your account (${providerStatus.model}).`
-                      : 'Summary shortcuts are live. Configure AI_ASSISTANT_* env vars for open-ended Q&A.'}
+                      : providerStatus.configurationMessage}
                   </span>
+                </div>
+              )}
+
+              {/* Explicit Document Vault Privacy Control */}
+              <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 glass-subtle text-[11px]">
+                <span className="flex items-center gap-1.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                  <FolderLock size={13} className={activeVaultPerms.length > 0 ? 'text-amber-500' : 'text-emerald-500'} />
+                  {activeVaultPerms.length > 0
+                    ? `Vault AI Access: ${activeVaultPerms.reduce((s, p) => s + p.documentIds.length, 0)} doc(s) permitted`
+                    : 'Document Vault: Private (AI Denied)'}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeVaultPerms.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void revokeVaultAccess()}
+                      className="text-[10px] font-semibold text-rose-500 hover:underline"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !vaultOpen
+                      setVaultOpen(next)
+                      if (next) void loadVaultPermissions()
+                    }}
+                    className="text-[10px] font-semibold text-indigo-600 hover:underline"
+                  >
+                    {vaultOpen ? 'Close' : 'Grant Access'}
+                  </button>
+                </div>
+              </div>
+
+              {vaultOpen && (
+                <div className="rounded-xl p-2.5 glass-subtle border border-indigo-500/20 space-y-2 text-[11px]">
+                  <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Select Vault documents to share with LifeFlow AI:
+                  </p>
+                  <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    LifeFlow AI will ONLY read the exact files you select below for analysis in this session.
+                  </p>
+                  <div className="max-h-28 overflow-y-auto space-y-1">
+                    {vaultDocs.length === 0 ? (
+                      <p style={{ color: 'var(--text-muted)' }}>No Vault documents found.</p>
+                    ) : (
+                      vaultDocs.map((d) => (
+                        <label key={d._id} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedVaultIds.includes(d._id)}
+                            onChange={(e) =>
+                              setSelectedVaultIds((prev) =>
+                                e.target.checked ? [...prev, d._id] : prev.filter((id) => id !== d._id),
+                              )
+                            }
+                          />
+                          <span className="truncate">{d.title}.{d.extension}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <select
+                      value={vaultScope}
+                      onChange={(e) => setVaultScope(e.target.value as 'request' | 'conversation')}
+                      className="glass-input px-2 py-1 rounded-lg text-[10px]"
+                    >
+                      <option value="request">This request (10 min)</option>
+                      <option value="conversation">Current conversation (2 hr)</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={selectedVaultIds.length === 0}
+                      onClick={() => void grantVaultAccess()}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-semibold text-white bg-indigo-600 disabled:opacity-45"
+                    >
+                      Approve Selected
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -508,8 +736,8 @@ export function FloatingAssistant() {
                     return (
                       <div key={msg._id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
-                            isUser ? 'text-white' : 'glass-subtle'
+                          className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                            isUser ? 'text-white whitespace-pre-wrap' : 'glass-subtle'
                           }`}
                           style={
                             isUser
@@ -518,7 +746,7 @@ export function FloatingAssistant() {
                           }
                         >
                           {!isUser && msg.mode && (
-                            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold opacity-75">
+                            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold opacity-75">
                               <span>
                                 {msg.mode === 'summary'
                                   ? `${msg.period} Summary`
@@ -532,7 +760,7 @@ export function FloatingAssistant() {
                               </span>
                             </div>
                           )}
-                          {msg.content}
+                          {isUser ? msg.content : <AiMarkdownMessage content={msg.content} compact />}
                         </div>
                       </div>
                     )
@@ -553,6 +781,67 @@ export function FloatingAssistant() {
                   style={{ color: 'var(--danger, #ef4444)' }}
                 >
                   {errorText}
+                </div>
+              )}
+
+              {pendingAction && (
+                <div className="rounded-2xl p-3 border border-amber-500/35 bg-amber-500/[0.08] space-y-2 text-xs">
+                  <p className="font-semibold text-amber-700 dark:text-amber-300">{pendingAction.summary}</p>
+                  {pendingAction.affectedPreview.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] opacity-85">
+                      {pendingAction.affectedPreview.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleConfirmPendingAction('confirm')}
+                      className="px-3 py-1 rounded-xl text-[11px] font-semibold text-white bg-indigo-600 hover:opacity-90"
+                    >
+                      Confirm &amp; Execute
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleConfirmPendingAction('cancel')}
+                      className="px-3 py-1 rounded-xl text-[11px] font-semibold glass-subtle"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {uploadedBatch && (
+                <div className="rounded-2xl p-3 border border-indigo-500/30 bg-indigo-500/[0.07] space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold flex items-center gap-1">
+                      <CheckCircle2 size={13} className="text-indigo-500" />
+                      Extracted {uploadedBatch.fields.length} field(s) from {uploadedBatch.documents.length} file(s)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setUploadedBatch(null)}
+                      className="text-[10px] opacity-70 hover:opacity-100"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Modules: {Array.from(new Set(uploadedBatch.fields.map((f) => f.targetModule))).join(', ') || 'none'}
+                    {uploadedBatch.conflicts.length > 0 ? ` · ${uploadedBatch.conflicts.length} conflict(s) require attention` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={uploadingDocs || uploadedBatch.conflicts.length > 0}
+                    onClick={() => void handleApproveBatch()}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white bg-indigo-600 disabled:opacity-50"
+                  >
+                    {uploadingDocs ? 'Saving...' : 'Approve & Save to Academic Modules'}
+                  </button>
                 </div>
               )}
 
@@ -580,6 +869,20 @@ export function FloatingAssistant() {
             {/* Input Composer */}
             <div className="p-3 border-t shrink-0 space-y-1.5" style={{ borderColor: 'var(--border)' }}>
               <div className="flex items-end gap-2">
+                <label
+                  title="Upload academic PDFs or images"
+                  className="h-9 w-9 rounded-xl glass-subtle flex items-center justify-center cursor-pointer shrink-0 hover:opacity-85"
+                >
+                  <Paperclip size={15} />
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                    className="hidden"
+                    disabled={uploadingDocs}
+                    onChange={(e) => void handleDocumentUpload(e.target.files)}
+                  />
+                </label>
                 <textarea
                   ref={inputRef}
                   rows={2}
@@ -591,7 +894,7 @@ export function FloatingAssistant() {
                       void sendMessage({})
                     }
                   }}
-                  placeholder="Ask about your finances, tasks, habits, or docs..."
+                  placeholder="Ask or command LifeFlow AI (tasks, finances, timetable, flashcards, docs)..."
                   className="glass-input flex-1 px-3 py-2 rounded-xl text-xs resize-none"
                 />
                 <button

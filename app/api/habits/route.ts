@@ -2,31 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { habitSchema } from '@/lib/validations'
+import { serializeHabit, resolveUserTimezoneAndToday } from '@/lib/habits/server'
 import Habit from '@/models/Habit'
-
-function serializeHabit(h: {
-  _id: { toString(): string }
-  userId: { toString(): string }
-  name: string
-  icon: string
-  description?: string
-  frequency: string
-  target: number
-  createdAt: Date
-  updatedAt: Date
-}) {
-  return {
-    _id: h._id.toString(),
-    userId: h.userId.toString(),
-    name: h.name,
-    icon: h.icon,
-    description: h.description,
-    frequency: h.frequency,
-    target: h.target,
-    createdAt: h.createdAt.toISOString(),
-    updatedAt: h.updatedAt.toISOString(),
-  }
-}
 
 export async function GET() {
   try {
@@ -56,8 +33,14 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const { todayYmd } = await resolveUserTimezoneAndToday(userId)
 
-    const habit = await Habit.create({ ...parsed.data, userId, lifeFlowId })
+    const habit = await Habit.create({
+      ...parsed.data,
+      startDate: parsed.data.startDate ?? todayYmd,
+      userId,
+      lifeFlowId,
+    })
 
     return NextResponse.json({ habit: serializeHabit(habit) }, { status: 201 })
   } catch (error) {

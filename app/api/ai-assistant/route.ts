@@ -6,12 +6,15 @@ import { checkAiAssistantLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import { resolveClientIp } from '@/lib/ip'
 import AiChatMessage, { type AiChatMode } from '@/models/AiChatMessage'
+import AiPendingAction from '@/models/AiPendingAction'
 import { buildPersonalAiContext, type AssistantPeriod } from '@/lib/ai/context'
+import {
+  confirmPendingAgentAction,
+  runCentralLifeFlowAgent,
+} from '@/lib/ai/agent-orchestrator'
 import {
   formatGroundedSummaryMessage,
   getAiProviderStatus,
-  isLifeFlowScopedQuestion,
-  runPersonalAiQuery,
 } from '@/lib/ai/provider'
 
 export const dynamic = 'force-dynamic'
@@ -65,9 +68,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
     const period = normalizePeriod(req.nextUrl.searchParams.get('period'))
-    const [context, messages] = await Promise.all([
+    const [context, messages, pendingActions] = await Promise.all([
       buildPersonalAiContext({ userId: auth.userId, period }),
       fetchUserChatHistory(auth.userId),
+      AiPendingAction.find({ userId: auth.userId, status: 'pending', expiresAt: { $gt: new Date() } })
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .select('toolName summary affectedPreview expiresAt')
+        .lean(),
     ])
     const providerStatus = getAiProviderStatus()
 
@@ -76,6 +84,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       context,
       providerStatus,
       messages,
+      pendingActions: pendingActions.map((p) => ({
+        id: String(p._id),
+        toolName: p.toolName,
+        summary: p.summary,
+        affectedPreview: p.affectedPreview,
+      })),
     })
   } catch (err) {
     return handleApiAuthError(err)
@@ -98,49 +112,75 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       question?: unknown
       period?: unknown
       summaryOnly?: unknown
+      confirmPendingActionId?: unknown
+      decision?: unknown
+      idempotencyKey?: unknown
       docTickets?: Record<string, string>
       folderTickets?: Record<string, string>
     }
 
     const period = normalizePeriod(body.period)
+    await connectDB()
+    const uid = new mongoose.Types.ObjectId(auth.userId)
+    const providerStatus = getAiProviderStatus()
+
+    if (typeof body.confirmPendingActionId === 'string' && body.confirmPendingActionId.trim()) {
+      const decision = body.decision === 'cancel' ? 'cancel' : 'confirm'
+      const confirmRes = await confirmPendingAgentAction({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        pendingActionId: body.confirmPendingActionId.trim(),
+        decision,
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+      })
+      const replyText = confirmRes.ok
+        ? `**${confirmRes.status === 'cancelled' ? 'Action Cancelled' : 'Action Completed'}:** ${confirmRes.summary}`
+        : `**Action Failed:** ${confirmRes.error || confirmRes.summary}`
+
+      await AiChatMessage.create({
+        userId: uid,
+        lifeFlowId: auth.lifeFlowId,
+        role: 'assistant',
+        content: replyText,
+        period,
+        mode: 'ai_provider',
+      })
+      const [context, messages] = await Promise.all([
+        buildPersonalAiContext({ userId: auth.userId, period }),
+        fetchUserChatHistory(auth.userId),
+      ])
+      return NextResponse.json({
+        userId: auth.userId,
+        context,
+        providerStatus,
+        messages,
+        confirmResult: confirmRes,
+        answer: replyText,
+        mode: 'ai_provider',
+        providerConfigured: providerStatus.configured,
+        configurationMessage: providerStatus.configurationMessage,
+      })
+    }
+
     const summaryOnly = body.summaryOnly === true
     const rawQuestion = typeof body.question === 'string' ? body.question.trim() : ''
     const question = summaryOnly
       ? rawQuestion || `Show my ${period} LifeFlow summary`
       : rawQuestion
 
-    if (!question || question.length > 600) {
+    if (!question || question.length > 1000) {
       return NextResponse.json(
-        { error: 'Enter a question between 1 and 600 characters.' },
+        { error: 'Enter a message between 1 and 1000 characters.' },
         { status: 400 },
       )
     }
 
-    // Detect explicit write requests safely: assistant is strictly read-only
-    const lowerQ = question.toLowerCase()
-    if (
-      /\b(delete|remove|erase|drop|modify|edit|transfer|pay)\b/.test(lowerQ) &&
-      /\b(expense|income|transaction|budget|record|document|vault|database)\b/.test(lowerQ)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'LifeFlow AI Assistant is strictly read-only and cannot modify or delete your financial records or documents.',
-          code: 'READ_ONLY_ASSISTANT',
-        },
-        { status: 403 },
-      )
-    }
-
-    await connectDB()
-    const uid = new mongoose.Types.ObjectId(auth.userId)
     const context = await buildPersonalAiContext({
       userId: auth.userId,
       period,
       docTickets: body.docTickets,
       folderTickets: body.folderTickets,
     })
-    const providerStatus = getAiProviderStatus()
 
     if (summaryOnly) {
       const summaryText = formatGroundedSummaryMessage(context)
@@ -175,41 +215,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       })
     }
 
-    if (!isLifeFlowScopedQuestion(question)) {
-      const refusalText =
-        'LifeFlow AI only answers read-only questions grounded in your personal LifeFlow records (spending, budgets, tasks, habits, notes, activities, and unlocked vault documents).'
-      await AiChatMessage.create([
-        {
-          userId: uid,
-          lifeFlowId: auth.lifeFlowId,
-          role: 'user',
-          content: question,
-          period,
-        },
-        {
-          userId: uid,
-          lifeFlowId: auth.lifeFlowId,
-          role: 'assistant',
-          content: refusalText,
-          period,
-          mode: 'scoped_refusal',
-        },
-      ])
-      const messages = await fetchUserChatHistory(auth.userId)
-      return NextResponse.json({
-        userId: auth.userId,
-        question,
-        context,
-        providerStatus,
-        answer: refusalText,
-        providerConfigured: providerStatus.configured,
-        configurationMessage: providerStatus.configurationMessage,
-        mode: 'scoped_refusal',
-        messages,
-      })
-    }
-
-    const result = await runPersonalAiQuery({ question, context })
+    const result = await runCentralLifeFlowAgent({
+      userId: auth.userId,
+      lifeFlowId: auth.lifeFlowId,
+      question,
+      period,
+      docTickets: body.docTickets,
+      folderTickets: body.folderTickets,
+    })
     const assistantReplyText =
       result.answer || result.providerError || result.configurationMessage
 

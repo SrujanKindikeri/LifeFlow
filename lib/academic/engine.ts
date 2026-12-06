@@ -1,0 +1,416 @@
+/**
+ * lib/academic/engine.ts — Pure, isomorphic Academic calculation engines:
+ *   1. Attendance Percentage & Consecutive Classes Required Calculator
+ *   2. Configurable GPA / CGPA & Target GPA Calculator
+ *   3. SM-2 Spaced Repetition Flashcard Scheduler
+ *   4. Study Analytics Aggregator
+ */
+
+// ─── 1. Attendance Calculator ─────────────────────────────────────────────────
+
+export type AttendanceStatus = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+
+export interface AttendancePolicy {
+  targetPercentage: number // e.g. 75
+  countExcusedAsPresent: boolean // if false, duty leave / excused is excluded from denominator
+  bonusCount?: number
+  previousBonus?: number
+}
+
+export interface AttendanceRecordLike {
+  subjectId: string
+  date: string // YYYY-MM-DD
+  sessionLabel?: string
+  status: AttendanceStatus
+  source?: 'manual' | 'timetable_prompt' | 'official_import'
+  startTime?: string
+  endTime?: string
+  classType?: 'L' | 'P' | 'T'
+  facultyName?: string
+}
+
+export interface AttendanceSummary {
+  subjectId: string
+  attendedCount: number
+  absentCount: number
+  excusedCount: number
+  cancelledCount: number
+  holidayCount: number
+  bonusCount: number
+  previousBonus: number
+  totalDelivered: number
+  totalCountedClasses: number
+  percentage: number
+  targetPercentage: number
+  belowTarget: boolean
+  classesNeededToReachTarget: number | null
+  canSkipSafelyCount: number
+  impossibilityReason: string | null
+}
+
+export function calculateAttendanceSummary(
+  subjectId: string,
+  records: AttendanceRecordLike[],
+  policy: AttendancePolicy = { targetPercentage: 75, countExcusedAsPresent: false },
+): AttendanceSummary {
+  const target = Math.min(100, Math.max(1, Number(policy.targetPercentage) || 75))
+  let present = 0
+  let absent = 0
+  let excused = 0
+  let cancelled = 0
+  let holiday = 0
+
+  for (const r of records) {
+    if (r.subjectId !== subjectId) continue
+    switch (r.status) {
+      case 'present':
+        present++
+        break
+      case 'absent':
+        absent++
+        break
+      case 'excused':
+        excused++
+        break
+      case 'cancelled':
+        cancelled++
+        break
+      case 'holiday':
+        holiday++
+        break
+    }
+  }
+
+  const bonusCount = Math.max(0, Number(policy.bonusCount) || 0)
+  const previousBonus = Math.max(0, Number(policy.previousBonus) || 0)
+  const totalBonus = bonusCount + previousBonus
+  const attended = (policy.countExcusedAsPresent ? present + excused : present) + totalBonus
+  const totalDelivered = present + absent + excused
+  const totalCounted = (policy.countExcusedAsPresent ? present + excused : present) + absent + totalBonus
+  const percentage = totalCounted > 0 ? Math.min(100, Math.round((attended / totalCounted) * 10000) / 100) : 100
+  const belowTarget = totalCounted > 0 && percentage < target
+
+  let classesNeededToReachTarget: number | null = 0
+  let impossibilityReason: string | null = null
+  let canSkipSafelyCount = 0
+
+  if (totalCounted > 0 && percentage < target) {
+    if (target >= 100 && absent > 0) {
+      classesNeededToReachTarget = null
+      impossibilityReason =
+        `Target ${target}% is mathematically impossible because ${absent} absence(s) are already recorded (100% requires 0 absences).`
+    } else if (target >= 100 && absent === 0) {
+      classesNeededToReachTarget = 0
+    } else {
+      // Solve (attended + x) / (totalCounted + x) >= target / 100
+      // 100*attended + 100*x >= target*totalCounted + target*x
+      // x * (100 - target) >= target*totalCounted - 100*attended
+      const numerator = target * totalCounted - 100 * attended
+      const denominator = 100 - target
+      classesNeededToReachTarget = denominator > 0 ? Math.max(0, Math.ceil(numerator / denominator)) : null
+    }
+  } else if (totalCounted > 0 && percentage >= target) {
+    // How many consecutive classes can be skipped while staying >= target:
+    // attended / (totalCounted + s) >= target / 100 => s <= (100*attended - target*totalCounted) / target
+    canSkipSafelyCount = Math.max(0, Math.floor((100 * attended - target * totalCounted) / target))
+  }
+
+  return {
+    subjectId,
+    attendedCount: present,
+    absentCount: absent,
+    excusedCount: excused,
+    cancelledCount: cancelled,
+    holidayCount: holiday,
+    bonusCount,
+    previousBonus,
+    totalDelivered,
+    totalCountedClasses: totalCounted,
+    percentage,
+    targetPercentage: target,
+    belowTarget,
+    classesNeededToReachTarget,
+    canSkipSafelyCount,
+    impossibilityReason,
+  }
+}
+
+// ─── 2. Configurable GPA / CGPA Engine ────────────────────────────────────────
+
+export interface GradeScaleEntry {
+  letter: string
+  minPercent: number
+  points: number
+}
+
+export const DEFAULT_GRADE_SCALE_10: GradeScaleEntry[] = [
+  { letter: 'O', minPercent: 90, points: 10 },
+  { letter: 'A+', minPercent: 80, points: 9 },
+  { letter: 'A', minPercent: 70, points: 8 },
+  { letter: 'B+', minPercent: 60, points: 7 },
+  { letter: 'B', minPercent: 50, points: 6 },
+  { letter: 'C', minPercent: 40, points: 5 },
+  { letter: 'F', minPercent: 0, points: 0 },
+]
+
+export const DEFAULT_GRADE_SCALE_4: GradeScaleEntry[] = [
+  { letter: 'A', minPercent: 93, points: 4.0 },
+  { letter: 'A-', minPercent: 90, points: 3.7 },
+  { letter: 'B+', minPercent: 87, points: 3.3 },
+  { letter: 'B', minPercent: 83, points: 3.0 },
+  { letter: 'B-', minPercent: 80, points: 2.7 },
+  { letter: 'C+', minPercent: 77, points: 2.3 },
+  { letter: 'C', minPercent: 73, points: 2.0 },
+  { letter: 'D', minPercent: 65, points: 1.0 },
+  { letter: 'F', minPercent: 0, points: 0 },
+]
+
+export interface GradeRecordLike {
+  semesterId: string
+  subjectName: string
+  credits: number
+  gradePoints: number
+  gradeLetter?: string
+  marksObtained?: number
+  maxMarks?: number
+  isEstimated?: boolean
+  includeInGpa?: boolean
+}
+
+export interface GpaCalculationBreakdown {
+  gpa: number
+  totalCredits: number
+  totalQualityPoints: number
+  subjectCount: number
+  officialGpa: number | null
+  officialCredits: number
+  estimatedIncluded: boolean
+  items: Array<{
+    subjectName: string
+    credits: number
+    gradePoints: number
+    qualityPoints: number
+    gradeLetter?: string
+    isEstimated: boolean
+  }>
+}
+
+export function resolveGradeFromPercentage(
+  percent: number,
+  scale: GradeScaleEntry[] = DEFAULT_GRADE_SCALE_10,
+): { letter: string; points: number } {
+  const sorted = [...scale].sort((a, b) => b.minPercent - a.minPercent)
+  for (const row of sorted) {
+    if (percent >= row.minPercent) {
+      return { letter: row.letter, points: row.points }
+    }
+  }
+  const last = sorted[sorted.length - 1]
+  return last ? { letter: last.letter, points: last.points } : { letter: 'F', points: 0 }
+}
+
+export function calculateWeightedGpa(records: GradeRecordLike[]): GpaCalculationBreakdown {
+  let totalCredits = 0
+  let totalQualityPoints = 0
+  let officialCredits = 0
+  let officialQualityPoints = 0
+  let estimatedIncluded = false
+  const items: GpaCalculationBreakdown['items'] = []
+
+  for (const r of records) {
+    if (r.includeInGpa === false) continue
+    const credits = Math.max(0, Number(r.credits) || 0)
+    const points = Math.max(0, Number(r.gradePoints) || 0)
+    if (credits <= 0) continue
+
+    const qp = Math.round(credits * points * 1000) / 1000
+    totalCredits += credits
+    totalQualityPoints += qp
+    const isEst = Boolean(r.isEstimated)
+    if (isEst) {
+      estimatedIncluded = true
+    } else {
+      officialCredits += credits
+      officialQualityPoints += qp
+    }
+    items.push({
+      subjectName: r.subjectName,
+      credits,
+      gradePoints: points,
+      qualityPoints: qp,
+      gradeLetter: r.gradeLetter,
+      isEstimated: isEst,
+    })
+  }
+
+  const gpa = totalCredits > 0 ? Math.round((totalQualityPoints / totalCredits) * 100) / 100 : 0
+  const officialGpa =
+    officialCredits > 0 ? Math.round((officialQualityPoints / officialCredits) * 100) / 100 : null
+
+  return {
+    gpa,
+    totalCredits,
+    totalQualityPoints: Math.round(totalQualityPoints * 100) / 100,
+    subjectCount: items.length,
+    officialGpa,
+    officialCredits,
+    estimatedIncluded,
+    items,
+  }
+}
+
+export function calculateRequiredTargetGpa(params: {
+  completedCredits: number
+  currentCgpa: number
+  upcomingCredits: number
+  targetCgpa: number
+  maxScalePoints: number
+}): { requiredGpa: number | null; achievable: boolean; explanation: string } {
+  const { completedCredits, currentCgpa, upcomingCredits, targetCgpa, maxScalePoints } = params
+  if (upcomingCredits <= 0) {
+    return {
+      requiredGpa: null,
+      achievable: currentCgpa >= targetCgpa,
+      explanation: 'Upcoming credits must be greater than 0 to compute required semester GPA.',
+    }
+  }
+  const totalCredits = completedCredits + upcomingCredits
+  const requiredTotalQuality = targetCgpa * totalCredits
+  const existingQuality = currentCgpa * completedCredits
+  const requiredGpa = Math.round(((requiredTotalQuality - existingQuality) / upcomingCredits) * 100) / 100
+
+  if (requiredGpa > maxScalePoints) {
+    return {
+      requiredGpa,
+      achievable: false,
+      explanation: `Target CGPA ${targetCgpa} requires ${requiredGpa} GPA in ${upcomingCredits} upcoming credits, which exceeds scale maximum (${maxScalePoints}).`,
+    }
+  }
+  if (requiredGpa <= 0) {
+    return {
+      requiredGpa: 0,
+      achievable: true,
+      explanation: `Target CGPA ${targetCgpa} is already secured even with 0 GPA in upcoming credits.`,
+    }
+  }
+  return {
+    requiredGpa,
+    achievable: true,
+    explanation: `Need at least ${requiredGpa} GPA across ${upcomingCredits} upcoming credits to reach ${targetCgpa} CGPA.`,
+  }
+}
+
+// ─── 3. SM-2 Spaced Repetition Algorithm ─────────────────────────────────────
+
+export interface SpacedRepetitionState {
+  repetitions: number
+  intervalDays: number
+  easeFactor: number
+  nextReviewDate: string // YYYY-MM-DD
+}
+
+/**
+ * quality: 0-5 (0-2 = needs revision/reset, 3 = hard, 4 = known/good, 5 = easy)
+ */
+export function computeNextSm2Schedule(
+  prev: { repetitions?: number; intervalDays?: number; easeFactor?: number },
+  quality: number,
+  todayYmd: string,
+): SpacedRepetitionState {
+  const q = Math.min(5, Math.max(0, Math.round(quality)))
+  let repetitions = prev.repetitions ?? 0
+  let intervalDays = prev.intervalDays ?? 1
+  let easeFactor = prev.easeFactor ?? 2.5
+
+  if (q < 3) {
+    repetitions = 0
+    intervalDays = 1
+  } else {
+    if (repetitions === 0) intervalDays = 1
+    else if (repetitions === 1) intervalDays = 6
+    else intervalDays = Math.round(intervalDays * easeFactor)
+    repetitions++
+  }
+
+  easeFactor = easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+  if (easeFactor < 1.3) easeFactor = 1.3
+  easeFactor = Math.round(easeFactor * 100) / 100
+
+  const [y, m, d] = todayYmd.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + intervalDays))
+  const nextReviewDate = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+
+  return { repetitions, intervalDays, easeFactor, nextReviewDate }
+}
+
+// ─── 4. Study Analytics Aggregator ────────────────────────────────────────────
+
+export interface StudySessionLike {
+  subjectId?: string | null
+  subjectName?: string
+  date: string // YYYY-MM-DD
+  durationMinutes: number
+  breakMinutes?: number
+  mode?: 'focus' | 'manual' | 'revision'
+}
+
+export function summarizeStudyAnalytics(
+  sessions: StudySessionLike[],
+  subjects: Array<{ _id: string; name: string; code?: string }>,
+  todayYmd: string,
+) {
+  const [y, m, d] = todayYmd.split('-').map(Number)
+  const weekStartDt = new Date(Date.UTC(y, m - 1, d - 6))
+  const weekStartYmd = `${weekStartDt.getUTCFullYear()}-${String(weekStartDt.getUTCMonth() + 1).padStart(2, '0')}-${String(weekStartDt.getUTCDate()).padStart(2, '0')}`
+
+  let totalMinutes = 0
+  let todayMinutes = 0
+  let weekMinutes = 0
+  let totalBreakMinutes = 0
+  const bySubject = new Map<string, { subjectId: string; name: string; minutes: number; sessions: number }>()
+  const byDate = new Map<string, number>()
+
+  for (const s of subjects) {
+    bySubject.set(s._id, { subjectId: s._id, name: s.name, minutes: 0, sessions: 0 })
+  }
+
+  for (const s of sessions) {
+    const mins = Math.max(0, Number(s.durationMinutes) || 0)
+    const brk = Math.max(0, Number(s.breakMinutes) || 0)
+    totalMinutes += mins
+    totalBreakMinutes += brk
+    if (s.date === todayYmd) todayMinutes += mins
+    if (s.date >= weekStartYmd && s.date <= todayYmd) weekMinutes += mins
+    byDate.set(s.date, (byDate.get(s.date) ?? 0) + mins)
+
+    const sid = s.subjectId || '__general__'
+    const existing = bySubject.get(sid) ?? {
+      subjectId: sid,
+      name: s.subjectName || 'General Study',
+      minutes: 0,
+      sessions: 0,
+    }
+    existing.minutes += mins
+    existing.sessions++
+    bySubject.set(sid, existing)
+  }
+
+  const subjectDistribution = Array.from(bySubject.values()).sort((a, b) => b.minutes - a.minutes)
+  const lowAttentionSubjects = subjects
+    .map((sub) => bySubject.get(sub._id) ?? { subjectId: sub._id, name: sub.name, minutes: 0, sessions: 0 })
+    .sort((a, b) => a.minutes - b.minutes)
+    .slice(0, 3)
+
+  return {
+    totalMinutes,
+    todayMinutes,
+    weekMinutes,
+    totalBreakMinutes,
+    sessionCount: sessions.length,
+    subjectDistribution,
+    lowAttentionSubjects,
+    dailyTotals: Array.from(byDate.entries())
+      .map(([date, minutes]) => ({ date, minutes }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  }
+}

@@ -291,6 +291,16 @@ export default function ProfileScreen() {
           <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
         </TouchableOpacity>
 
+        <TouchableOpacity onPress={() => router.push('/habits')} style={styles.settingRow}>
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Open Habits &amp; Routines</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={() => router.push('/academic')} style={styles.settingRow}>
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Open Academic Hub</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
         <TouchableOpacity
           onPress={() => router.push('/notifications')}
           style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}

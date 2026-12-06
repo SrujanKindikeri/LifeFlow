@@ -18,6 +18,12 @@ export type DesktopEntityType =
   | 'projectMessage'
   | 'profileSettings'
   | 'calendarEvent'
+  | 'routine'
+  | 'routineLog'
+  | 'attendanceRecord'
+  | 'academicAssignment'
+  | 'studySession'
+  | 'flashcardDeck'
 
 export type SyncStatus = 'synced' | 'pending' | 'sync_failed' | 'conflict'
 export type MutationOp = 'create' | 'update' | 'delete'

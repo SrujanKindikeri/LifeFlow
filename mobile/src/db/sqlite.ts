@@ -3,10 +3,14 @@ import type {
   BudgetSummary,
   CalendarEventRecord,
   DashboardPayload,
+  HabitLogRecord,
+  HabitRecord,
   MutationOp,
   NoteRecord,
   NotificationItem,
   PendingMutation,
+  RoutineLogRecord,
+  RoutineRecord,
   SyncEntityType,
   SyncStatus,
   TaskRecord,
@@ -241,10 +245,77 @@ export class MobileOfflineDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_cal_user_start
         ON calendar_events(user_id, deleted, start_date);
+
+      CREATE TABLE IF NOT EXISTS habits (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS habit_logs (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        habit_id TEXT NOT NULL,
+        date TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS routines (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS routine_logs (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        routine_id TEXT NOT NULL,
+        date TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
+
+      CREATE TABLE IF NOT EXISTS academic_records (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        server_revision INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL DEFAULT 'synced',
+        deleted INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
     `)
   }
 
-  private tableForEntity(entityType: SyncEntityType): 'transactions' | 'notes' | 'tasks' | 'calendar_events' {
+  private tableForEntity(
+    entityType: SyncEntityType,
+  ): 'transactions' | 'notes' | 'tasks' | 'calendar_events' | 'habits' | 'habit_logs' | 'routines' | 'routine_logs' | 'academic_records' {
     switch (entityType) {
       case 'expense':
         return 'transactions'
@@ -252,6 +323,19 @@ export class MobileOfflineDatabase {
         return 'tasks'
       case 'calendarEvent':
         return 'calendar_events'
+      case 'habit':
+        return 'habits'
+      case 'habitLog':
+        return 'habit_logs'
+      case 'routine':
+        return 'routines'
+      case 'routineLog':
+        return 'routine_logs'
+      case 'attendanceRecord':
+      case 'academicAssignment':
+      case 'studySession':
+      case 'flashcardDeck':
+        return 'academic_records'
       case 'note':
       default:
         return 'notes'
@@ -1493,12 +1577,341 @@ export class MobileOfflineDatabase {
     this.db.runSync(`UPDATE conflicts SET resolution = 'keep_server' WHERE id = ? AND user_id = ?`, conflictId, userId)
   }
 
+  // ── Habits & Routines ────────────────────────────────────────────────────────
+
+  listHabits(userId: string): HabitRecord[] {
+    const rows = this.db.getAllSync<{ data_json: string; sync_status: SyncStatus; server_revision: number }>(
+      `SELECT data_json, sync_status, server_revision FROM habits WHERE user_id = ? AND deleted = 0 ORDER BY created_at ASC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      ...safeParseJson<HabitRecord>(r.data_json, {} as HabitRecord),
+      syncStatus: r.sync_status,
+      serverRevision: r.server_revision,
+    }))
+  }
+
+  upsertSyncedHabits(userId: string, items: HabitRecord[]): void {
+    for (const h of items) {
+      const existing = this.db.getFirstSync<{ sync_status: SyncStatus }>(
+        'SELECT sync_status FROM habits WHERE user_id = ? AND id = ?',
+        userId,
+        h._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO habits (user_id, id, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'synced', 0, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           data_json=excluded.data_json, server_revision=excluded.server_revision,
+           sync_status='synced', deleted=0, updated_at=excluded.updated_at`,
+        userId,
+        h._id,
+        JSON.stringify(h),
+        h.serverRevision ?? 0,
+        h.createdAt,
+        h.updatedAt,
+      )
+    }
+  }
+
+  saveLocalHabit(userId: string, habit: HabitRecord, enqueueMutation = true): void {
+    const existing = this.db.getFirstSync<{ id: string }>(
+      'SELECT id FROM habits WHERE user_id = ? AND id = ?',
+      userId,
+      habit._id,
+    )
+    this.db.runSync(
+      `INSERT INTO habits (user_id, id, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending_sync', 0, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         data_json=excluded.data_json, sync_status='pending_sync', deleted=0, updated_at=excluded.updated_at`,
+      userId,
+      habit._id,
+      JSON.stringify(habit),
+      habit.serverRevision ?? 0,
+      habit.createdAt,
+      habit.updatedAt,
+    )
+    if (enqueueMutation) {
+      this.enqueueMutation(
+        userId,
+        'habit',
+        habit._id,
+        existing ? 'update' : 'create',
+        habit as unknown as Record<string, unknown>,
+        habit.serverRevision ?? 0,
+      )
+    }
+  }
+
+  markHabitDeleted(userId: string, habitId: string, baseRevision = 0): void {
+    this.db.runSync(
+      `UPDATE habits SET deleted = 1, sync_status = 'pending_sync', updated_at = ? WHERE user_id = ? AND id = ?`,
+      new Date().toISOString(),
+      userId,
+      habitId,
+    )
+    this.enqueueMutation(userId, 'habit', habitId, 'delete', { _id: habitId }, baseRevision)
+  }
+
+  listHabitLogs(userId: string): HabitLogRecord[] {
+    const rows = this.db.getAllSync<{ data_json: string; sync_status: SyncStatus; server_revision: number }>(
+      `SELECT data_json, sync_status, server_revision FROM habit_logs WHERE user_id = ? AND deleted = 0 ORDER BY date DESC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      ...safeParseJson<HabitLogRecord>(r.data_json, {} as HabitLogRecord),
+      syncStatus: r.sync_status,
+      serverRevision: r.server_revision,
+    }))
+  }
+
+  upsertSyncedHabitLogs(userId: string, items: HabitLogRecord[]): void {
+    for (const l of items) {
+      const existing = this.db.getFirstSync<{ sync_status: SyncStatus }>(
+        'SELECT sync_status FROM habit_logs WHERE user_id = ? AND id = ?',
+        userId,
+        l._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO habit_logs (user_id, id, habit_id, date, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           data_json=excluded.data_json, server_revision=excluded.server_revision,
+           sync_status='synced', deleted=0, updated_at=excluded.updated_at`,
+        userId,
+        l._id,
+        l.habitId,
+        l.date,
+        JSON.stringify(l),
+        l.serverRevision ?? 0,
+        l.createdAt,
+        l.updatedAt,
+      )
+    }
+  }
+
+  saveLocalHabitLog(userId: string, log: HabitLogRecord, remove = false): void {
+    const existing = this.db.getFirstSync<{ id: string }>(
+      'SELECT id FROM habit_logs WHERE user_id = ? AND habit_id = ? AND date = ?',
+      userId,
+      log.habitId,
+      log.date,
+    )
+    const resolvedId = existing?.id ?? log._id
+    if (remove) {
+      if (existing) {
+        this.db.runSync(
+          `UPDATE habit_logs SET deleted = 1, sync_status = 'pending_sync', updated_at = ? WHERE user_id = ? AND id = ?`,
+          log.updatedAt,
+          userId,
+          resolvedId,
+        )
+        this.enqueueMutation(
+          userId,
+          'habitLog',
+          resolvedId,
+          'delete',
+          { habitId: log.habitId, date: log.date, completed: false },
+          log.serverRevision ?? 0,
+        )
+      }
+      return
+    }
+    this.db.runSync(
+      `INSERT INTO habit_logs (user_id, id, habit_id, date, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending_sync', 0, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         data_json=excluded.data_json, sync_status='pending_sync', deleted=0, updated_at=excluded.updated_at`,
+      userId,
+      resolvedId,
+      log.habitId,
+      log.date,
+      JSON.stringify({ ...log, _id: resolvedId }),
+      log.serverRevision ?? 0,
+      log.createdAt,
+      log.updatedAt,
+    )
+    this.enqueueMutation(
+      userId,
+      'habitLog',
+      resolvedId,
+      existing ? 'update' : 'create',
+      {
+        habitId: log.habitId,
+        date: log.date,
+        completed: log.completed,
+        status: log.status ?? (log.completed ? 'completed' : 'skipped'),
+        value: log.value,
+        note: log.note,
+      },
+      log.serverRevision ?? 0,
+    )
+  }
+
+  listRoutines(userId: string): RoutineRecord[] {
+    const rows = this.db.getAllSync<{ data_json: string; sync_status: SyncStatus; server_revision: number }>(
+      `SELECT data_json, sync_status, server_revision FROM routines WHERE user_id = ? AND deleted = 0 ORDER BY created_at ASC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      ...safeParseJson<RoutineRecord>(r.data_json, {} as RoutineRecord),
+      syncStatus: r.sync_status,
+      serverRevision: r.server_revision,
+    }))
+  }
+
+  upsertSyncedRoutines(userId: string, items: RoutineRecord[]): void {
+    for (const r of items) {
+      const existing = this.db.getFirstSync<{ sync_status: SyncStatus }>(
+        'SELECT sync_status FROM routines WHERE user_id = ? AND id = ?',
+        userId,
+        r._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO routines (user_id, id, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'synced', 0, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           data_json=excluded.data_json, server_revision=excluded.server_revision,
+           sync_status='synced', deleted=0, updated_at=excluded.updated_at`,
+        userId,
+        r._id,
+        JSON.stringify(r),
+        r.serverRevision ?? 0,
+        r.createdAt,
+        r.updatedAt,
+      )
+    }
+  }
+
+  saveLocalRoutine(userId: string, routine: RoutineRecord, enqueueMutation = true): void {
+    const existing = this.db.getFirstSync<{ id: string }>(
+      'SELECT id FROM routines WHERE user_id = ? AND id = ?',
+      userId,
+      routine._id,
+    )
+    this.db.runSync(
+      `INSERT INTO routines (user_id, id, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending_sync', 0, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         data_json=excluded.data_json, sync_status='pending_sync', deleted=0, updated_at=excluded.updated_at`,
+      userId,
+      routine._id,
+      JSON.stringify(routine),
+      routine.serverRevision ?? 0,
+      routine.createdAt,
+      routine.updatedAt,
+    )
+    if (enqueueMutation) {
+      this.enqueueMutation(
+        userId,
+        'routine',
+        routine._id,
+        existing ? 'update' : 'create',
+        routine as unknown as Record<string, unknown>,
+        routine.serverRevision ?? 0,
+      )
+    }
+  }
+
+  markRoutineDeleted(userId: string, routineId: string, baseRevision = 0): void {
+    this.db.runSync(
+      `UPDATE routines SET deleted = 1, sync_status = 'pending_sync', updated_at = ? WHERE user_id = ? AND id = ?`,
+      new Date().toISOString(),
+      userId,
+      routineId,
+    )
+    this.enqueueMutation(userId, 'routine', routineId, 'delete', { _id: routineId }, baseRevision)
+  }
+
+  listRoutineLogs(userId: string): RoutineLogRecord[] {
+    const rows = this.db.getAllSync<{ data_json: string; sync_status: SyncStatus; server_revision: number }>(
+      `SELECT data_json, sync_status, server_revision FROM routine_logs WHERE user_id = ? AND deleted = 0 ORDER BY date DESC`,
+      userId,
+    )
+    return rows.map((r) => ({
+      ...safeParseJson<RoutineLogRecord>(r.data_json, {} as RoutineLogRecord),
+      syncStatus: r.sync_status,
+      serverRevision: r.server_revision,
+    }))
+  }
+
+  upsertSyncedRoutineLogs(userId: string, items: RoutineLogRecord[]): void {
+    for (const l of items) {
+      const existing = this.db.getFirstSync<{ sync_status: SyncStatus }>(
+        'SELECT sync_status FROM routine_logs WHERE user_id = ? AND id = ?',
+        userId,
+        l._id,
+      )
+      if (existing && existing.sync_status === 'pending_sync') continue
+      this.db.runSync(
+        `INSERT INTO routine_logs (user_id, id, routine_id, date, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           data_json=excluded.data_json, server_revision=excluded.server_revision,
+           sync_status='synced', deleted=0, updated_at=excluded.updated_at`,
+        userId,
+        l._id,
+        l.routineId,
+        l.date,
+        JSON.stringify(l),
+        l.serverRevision ?? 0,
+        l.createdAt,
+        l.updatedAt,
+      )
+    }
+  }
+
+  saveLocalRoutineLog(userId: string, log: RoutineLogRecord): void {
+    const existing = this.db.getFirstSync<{ id: string }>(
+      'SELECT id FROM routine_logs WHERE user_id = ? AND routine_id = ? AND date = ?',
+      userId,
+      log.routineId,
+      log.date,
+    )
+    const resolvedId = existing?.id ?? log._id
+    this.db.runSync(
+      `INSERT INTO routine_logs (user_id, id, routine_id, date, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending_sync', 0, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         data_json=excluded.data_json, sync_status='pending_sync', deleted=0, updated_at=excluded.updated_at`,
+      userId,
+      resolvedId,
+      log.routineId,
+      log.date,
+      JSON.stringify({ ...log, _id: resolvedId }),
+      log.serverRevision ?? 0,
+      log.createdAt,
+      log.updatedAt,
+    )
+    this.enqueueMutation(
+      userId,
+      'routineLog',
+      resolvedId,
+      existing ? 'update' : 'create',
+      {
+        routineId: log.routineId,
+        date: log.date,
+        entries: log.entries,
+      },
+      log.serverRevision ?? 0,
+    )
+  }
+
   clearUserData(userId: string): void {
     const tables = [
       'transactions',
       'notes',
       'tasks',
       'calendar_events',
+      'habits',
+      'habit_logs',
+      'routines',
+      'routine_logs',
+      'academic_records',
       'budgets',
       'notifications',
       'activities',
@@ -1511,6 +1924,37 @@ export class MobileOfflineDatabase {
     for (const t of tables) {
       this.db.runSync(`DELETE FROM ${t} WHERE user_id = ?`, userId)
     }
+  }
+  saveAcademicOverviewCache(userId: string, payload: unknown): void {
+    this.setMeta(userId, 'academic_overview_cache', JSON.stringify(payload))
+  }
+
+  getAcademicOverviewCache<T>(userId: string): T | null {
+    const raw = this.getMeta(userId, 'academic_overview_cache')
+    if (!raw) return null
+    return safeParseJson<T | null>(raw, null)
+  }
+
+  saveLocalAcademicRecord(
+    userId: string,
+    entityType: 'attendanceRecord' | 'academicAssignment' | 'studySession' | 'flashcardDeck',
+    id: string,
+    payload: Record<string, unknown>,
+  ): void {
+    const now = new Date().toISOString()
+    this.db.runSync(
+      `INSERT INTO academic_records (user_id, id, entity_type, data_json, server_revision, sync_status, deleted, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, 'pending_sync', 0, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         data_json=excluded.data_json, sync_status='pending_sync', deleted=0, updated_at=excluded.updated_at`,
+      userId,
+      id,
+      entityType,
+      JSON.stringify({ _id: id, ...payload }),
+      now,
+      now,
+    )
+    this.enqueueMutation(userId, entityType, id, 'create', payload, 0)
   }
 }
 

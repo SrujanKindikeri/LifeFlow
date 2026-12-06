@@ -110,6 +110,13 @@ import User from '@/models/User'
 import Task from '@/models/Task'
 import Habit from '@/models/Habit'
 import HabitLog from '@/models/HabitLog'
+import Routine from '@/models/Routine'
+import RoutineLog from '@/models/RoutineLog'
+import AcademicAssignment from '@/models/AcademicAssignment'
+import AcademicExam from '@/models/AcademicExam'
+import AttendancePrompt from '@/models/AttendancePrompt'
+import { syncTodaysAttendancePrompts } from '@/lib/academic/attendance-scheduler'
+import { isHabitScheduledOnDate, isRoutineScheduledOnDate, type HabitLike, type RoutineLike } from '@/lib/habits/engine'
 import Budget from '@/models/Budget'
 import Expense from '@/models/Expense'
 import Goal from '@/models/Goal'
@@ -2128,23 +2135,46 @@ async function processHabitReminder(
   )
   if (alreadySent) return { sent: false }
 
-  const allDailyHabits = await Habit.find({ userId: user._id, frequency: 'daily' })
-    .select('_id name icon')
+  const allHabits = await Habit.find({ userId: user._id, paused: { $ne: true } })
+    .select('_id name icon frequency scheduleType scheduledDays intervalDays startDate paused createdAt')
     .lean()
 
-  if (allDailyHabits.length === 0) {
+  const scheduledTodayHabits = allHabits.filter((h) =>
+    isHabitScheduledOnDate(
+      {
+        _id: h._id.toString(),
+        name: h.name,
+        icon: h.icon,
+        frequency: h.frequency,
+        scheduleType: h.scheduleType,
+        scheduledDays: h.scheduledDays,
+        intervalDays: h.intervalDays,
+        startDate: h.startDate,
+        paused: h.paused,
+        target: 1,
+        createdAt: h.createdAt?.toISOString(),
+      } as HabitLike,
+      today,
+    ),
+  )
+
+  if (scheduledTodayHabits.length === 0) {
     await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
     return { sent: false }
   }
 
   const completedLogs = await HabitLog.find({
-    userId: user._id, date: today, completed: true,
+    userId: user._id, date: today,
   })
-    .select('habitId')
+    .select('habitId completed status')
     .lean()
 
-  const completedIds = new Set(completedLogs.map((l) => l.habitId.toString()))
-  const incomplete   = allDailyHabits.filter((h) => !completedIds.has(h._id.toString()))
+  const completedIds = new Set(
+    completedLogs
+      .filter((l) => l.completed || l.status === 'completed' || l.status === 'skipped')
+      .map((l) => l.habitId.toString()),
+  )
+  const incomplete = scheduledTodayHabits.filter((h) => !completedIds.has(h._id.toString()))
 
   if (incomplete.length === 0) {
     await NotificationLog.deleteOne({ key: logKey }).catch(() => undefined)
@@ -2191,7 +2221,7 @@ async function processHabitReminder(
       todayLabel,
       incompleteCount: count,
       habitNames:      names,
-      totalCount:      allDailyHabits.length,
+      totalCount:      scheduledTodayHabits.length,
       appUrl,
     }),
   })
@@ -2201,6 +2231,425 @@ async function processHabitReminder(
     count,
   })
   return { sent: true }
+}
+
+// ─── 5b. Per-Habit & Morning/Evening Routine Reminders ──────────────────────
+
+export async function processPerHabitAndRoutineReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.habitReminders) return { sent: 0 }
+
+  const tz = user.timezone
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const today = dateInTimezone(now, tz)
+  const todayLabel = formatDateLabel(today, tz)
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'habitReminders', appUrl)
+  let sent = 0
+
+  // 1) Custom Habit Reminders
+  const [habits, habitLogs] = await Promise.all([
+    Habit.find({ userId: user._id, paused: { $ne: true }, reminderEnabled: true }).lean(),
+    HabitLog.find({ userId: user._id, date: today }).select('habitId completed status').lean(),
+  ])
+  const doneHabitIds = new Set(
+    habitLogs
+      .filter((l) => l.completed || l.status === 'completed' || l.status === 'skipped')
+      .map((l) => l.habitId.toString()),
+  )
+
+  for (const h of habits) {
+    const hId = h._id.toString()
+    if (doneHabitIds.has(hId)) continue
+    const hm = h.reminderTime || h.preferredTime || '09:00'
+    const targetUtc = localTimeToUtc(today, hm, tz)
+    if (!targetUtc || !isWithinGraceWindow(now, targetUtc, graceSeconds)) continue
+
+    if (
+      !isHabitScheduledOnDate(
+        {
+          _id: hId,
+          name: h.name,
+          icon: h.icon,
+          frequency: h.frequency,
+          scheduleType: h.scheduleType,
+          scheduledDays: h.scheduledDays,
+          intervalDays: h.intervalDays,
+          startDate: h.startDate,
+          paused: h.paused,
+          target: h.target,
+          createdAt: h.createdAt?.toISOString(),
+        } as HabitLike,
+        today,
+      )
+    ) {
+      continue
+    }
+
+    const logKey = buildKey(user._id, 'HABIT_REMINDER', today, hId)
+    const alreadySent = await checkAndRecord(
+      user._id,
+      'HABIT_REMINDER',
+      today,
+      hId,
+      targetUtc,
+      `Habit: ${h.name}`,
+    )
+    if (alreadySent) continue
+
+    await NotificationLog.updateOne(
+      { key: logKey },
+      { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: `${h.icon} ${h.name}` } },
+    ).catch(() => undefined)
+
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'habitReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'habitReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'HABIT_REMINDER',
+      forDate: today,
+      inApp: {
+        title: `Habit reminder: ${h.icon} ${h.name}`,
+        message: h.description || `Scheduled for ${hm} today`,
+        type: 'habit',
+      },
+      push: {
+        title: `Habit reminder: ${h.icon} ${h.name}`,
+        body: h.description || `Scheduled for ${hm} today`,
+        url: '/app/habits',
+        tag: `HABIT_REMINDER_${hId}`,
+      },
+      email: buildHabitReminderEmail({
+        toName: user.name,
+        todayLabel,
+        incompleteCount: 1,
+        habitNames: [`${h.icon} ${h.name}`],
+        totalCount: 1,
+        appUrl,
+      }),
+    })
+    sent++
+  }
+
+  // 2) Morning, Evening & Custom Routine Reminders
+  const [routines, routineLogs] = await Promise.all([
+    Routine.find({ userId: user._id, paused: { $ne: true }, reminderEnabled: true }).lean(),
+    RoutineLog.find({ userId: user._id, date: today }).select('routineId entries').lean(),
+  ])
+  const routineLogMap = new Map(routineLogs.map((l) => [l.routineId.toString(), l]))
+
+  for (const r of routines) {
+    const rId = r._id.toString()
+    const defaultHm = r.type === 'evening' ? '21:00' : r.type === 'morning' ? '07:30' : '12:00'
+    const hm = r.reminderTime || r.preferredTime || defaultHm
+    const targetUtc = localTimeToUtc(today, hm, tz)
+    if (!targetUtc || !isWithinGraceWindow(now, targetUtc, graceSeconds)) continue
+
+    if (
+      !isRoutineScheduledOnDate(
+        {
+          _id: rId,
+          name: r.name,
+          type: r.type,
+          scheduledDays: r.scheduledDays,
+          paused: r.paused,
+          activities: r.activities ?? [],
+        } as RoutineLike,
+        today,
+      )
+    ) {
+      continue
+    }
+
+    const rLog = routineLogMap.get(rId)
+    const doneIds = new Set(
+      (rLog?.entries ?? [])
+        .filter((e) => e.status === 'completed' || e.status === 'skipped')
+        .map((e) => e.activityId),
+    )
+    const remaining = (r.activities ?? []).filter((a) => !doneIds.has(a.id))
+    if ((r.activities?.length ?? 0) > 0 && remaining.length === 0) continue
+
+    const logKey = buildKey(user._id, 'ROUTINE_REMINDER', today, rId)
+    const alreadySent = await checkAndRecord(
+      user._id,
+      'ROUTINE_REMINDER',
+      today,
+      rId,
+      targetUtc,
+      `Routine: ${r.name}`,
+    )
+    if (alreadySent) continue
+
+    const activityPreview =
+      remaining.length > 0
+        ? `${remaining.length} activities remaining (${remaining.slice(0, 2).map((a) => a.title).join(', ')})`
+        : `Time for your ${r.type} routine`
+
+    await NotificationLog.updateOne(
+      { key: logKey },
+      { $set: { status: 'processing', lastAttemptAt: new Date(), contentPreview: `${r.icon} ${r.name}` } },
+    ).catch(() => undefined)
+
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'habitReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'habitReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'ROUTINE_REMINDER',
+      forDate: today,
+      inApp: {
+        title: `${r.icon} ${r.name}`,
+        message: activityPreview,
+        type: 'habit',
+      },
+      push: {
+        title: `${r.icon} ${r.name}`,
+        body: activityPreview,
+        url: '/app/habits',
+        tag: `ROUTINE_REMINDER_${rId}`,
+      },
+      email: buildHabitReminderEmail({
+        toName: user.name,
+        todayLabel,
+        incompleteCount: Math.max(1, remaining.length),
+        habitNames: remaining.length > 0 ? remaining.slice(0, 5).map((a) => `${a.icon ?? '✨'} ${a.title}`) : [`${r.icon} ${r.name}`],
+        totalCount: Math.max(1, r.activities?.length ?? 1),
+        appUrl,
+      }),
+    })
+    sent++
+  }
+
+  return { sent }
+}
+
+// ─── 5c. Academic Assignment & Exam Reminders ─────────────────────────────────
+
+export async function processAcademicReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders) return { sent: 0 }
+
+  const tz = user.timezone
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const today = dateInTimezone(now, tz)
+  const tomorrow = addDaysYmd(today, 1)
+  const targetUtc = localTimeToUtc(today, '09:00', tz)
+  if (!targetUtc || !isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: 0 }
+
+  const [dueAssignments, upcomingExams] = await Promise.all([
+    AcademicAssignment.find({
+      userId: user._id,
+      dueDate: { $in: [today, tomorrow] },
+      status: { $in: ['pending', 'in_progress'] },
+    }).lean(),
+    AcademicExam.find({
+      userId: user._id,
+      date: { $in: [today, tomorrow] },
+    }).lean(),
+  ])
+
+  let sent = 0
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'taskReminders', appUrl)
+
+  for (const a of dueAssignments) {
+    const id = a._id.toString()
+    const key = buildKey(user._id, 'ACADEMIC_REMINDER', today, `assign_${id}`)
+    const already = await checkAndRecord(user._id, 'ACADEMIC_REMINDER', today, `assign_${id}`, targetUtc, a.title)
+    if (already) continue
+
+    await NotificationLog.updateOne({ key }, { $set: { status: 'processing', lastAttemptAt: new Date() } }).catch(() => undefined)
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'taskReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'taskReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'ACADEMIC_REMINDER',
+      forDate: today,
+      inApp: {
+        title: `Academic ${a.kind === 'project' ? 'Project' : 'Assignment'} Due: ${a.title}`,
+        message: `Deadline: ${a.dueDate}`,
+        type: 'reminder',
+      },
+      push: {
+        title: `Academic Deadline: ${a.title}`,
+        body: `Due ${a.dueDate}`,
+        url: '/app/academic',
+        tag: `ACADEMIC_${id}`,
+      },
+      email: buildTaskReminderEmail({
+        toName: user.name,
+        taskTitle: `Academic ${a.kind === 'project' ? 'Project' : 'Assignment'}: ${a.title}`,
+        dueLabel: a.dueDate || today,
+        priority: a.priority,
+        appUrl,
+      }),
+    })
+    sent++
+  }
+
+  for (const ex of upcomingExams) {
+    const id = ex._id.toString()
+    const key = buildKey(user._id, 'ACADEMIC_REMINDER', today, `exam_${id}`)
+    const already = await checkAndRecord(user._id, 'ACADEMIC_REMINDER', today, `exam_${id}`, targetUtc, ex.examName)
+    if (already) continue
+
+    await NotificationLog.updateOne({ key }, { $set: { status: 'processing', lastAttemptAt: new Date() } }).catch(() => undefined)
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'taskReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'taskReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'ACADEMIC_REMINDER',
+      forDate: today,
+      inApp: {
+        title: `Upcoming Exam: ${ex.examName}`,
+        message: `${ex.date}${ex.startTime ? ` at ${ex.startTime}` : ''}${ex.location ? ` · ${ex.location}` : ''}`,
+        type: 'reminder',
+      },
+      push: {
+        title: `Upcoming Exam: ${ex.examName}`,
+        body: `${ex.date}${ex.startTime ? ` at ${ex.startTime}` : ''}`,
+        url: '/app/academic',
+        tag: `EXAM_${id}`,
+      },
+      email: buildTaskReminderEmail({
+        toName: user.name,
+        taskTitle: `Exam: ${ex.examName}`,
+        dueLabel: `${ex.date}${ex.startTime ? ` at ${ex.startTime}` : ''}`,
+        priority: 'high',
+        appUrl,
+      }),
+    })
+    sent++
+  }
+
+  return { sent }
+}
+
+// ─── 5d. Timetable Post-Class Attendance Confirmations ───────────────────────
+
+export async function processTimetableAttendancePrompts(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders) return { sent: 0 }
+
+  const tz = user.timezone
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const uidStr = user._id.toString()
+  await syncTodaysAttendancePrompts({
+    userId: uidStr,
+    lifeFlowId: user.publicId,
+    now,
+    timezone: tz,
+  })
+
+  const duePrompts = await AttendancePrompt.find({
+    userId: user._id,
+    status: { $in: ['pending', 'snoozed'] },
+    notificationSentAt: null,
+    scheduledNotifyAt: { $lte: now },
+  }).lean()
+
+  let sent = 0
+  const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
+
+  for (const prompt of duePrompts) {
+    // Respect grace window if the class ended hours ago (unless explicitly snoozed)
+    if (prompt.status === 'pending' && !isWithinGraceWindow(now, prompt.scheduledNotifyAt, Math.max(graceSeconds, 7200))) {
+      continue
+    }
+
+    const promptId = prompt._id.toString()
+    const subKey = `att_${promptId}_s${prompt.snoozeCount ?? 0}`
+    const already = await checkAndRecord(
+      user._id,
+      'ACADEMIC_REMINDER',
+      prompt.date,
+      subKey,
+      prompt.scheduledNotifyAt,
+      `${prompt.subjectCode} (${prompt.startTime}-${prompt.endTime})`,
+    )
+    if (already) continue
+
+    const label = prompt.subjectName ? `${prompt.subjectCode} — ${prompt.subjectName}` : prompt.subjectCode
+    const key = buildKey(user._id, 'ACADEMIC_REMINDER', prompt.date, subKey)
+    await NotificationLog.updateOne({ key }, { $set: { status: 'processing', lastAttemptAt: new Date() } }).catch(() => undefined)
+
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'taskReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'taskReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'ACADEMIC_REMINDER',
+      forDate: prompt.date,
+      inApp: {
+        title: `${label}`,
+        message: `Your class (${prompt.startTime}–${prompt.endTime}) has ended. Did you attend this class? Open Attendance to mark Present, Absent, Duty Leave, or Remind Me Later.`,
+        type: 'reminder',
+      },
+      push: {
+        title: `${label} — Attendance Check`,
+        body: `Your class (${prompt.startTime}–${prompt.endTime}) has ended. Did you attend?`,
+        url: '/app/academic',
+        tag: `ATT_${promptId}`,
+      },
+      email: buildTaskReminderEmail({
+        toName: user.name,
+        taskTitle: `Attendance Check: ${label} (${prompt.startTime}–${prompt.endTime})`,
+        dueLabel: prompt.date,
+        priority: 'medium',
+        appUrl,
+      }),
+    })
+
+    await AttendancePrompt.updateOne({ _id: prompt._id }, { $set: { notificationSentAt: now } })
+    sent++
+  }
+
+  return { sent }
 }
 
 // ─── 6. Spending alerts ───────────────────────────────────────────────────────
@@ -3881,6 +4330,9 @@ async function processUser(
   }
   await runMulti(processNoteReminders)
   await runMulti(processCalendarReminders)
+  await runMulti(processPerHabitAndRoutineReminders)
+  await runMulti(processAcademicReminders)
+  await runMulti(processTimetableAttendancePrompts)
   await runMulti(processProjectDeadlines)
   await runMulti(processSubscriptionRenewals)
 

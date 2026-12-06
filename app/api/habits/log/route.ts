@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { habitLogSchema } from '@/lib/validations'
+import { addDaysYmd } from '@/lib/habits/engine'
+import { resolveUserTimezoneAndToday, serializeHabitLog } from '@/lib/habits/server'
 import HabitLog from '@/models/HabitLog'
 import Habit from '@/models/Habit'
-import { getTodayString } from '@/lib/utils'
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,33 +14,33 @@ export async function GET(req: NextRequest) {
     await connectDB()
 
     const { searchParams } = new URL(req.url)
-    const rangeDays = parseInt(searchParams.get('range') || '30', 10)
+    const rangeDays = Math.min(730, Math.max(1, parseInt(searchParams.get('range') || '90', 10) || 90))
     const habitId = searchParams.get('habitId')
+    const tz = searchParams.get('tz')
+    const includeSkipped = searchParams.get('includeSkipped') !== 'false'
 
-    // Build date range
-    const startDate = new Date()
-    startDate.setDate(startDate.getDate() - rangeDays)
-    const startStr = startDate.toISOString().split('T')[0]
+    const { todayYmd } = await resolveUserTimezoneAndToday(userId, tz)
+    const startStr = addDaysYmd(todayYmd, -rangeDays)
 
     const query: Record<string, unknown> = {
       userId,
-      completed: true,
-      date: { $gte: startStr },
+      date: { $gte: startStr, $lte: todayYmd },
     }
-    if (habitId) query.habitId = habitId
+    if (!includeSkipped) {
+      query.completed = true
+    }
+    if (habitId) {
+      if (!isValidObjectId(habitId)) {
+        return NextResponse.json({ error: 'Invalid habitId' }, { status: 400 })
+      }
+      query.habitId = habitId
+    }
 
     const logs = await HabitLog.find(query).sort({ date: -1 }).lean()
 
     return NextResponse.json({
-      logs: logs.map((l) => ({
-        _id: l._id.toString(),
-        userId: l.userId.toString(),
-        habitId: l.habitId.toString(),
-        date: l.date,
-        completed: l.completed,
-        createdAt: l.createdAt.toISOString(),
-        updatedAt: l.updatedAt.toISOString(),
-      })),
+      logs: logs.map(serializeHabitLog),
+      today: todayYmd,
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
@@ -52,51 +55,61 @@ export async function POST(req: NextRequest) {
   try {
     const { userId, lifeFlowId } = await requireAuth()
     const body = await req.json()
-    const { habitId, completed = true, date } = body
+    const parsed = habitLogSchema.safeParse(body)
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
+    }
 
-    if (!habitId) {
-      return NextResponse.json({ error: 'habitId is required' }, { status: 400 })
+    const { habitId, completed, status, date, value, note, timezone } = parsed.data
+    if (!isValidObjectId(habitId)) {
+      return NextResponse.json({ error: 'Invalid habitId' }, { status: 400 })
     }
 
     await connectDB()
 
-    // Verify the habit belongs to the user
     const habit = await Habit.findOne({ _id: habitId, userId })
     if (!habit) {
       return NextResponse.json({ error: 'Habit not found' }, { status: 404 })
     }
 
-    const logDate = date || getTodayString()
+    const { todayYmd } = await resolveUserTimezoneAndToday(userId, timezone)
+    const logDate = date || todayYmd
 
-    if (!completed) {
-      // Remove the log
-      await HabitLog.findOneAndDelete({ userId, habitId, date: logDate })
+    if (logDate > todayYmd) {
+      return NextResponse.json(
+        { error: 'Future dates cannot be marked completed or skipped' },
+        { status: 400 }
+      )
+    }
+
+    const effectiveStatus = status ?? (completed ? 'completed' : undefined)
+
+    if (!completed && effectiveStatus !== 'skipped') {
+      const removed = await HabitLog.findOneAndDelete({ userId, habitId, date: logDate })
+      if (removed) {
+        const { recordTombstone } = await import('@/lib/sync/tombstones')
+        await recordTombstone({ userId, entityType: 'habitLog', entityId: removed._id.toString() })
+      }
       return NextResponse.json({ message: 'Habit log removed' })
     }
 
-    // Upsert: create or update.
-    // lifeFlowId is set via $setOnInsert so it is written on initial creation
-    // but never overwritten on subsequent updates of the same log entry.
+    const isCompleted = effectiveStatus === 'completed'
     const log = await HabitLog.findOneAndUpdate(
       { userId, habitId, date: logDate },
       {
-        $set: { completed: true },
+        $set: {
+          completed: isCompleted,
+          status: effectiveStatus ?? 'completed',
+          ...(value !== undefined ? { value } : {}),
+          ...(note !== undefined ? { note } : {}),
+        },
+        $inc: { serverRevision: 1 },
         $setOnInsert: { lifeFlowId },
       },
       { upsert: true, returnDocument: 'after' }
     )
 
-    return NextResponse.json({
-      log: {
-        _id: log._id.toString(),
-        userId: log.userId.toString(),
-        habitId: log.habitId.toString(),
-        date: log.date,
-        completed: log.completed,
-        createdAt: log.createdAt.toISOString(),
-        updatedAt: log.updatedAt.toISOString(),
-      },
-    })
+    return NextResponse.json({ log: serializeHabitLog(log) })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

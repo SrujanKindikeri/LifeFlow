@@ -1,9 +1,14 @@
 import { apiRequest, ApiAuthError, ApiNetworkError } from '../api/client'
 import type { MobileOfflineDatabase } from '../db/sqlite'
 import { syncDeviceCalendarReminders } from '../calendar/engine'
+import { syncDeviceHabitAndRoutineReminders } from '../habits/engine'
 import type {
   CalendarEventRecord,
+  HabitLogRecord,
+  HabitRecord,
   NoteRecord,
+  RoutineLogRecord,
+  RoutineRecord,
   SyncEntityType,
   SyncState,
   TaskRecord,
@@ -106,7 +111,15 @@ export class MobileSyncEngine {
       await this.pullEntityUpdates(userId, 'note')
       await this.pullEntityUpdates(userId, 'task')
       await this.pullEntityUpdates(userId, 'calendarEvent')
+      await this.pullEntityUpdates(userId, 'habit')
+      await this.pullEntityUpdates(userId, 'habitLog')
+      await this.pullEntityUpdates(userId, 'routine')
+      await this.pullEntityUpdates(userId, 'routineLog')
       await syncDeviceCalendarReminders(this.db, userId).catch(() => undefined)
+      await syncDeviceHabitAndRoutineReminders(
+        this.db.listHabits(userId),
+        this.db.listRoutines(userId),
+      ).catch(() => undefined)
 
       const syncedAt = new Date().toISOString()
       this.db.setMeta(userId, 'lastSyncedAt', syncedAt)
@@ -324,6 +337,80 @@ export class MobileSyncEngine {
           updatedAt: String(r.updatedAt ?? new Date().toISOString()),
         }))
         this.db.upsertSyncedCalendarEvents(userId, items)
+      } else if (entityType === 'habit') {
+        const items: HabitRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          name: String(r.name ?? ''),
+          icon: String(r.icon ?? '⭐'),
+          description: typeof r.description === 'string' ? r.description : undefined,
+          frequency: (r.frequency as HabitRecord['frequency']) ?? 'daily',
+          target: Number(r.target ?? 1),
+          category: (r.category as HabitRecord['category']) ?? 'other',
+          scheduleType: (r.scheduleType as HabitRecord['scheduleType']) ?? 'daily',
+          scheduledDays: Array.isArray(r.scheduledDays) ? (r.scheduledDays as number[]) : [],
+          intervalDays: typeof r.intervalDays === 'number' ? r.intervalDays : undefined,
+          startDate: typeof r.startDate === 'string' ? r.startDate : undefined,
+          paused: Boolean(r.paused),
+          preferredTime: typeof r.preferredTime === 'string' ? r.preferredTime : undefined,
+          reminderEnabled: Boolean(r.reminderEnabled),
+          reminderTime: typeof r.reminderTime === 'string' ? r.reminderTime : undefined,
+          routineId: typeof r.routineId === 'string' ? r.routineId : null,
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedHabits(userId, items)
+      } else if (entityType === 'habitLog') {
+        const items: HabitLogRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          habitId: String(r.habitId ?? ''),
+          date: String(r.date ?? ''),
+          completed: Boolean(r.completed),
+          status: (r.status as HabitLogRecord['status']) ?? (r.completed ? 'completed' : 'skipped'),
+          value: typeof r.value === 'number' ? r.value : undefined,
+          note: typeof r.note === 'string' ? r.note : undefined,
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedHabitLogs(userId, items)
+      } else if (entityType === 'routine') {
+        const items: RoutineRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          name: String(r.name ?? ''),
+          type: (r.type as RoutineRecord['type']) ?? 'morning',
+          description: typeof r.description === 'string' ? r.description : undefined,
+          icon: String(r.icon ?? '🌅'),
+          preferredTime: typeof r.preferredTime === 'string' ? r.preferredTime : undefined,
+          reminderEnabled: Boolean(r.reminderEnabled),
+          reminderTime: typeof r.reminderTime === 'string' ? r.reminderTime : undefined,
+          scheduledDays: Array.isArray(r.scheduledDays) ? (r.scheduledDays as number[]) : [],
+          paused: Boolean(r.paused),
+          activities: Array.isArray(r.activities) ? (r.activities as RoutineRecord['activities']) : [],
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedRoutines(userId, items)
+      } else if (entityType === 'routineLog') {
+        const items: RoutineLogRecord[] = activeRecords.map((r) => ({
+          _id: String(r._id),
+          userId: String(r.userId ?? userId),
+          routineId: String(r.routineId ?? ''),
+          date: String(r.date ?? ''),
+          entries: Array.isArray(r.entries) ? (r.entries as RoutineLogRecord['entries']) : [],
+          serverRevision: Number(r.serverRevision ?? 0),
+          syncStatus: 'synced',
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+        }))
+        this.db.upsertSyncedRoutineLogs(userId, items)
       } else {
         const items: NoteRecord[] = activeRecords.map((r) => ({
           _id: String(r._id),

@@ -1,0 +1,371 @@
+import 'server-only'
+import { isValidObjectId } from 'mongoose'
+import AiChatMessage from '@/models/AiChatMessage'
+import AiPendingAction from '@/models/AiPendingAction'
+import { getCentralAiConfig } from '@/lib/ai/ai-config'
+import { recordAiUsage } from '@/lib/ai/ai-usage'
+import { buildPersonalAiContext, type AssistantPeriod } from '@/lib/ai/context'
+import {
+  executeAgentTool,
+  getAgentToolDefinitions,
+  isAllowedAgentTool,
+} from '@/lib/ai/agent-tools'
+import { getActiveVaultAiPermissions } from '@/lib/vault/ai-permission'
+import { runPersonalAiQuery } from '@/lib/ai/provider'
+
+interface OpenAiToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+export interface AgentRunResult {
+  answer: string
+  mode: 'ai_provider' | 'unconfigured' | 'provider_error'
+  providerConfigured: boolean
+  providerError?: string
+  configurationMessage: string
+  pendingAction?: {
+    id: string
+    toolName: string
+    summary: string
+    affectedPreview: string[]
+  } | null
+  executedTools: Array<{ toolName: string; ok: boolean }>
+}
+
+export async function runCentralLifeFlowAgent(params: {
+  userId: string
+  lifeFlowId: string
+  question: string
+  period: AssistantPeriod
+  docTickets?: Record<string, string>
+  folderTickets?: Record<string, string>
+}): Promise<AgentRunResult> {
+  const cfg = getCentralAiConfig()
+  if (!cfg.configured) {
+    return {
+      answer: cfg.configurationMessage,
+      mode: 'unconfigured',
+      providerConfigured: false,
+      configurationMessage: cfg.configurationMessage,
+      executedTools: [],
+    }
+  }
+
+  const [context, recentHistory, activeVaultPerms] = await Promise.all([
+    buildPersonalAiContext({
+      userId: params.userId,
+      period: params.period,
+      docTickets: params.docTickets,
+      folderTickets: params.folderTickets,
+    }),
+    AiChatMessage.find({ userId: params.userId })
+      .sort({ createdAt: -1 })
+      .limit(8)
+      .select('role content')
+      .lean(),
+    getActiveVaultAiPermissions(params.userId),
+  ])
+  const hasVaultPermission = activeVaultPerms.length > 0
+  const permittedDocIds = Array.from(new Set(activeVaultPerms.flatMap((p) => p.documentIds)))
+  const tools = getAgentToolDefinitions(hasVaultPermission)
+
+  const systemPrompt = [
+    'You are the centralized LifeFlow Personal AI Agent.',
+    'You help the authenticated user read, create, update, and delete their personal, financial, calendar, task, note, habit, academic, and career records using the provided tools.',
+    '',
+    'RULES:',
+    '1. Whenever the user asks to create, update, delete, log, generate flashcards, create a study plan, analyze syllabus, check attendance, or analyze career, CALL the appropriate tool — NEVER pretend you performed an action without calling a tool.',
+    '2. For references like "that task", "previous assignment", or "yesterday\'s note", call search_user_records first if the ID/title is not in recent conversation history.',
+    '3. If a tool returns requiresConfirmation=true, explain clearly what will be affected and tell the user to click Confirm or reply to confirm.',
+    '4. NEVER fabricate success if a tool returns ok=false. Report the exact error.',
+    '5. Document Vault files are PRIVATE BY DEFAULT. Unless permittedDocIds are listed below, you have ZERO access to Document Vault files — ask the user to click "Grant Vault Access" in the AI panel to select and approve specific Vault documents.',
+    hasVaultPermission
+      ? `Permitted Vault Document IDs (explicitly approved): ${permittedDocIds.join(', ')}`
+      : 'Permitted Vault Document IDs: NONE (Vault access denied by default).',
+    '6. Keep responses concise, natural, and formatted in clean Markdown without exposing raw internal database field names.',
+    `Current Date (UTC): ${new Date().toISOString().slice(0, 10)} | Active Period: ${context.periodLabel}`,
+  ].join('\n')
+
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'system', content: systemPrompt },
+    ...[...recentHistory].reverse().map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, 1500),
+    })),
+    { role: 'user', content: params.question.trim() },
+  ]
+
+  const endpoint = `${cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const executedTools: Array<{ toolName: string; ok: boolean }> = []
+  const startedAt = Date.now()
+
+  try {
+    for (let round = 0; round < 3; round++) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), cfg.timeoutMs)
+      let json: {
+        choices?: Array<{
+          message?: { content?: string | null; tool_calls?: OpenAiToolCall[] }
+        }>
+      }
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cfg.apiKey}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: cfg.model,
+            temperature: 0.2,
+            max_tokens: 2000,
+            tools,
+            tool_choice: 'auto',
+            messages,
+          }),
+        })
+        if (!res.ok) {
+          throw new Error(`NVIDIA API returned HTTP ${res.status}`)
+        }
+        json = (await res.json()) as typeof json
+      } finally {
+        clearTimeout(timer)
+      }
+
+      const msg = json.choices?.[0]?.message
+      const toolCalls = msg?.tool_calls ?? []
+
+      if (toolCalls.length === 0) {
+        const finalText = (msg?.content ?? '').trim()
+        if (!finalText && executedTools.length === 0) {
+          // Fall back cleanly to read-only grounded Q&A if model returned empty
+          const qa = await runPersonalAiQuery({
+            userId: params.userId,
+            question: params.question,
+            context,
+          })
+          return {
+            answer: qa.answer || qa.providerError || cfg.configurationMessage,
+            mode: qa.mode,
+            providerConfigured: true,
+            providerError: qa.providerError,
+            configurationMessage: cfg.configurationMessage,
+            executedTools,
+          }
+        }
+        await recordAiUsage({
+          userId: params.userId,
+          requestId: `agent_${Date.now()}`,
+          operation: 'assistant_chat',
+          provider: cfg.providerKind,
+          modelName: cfg.model,
+          status: 'success',
+          latencyMs: Date.now() - startedAt,
+        })
+        return {
+          answer: finalText || 'Operation completed.',
+          mode: 'ai_provider',
+          providerConfigured: true,
+          configurationMessage: cfg.configurationMessage,
+          executedTools,
+        }
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: msg?.content ?? null,
+        tool_calls: toolCalls,
+      })
+
+      for (const tc of toolCalls) {
+        const toolName = tc.function?.name || ''
+        let parsedArgs: unknown = {}
+        try {
+          parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {}
+        } catch {
+          parsedArgs = {}
+        }
+
+        if (!isAllowedAgentTool(toolName, hasVaultPermission)) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({ ok: false, error: 'Tool not allowed.' }),
+          })
+          continue
+        }
+
+        const toolResult = await executeAgentTool(toolName, parsedArgs, {
+          userId: params.userId,
+          lifeFlowId: params.lifeFlowId,
+          confirmed: false,
+          allowVaultTool: hasVaultPermission,
+        })
+        executedTools.push({ toolName, ok: toolResult.ok })
+
+        if (toolResult.requiresConfirmation) {
+          const pending = await AiPendingAction.create({
+            userId: params.userId,
+            lifeFlowId: params.lifeFlowId,
+            toolName,
+            args: (parsedArgs && typeof parsedArgs === 'object' ? parsedArgs : {}) as Record<string, unknown>,
+            summary: toolResult.confirmationSummary || `Confirm ${toolName}`,
+            affectedPreview: toolResult.affectedPreview ?? [],
+            status: 'pending',
+            expiresAt: new Date(Date.now() + 15 * 60_000),
+          })
+          const previewBullets = (toolResult.affectedPreview ?? []).map((p) => `- ${p}`).join('\n')
+          const answer = [
+            `### Confirmation Required`,
+            '',
+            `${toolResult.confirmationSummary}`,
+            previewBullets ? `\n${previewBullets}` : '',
+            '',
+            `Use **Confirm & Execute** below to proceed, or **Cancel** to abort.`,
+          ]
+            .filter(Boolean)
+            .join('\n')
+
+          return {
+            answer,
+            mode: 'ai_provider',
+            providerConfigured: true,
+            configurationMessage: cfg.configurationMessage,
+            pendingAction: {
+              id: String(pending._id),
+              toolName,
+              summary: pending.summary,
+              affectedPreview: pending.affectedPreview,
+            },
+            executedTools,
+          }
+        }
+
+        messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          content: JSON.stringify(toolResult),
+        })
+      }
+    }
+
+    return {
+      answer: 'Completed requested operations.',
+      mode: 'ai_provider',
+      providerConfigured: true,
+      configurationMessage: cfg.configurationMessage,
+      executedTools,
+    }
+  } catch (err) {
+    // Graceful fallback to grounded read-only Q&A if tool-calling fails on provider
+    const qa = await runPersonalAiQuery({
+      userId: params.userId,
+      question: params.question,
+      context,
+    })
+    if (qa.answer) {
+      return {
+        answer: qa.answer,
+        mode: qa.mode,
+        providerConfigured: true,
+        configurationMessage: cfg.configurationMessage,
+        executedTools,
+      }
+    }
+    return {
+      answer: err instanceof Error ? err.message : 'AI Agent request failed.',
+      mode: 'provider_error',
+      providerConfigured: true,
+      providerError: err instanceof Error ? err.message : 'AI Agent request failed.',
+      configurationMessage: cfg.configurationMessage,
+      executedTools,
+    }
+  }
+}
+
+export async function confirmPendingAgentAction(params: {
+  userId: string
+  lifeFlowId: string
+  pendingActionId: string
+  decision: 'confirm' | 'cancel'
+  idempotencyKey?: string
+}): Promise<{
+  ok: boolean
+  status: string
+  summary: string
+  result?: Record<string, unknown>
+  error?: string
+}> {
+  if (!isValidObjectId(params.pendingActionId)) {
+    return { ok: false, status: 'invalid', summary: 'Invalid pending action ID.', error: 'Invalid pending action ID' }
+  }
+
+  const pending = await AiPendingAction.findOne({
+    _id: params.pendingActionId,
+    userId: params.userId,
+  })
+  if (!pending) {
+    return { ok: false, status: 'not_found', summary: 'Pending action not found.', error: 'Pending action not found' }
+  }
+
+  if (params.idempotencyKey && pending.idempotencyKey === params.idempotencyKey) {
+    return {
+      ok: true,
+      status: pending.status,
+      summary: pending.summary,
+      result: pending.executionResult,
+    }
+  }
+
+  if (pending.status !== 'pending') {
+    return {
+      ok: false,
+      status: pending.status,
+      summary: `Action already ${pending.status}.`,
+      error: `Action already ${pending.status}`,
+    }
+  }
+
+  if (pending.expiresAt < new Date()) {
+    pending.status = 'expired'
+    await pending.save()
+    return { ok: false, status: 'expired', summary: 'Confirmation expired. Please ask again.', error: 'Expired' }
+  }
+
+  if (params.decision === 'cancel') {
+    pending.status = 'cancelled'
+    if (params.idempotencyKey) pending.idempotencyKey = params.idempotencyKey
+    await pending.save()
+    return { ok: true, status: 'cancelled', summary: `Cancelled: ${pending.summary}` }
+  }
+
+  const execRes = await executeAgentTool(pending.toolName, pending.args, {
+    userId: params.userId,
+    lifeFlowId: params.lifeFlowId,
+    confirmed: true,
+  })
+
+  if (!execRes.ok) {
+    return {
+      ok: false,
+      status: 'failed',
+      summary: execRes.error || 'Execution failed.',
+      error: execRes.error,
+    }
+  }
+
+  pending.status = 'confirmed'
+  if (params.idempotencyKey) pending.idempotencyKey = params.idempotencyKey
+  pending.executionResult = execRes.data
+  await pending.save()
+
+  return {
+    ok: true,
+    status: 'confirmed',
+    summary: `Executed: ${pending.summary}`,
+    result: execRes.data,
+  }
+}

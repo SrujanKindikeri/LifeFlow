@@ -8,6 +8,9 @@ export interface IHabitLog extends Document {
   habitId: mongoose.Types.ObjectId
   date: string // ISO date string YYYY-MM-DD
   completed: boolean
+  status?: 'completed' | 'skipped'
+  value?: number
+  note?: string
   /** Monotonically-increasing revision counter — incremented on every sync write. */
   serverRevision: number
   /** MutationId of the last accepted sync mutation — used as an idempotency key. */
@@ -24,6 +27,9 @@ const HabitLogSchema = new Schema<IHabitLog>(
     habitId: { type: Schema.Types.ObjectId, ref: 'Habit', required: true },
     date: { type: String, required: true }, // YYYY-MM-DD
     completed: { type: Boolean, default: true },
+    status: { type: String, enum: ['completed', 'skipped'], default: 'completed' },
+    value: { type: Number, min: 0, max: 1000 },
+    note: { type: String, trim: true, maxlength: 500 },
     serverRevision: { type: Number, default: 0 },
     lastMutationId: { type: String, sparse: true },
   },

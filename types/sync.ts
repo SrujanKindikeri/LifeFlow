@@ -32,6 +32,12 @@ export type SyncEntityType =
   | 'projectMessage'
   | 'profileSettings'
   | 'calendarEvent'
+  | 'routine'
+  | 'routineLog'
+  | 'attendanceRecord'
+  | 'academicAssignment'
+  | 'studySession'
+  | 'flashcardDeck'
 
 // ─── Mutation operations ──────────────────────────────────────────────────────
 
@@ -220,6 +226,16 @@ export interface LocalHabit extends LocalEntityMeta {
   description?: string
   frequency: 'daily' | 'weekly'
   target: number
+  category?: string
+  scheduleType?: 'daily' | 'weekdays' | 'custom'
+  scheduledDays?: number[]
+  intervalDays?: number
+  startDate?: string
+  paused?: boolean
+  preferredTime?: string
+  reminderEnabled?: boolean
+  reminderTime?: string
+  routineId?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -230,6 +246,105 @@ export interface LocalHabitLog extends LocalEntityMeta {
   habitId: string
   date: string
   completed: boolean
+  status?: 'completed' | 'skipped'
+  value?: number
+  note?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalRoutine extends LocalEntityMeta {
+  _id: string
+  userId: string
+  name: string
+  type: 'morning' | 'evening' | 'custom'
+  description?: string
+  icon: string
+  preferredTime?: string
+  reminderEnabled: boolean
+  reminderTime?: string
+  scheduledDays: number[]
+  paused: boolean
+  activities: Array<{
+    id: string
+    title: string
+    icon?: string
+    durationMinutes?: number
+    preferredTime?: string
+    order: number
+    habitId?: string
+  }>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalRoutineLog extends LocalEntityMeta {
+  _id: string
+  userId: string
+  routineId: string
+  date: string
+  entries: Array<{
+    activityId: string
+    status: 'completed' | 'skipped' | 'missed'
+    completedAt?: string
+    note?: string
+  }>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalAttendanceRecord extends LocalEntityMeta {
+  _id: string
+  userId: string
+  subjectId: string
+  semesterId: string
+  date: string
+  sessionLabel: string
+  status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+  note?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalAcademicAssignment extends LocalEntityMeta {
+  _id: string
+  userId: string
+  kind: 'assignment' | 'project'
+  semesterId: string
+  subjectId?: string | null
+  title: string
+  description?: string
+  dueDate?: string
+  status: string
+  priority: string
+  progressPercent: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalStudySession extends LocalEntityMeta {
+  _id: string
+  userId: string
+  semesterId?: string | null
+  subjectId?: string | null
+  subjectName?: string
+  date: string
+  durationMinutes: number
+  breakMinutes: number
+  mode: string
+  notes?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalFlashcardDeck extends LocalEntityMeta {
+  _id: string
+  userId: string
+  semesterId?: string | null
+  subjectId?: string | null
+  title: string
+  topic?: string
+  cards: Array<Record<string, unknown>>
   createdAt: string
   updatedAt: string
 }

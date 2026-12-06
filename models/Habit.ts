@@ -10,6 +10,16 @@ export interface IHabit extends Document {
   description?: string
   frequency: 'daily' | 'weekly'
   target: number
+  category?: 'health' | 'fitness' | 'learning' | 'mindfulness' | 'productivity' | 'sleep' | 'nutrition' | 'other'
+  scheduleType?: 'daily' | 'weekdays' | 'custom'
+  scheduledDays?: number[]
+  intervalDays?: number
+  startDate?: string
+  paused?: boolean
+  preferredTime?: string
+  reminderEnabled?: boolean
+  reminderTime?: string
+  routineId?: string | null
   /** Monotonically-increasing revision counter — incremented on every sync write. */
   serverRevision: number
   /** MutationId of the last accepted sync mutation — used as an idempotency key. */
@@ -28,6 +38,20 @@ const HabitSchema = new Schema<IHabit>(
     description: { type: String, trim: true, maxlength: 500 },
     frequency: { type: String, enum: ['daily', 'weekly'], default: 'daily' },
     target: { type: Number, default: 1, min: 1, max: 100 },
+    category: {
+      type: String,
+      enum: ['health', 'fitness', 'learning', 'mindfulness', 'productivity', 'sleep', 'nutrition', 'other'],
+      default: 'other',
+    },
+    scheduleType: { type: String, enum: ['daily', 'weekdays', 'custom'], default: 'daily' },
+    scheduledDays: { type: [Number], default: [] },
+    intervalDays: { type: Number, min: 1, max: 365 },
+    startDate: { type: String, trim: true, maxlength: 10 },
+    paused: { type: Boolean, default: false },
+    preferredTime: { type: String, trim: true, maxlength: 10 },
+    reminderEnabled: { type: Boolean, default: false },
+    reminderTime: { type: String, trim: true, maxlength: 10 },
+    routineId: { type: String, trim: true, default: null },
     serverRevision: { type: Number, default: 0 },
     lastMutationId: { type: String, index: true, sparse: true },
   },

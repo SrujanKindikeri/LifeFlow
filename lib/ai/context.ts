@@ -7,9 +7,21 @@ import HabitLog from '@/models/HabitLog'
 import Note from '@/models/Note'
 import Task from '@/models/Task'
 import User from '@/models/User'
-import VaultDocument from '@/models/VaultDocument'
-import VaultFolder from '@/models/VaultFolder'
-import { verifyVaultAccessTicket } from '@/lib/vault/crypto'
+import AcademicAssignment from '@/models/AcademicAssignment'
+import AcademicExam from '@/models/AcademicExam'
+import AcademicGrade from '@/models/AcademicGrade'
+import AcademicProfile from '@/models/AcademicProfile'
+import AcademicSubject from '@/models/AcademicSubject'
+import AttendanceSession from '@/models/AttendanceSession'
+import CareerItem from '@/models/CareerItem'
+import FlashcardDeck from '@/models/FlashcardDeck'
+import StudySession from '@/models/StudySession'
+import {
+  calculateAttendanceSummary,
+  calculateWeightedGpa,
+  type AttendanceRecordLike,
+  type GradeRecordLike,
+} from '@/lib/academic/engine'
 
 export type AssistantPeriod = 'daily' | 'weekly' | 'monthly'
 
@@ -69,6 +81,20 @@ export interface PersonalAiContext {
     items: Array<{ title: string; extension: string; sizeBytes: number; tags: string[]; preview: string | null }>
   }
   trends: string[]
+  academic: {
+    hasProfile: boolean
+    universityName: string | null
+    degree: string | null
+    currentSemester: string | null
+    subjectCount: number
+    pendingAssignments: Array<{ title: string; dueDate?: string; priority: string }>
+    upcomingExams: Array<{ examName: string; date: string }>
+    lowAttendanceSubjects: Array<{ code: string; name: string; percentage: number; target: number }>
+    overallCgpa: number | null
+    studyMinutesInPeriod: number
+    dueFlashcardsCount: number
+    careerItemsCount: number
+  }
   dataTransparency: {
     userIdScoped: true
     readOnly: true
@@ -160,8 +186,6 @@ export async function buildPersonalAiContext(params: {
     habits,
     habitLogs,
     notes,
-    vaultDocs,
-    vaultFolders,
   ] = await Promise.all([
     User.findById(uid).select('name currency').lean<{ name?: string; currency?: string } | null>(),
     Expense.find({
@@ -217,26 +241,6 @@ export async function buildPersonalAiContext(params: {
       .limit(100)
       .select('title content tags pinned updatedAt')
       .lean<Array<{ title: string; content: string; tags?: string[]; pinned: boolean; updatedAt: Date }>>(),
-    VaultDocument.find({ userId: uid, deleted: false })
-      .select('+textPreview folderId title extension sizeBytes tags pinProtected pinVersion')
-      .sort({ updatedAt: -1 })
-      .limit(150)
-      .lean<
-        Array<{
-          _id: unknown
-          folderId?: unknown
-          title: string
-          extension: string
-          sizeBytes: number
-          tags?: string[]
-          textPreview?: string | null
-          pinProtected: boolean
-          pinVersion: number
-        }>
-      >(),
-    VaultFolder.find({ userId: uid, deleted: false })
-      .select('pinProtected pinVersion')
-      .lean<Array<{ _id: unknown; pinProtected?: boolean; pinVersion?: number }>>(),
   ])
 
   const currency = userDoc?.currency || 'INR'
@@ -330,62 +334,12 @@ export async function buildPersonalAiContext(params: {
     }
   }
 
-  // Vault Document authorization filter (NEVER expose PIN-locked docs without valid server-verified ticket)
-  const folderMap = new Map<string, { pinProtected: boolean; pinVersion: number }>()
-  for (const f of vaultFolders) {
-    folderMap.set(String(f._id), {
-      pinProtected: Boolean(f.pinProtected),
-      pinVersion: f.pinVersion ?? 0,
-    })
-  }
-
-  let accessibleCount = 0
-  let lockedExcludedCount = 0
+  // Strict Document Vault privacy: Default Access = DENIED.
+  // LifeFlow AI never reads Vault titles, tags, or contents unless explicit permission is granted.
+  const accessibleCount = 0
+  const lockedExcludedCount = 0
   const byExtension: Record<string, number> = {}
   const accessibleDocs: PersonalAiContext['documents']['items'] = []
-
-  for (const doc of vaultDocs) {
-    const docId = String(doc._id)
-    const folderId = doc.folderId ? String(doc.folderId) : null
-    const folderInfo = folderId ? folderMap.get(folderId) : undefined
-
-    let docAuthorized = !doc.pinProtected
-    if (doc.pinProtected) {
-      const t = params.docTickets?.[docId]
-      docAuthorized = verifyVaultAccessTicket(t, {
-        userId: params.userId,
-        docId,
-        pinVersion: doc.pinVersion ?? 0,
-      })
-    }
-
-    let folderAuthorized = !folderInfo?.pinProtected
-    if (folderInfo?.pinProtected && folderId) {
-      const ft = params.folderTickets?.[folderId]
-      folderAuthorized = verifyVaultAccessTicket(ft, {
-        userId: params.userId,
-        folderId,
-        pinVersion: folderInfo.pinVersion,
-      })
-    }
-
-    if (!docAuthorized || !folderAuthorized) {
-      lockedExcludedCount += 1
-      continue
-    }
-
-    accessibleCount += 1
-    byExtension[doc.extension] = (byExtension[doc.extension] ?? 0) + 1
-    if (accessibleDocs.length < 15) {
-      accessibleDocs.push({
-        title: doc.title,
-        extension: doc.extension,
-        sizeBytes: doc.sizeBytes,
-        tags: doc.tags ?? [],
-        preview: doc.textPreview ? doc.textPreview.slice(0, 260) : null,
-      })
-    }
-  }
 
   // Personal Trends & Observations (purely data-backed, never invented)
   const trends: string[] = []
@@ -422,6 +376,65 @@ export async function buildPersonalAiContext(params: {
   if (lockedExcludedCount > 0) {
     trends.push(`${lockedExcludedCount} PIN-protected vault document(s) were excluded until unlocked.`)
   }
+
+  const [
+    acadProfile,
+    acadSubjects,
+    acadAssignments,
+    acadExams,
+    acadGrades,
+    acadAttendance,
+    acadStudy,
+    acadDecks,
+    acadCareerCount,
+  ] = await Promise.all([
+    AcademicProfile.findOne({ userId: uid }).select('universityName degree currentSemester attendanceTargetPercent').lean(),
+    AcademicSubject.find({ userId: uid, status: 'active' }).select('code name attendanceTargetOverride').lean(),
+    AcademicAssignment.find({ userId: uid, status: { $nin: ['submitted', 'evaluated'] } }).sort({ dueDate: 1 }).limit(10).select('title dueDate priority').lean(),
+    AcademicExam.find({ userId: uid, date: { $gte: windowInfo.startDate } }).sort({ date: 1 }).limit(8).select('examName date').lean(),
+    AcademicGrade.find({ userId: uid }).select('semesterId subjectName credits gradePoints gradeLetter isEstimated includeInGpa').lean(),
+    AttendanceSession.find({ userId: uid }).select('subjectId date status').lean(),
+    StudySession.find({ userId: uid, date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate } }).select('durationMinutes').lean(),
+    FlashcardDeck.find({ userId: uid }).select('cards.nextReviewDate').lean(),
+    CareerItem.countDocuments({ userId: uid }),
+  ])
+
+  const defaultTarget = acadProfile?.attendanceTargetPercent ?? 75
+  const attLikes = acadAttendance.map((a) => ({
+    subjectId: String(a.subjectId),
+    date: a.date,
+    status: a.status,
+  })) as AttendanceRecordLike[]
+
+  const lowAttendanceSubjects = acadSubjects
+    .map((sub) => {
+      const target = typeof sub.attendanceTargetOverride === 'number' ? sub.attendanceTargetOverride : defaultTarget
+      const sum = calculateAttendanceSummary(String(sub._id), attLikes, {
+        targetPercentage: target,
+        countExcusedAsPresent: false,
+      })
+      return sum.belowTarget ? { code: sub.code, name: sub.name, percentage: sum.percentage, target } : null
+    })
+    .filter((x): x is { code: string; name: string; percentage: number; target: number } => Boolean(x))
+
+  const gpaBreakdown = calculateWeightedGpa(
+    acadGrades.map((g) => ({
+      semesterId: String(g.semesterId),
+      subjectName: g.subjectName,
+      credits: g.credits,
+      gradePoints: g.gradePoints,
+      gradeLetter: g.gradeLetter,
+      isEstimated: g.isEstimated,
+      includeInGpa: g.includeInGpa,
+    })) as GradeRecordLike[],
+  )
+
+  const todayIso = formatIsoDate(new Date())
+  const dueFlashcardsCount = acadDecks.reduce(
+    (sum, d) => sum + (d.cards ?? []).filter((c) => c.nextReviewDate <= todayIso).length,
+    0,
+  )
+  const studyMinutesInPeriod = acadStudy.reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0)
 
   return {
     period: params.period,
@@ -473,13 +486,31 @@ export async function buildPersonalAiContext(params: {
       })),
     },
     documents: {
-      totalCount: vaultDocs.length,
+      totalCount: 0,
       accessibleCount,
       lockedExcludedCount,
       byExtension,
       items: accessibleDocs,
     },
     trends,
+    academic: {
+      hasProfile: Boolean(acadProfile),
+      universityName: acadProfile?.universityName ?? null,
+      degree: acadProfile?.degree ?? null,
+      currentSemester: acadProfile?.currentSemester ?? null,
+      subjectCount: acadSubjects.length,
+      pendingAssignments: acadAssignments.map((a) => ({
+        title: a.title,
+        dueDate: a.dueDate,
+        priority: a.priority,
+      })),
+      upcomingExams: acadExams.map((e) => ({ examName: e.examName, date: e.date })),
+      lowAttendanceSubjects,
+      overallCgpa: gpaBreakdown.totalCredits > 0 ? gpaBreakdown.gpa : null,
+      studyMinutesInPeriod,
+      dueFlashcardsCount,
+      careerItemsCount: acadCareerCount,
+    },
     dataTransparency: {
       userIdScoped: true,
       readOnly: true,

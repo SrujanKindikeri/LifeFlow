@@ -245,6 +245,26 @@ export default function DashboardScreen() {
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.85}
+          onPress={() => router.push('/habits')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="flame-outline" size={20} color={palette.accent} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Habits</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/academic')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="school-outline" size={20} color={palette.accent} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Academic</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
           onPress={() => setAssistantOpen(true)}
           style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
         >

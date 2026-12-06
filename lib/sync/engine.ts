@@ -410,25 +410,37 @@ const ENTITY_TYPES: SyncEntityType[] = [
   'projectMessage',
   'profileSettings',
   'calendarEvent',
+  'routine',
+  'routineLog',
+  'attendanceRecord',
+  'academicAssignment',
+  'studySession',
+  'flashcardDeck',
 ]
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function getEntityTable(db: ReturnType<typeof getOfflineDB>, entityType: SyncEntityType): any {
   switch (entityType) {
-    case 'note':            return db.notes
-    case 'task':            return db.tasks
-    case 'habit':           return db.habits
-    case 'habitLog':        return db.habitLogs
-    case 'expense':         return db.expenses
-    case 'subscription':    return db.subscriptions
-    case 'project':         return db.projects
-    case 'person':          return db.people
-    case 'moneyRecord':     return db.moneyRecords
-    case 'moneyPayment':    return db.moneyPayments
-    case 'groupBill':       return db.groupBills
-    case 'projectMessage':  return db.projectMessages
-    case 'profileSettings': return db.profileSettings
-    case 'calendarEvent':   return db.calendarEvents
+    case 'note':               return db.notes
+    case 'task':               return db.tasks
+    case 'habit':              return db.habits
+    case 'habitLog':           return db.habitLogs
+    case 'expense':            return db.expenses
+    case 'subscription':       return db.subscriptions
+    case 'project':            return db.projects
+    case 'person':             return db.people
+    case 'moneyRecord':        return db.moneyRecords
+    case 'moneyPayment':       return db.moneyPayments
+    case 'groupBill':          return db.groupBills
+    case 'projectMessage':     return db.projectMessages
+    case 'profileSettings':    return db.profileSettings
+    case 'calendarEvent':      return db.calendarEvents
+    case 'routine':            return db.routines
+    case 'routineLog':         return db.routineLogs
+    case 'attendanceRecord':   return db.attendanceRecords
+    case 'academicAssignment': return db.academicAssignments
+    case 'studySession':       return db.studySessions
+    case 'flashcardDeck':      return db.flashcardDecks
   }
 }
 

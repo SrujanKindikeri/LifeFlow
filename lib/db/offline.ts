@@ -44,6 +44,12 @@ import type {
   LocalProjectMessage,
   LocalProfileSettings,
   LocalCalendarEvent,
+  LocalRoutine,
+  LocalRoutineLog,
+  LocalAttendanceRecord,
+  LocalAcademicAssignment,
+  LocalStudySession,
+  LocalFlashcardDeck,
   NotificationOutboxItem,
   OutboxOperation,
   SyncCursor,
@@ -68,6 +74,12 @@ export class LifeFlowOfflineDB extends Dexie {
   projectMessages!: EntityTable<LocalProjectMessage, '_id'>
   profileSettings!: EntityTable<LocalProfileSettings, '_id'>
   calendarEvents!:  EntityTable<LocalCalendarEvent,  '_id'>
+  routines!:            EntityTable<LocalRoutine,            '_id'>
+  routineLogs!:         EntityTable<LocalRoutineLog,         '_id'>
+  attendanceRecords!:   EntityTable<LocalAttendanceRecord,   '_id'>
+  academicAssignments!: EntityTable<LocalAcademicAssignment, '_id'>
+  studySessions!:       EntityTable<LocalStudySession,       '_id'>
+  flashcardDecks!:      EntityTable<LocalFlashcardDeck,      '_id'>
 
   // Sync infrastructure
   outbox!:             EntityTable<OutboxOperation,        'id'>
@@ -149,6 +161,56 @@ export class LifeFlowOfflineDB extends Dexie {
       conflicts:          '++id, clientUserId, [clientUserId+entityType], [clientUserId+resolution], entityId',
       notificationOutbox: '&notificationId, clientUserId, [clientUserId+status], retryAfter',
     })
+
+    this.version(4).stores({
+      notes:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+pinned+updatedAt]',
+      tasks:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+completed+dueDate]',
+      habits:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt]',
+      habitLogs:          '_id, clientUserId, [clientUserId+habitId+date], [clientUserId+date], [clientUserId+syncStatus]',
+      expenses:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date], [clientUserId+category+date]',
+      subscriptions:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+nextBillingDate]',
+      projects:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+updatedAt]',
+      people:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+name]',
+      moneyRecords:       '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+personId], [clientUserId+direction+status]',
+      moneyPayments:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+moneyRecordId]',
+      groupBills:         '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date]',
+      projectMessages:    '_id, clientUserId, [clientUserId+projectId+createdAt], [clientUserId+syncStatus]',
+      profileSettings:    '_id, clientUserId',
+      calendarEvents:     '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+startDate], [clientUserId+updatedAt]',
+      routines:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+type], [clientUserId+updatedAt]',
+      routineLogs:        '_id, clientUserId, [clientUserId+routineId+date], [clientUserId+date], [clientUserId+syncStatus]',
+      outbox:             '++id, &mutationId, clientUserId, [clientUserId+entityType], retryAfter',
+      cursors:            'id, clientUserId',
+      conflicts:          '++id, clientUserId, [clientUserId+entityType], [clientUserId+resolution], entityId',
+      notificationOutbox: '&notificationId, clientUserId, [clientUserId+status], retryAfter',
+    })
+
+    this.version(5).stores({
+      notes:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+pinned+updatedAt]',
+      tasks:              '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt], [clientUserId+completed+dueDate]',
+      habits:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+updatedAt]',
+      habitLogs:          '_id, clientUserId, [clientUserId+habitId+date], [clientUserId+date], [clientUserId+syncStatus]',
+      expenses:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date], [clientUserId+category+date]',
+      subscriptions:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+nextBillingDate]',
+      projects:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+status+updatedAt]',
+      people:             '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+name]',
+      moneyRecords:       '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+personId], [clientUserId+direction+status]',
+      moneyPayments:      '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+moneyRecordId]',
+      groupBills:         '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+date]',
+      projectMessages:    '_id, clientUserId, [clientUserId+projectId+createdAt], [clientUserId+syncStatus]',
+      profileSettings:    '_id, clientUserId',
+      calendarEvents:     '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+startDate], [clientUserId+updatedAt]',
+      routines:           '_id, clientUserId, [clientUserId+syncStatus], [clientUserId+type], [clientUserId+updatedAt]',
+      routineLogs:        '_id, clientUserId, [clientUserId+routineId+date], [clientUserId+date], [clientUserId+syncStatus]',
+      attendanceRecords:  '_id, clientUserId, [clientUserId+subjectId+date], [clientUserId+syncStatus]',
+      academicAssignments:'_id, clientUserId, [clientUserId+semesterId], [clientUserId+syncStatus]',
+      studySessions:      '_id, clientUserId, [clientUserId+date], [clientUserId+syncStatus]',
+      flashcardDecks:     '_id, clientUserId, [clientUserId+syncStatus]',
+      outbox:             '++id, &mutationId, clientUserId, [clientUserId+entityType], retryAfter',
+      cursors:            'id, clientUserId',
+      conflicts:          '++id, clientUserId, [clientUserId+entityType], [clientUserId+resolution], entityId',
+      notificationOutbox: '&notificationId, clientUserId, [clientUserId+status], retryAfter',
+    })
   }
 }
 
@@ -207,6 +269,8 @@ export async function clearUserData(clientUserId: string): Promise<void> {
       db.expenses, db.subscriptions, db.projects,
       db.people, db.moneyRecords, db.moneyPayments,
       db.groupBills, db.projectMessages, db.profileSettings,
+      db.calendarEvents, db.routines, db.routineLogs,
+      db.attendanceRecords, db.academicAssignments, db.studySessions, db.flashcardDecks,
       db.outbox, db.cursors, db.conflicts, db.notificationOutbox,
     ],
     async () => {
@@ -215,6 +279,13 @@ export async function clearUserData(clientUserId: string): Promise<void> {
         db.tasks.where('clientUserId').equals(clientUserId).delete(),
         db.habits.where('clientUserId').equals(clientUserId).delete(),
         db.habitLogs.where('clientUserId').equals(clientUserId).delete(),
+        db.calendarEvents.where('clientUserId').equals(clientUserId).delete(),
+        db.routines.where('clientUserId').equals(clientUserId).delete(),
+        db.routineLogs.where('clientUserId').equals(clientUserId).delete(),
+        db.attendanceRecords.where('clientUserId').equals(clientUserId).delete(),
+        db.academicAssignments.where('clientUserId').equals(clientUserId).delete(),
+        db.studySessions.where('clientUserId').equals(clientUserId).delete(),
+        db.flashcardDecks.where('clientUserId').equals(clientUserId).delete(),
         db.expenses.where('clientUserId').equals(clientUserId).delete(),
         db.subscriptions.where('clientUserId').equals(clientUserId).delete(),
         db.projects.where('clientUserId').equals(clientUserId).delete(),

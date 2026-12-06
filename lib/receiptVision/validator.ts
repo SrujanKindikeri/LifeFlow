@@ -110,7 +110,7 @@ const ReceiptExtractionSchema = z.object({
   roundOffMinor:      z.number().int().default(0),
   grandTotalMinor:    minorUnits.nullable(),
   overallConfidence:  confidence,
-  provider:           z.enum(['ai', 'ollama', 'tesseract']).default('tesseract'),
+  provider:           z.enum(['ai', 'tesseract']).default('tesseract'),
 }).strip()
 
 // ─── Validator function ────────────────────────────────────────────────────────

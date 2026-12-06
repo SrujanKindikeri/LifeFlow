@@ -22,6 +22,12 @@ export const ALL_SYNC_ENTITY_TYPES: DesktopEntityType[] = [
   'projectMessage',
   'profileSettings',
   'calendarEvent',
+  'routine',
+  'routineLog',
+  'attendanceRecord',
+  'academicAssignment',
+  'studySession',
+  'flashcardDeck',
 ]
 
 export interface DesktopSyncState {

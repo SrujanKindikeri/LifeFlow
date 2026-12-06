@@ -280,10 +280,22 @@ export async function requireAdmin(options?: {
 // ── Role hierarchy helpers ────────────────────────────────────────────────────
 
 const ROLE_LEVEL: Record<AdminRole, number> = {
-  auditor:     1,
-  support:     2,
-  admin:       3,
-  super_admin: 4,
+  auditor:         1,
+  support:         2,
+  placement_admin: 2,
+  admin:           3,
+  super_admin:     4,
+}
+
+/**
+ * Placement Management guard: allows placement_admin, admin, and super_admin.
+ * Blocks support, auditor, and regular student sessions.
+ */
+export async function requirePlacementAdmin(options?: { skipActivityUpdate?: boolean }): Promise<AdminUser> {
+  return requireAdmin({
+    ...options,
+    requiredRole: ['placement_admin', 'admin', 'super_admin'],
+  })
 }
 
 /**

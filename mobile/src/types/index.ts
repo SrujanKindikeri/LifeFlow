@@ -174,7 +174,19 @@ export interface DashboardPayload {
   insights: Array<{ text: string; icon: string }>
 }
 
-export type SyncEntityType = 'expense' | 'note' | 'task' | 'calendarEvent'
+export type SyncEntityType =
+  | 'expense'
+  | 'note'
+  | 'task'
+  | 'calendarEvent'
+  | 'habit'
+  | 'habitLog'
+  | 'routine'
+  | 'routineLog'
+  | 'attendanceRecord'
+  | 'academicAssignment'
+  | 'studySession'
+  | 'flashcardDeck'
 export type MutationOp = 'create' | 'update' | 'delete'
 
 export type TaskPriority = 'low' | 'medium' | 'high'
@@ -366,7 +378,7 @@ export type AssistantPeriod = 'daily' | 'weekly' | 'monthly'
 
 export interface AiProviderStatus {
   configured: boolean
-  providerKind: 'openai-compatible' | 'ollama' | 'none'
+  providerKind: 'nvidia' | 'none'
   model: string | null
   configurationMessage: string
 }
@@ -593,4 +605,105 @@ export interface AdminOperatorItem {
   role: AdminRole
   isActive: boolean
   createdAt: string
+}
+
+export type HabitCategory =
+  | 'health'
+  | 'fitness'
+  | 'learning'
+  | 'mindfulness'
+  | 'productivity'
+  | 'sleep'
+  | 'nutrition'
+  | 'other'
+
+export interface HabitRecord {
+  _id: string
+  userId: string
+  name: string
+  icon: string
+  description?: string
+  frequency: 'daily' | 'weekly'
+  target: number
+  category?: HabitCategory
+  scheduleType?: 'daily' | 'weekdays' | 'custom'
+  scheduledDays?: number[]
+  intervalDays?: number
+  startDate?: string
+  paused?: boolean
+  preferredTime?: string
+  reminderEnabled?: boolean
+  reminderTime?: string
+  routineId?: string | null
+  serverRevision: number
+  syncStatus: SyncStatus
+  deleted?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HabitLogRecord {
+  _id: string
+  userId: string
+  habitId: string
+  date: string
+  completed: boolean
+  status?: 'completed' | 'skipped'
+  value?: number
+  note?: string
+  serverRevision: number
+  syncStatus: SyncStatus
+  deleted?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RoutineActivityRecord {
+  id: string
+  title: string
+  icon?: string
+  durationMinutes?: number
+  preferredTime?: string
+  order: number
+  habitId?: string
+}
+
+export interface RoutineRecord {
+  _id: string
+  userId: string
+  name: string
+  type: 'morning' | 'evening' | 'custom'
+  description?: string
+  icon: string
+  preferredTime?: string
+  reminderEnabled: boolean
+  reminderTime?: string
+  scheduledDays: number[]
+  paused: boolean
+  activities: RoutineActivityRecord[]
+  serverRevision: number
+  syncStatus: SyncStatus
+  deleted?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RoutineActivityLogEntry {
+  activityId: string
+  status: 'completed' | 'skipped' | 'missed'
+  completedAt?: string
+  note?: string
+}
+
+export interface RoutineLogRecord {
+  _id: string
+  userId: string
+  routineId: string
+  date: string
+  entries: RoutineActivityLogEntry[]
+  serverRevision: number
+  syncStatus: SyncStatus
+  deleted?: boolean
+  createdAt: string
+  updatedAt: string
 }

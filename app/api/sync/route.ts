@@ -41,7 +41,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
-import { noteSchema, taskSchema, habitSchema, expenseSchema } from '@/lib/validations'
+import { noteSchema, taskSchema, habitSchema, habitPatchSchema, expenseSchema } from '@/lib/validations'
+import { formatYmdInTimezone } from '@/lib/habits/engine'
+import { serializeHabit as serializeHabitFull } from '@/lib/habits/server'
+import User          from '@/models/User'
 import Note          from '@/models/Note'
 import Task          from '@/models/Task'
 import Habit         from '@/models/Habit'
@@ -60,6 +63,9 @@ import {
   applyProfileSettingsMutation,
   applyProjectMessageMutation,
   applyCalendarEventMutation,
+  applyRoutineMutation,
+  applyRoutineLogMutation,
+  applyAcademicSyncMutation,
 } from '@/lib/sync/syncHandlers'
 import type { SyncMutation, SyncMutationResult, SyncPushResponse } from '@/types/sync'
 
@@ -99,6 +105,12 @@ const pushRequestSchema = z.object({
         'projectMessage',
         'profileSettings',
         'calendarEvent',
+        'routine',
+        'routineLog',
+        'attendanceRecord',
+        'academicAssignment',
+        'studySession',
+        'flashcardDeck',
       ]),
       entityId:       z.string().min(1).max(100),
       op:             z.enum(['create', 'update', 'delete']),
@@ -186,6 +198,13 @@ async function applyMutation(
     case 'projectMessage':  return applyProjectMessageMutation(mutationId, entityId, op, payload, userId)
     case 'profileSettings': return applyProfileSettingsMutation(mutationId, entityId, op, payload, userId)
     case 'calendarEvent':   return applyCalendarEventMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'routine':         return applyRoutineMutation(mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
+    case 'routineLog':      return applyRoutineLogMutation(mutationId, entityId, op, payload, userId, lifeFlowId)
+    case 'attendanceRecord':
+    case 'academicAssignment':
+    case 'studySession':
+    case 'flashcardDeck':
+      return applyAcademicSyncMutation(entityType, mutationId, entityId, op, payload, serverRevision, userId, lifeFlowId)
     default:
       return { mutationId, entityId, status: 'rejected', reason: 'Unknown entity type' }
   }
@@ -330,14 +349,14 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
 
   if (op === 'update') {
     if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid habit ID' }
-    const parsed = habitSchema.partial().safeParse(payload)
+    const parsed = habitPatchSchema.safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
     const current = await Habit.findOne({ _id: entityId, userId })
     if (!current) return { mutationId, entityId, status: 'rejected', reason: 'Habit not found' }
     if (current.lastMutationId === mutationId) return { mutationId, entityId, status: 'accepted', newRevision: current.serverRevision ?? 1 }
     const currentRev = current.serverRevision ?? 0
     if (serverRevision !== undefined && currentRev > serverRevision) {
-      return { mutationId, entityId, status: 'conflict', reason: 'Concurrent modification', serverRecord: serializeHabit(current), newRevision: currentRev }
+      return { mutationId, entityId, status: 'conflict', reason: 'Concurrent modification', serverRecord: serializeHabitFull(current), newRevision: currentRev }
     }
     const newRev = currentRev + 1
     const updated = await Habit.findOneAndUpdate({ _id: entityId, userId }, { $set: { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId } }, { returnDocument: 'after' })
@@ -365,7 +384,7 @@ async function applyHabit(mutationId: string, entityId: string, op: string, payl
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function applyHabitLog(mutationId: string, entityId: string, op: string, payload: Record<string, any>, userId: string, lifeFlowId: string): Promise<SyncMutationResult> {
-  const { habitId, date, completed = true } = payload
+  const { habitId, date, completed = true, status, value, note, timezone } = payload
 
   if (!habitId || !date || typeof habitId !== 'string' || !isValidObjectId(habitId)) {
     return { mutationId, entityId, status: 'rejected', reason: 'Valid habitId and date required' }
@@ -375,21 +394,39 @@ async function applyHabitLog(mutationId: string, entityId: string, op: string, p
   const habit = await Habit.findOne({ _id: habitId, userId })
   if (!habit) return { mutationId, entityId, status: 'rejected', reason: 'Habit not found' }
 
+  const userDoc = await User.findById(userId).select('timezone').lean()
+  const todayYmd = formatYmdInTimezone(new Date(), (typeof timezone === 'string' && timezone) || userDoc?.timezone || 'Asia/Kolkata')
+  if (typeof date === 'string' && date > todayYmd) {
+    return { mutationId, entityId, status: 'rejected', reason: 'Future dates cannot be logged' }
+  }
+
   if (op === 'create' || op === 'update') {
-    if (!completed) {
+    const effectiveStatus = status === 'skipped' ? 'skipped' : completed ? 'completed' : undefined
+    if (!completed && effectiveStatus !== 'skipped') {
       const removed = await HabitLog.findOneAndDelete({ userId, habitId, date })
       if (removed) {
         await recordTombstone({ userId, entityType: 'habitLog', entityId: removed._id.toString(), mutationId })
       }
       return { mutationId, entityId, status: 'accepted' }
     }
+    const isCompleted = effectiveStatus === 'completed'
     // Upsert — idempotent by design (unique index on userId+habitId+date)
     const log = await HabitLog.findOneAndUpdate(
       { userId, habitId, date },
-      { $set: { completed: true }, $setOnInsert: { lifeFlowId, lastMutationId: mutationId } },
+      {
+        $set: {
+          completed: isCompleted,
+          status: effectiveStatus ?? 'completed',
+          ...(typeof value === 'number' ? { value } : {}),
+          ...(typeof note === 'string' ? { note } : {}),
+          lastMutationId: mutationId,
+        },
+        $inc: { serverRevision: 1 },
+        $setOnInsert: { lifeFlowId },
+      },
       { upsert: true, returnDocument: 'after' }
     )
-    return { mutationId, entityId, serverId: log._id.toString(), status: 'accepted', newRevision: 1, serverUpdatedAt: log.updatedAt.toISOString() }
+    return { mutationId, entityId, serverId: log._id.toString(), status: 'accepted', newRevision: log.serverRevision ?? 1, serverUpdatedAt: log.updatedAt.toISOString() }
   }
 
   if (op === 'delete') {

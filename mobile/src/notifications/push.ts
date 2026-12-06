@@ -55,8 +55,9 @@ export function mapNotificationUrlToMobileRoute(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '/notifications'
   const url = rawUrl.trim()
   if (url.includes('/calendar')) return '/calendar'
+  if (url.includes('/habits')) return '/habits'
   if (url.includes('/profile')) return '/(tabs)/profile'
-  if (url.includes('/tasks') || url.includes('/habits') || url.includes('/projects')) return '/(tabs)/index'
+  if (url.includes('/tasks') || url.includes('/projects')) return '/(tabs)/index'
   if (
     url.includes('/expenses') ||
     url.includes('/budgets') ||

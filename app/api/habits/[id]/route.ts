@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
-import { habitSchema } from '@/lib/validations'
+import { habitPatchSchema } from '@/lib/validations'
+import { serializeHabit } from '@/lib/habits/server'
 import Habit from '@/models/Habit'
 import HabitLog from '@/models/HabitLog'
 
@@ -12,9 +14,12 @@ export async function PATCH(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
-    const body = await req.json()
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid habit ID' }, { status: 400 })
+    }
 
-    const parsed = habitSchema.partial().safeParse(body)
+    const body = await req.json()
+    const parsed = habitPatchSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
     }
@@ -23,7 +28,7 @@ export async function PATCH(
 
     const habit = await Habit.findOneAndUpdate(
       { _id: id, userId },
-      { $set: parsed.data },
+      { $set: parsed.data, $inc: { serverRevision: 1 } },
       { returnDocument: 'after' }
     )
 
@@ -31,19 +36,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Habit not found' }, { status: 404 })
     }
 
-    return NextResponse.json({
-      habit: {
-        _id: habit._id.toString(),
-        userId: habit.userId.toString(),
-        name: habit.name,
-        icon: habit.icon,
-        description: habit.description,
-        frequency: habit.frequency,
-        target: habit.target,
-        createdAt: habit.createdAt.toISOString(),
-        updatedAt: habit.updatedAt.toISOString(),
-      },
-    })
+    return NextResponse.json({ habit: serializeHabit(habit) })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -60,6 +53,9 @@ export async function DELETE(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid habit ID' }, { status: 400 })
+    }
     await connectDB()
 
     const habit = await Habit.findOneAndDelete({ _id: id, userId })

@@ -65,23 +65,25 @@ const NAV_GROUPS = [
   {
     label: 'Account',
     items: [
-      { href: '/admin/profile', icon: UserCircle, label: 'My Profile', roles: ['super_admin', 'admin', 'support', 'auditor'] },
+      { href: '/admin/profile', icon: UserCircle, label: 'My Profile', roles: ['super_admin', 'admin', 'placement_admin', 'support', 'auditor'] },
     ],
   },
 ]
 
 const ROLE_LABELS: Record<AdminRole, string> = {
-  super_admin: 'Super Admin',
-  admin:       'Admin',
-  support:     'Support',
-  auditor:     'Auditor',
+  super_admin:     'Super Admin',
+  admin:           'Admin',
+  placement_admin: 'Placement Admin',
+  support:         'Support',
+  auditor:         'Auditor',
 }
 
 const ROLE_COLORS: Record<AdminRole, string> = {
-  super_admin: '#dc2626',
-  admin:       '#2563eb',
-  support:     '#16a34a',
-  auditor:     '#d97706',
+  super_admin:     '#dc2626',
+  admin:           '#2563eb',
+  placement_admin: '#7c3aed',
+  support:         '#16a34a',
+  auditor:         '#d97706',
 }
 
 export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {

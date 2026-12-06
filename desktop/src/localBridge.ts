@@ -408,7 +408,7 @@ export class DesktopLocalBridge {
         return
       }
 
-      // ── 8. Habits & Habit Logs ──────────────────────────────────────────────
+      // ── 8. Habits, Habit Logs & Routines ───────────────────────────────────
       if (pathname === '/api/habits') {
         this.handleHabitsCollection(res, session, method, jsonBody)
         return
@@ -417,9 +417,89 @@ export class DesktopLocalBridge {
         this.handleHabitLogs(res, session, method, url, jsonBody)
         return
       }
+      if (pathname === '/api/habits/stats' && method === 'GET') {
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
+          timezone: session.user.timezone || 'Asia/Kolkata',
+          today: formatYmdInTz(new Date(), session.user.timezone || 'Asia/Kolkata'),
+          habitStats: [],
+          weeklyReport: {
+            weekStart: '',
+            weekEnd: '',
+            totalScheduledOccurrences: 0,
+            completedOccurrences: 0,
+            skippedOccurrences: 0,
+            missedOccurrences: 0,
+            completionPercentage: 0,
+            dailyBreakdown: [],
+            bestPerformingHabits: [],
+            habitsNeedingAttention: [],
+          },
+          routineProgress: [],
+        }))
+        return
+      }
       if (pathname.startsWith('/api/habits/')) {
         const id = decodeURIComponent(pathname.slice('/api/habits/'.length))
         this.handleHabitItem(res, session, method, id, jsonBody)
+        return
+      }
+      if (pathname === '/api/routines') {
+        this.handleRoutinesCollection(res, session, method, jsonBody)
+        return
+      }
+      if (pathname === '/api/routines/log') {
+        this.handleRoutineLogs(res, session, method, url, jsonBody)
+        return
+      }
+      if (pathname.startsWith('/api/routines/')) {
+        const id = decodeURIComponent(pathname.slice('/api/routines/'.length))
+        this.handleRoutineItem(res, session, method, id, jsonBody)
+        return
+      }
+
+      // ── 8b. Academic Hub ──────────────────────────────────────────────────
+      if (pathname === '/api/academic/overview' && method === 'GET') {
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
+          today: formatYmdInTz(new Date(), session.user.timezone || 'Asia/Kolkata'),
+          institutions: [],
+          currentInstitution: null,
+          semesters: [],
+          activeSemester: null,
+          subjects: [],
+          attendanceSummaries: [],
+          overallAttendancePct: 100,
+          lowAttendanceAlerts: [],
+          upcomingAssignments: this.store.listEntities(session.userId, 'academicAssignment'),
+          upcomingExams: [],
+          semesterGpa: { gpa: 0, totalCredits: 0, totalQualityPoints: 0, subjectCount: 0, officialGpa: null, officialCredits: 0, estimatedIncluded: false, items: [] },
+          overallCgpa: { gpa: 0, totalCredits: 0, totalQualityPoints: 0, subjectCount: 0, officialGpa: null, officialCredits: 0, estimatedIncluded: false, items: [] },
+          studyAnalytics: { totalMinutes: 0, todayMinutes: 0, weekMinutes: 0, totalBreakMinutes: 0, sessionCount: 0, subjectDistribution: [], lowAttentionSubjects: [], dailyTotals: [] },
+          avgSubjectProgress: 0,
+          dueFlashcardsCount: 0,
+        }))
+        return
+      }
+      if (pathname === '/api/academic/attendance' && method === 'GET') {
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
+          records: this.store.listEntities(session.userId, 'attendanceRecord'),
+          summaries: [],
+          policy: { targetPercentage: 75, countExcusedAsPresent: false },
+        }))
+        return
+      }
+      if (pathname === '/api/academic/study' && method === 'GET') {
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
+          sessions: this.store.listEntities(session.userId, 'studySession'),
+          analytics: { totalMinutes: 0, todayMinutes: 0, weekMinutes: 0, totalBreakMinutes: 0, sessionCount: 0, subjectDistribution: [], lowAttentionSubjects: [], dailyTotals: [] },
+        }))
+        return
+      }
+      if (pathname === '/api/academic/flashcards' && method === 'GET') {
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
+          today: formatYmdInTz(new Date(), session.user.timezone || 'Asia/Kolkata'),
+          decks: this.store.listEntities(session.userId, 'flashcardDeck'),
+          analytics: { totalCards: 0, dueCards: 0, reviewedCards: 0, accuracy: 0 },
+        }))
         return
       }
 
@@ -1332,10 +1412,22 @@ export class DesktopLocalBridge {
         _id: id,
         userId,
         name,
-        icon: String(jsonBody?.icon ?? '✨'),
+        icon: String(jsonBody?.icon ?? '⭐'),
         description: typeof jsonBody?.description === 'string' ? jsonBody.description : '',
         frequency: String(jsonBody?.frequency ?? 'daily'),
         target: Number(jsonBody?.target ?? 1),
+        category: String(jsonBody?.category ?? 'other'),
+        scheduleType: String(jsonBody?.scheduleType ?? (jsonBody?.frequency === 'weekly' ? 'custom' : 'daily')),
+        scheduledDays: Array.isArray(jsonBody?.scheduledDays) ? jsonBody.scheduledDays : [],
+        ...(typeof jsonBody?.intervalDays === 'number' ? { intervalDays: jsonBody.intervalDays } : {}),
+        startDate: typeof jsonBody?.startDate === 'string' && isValidYmd(jsonBody.startDate)
+          ? jsonBody.startDate
+          : formatYmdInTz(new Date(), session.user.timezone || 'Asia/Kolkata'),
+        paused: Boolean(jsonBody?.paused),
+        preferredTime: typeof jsonBody?.preferredTime === 'string' ? jsonBody.preferredTime : '',
+        reminderEnabled: Boolean(jsonBody?.reminderEnabled),
+        reminderTime: typeof jsonBody?.reminderTime === 'string' ? jsonBody.reminderTime : '',
+        routineId: typeof jsonBody?.routineId === 'string' ? jsonBody.routineId : null,
         createdAt: nowIso,
         updatedAt: nowIso,
         serverRevision: 0,
@@ -1437,34 +1529,62 @@ export class DesktopLocalBridge {
       const date = url.searchParams.get('date')
       const from = url.searchParams.get('from')
       const to = url.searchParams.get('to')
+      const tz = url.searchParams.get('tz') || session.user.timezone || 'Asia/Kolkata'
+      const todayYmd = formatYmdInTz(new Date(), tz)
       let logs = this.store.listEntities(userId, 'habitLog')
       if (habitId) logs = logs.filter((l) => l.habitId === habitId)
       if (date) logs = logs.filter((l) => l.date === date)
       if (from) logs = logs.filter((l) => String(l.date) >= from)
       if (to) logs = logs.filter((l) => String(l.date) <= to)
-      sendJson(res, 200, { logs })
+      sendJson(res, 200, { logs, today: todayYmd })
       return
     }
     if (method === 'POST') {
       const habitId = String(jsonBody?.habitId ?? '')
-      const date = String(jsonBody?.date ?? new Date().toISOString().slice(0, 10))
+      const tz = String(jsonBody?.timezone || session.user.timezone || 'Asia/Kolkata')
+      const todayYmd = formatYmdInTz(new Date(), tz)
+      const date = String(jsonBody?.date ?? todayYmd)
+      const statusRaw = jsonBody?.status === 'skipped' ? 'skipped' : 'completed'
       const completed = Boolean(jsonBody?.completed ?? true)
       if (!habitId) {
         sendJson(res, 400, { error: 'habitId is required' })
         return
       }
+      if (date > todayYmd) {
+        sendJson(res, 400, { error: 'Future dates cannot be marked completed or skipped' })
+        return
+      }
       const existing = this.store
         .listEntities(userId, 'habitLog')
         .find((l) => l.habitId === habitId && l.date === date)
+      if (!completed && statusRaw !== 'skipped') {
+        if (existing) {
+          this.store.queueLocalMutation({
+            userId,
+            entityType: 'habitLog',
+            entityId: existing._id,
+            operation: 'delete',
+            recordData: existing,
+            outboxPayload: { habitId, date, completed: false },
+            baseRevision: existing.serverRevision,
+          })
+          void this.syncWorker.syncNow(session.sid)
+        }
+        sendJson(res, 200, { message: 'Habit log removed' })
+        return
+      }
       const nowIso = new Date().toISOString()
       const logId = existing?._id ?? `${habitId}:${date}`
+      const effectiveStatus = statusRaw === 'skipped' ? 'skipped' : 'completed'
       const log = {
         _id: logId,
         userId,
         habitId,
         date,
-        completed,
-        value: typeof jsonBody?.value === 'number' ? jsonBody.value : completed ? 1 : 0,
+        completed: effectiveStatus === 'completed',
+        status: effectiveStatus,
+        value: typeof jsonBody?.value === 'number' ? jsonBody.value : effectiveStatus === 'completed' ? 1 : 0,
+        ...(typeof jsonBody?.note === 'string' ? { note: jsonBody.note } : {}),
         createdAt: existing?.createdAt ?? nowIso,
         updatedAt: nowIso,
         serverRevision: existing?.serverRevision ?? 0,
@@ -1475,7 +1595,214 @@ export class DesktopLocalBridge {
         entityId: logId,
         operation: existing ? 'update' : 'create',
         recordData: log,
-        outboxPayload: { habitId, date, completed, value: log.value },
+        outboxPayload: {
+          habitId,
+          date,
+          completed: log.completed,
+          status: log.status,
+          value: log.value,
+          ...(typeof jsonBody?.note === 'string' ? { note: jsonBody.note } : {}),
+          timezone: tz,
+        },
+        baseRevision: existing?.serverRevision ?? 0,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, existing ? 200 : 201, { log })
+      return
+    }
+    sendJson(res, 405, { error: 'Method not allowed' })
+  }
+
+  // ── Routines & Routine Logs ──────────────────────────────────────────────
+
+  private handleRoutinesCollection(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    method: string,
+    jsonBody: Record<string, unknown> | null,
+  ): void {
+    const userId = session.userId
+    if (method === 'GET') {
+      const routines = this.store.listEntities(userId, 'routine')
+      routines.sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+      sendJson(res, 200, { routines })
+      return
+    }
+    if (method === 'POST') {
+      const name = String(jsonBody?.name ?? '').trim()
+      if (!name) {
+        sendJson(res, 400, { error: 'Routine name is required' })
+        return
+      }
+      const id = newLocalId()
+      const nowIso = new Date().toISOString()
+      const type = String(jsonBody?.type ?? 'morning')
+      const routine = {
+        _id: id,
+        userId,
+        name,
+        type,
+        description: typeof jsonBody?.description === 'string' ? jsonBody.description : '',
+        icon: String(jsonBody?.icon ?? (type === 'evening' ? '🌙' : type === 'morning' ? '🌅' : '✨')),
+        preferredTime: typeof jsonBody?.preferredTime === 'string' ? jsonBody.preferredTime : '',
+        reminderEnabled: Boolean(jsonBody?.reminderEnabled),
+        reminderTime: typeof jsonBody?.reminderTime === 'string' ? jsonBody.reminderTime : '',
+        scheduledDays: Array.isArray(jsonBody?.scheduledDays) ? jsonBody.scheduledDays : [],
+        paused: Boolean(jsonBody?.paused),
+        activities: Array.isArray(jsonBody?.activities) ? jsonBody.activities : [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        serverRevision: 0,
+      }
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'routine',
+        entityId: id,
+        operation: 'create',
+        recordData: routine,
+        outboxPayload: routine,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 201, { routine })
+      return
+    }
+    sendJson(res, 405, { error: 'Method not allowed' })
+  }
+
+  private handleRoutineItem(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    method: string,
+    id: string,
+    jsonBody: Record<string, unknown> | null,
+  ): void {
+    const userId = session.userId
+    const existing = this.store.getEntity(userId, 'routine', id)
+    if (!existing) {
+      sendJson(res, 404, { error: 'Routine not found' })
+      return
+    }
+    const resolvedId = existing._id
+    if (method === 'PATCH') {
+      const updated = {
+        ...existing,
+        ...(jsonBody ?? {}),
+        _id: resolvedId,
+        userId,
+        updatedAt: new Date().toISOString(),
+      }
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'routine',
+        entityId: resolvedId,
+        operation: 'update',
+        recordData: updated,
+        outboxPayload: updated,
+        baseRevision: existing.serverRevision,
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 200, { routine: updated })
+      return
+    }
+    if (method === 'DELETE') {
+      this.store.withTransaction(() => {
+        this.store.queueLocalMutation({
+          userId,
+          entityType: 'routine',
+          entityId: resolvedId,
+          operation: 'delete',
+          recordData: existing,
+          outboxPayload: {},
+          baseRevision: existing.serverRevision,
+        })
+        const logs = this.store
+          .listEntities(userId, 'routineLog')
+          .filter((l) => l.routineId === resolvedId)
+        for (const l of logs) {
+          this.store.queueLocalMutation({
+            userId,
+            entityType: 'routineLog',
+            entityId: l._id,
+            operation: 'delete',
+            recordData: l,
+            outboxPayload: {},
+            baseRevision: l.serverRevision,
+          })
+        }
+      })
+      void this.syncWorker.syncNow(session.sid)
+      sendJson(res, 200, { message: 'Routine deleted' })
+      return
+    }
+    sendJson(res, 405, { error: 'Method not allowed' })
+  }
+
+  private handleRoutineLogs(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    method: string,
+    url: URL,
+    jsonBody: Record<string, unknown> | null,
+  ): void {
+    const userId = session.userId
+    const tz = url.searchParams.get('tz') || String(jsonBody?.timezone || session.user.timezone || 'Asia/Kolkata')
+    const todayYmd = formatYmdInTz(new Date(), tz)
+    if (method === 'GET') {
+      const routineId = url.searchParams.get('routineId')
+      let logs = this.store.listEntities(userId, 'routineLog')
+      if (routineId) logs = logs.filter((l) => l.routineId === routineId)
+      sendJson(res, 200, { logs, today: todayYmd })
+      return
+    }
+    if (method === 'POST') {
+      const routineId = String(jsonBody?.routineId ?? '')
+      const date = String(jsonBody?.date ?? todayYmd)
+      if (!routineId) {
+        sendJson(res, 400, { error: 'routineId is required' })
+        return
+      }
+      if (date > todayYmd) {
+        sendJson(res, 400, { error: 'Future routine dates cannot be logged' })
+        return
+      }
+      const existing = this.store
+        .listEntities(userId, 'routineLog')
+        .find((l) => l.routineId === routineId && l.date === date)
+      const nowIso = new Date().toISOString()
+      let nextEntries = Array.isArray(existing?.entries) ? [...existing.entries] : []
+      if (Array.isArray(jsonBody?.entries)) {
+        nextEntries = jsonBody.entries
+      } else if (typeof jsonBody?.activityId === 'string') {
+        const actId = jsonBody.activityId
+        const status = String(jsonBody.status ?? 'completed')
+        nextEntries = nextEntries.filter((e: { activityId?: string }) => e.activityId !== actId)
+        if (status !== 'pending') {
+          nextEntries.push({
+            activityId: actId,
+            status,
+            ...(status === 'completed' ? { completedAt: nowIso } : {}),
+            ...(typeof jsonBody.note === 'string' ? { note: jsonBody.note } : {}),
+          })
+        }
+      }
+      const logId = existing?._id ?? `${routineId}:${date}`
+      const log = {
+        _id: logId,
+        userId,
+        routineId,
+        date,
+        entries: nextEntries,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+        serverRevision: existing?.serverRevision ?? 0,
+      }
+      this.store.queueLocalMutation({
+        userId,
+        entityType: 'routineLog',
+        entityId: logId,
+        operation: existing ? 'update' : 'create',
+        recordData: log,
+        outboxPayload: { routineId, date, entries: nextEntries, timezone: tz },
         baseRevision: existing?.serverRevision ?? 0,
       })
       void this.syncWorker.syncNow(session.sid)

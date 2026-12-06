@@ -8,7 +8,7 @@ import {
   Flame, Wallet, BarChart3, Bell, User, LogOut,
   FolderOpen, CreditCard,
   PiggyBank, Users, Calendar, TrendingUp, Activity,
-  BarChart2, BookOpen, Mail, ShieldCheck,
+  BarChart2, BookOpen, Mail, ShieldCheck, GraduationCap,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
@@ -86,6 +86,12 @@ const navGroups = [
       { href: '/app/people',           icon: Users,         label: 'People'          },
       { href: '/app/financial-review', icon: TrendingUp,    label: 'Financial Review'},
       { href: '/app/analytics',        icon: BarChart3,     label: 'Analytics'       },
+    ],
+  },
+  {
+    label: 'Academic',
+    items: [
+      { href: '/app/academic',         icon: GraduationCap, label: 'Academic'        },
     ],
   },
 ]

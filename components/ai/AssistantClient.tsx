@@ -8,6 +8,7 @@ import {
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
+import { AiMarkdownMessage } from './AiMarkdownMessage'
 import type { AssistantPeriod, PersonalAiContext } from '@/lib/ai/context'
 import type { AiProviderStatus } from '@/lib/ai/provider'
 
@@ -201,9 +202,7 @@ export function AssistantClient() {
               Query: {lastAnswer.question}
             </div>
             {lastAnswer.mode === 'ai_provider' && lastAnswer.answer ? (
-              <p className="text-sm whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                {lastAnswer.answer}
-              </p>
+              <AiMarkdownMessage content={lastAnswer.answer} />
             ) : lastAnswer.mode === 'provider_error' ? (
               <p className="text-xs text-rose-500">
                 AI provider error: {lastAnswer.providerError}. See the verified computed summaries below.

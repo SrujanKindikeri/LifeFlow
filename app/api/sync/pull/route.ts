@@ -38,8 +38,16 @@ import ProjectMessage from '@/models/ProjectMessage'
 import ProjectMembership from '@/models/ProjectMembership'
 import User          from '@/models/User'
 import CalendarEvent from '@/models/CalendarEvent'
+import Routine       from '@/models/Routine'
+import RoutineLog    from '@/models/RoutineLog'
+import AttendanceSession from '@/models/AttendanceSession'
+import AcademicAssignment from '@/models/AcademicAssignment'
+import StudySession  from '@/models/StudySession'
+import FlashcardDeck from '@/models/FlashcardDeck'
 import { maskEmail } from '@/lib/auth/email-templates'
 import { serializeCalendarEvent } from '@/lib/calendar/server'
+import { serializeDoc } from '@/lib/academic/server'
+import { serializeHabit, serializeHabitLog, serializeRoutine, serializeRoutineLog } from '@/lib/habits/server'
 import { pullTombstones } from '@/lib/sync/tombstones'
 import {
   serializeGroupBillForSync,
@@ -103,6 +111,12 @@ function isValidEntityType(t: string): t is SyncEntityType {
     'projectMessage',
     'profileSettings',
     'calendarEvent',
+    'routine',
+    'routineLog',
+    'attendanceRecord',
+    'academicAssignment',
+    'studySession',
+    'flashcardDeck',
   ].includes(t)
 }
 
@@ -194,32 +208,12 @@ async function pullEntityType(
 
     case 'habit': {
       const docs = await Habit.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
-      return paginate(docs, limit, (d) => ({
-        _id: d._id.toString(),
-        userId: d.userId.toString(),
-        name: d.name,
-        icon: d.icon,
-        description: d.description,
-        frequency: d.frequency,
-        target: d.target,
-        serverRevision: d.serverRevision ?? 0,
-        createdAt: d.createdAt.toISOString(),
-        updatedAt: d.updatedAt.toISOString(),
-      }))
+      return paginate(docs, limit, serializeHabit)
     }
 
     case 'habitLog': {
       const docs = await HabitLog.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
-      return paginate(docs, limit, (d) => ({
-        _id: d._id.toString(),
-        userId: d.userId.toString(),
-        habitId: d.habitId.toString(),
-        date: d.date,
-        completed: d.completed,
-        serverRevision: d.serverRevision ?? 0,
-        createdAt: d.createdAt.toISOString(),
-        updatedAt: d.updatedAt.toISOString(),
-      }))
+      return paginate(docs, limit, serializeHabitLog)
     }
 
     case 'expense': {
@@ -365,6 +359,36 @@ async function pullEntityType(
     case 'calendarEvent': {
       const docs = await CalendarEvent.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
       return paginate(docs, limit, serializeCalendarEvent)
+    }
+
+    case 'routine': {
+      const docs = await Routine.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeRoutine)
+    }
+
+    case 'routineLog': {
+      const docs = await RoutineLog.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeRoutineLog)
+    }
+
+    case 'attendanceRecord': {
+      const docs = await AttendanceSession.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeDoc)
+    }
+
+    case 'academicAssignment': {
+      const docs = await AcademicAssignment.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeDoc)
+    }
+
+    case 'studySession': {
+      const docs = await StudySession.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeDoc)
+    }
+
+    case 'flashcardDeck': {
+      const docs = await FlashcardDeck.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
+      return paginate(docs, limit, serializeDoc)
     }
 
     default:

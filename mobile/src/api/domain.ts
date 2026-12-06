@@ -624,6 +624,81 @@ export const tasksApi = {
   },
 }
 
+import type {
+  HabitRecord,
+  HabitLogRecord,
+  RoutineRecord,
+  RoutineLogRecord,
+} from '../types'
+
+export const habitsApi = {
+  list() {
+    return apiRequest<{ habits: HabitRecord[] }>('/api/habits', { method: 'GET' })
+  },
+  create(input: Record<string, unknown>) {
+    return apiRequest<{ habit: HabitRecord }>('/api/habits', { method: 'POST', body: input })
+  },
+  update(id: string, patch: Record<string, unknown>) {
+    return apiRequest<{ habit: HabitRecord }>(`/api/habits/${id}`, { method: 'PATCH', body: patch })
+  },
+  remove(id: string) {
+    return apiRequest<{ message: string }>(`/api/habits/${id}`, { method: 'DELETE' })
+  },
+  listLogs(range = 90, tz?: string) {
+    const qs = new URLSearchParams({ range: String(range) })
+    if (tz) qs.set('tz', tz)
+    return apiRequest<{ logs: HabitLogRecord[]; today?: string }>(`/api/habits/log?${qs.toString()}`, { method: 'GET' })
+  },
+  log(input: {
+    habitId: string
+    date?: string
+    completed?: boolean
+    status?: 'completed' | 'skipped'
+    value?: number
+    note?: string
+    timezone?: string
+  }) {
+    return apiRequest<{ log?: HabitLogRecord; message?: string }>('/api/habits/log', {
+      method: 'POST',
+      body: input,
+    })
+  },
+}
+
+export const routinesApi = {
+  list() {
+    return apiRequest<{ routines: RoutineRecord[] }>('/api/routines', { method: 'GET' })
+  },
+  create(input: Record<string, unknown>) {
+    return apiRequest<{ routine: RoutineRecord }>('/api/routines', { method: 'POST', body: input })
+  },
+  update(id: string, patch: Record<string, unknown>) {
+    return apiRequest<{ routine: RoutineRecord }>(`/api/routines/${id}`, { method: 'PATCH', body: patch })
+  },
+  remove(id: string) {
+    return apiRequest<{ message: string }>(`/api/routines/${id}`, { method: 'DELETE' })
+  },
+  listLogs(range = 30, tz?: string) {
+    const qs = new URLSearchParams({ range: String(range) })
+    if (tz) qs.set('tz', tz)
+    return apiRequest<{ logs: RoutineLogRecord[]; today?: string }>(`/api/routines/log?${qs.toString()}`, { method: 'GET' })
+  },
+  log(input: {
+    routineId: string
+    date?: string
+    activityId?: string
+    status?: 'completed' | 'skipped' | 'missed' | 'pending'
+    note?: string
+    entries?: Array<{ activityId: string; status: 'completed' | 'skipped' | 'missed'; note?: string }>
+    timezone?: string
+  }) {
+    return apiRequest<{ log: RoutineLogRecord }>('/api/routines/log', {
+      method: 'POST',
+      body: input,
+    })
+  },
+}
+
 export const calendarApi = {
   getTimeline(params: { from: string; to: string; tz?: string; q?: string; category?: string }) {
     const qs = new URLSearchParams({ from: params.from, to: params.to })
@@ -661,6 +736,115 @@ export const calendarApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return apiRequest<{ message: string; deletedMode?: string }>(`/api/calendar/events/${id}${suffix}`, {
       method: 'DELETE',
+    })
+  },
+}
+
+export const academicApi = {
+  getProfile() {
+    return apiRequest<Record<string, unknown>>('/api/academic/profile', { method: 'GET' })
+  },
+  saveProfile(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/profile', { method: 'PUT', body: data })
+  },
+  patchProfile(action: string, data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/profile', {
+      method: 'PATCH',
+      body: { action, ...data },
+    })
+  },
+  searchInstitutions(params?: { q?: string; state?: string; type?: string }) {
+    const sp = new URLSearchParams()
+    if (params?.q) sp.set('q', params.q)
+    if (params?.state) sp.set('state', params.state)
+    if (params?.type) sp.set('type', params.type)
+    const qs = sp.toString() ? `?${sp.toString()}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/institutions${qs}`, { method: 'GET' })
+  },
+  createManualInstitution(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/institutions', { method: 'POST', body: data })
+  },
+  listImportBatches() {
+    return apiRequest<Record<string, unknown>>('/api/academic/document-intelligence', { method: 'GET' })
+  },
+  approveImportBatch(batchId: string, idempotencyKey: string, confirmOverwrite = false) {
+    return apiRequest<Record<string, unknown>>(`/api/academic/document-intelligence/${batchId}/approve`, {
+      method: 'POST',
+      body: { idempotencyKey, confirmOverwrite },
+    })
+  },
+  understandAcademicSource(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/ai/understand', { method: 'POST', body: data })
+  },
+  proposeStudyPlan(horizon: 'daily' | 'weekly' | 'exam_prep') {
+    return apiRequest<Record<string, unknown>>('/api/academic/ai/study-plan', {
+      method: 'POST',
+      body: { action: 'propose', horizon },
+    })
+  },
+  getCareerGuidance(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/ai/career', { method: 'POST', body: data })
+  },
+  getOverview(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/overview${qs}`, { method: 'GET' })
+  },
+  createFoundation(entity: 'institution' | 'semester' | 'subject', data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/foundation', {
+      method: 'POST',
+      body: { entity, data },
+    })
+  },
+  listAttendance(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/attendance${qs}`, { method: 'GET' })
+  },
+  recordAttendance(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/attendance', { method: 'POST', body: data })
+  },
+  listAssignments(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/assignments${qs}`, { method: 'GET' })
+  },
+  createAssignment(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/assignments', { method: 'POST', body: data })
+  },
+  listExams(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/exams${qs}`, { method: 'GET' })
+  },
+  createExam(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/exams', { method: 'POST', body: data })
+  },
+  getGpa() {
+    return apiRequest<Record<string, unknown>>('/api/academic/gpa', { method: 'GET' })
+  },
+  createGrade(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/gpa', { method: 'POST', body: data })
+  },
+  listStudy(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/academic/study${qs}`, { method: 'GET' })
+  },
+  logStudy(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/study', { method: 'POST', body: data })
+  },
+  listCareer() {
+    return apiRequest<Record<string, unknown>>('/api/academic/career', { method: 'GET' })
+  },
+  createCareer(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/career', { method: 'POST', body: data })
+  },
+  listFlashcards() {
+    return apiRequest<Record<string, unknown>>('/api/academic/flashcards', { method: 'GET' })
+  },
+  createDeck(data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/flashcards', { method: 'POST', body: data })
+  },
+  reviewCard(deckId: string, cardId: string, quality: number) {
+    return apiRequest<Record<string, unknown>>('/api/academic/flashcards', {
+      method: 'PATCH',
+      body: { id: deckId, action: 'review', cardId, quality },
     })
   },
 }
