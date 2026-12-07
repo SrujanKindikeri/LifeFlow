@@ -11,14 +11,20 @@ import AttendanceSession from '@/models/AttendanceSession'
 import Budget from '@/models/Budget'
 import CalendarEvent from '@/models/CalendarEvent'
 import CareerItem from '@/models/CareerItem'
-import Expense, { type ExpenseCategory } from '@/models/Expense'
+import Expense from '@/models/Expense'
 import FlashcardDeck from '@/models/FlashcardDeck'
+import GroupBill from '@/models/GroupBill'
 import Habit from '@/models/Habit'
 import HabitLog from '@/models/HabitLog'
+import MoneyRecord from '@/models/MoneyRecord'
 import Note from '@/models/Note'
 import PlacementOpportunity from '@/models/PlacementOpportunity'
+import SavingsGoal from '@/models/SavingsGoal'
+import Subscription from '@/models/Subscription'
 import Task from '@/models/Task'
 import VaultDocument from '@/models/VaultDocument'
+import { paiseToRupees } from '@/lib/moneyCalculator'
+import { MONEY_TOOL_DEFINITIONS, executeMoneyAgentTool } from '@/lib/ai/money-tools'
 import { calculateAttendanceSummary } from '@/lib/academic/engine'
 import { evaluatePlacementEligibility } from '@/lib/academic/placement-eligibility'
 import { buildStudentEligibilityProfile } from '@/lib/academic/placement-server'
@@ -50,34 +56,6 @@ export interface AgentToolResult {
   error?: string
 }
 
-const EXPENSE_CATEGORIES = [
-  'food',
-  'transport',
-  'shopping',
-  'bills',
-  'entertainment',
-  'education',
-  'health',
-  'subscriptions',
-  'salary',
-  'freelance',
-  'investment',
-  'gift',
-  'other',
-] as const
-
-const BUDGET_CATEGORIES = [
-  'food',
-  'transport',
-  'shopping',
-  'bills',
-  'entertainment',
-  'education',
-  'health',
-  'subscriptions',
-  'other',
-] as const
-
 export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
@@ -89,7 +67,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           module: {
             type: 'string',
-            enum: ['all', 'tasks', 'notes', 'expenses', 'budgets', 'academic', 'timetable', 'calendar', 'career'],
+            enum: ['all', 'tasks', 'notes', 'expenses', 'budgets', 'subscriptions', 'savings', 'money_records', 'group_bills', 'academic', 'timetable', 'calendar', 'career'],
           },
           query: { type: 'string' },
           limit: { type: 'number' },
@@ -197,54 +175,7 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'create_expense_or_income',
-      description: 'Record a new expense or income transaction.',
-      parameters: {
-        type: 'object',
-        properties: {
-          amount: { type: 'number' },
-          entryType: { type: 'string', enum: ['expense', 'income'] },
-          category: { type: 'string', enum: [...EXPENSE_CATEGORIES] },
-          description: { type: 'string' },
-          date: { type: 'string', description: 'YYYY-MM-DD' },
-        },
-        required: ['amount', 'category'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'update_budget',
-      description: 'Create or update a monthly budget limit for a category. Requires confirmation if overwriting an existing budget.',
-      parameters: {
-        type: 'object',
-        properties: {
-          category: { type: 'string', enum: [...BUDGET_CATEGORIES] },
-          amount: { type: 'number' },
-          month: { type: 'string', description: 'YYYY-MM' },
-        },
-        required: ['category', 'amount'],
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'delete_expense',
-      description: 'Delete an expense or income record by expenseId or descriptionMatch. Requires confirmation.',
-      parameters: {
-        type: 'object',
-        properties: {
-          expenseId: { type: 'string' },
-          descriptionMatch: { type: 'string' },
-        },
-      },
-    },
-  },
+  ...MONEY_TOOL_DEFINITIONS,
   {
     type: 'function' as const,
     function: {
@@ -508,6 +439,9 @@ export async function executeAgentTool(
   const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
 
   try {
+    const moneyRes = await executeMoneyAgentTool(toolName, args, ctx)
+    if (moneyRes) return moneyRes
+
     switch (toolName) {
       case 'search_user_records': {
         const mod = String(args.module || 'all')
@@ -552,8 +486,53 @@ export async function executeAgentTool(
             id: String(b._id),
             category: b.category,
             limit: b.amountMinor / 100,
+            currency: b.currency,
             month: b.month,
             status: b.status,
+          }))
+        }
+        if (mod === 'all' || mod === 'subscriptions') {
+          const rows = await Subscription.find({ userId: ctx.userId }).sort({ nextBillingDate: 1 }).limit(25).lean()
+          out.subscriptions = rows.filter((s) => matchStr(s.serviceName) || matchStr(s.category)).slice(0, limit).map((s) => ({
+            id: String(s._id),
+            serviceName: s.serviceName,
+            amount: paiseToRupees(s.amountMinor),
+            currency: s.currency,
+            billingCycle: s.billingCycle,
+            nextBillingDate: s.nextBillingDate,
+            status: s.status,
+          }))
+        }
+        if (mod === 'all' || mod === 'savings') {
+          const rows = await SavingsGoal.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(20).lean()
+          out.savingsGoals = rows.filter((g) => matchStr(g.title)).slice(0, limit).map((g) => ({
+            id: String(g._id),
+            title: g.title,
+            targetAmount: paiseToRupees(g.targetAmountMinor),
+            currency: g.currency,
+            targetDate: g.targetDate,
+          }))
+        }
+        if (mod === 'all' || mod === 'money_records') {
+          const rows = await MoneyRecord.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(20).lean()
+          out.moneyRecords = rows.filter((r) => matchStr(r.person?.name) || matchStr(r.reason)).slice(0, limit).map((r) => ({
+            id: String(r._id),
+            personName: r.person?.name,
+            direction: r.direction,
+            originalAmount: paiseToRupees(r.originalAmountMinor),
+            currency: r.currency,
+            status: r.status,
+            reason: r.reason,
+          }))
+        }
+        if (mod === 'all' || mod === 'group_bills') {
+          const rows = await GroupBill.find({ userId: ctx.userId }).sort({ date: -1 }).limit(20).lean()
+          out.groupBills = rows.filter((b) => matchStr(b.name)).slice(0, limit).map((b) => ({
+            id: String(b._id),
+            name: b.name,
+            total: b.total,
+            currency: b.currency,
+            date: b.date,
           }))
         }
         if (mod === 'all' || mod === 'academic') {
@@ -767,82 +746,6 @@ export async function executeAgentTool(
         }
         await Note.deleteOne({ _id: note._id, userId: ctx.userId })
         return { ok: true, data: { deletedId: String(note._id), title: note.title } }
-      }
-
-      case 'create_expense_or_income': {
-        const schema = z.object({
-          amount: z.number().positive(),
-          entryType: z.enum(['expense', 'income']).optional().default('expense'),
-          category: z.enum(EXPENSE_CATEGORIES),
-          description: z.string().max(300).optional().default(''),
-          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        })
-        const parsed = schema.safeParse(args)
-        if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message }
-        const date = parsed.data.date || new Date().toISOString().slice(0, 10)
-        const created = await Expense.create({
-          userId: ctx.userId,
-          lifeFlowId: ctx.lifeFlowId,
-          amount: parsed.data.amount,
-          entryType: parsed.data.entryType,
-          category: parsed.data.category as ExpenseCategory,
-          description: parsed.data.description,
-          date,
-        })
-        return { ok: true, data: { id: String(created._id), amount: created.amount, entryType: created.entryType, category: created.category, date: created.date } }
-      }
-
-      case 'update_budget': {
-        const schema = z.object({
-          category: z.enum(BUDGET_CATEGORIES),
-          amount: z.number().positive(),
-          month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
-        })
-        const parsed = schema.safeParse(args)
-        if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message }
-        const month = parsed.data.month || new Date().toISOString().slice(0, 7)
-        const existing = await Budget.findOne({ userId: ctx.userId, category: parsed.data.category, month }).lean()
-        if (existing && !ctx.confirmed) {
-          return {
-            ok: true,
-            requiresConfirmation: true,
-            confirmationSummary: `Update ${parsed.data.category} budget for ${month} from ${existing.amountMinor / 100} to ${parsed.data.amount}?`,
-            affectedPreview: [`Budget: ${parsed.data.category} (${month})`],
-          }
-        }
-        const updated = await Budget.findOneAndUpdate(
-          { userId: ctx.userId, category: parsed.data.category, month },
-          {
-            $set: {
-              lifeFlowId: ctx.lifeFlowId,
-              amountMinor: Math.round(parsed.data.amount * 100),
-              status: 'active',
-            },
-          },
-          { upsert: true, returnDocument: 'after' },
-        )
-        return { ok: true, data: { id: String(updated._id), category: updated.category, limit: updated.amountMinor / 100, month: updated.month } }
-      }
-
-      case 'delete_expense': {
-        const expenseId = typeof args.expenseId === 'string' && isValidObjectId(args.expenseId) ? args.expenseId : null
-        const descMatch = typeof args.descriptionMatch === 'string' ? args.descriptionMatch.trim() : ''
-        const exp = expenseId
-          ? await Expense.findOne({ _id: expenseId, userId: ctx.userId }).lean()
-          : descMatch
-            ? await Expense.findOne({ userId: ctx.userId, description: { $regex: descMatch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } }).sort({ createdAt: -1 }).lean()
-            : await Expense.findOne({ userId: ctx.userId }).sort({ createdAt: -1 }).lean()
-        if (!exp) return { ok: false, error: 'Financial record not found in your account.' }
-        if (!ctx.confirmed) {
-          return {
-            ok: true,
-            requiresConfirmation: true,
-            confirmationSummary: `Delete ${exp.entryType || 'expense'} of ${exp.amount} (${exp.category}${exp.description ? ` — ${exp.description}` : ''})?`,
-            affectedPreview: [`${exp.date}: ${exp.amount} (${exp.category})`],
-          }
-        }
-        await Expense.deleteOne({ _id: exp._id, userId: ctx.userId })
-        return { ok: true, data: { deletedId: String(exp._id), amount: exp.amount } }
       }
 
       case 'create_calendar_event': {

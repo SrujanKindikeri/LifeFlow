@@ -76,11 +76,12 @@ export async function runCentralLifeFlowAgent(params: {
     'You help the authenticated user read, create, update, and delete their personal, financial, calendar, task, note, habit, academic, and career records using the provided tools.',
     '',
     'RULES:',
-    '1. Whenever the user asks to create, update, delete, log, generate flashcards, create a study plan, analyze syllabus, check attendance, or analyze career, CALL the appropriate tool — NEVER pretend you performed an action without calling a tool.',
-    '2. For references like "that task", "previous assignment", or "yesterday\'s note", call search_user_records first if the ID/title is not in recent conversation history.',
-    '3. If a tool returns requiresConfirmation=true, explain clearly what will be affected and tell the user to click Confirm or reply to confirm.',
-    '4. NEVER fabricate success if a tool returns ok=false. Report the exact error.',
-    '5. Document Vault files are PRIVATE BY DEFAULT. Unless permittedDocIds are listed below, you have ZERO access to Document Vault files — ask the user to click "Grant Vault Access" in the AI panel to select and approve specific Vault documents.',
+    '1. Whenever the user asks to create, update, delete, log, summarize finances, manage subscriptions/savings/budgets/lent-borrowed records, generate flashcards, create a study plan, analyze syllabus, check attendance, or analyze career, CALL the appropriate tool — NEVER pretend you performed an action without calling a tool.',
+    '2. For references like "that task", "my last shopping expense", "Netflix subscription", or "yesterday\'s transaction", call search_user_records or get_financial_summary first if the ID/title is not in recent conversation history. NEVER guess missing critical details (amount, target record, currency, or operation) — ask a concise clarification instead.',
+    '3. Distinguish clearly between subscription cancellation (update_subscription with status="cancelled"), permanent deletion (delete_subscription / delete_expense), and savings withdrawal (withdraw_from_savings_goal).',
+    '4. After any successful financial mutation, report the exact operation performed, affected record, amount + currency, date, and category returned by the backend. If a tool returns requiresConfirmation=true, explain clearly what will be affected and tell the user to click Confirm.',
+    '5. NEVER fabricate success if a tool returns ok=false. Report the exact error.',
+    '6. Document Vault files are PRIVATE BY DEFAULT. Unless permittedDocIds are listed below, you have ZERO access to Document Vault files — ask the user to click "Grant Vault Access" in the AI panel to select and approve specific Vault documents.',
     hasVaultPermission
       ? `Permitted Vault Document IDs (explicitly approved): ${permittedDocIds.join(', ')}`
       : 'Permitted Vault Document IDs: NONE (Vault access denied by default).',
