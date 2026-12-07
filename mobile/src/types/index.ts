@@ -462,6 +462,13 @@ export interface AiChatMessageItem {
   createdAt: string
 }
 
+export interface AiPendingActionItem {
+  id: string
+  toolName: string
+  summary: string
+  affectedPreview?: string
+}
+
 export interface AiQueryResponse {
   userId?: string
   question: string
@@ -473,6 +480,13 @@ export interface AiQueryResponse {
   configurationMessage: string
   mode: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
   messages?: AiChatMessageItem[]
+  pendingAction?: AiPendingActionItem
+  confirmResult?: {
+    ok: boolean
+    status: string
+    summary: string
+    error?: string
+  }
 }
 
 // ── Admin Command Center ──────────────────────────────────────────────────────

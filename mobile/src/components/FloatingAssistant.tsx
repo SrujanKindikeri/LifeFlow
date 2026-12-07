@@ -14,12 +14,13 @@ import {
 } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@react-native-vector-icons/ionicons'
-import { aiAssistantApi } from '../api/domain'
+import { aiAssistantApi, vaultApi } from '../api/domain'
 import { AiMarkdownMessage } from './AiMarkdownMessage'
 import { Badge } from './ui'
 import { useAppTheme, useAuthSync, useToast } from '../providers/AppProviders'
 import type {
   AiChatMessageItem,
+  AiPendingActionItem,
   AiProviderStatus,
   AssistantPeriod,
   PersonalAiContext,
@@ -47,6 +48,12 @@ export function FloatingAssistant() {
   const [sending, setSending] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [inputValue, setInputValue] = useState('')
+  const [pendingAction, setPendingAction] = useState<AiPendingActionItem | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [vaultDocs, setVaultDocs] = useState<Array<{ _id: string; title: string; extension?: string }>>([])
+  const [vaultPermissions, setVaultPermissions] = useState<Array<{ _id: string; documentIds: string[]; scope: string }>>([])
+  const [vaultPickerOpen, setVaultPickerOpen] = useState(false)
+  const [vaultBusy, setVaultBusy] = useState(false)
 
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null)
   const activeOwnerRef = useRef<string | null>(null)
@@ -68,8 +75,22 @@ export function FloatingAssistant() {
       setMessages([])
       setErrorMsg(null)
       setInputValue('')
+      setPendingAction(null)
+      setVaultDocs([])
+      setVaultPermissions([])
+      setVaultPickerOpen(false)
     }
   }, [userId])
+
+  const loadVaultPermissions = useCallback(async () => {
+    try {
+      const vp = await vaultApi.listAiPermissions()
+      setVaultDocs(vp.vaultDocuments ?? [])
+      setVaultPermissions(vp.activePermissions ?? [])
+    } catch {
+      // Keep default denied state if offline
+    }
+  }, [])
 
   const loadConversation = useCallback(
     async (targetPeriod: AssistantPeriod) => {
@@ -77,20 +98,24 @@ export function FloatingAssistant() {
       setLoading(true)
       setErrorMsg(null)
       try {
-        const res = await aiAssistantApi.getContext(targetPeriod)
+        const [res] = await Promise.all([
+          aiAssistantApi.getContext(targetPeriod),
+          loadVaultPermissions(),
+        ])
         if (activeOwnerRef.current !== userId) return
         setContext(res.context)
         setProviderStatus(res.providerStatus)
         if (Array.isArray(res.messages)) {
           setMessages(res.messages)
         }
+        setPendingAction(res.pendingActions?.[0] ?? null)
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to reach LifeFlow AI.')
       } finally {
         setLoading(false)
       }
     },
-    [status, userId],
+    [status, userId, loadVaultPermissions],
   )
 
   useEffect(() => {
@@ -140,11 +165,63 @@ export function FloatingAssistant() {
       if (Array.isArray(res.messages)) {
         setMessages(res.messages)
       }
+      setPendingAction(res.pendingAction ?? null)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Assistant request blocked or failed.'
       setErrorMsg(msg)
     } finally {
       setSending(false)
+    }
+  }
+
+  const handleConfirmPending = async (decision: 'confirm' | 'cancel') => {
+    if (!pendingAction || confirmBusy) return
+    setConfirmBusy(true)
+    setErrorMsg(null)
+    try {
+      const res = await aiAssistantApi.confirmPendingAction({
+        confirmPendingActionId: pendingAction.id,
+        decision,
+        period,
+      })
+      if (Array.isArray(res.messages)) {
+        setMessages(res.messages)
+      }
+      setPendingAction(null)
+      showToast(decision === 'confirm' ? 'Action executed' : 'Action cancelled', 'info')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm action.')
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
+  const handleGrantVaultDoc = async (docId: string) => {
+    if (vaultBusy) return
+    setVaultBusy(true)
+    try {
+      await vaultApi.grantAiPermission({ documentIds: [docId], scope: 'conversation' })
+      await loadVaultPermissions()
+      setVaultPickerOpen(false)
+      showToast('Vault document shared with AI for this session', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to grant Vault access', 'danger')
+    } finally {
+      setVaultBusy(false)
+    }
+  }
+
+  const handleRevokeVaultAccess = async () => {
+    if (vaultBusy) return
+    setVaultBusy(true)
+    try {
+      await vaultApi.revokeAiPermission()
+      await loadVaultPermissions()
+      showToast('Vault AI access revoked', 'info')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to revoke Vault access', 'danger')
+    } finally {
+      setVaultBusy(false)
     }
   }
 
@@ -212,10 +289,10 @@ export function FloatingAssistant() {
               <View style={{ flex: 1 }}>
                 <View style={styles.headerTitleRow}>
                   <Text style={[styles.headerTitle, { color: palette.text }]}>LifeFlow AI</Text>
-                  <Badge label="Read-Only" tone="accent" />
+                  <Badge label="Central Agent" tone="accent" />
                 </View>
                 <Text style={[styles.headerSub, { color: palette.textMuted }]}>
-                  Personal Data Intelligence
+                  Personal AI Agent · All Modules
                 </Text>
               </View>
               {messages.length > 0 ? (
@@ -239,7 +316,7 @@ export function FloatingAssistant() {
             {/* Greeting + Summary Shortcuts */}
             <View style={[styles.topSection, { borderBottomColor: palette.border }]}>
               <Text style={[styles.greetingText, { color: palette.textSecondary }]}>
-                Hi <Text style={{ color: palette.text, fontWeight: '700' }}>{firstName}</Text> — ask read-only questions about your spending, budgets, tasks, habits, notes, or unlocked documents.
+                Hi <Text style={{ color: palette.text, fontWeight: '700' }}>{firstName}</Text> — ask questions or perform actions across expenses, tasks, habits, academic, calendar, and placements.
               </Text>
 
               <View style={styles.shortcutRow}>
@@ -273,11 +350,61 @@ export function FloatingAssistant() {
                 })}
               </View>
 
+              {/* Document Vault Privacy Boundary */}
+              <View style={[styles.vaultBar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <Ionicons
+                  name={vaultPermissions.length > 0 ? 'lock-open-outline' : 'lock-closed-outline'}
+                  size={14}
+                  color={vaultPermissions.length > 0 ? palette.accent : palette.textMuted}
+                />
+                <Text style={{ flex: 1, fontSize: 11.5, color: palette.textSecondary }}>
+                  {vaultPermissions.length > 0
+                    ? `Vault AI Access: ${vaultPermissions.reduce((acc, p) => acc + p.documentIds.length, 0)} doc(s) shared`
+                    : 'Document Vault: Private (AI Denied)'}
+                </Text>
+                {vaultPermissions.length > 0 ? (
+                  <TouchableOpacity
+                    disabled={vaultBusy}
+                    onPress={() => void handleRevokeVaultAccess()}
+                    style={[styles.vaultBtn, { borderColor: palette.danger }]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.danger }}>Revoke</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    disabled={vaultBusy || vaultDocs.length === 0}
+                    onPress={() => setVaultPickerOpen((v) => !v)}
+                    style={[styles.vaultBtn, { borderColor: palette.accent, opacity: vaultDocs.length === 0 ? 0.5 : 1 }]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.accent }}>
+                      {vaultPickerOpen ? 'Close' : 'Grant Access'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {vaultPickerOpen && vaultDocs.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {vaultDocs.map((doc) => (
+                    <TouchableOpacity
+                      key={doc._id}
+                      disabled={vaultBusy}
+                      onPress={() => void handleGrantVaultDoc(doc._id)}
+                      style={[styles.quickChip, { backgroundColor: palette.accentSoft, borderColor: palette.accent }]}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: palette.accent }}>
+                        + {doc.title}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : null}
+
               {providerStatus && !providerStatus.configured ? (
                 <View style={[styles.noticePill, { backgroundColor: palette.warningSoft }]}>
                   <Ionicons name="information-circle-outline" size={15} color={palette.warning} />
                   <Text style={{ color: palette.warning, fontSize: 11.5, flex: 1 }}>
-                    Summary shortcuts are live. Configure AI_ASSISTANT_* on server for open Q&A.
+                    Summary shortcuts are live. Configure NVIDIA_API_KEY on server for open Q&A.
                   </Text>
                 </View>
               ) : null}
@@ -364,6 +491,42 @@ export function FloatingAssistant() {
                   )
                 })
               )}
+
+              {pendingAction ? (
+                <View style={[styles.pendingCard, { backgroundColor: palette.warningSoft, borderColor: palette.warning }]}>
+                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
+                    Confirmation Required
+                  </Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12.5, marginTop: 3 }}>
+                    {pendingAction.summary}
+                  </Text>
+                  {pendingAction.affectedPreview ? (
+                    <Text style={{ color: palette.textMuted, fontSize: 11.5, marginTop: 3 }}>
+                      {pendingAction.affectedPreview}
+                    </Text>
+                  ) : null}
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                    <TouchableOpacity
+                      disabled={confirmBusy}
+                      onPress={() => void handleConfirmPending('confirm')}
+                      style={[styles.confirmBtn, { backgroundColor: palette.accent }]}
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                        {confirmBusy ? 'Working...' : 'Confirm & Execute'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={confirmBusy}
+                      onPress={() => void handleConfirmPending('cancel')}
+                      style={[styles.confirmBtn, { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border }]}
+                    >
+                      <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: '700' }}>
+                        Cancel
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
 
               {sending ? (
                 <View style={[styles.bubbleWrap, styles.bubbleLeft]}>
@@ -514,6 +677,31 @@ const styles = StyleSheet.create({
   bubbleLeft: { justifyContent: 'flex-start' },
   bubble: { maxWidth: '86%', borderRadius: 16, paddingHorizontal: 13, paddingVertical: 9 },
   errorCard: { padding: 10, borderRadius: 10 },
+  vaultBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  vaultBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  pendingCard: {
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  confirmBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
   quickStrip: { maxHeight: 44, borderTopWidth: 1 },
   quickChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1 },
   composer: {

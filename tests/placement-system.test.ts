@@ -168,6 +168,7 @@ describe('LifeFlow Centralized Placement Management System', () => {
     expect(await Notification.countDocuments({ userId: user._id })).toBe(1)
 
     // Duplicate application prevention via unique compound index
+    await PlacementApplication.syncIndexes()
     await PlacementApplication.create({
       userId: user._id,
       lifeFlowId: user.publicId,

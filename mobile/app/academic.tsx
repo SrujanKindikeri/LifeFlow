@@ -84,6 +84,13 @@ export default function AcademicScreen() {
   const [careerItems, setCareerItems] = useState<Array<Record<string, any>>>([])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [decks, setDecks] = useState<Array<Record<string, any>>>([])
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [timetableEntries, setTimetableEntries] = useState<Array<Record<string, any>>>([])
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [attendancePrompts, setAttendancePrompts] = useState<Array<Record<string, any>>>([])
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [placementOpportunities, setPlacementOpportunities] = useState<Array<Record<string, any>>>([])
+  const [busyActionId, setBusyActionId] = useState<string | null>(null)
 
   // Quick Add modal
   const [quickModal, setQuickModal] = useState(false)
@@ -132,13 +139,16 @@ export default function AcademicScreen() {
       setProfileLoaded(true)
       setOverview(ov)
       if (db) db.saveAcademicOverviewCache(userId, ov)
-      const [asg, exm, gpa, stu, car, fls] = await Promise.all([
+      const [asg, exm, gpa, stu, car, fls, tt, promptsRes, placRes] = await Promise.all([
         academicApi.listAssignments(),
         academicApi.listExams(),
         academicApi.getGpa(),
         academicApi.listStudy(),
         academicApi.listCareer(),
         academicApi.listFlashcards(),
+        academicApi.listTimetable().catch(() => ({ entries: [] })),
+        academicApi.listAttendancePrompts().catch(() => ({ pendingPrompts: [], todaysClasses: [] })),
+        academicApi.listPlacementOpportunities().catch(() => ({ opportunities: [] })),
       ])
       setAssignments((asg.items as Array<Record<string, unknown>>) ?? [])
       setExams((exm.exams as Array<Record<string, unknown>>) ?? [])
@@ -146,10 +156,57 @@ export default function AcademicScreen() {
       setStudySessions((stu.sessions as Array<Record<string, unknown>>) ?? [])
       setCareerItems((car.items as Array<Record<string, unknown>>) ?? [])
       setDecks((fls.decks as Array<Record<string, unknown>>) ?? [])
+      setTimetableEntries((tt.entries as Array<Record<string, unknown>>) ?? [])
+      setAttendancePrompts((promptsRes.pendingPrompts as Array<Record<string, unknown>>) ?? [])
+      setPlacementOpportunities((placRes.opportunities as Array<Record<string, unknown>>) ?? [])
     } catch {
       loadLocal()
     }
   }, [db, userId, loadLocal, user?.name])
+
+  const handleAttendancePromptAction = async (
+    promptId: string,
+    action: 'present' | 'absent' | 'duty_leave' | 'remind_later',
+  ) => {
+    setBusyActionId(promptId)
+    try {
+      await academicApi.respondAttendancePrompt(promptId, action)
+      showToast(
+        action === 'remind_later' ? 'Reminder snoozed' : `Marked ${action.replace('_', ' ')}`,
+        'success',
+      )
+      await fetchAll()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update attendance', 'danger')
+    } finally {
+      setBusyActionId(null)
+    }
+  }
+
+  const handlePlacementAction = async (
+    opportunityId: string,
+    action: 'save' | 'unsave' | 'apply' | 'withdraw',
+  ) => {
+    setBusyActionId(opportunityId)
+    try {
+      await academicApi.placementAction(opportunityId, action)
+      showToast(
+        action === 'apply'
+          ? 'Application submitted'
+          : action === 'withdraw'
+            ? 'Application withdrawn'
+            : action === 'save'
+              ? 'Opportunity saved'
+              : 'Removed from saved',
+        'success',
+      )
+      await fetchAll()
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update placement action', 'danger')
+    } finally {
+      setBusyActionId(null)
+    }
+  }
 
   const searchIndianInstitutions = async (q: string) => {
     setInstQuery(q)
@@ -449,38 +506,90 @@ export default function AcademicScreen() {
       )}
 
       {tab === 'manager' && (
-        subjects.length === 0 ? (
-          <EmptyState icon="book-outline" title="No subjects yet" subtitle="Add a semester first, then add subjects." />
-        ) : (
-          subjects.map((s) => (
-            <GlassCard key={String(s._id)} style={{ marginBottom: 10 }}>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>{String(s.code)} · {String(s.name)}</Text>
-              <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(s.credits)} credits · {String(s.progressPercent ?? 0)}%</Text>
-            </GlassCard>
-          ))
-        )
+        <>
+          {subjects.length === 0 ? (
+            <EmptyState icon="book-outline" title="No subjects yet" subtitle="Add a semester first, then add subjects." />
+          ) : (
+            subjects.map((s) => (
+              <GlassCard key={String(s._id)} style={{ marginBottom: 10 }}>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>{String(s.code)} · {String(s.name)}</Text>
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(s.credits)} credits · {String(s.progressPercent ?? 0)}%</Text>
+              </GlassCard>
+            ))
+          )}
+          <Text style={[styles.sectionTitle, { color: palette.text, marginTop: 8, marginBottom: 8 }]}>
+            Weekly Timetable ({timetableEntries.length})
+          </Text>
+          {timetableEntries.length === 0 ? (
+            <EmptyState icon="calendar-outline" title="No timetable slots saved" subtitle="Scan or import your timetable on Web/Desktop to sync slots here." />
+          ) : (
+            timetableEntries.map((slot) => (
+              <GlassCard key={String(slot._id)} style={{ marginBottom: 8 }}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardTitle, { color: palette.text }]}>
+                    {String(slot.dayName ?? `Day ${slot.dayOfWeek ?? ''}`)} · {String(slot.startTime ?? '')}–{String(slot.endTime ?? '')}
+                  </Text>
+                  <Badge label={String(slot.classType ?? 'L')} tone="accent" />
+                </View>
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                  {String(slot.subjectCode ?? 'Class')} · Room {String(slot.roomNumber ?? 'TBD')}
+                  {slot.groupCode ? ` · Group ${String(slot.groupCode)}` : ''}
+                </Text>
+              </GlassCard>
+            ))
+          )}
+        </>
       )}
 
       {tab === 'attendance' && (
-        attendanceSummaries.length === 0 ? (
-          <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects and mark Present/Absent." />
-        ) : (
-          attendanceSummaries.map((a) => (
-            <GlassCard key={String(a.subjectId)} style={{ marginBottom: 10 }}>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {String(subjects.find((s) => s._id === a.subjectId)?.name ?? 'Subject')} — {String(a.percentage)}%
+        <>
+          {attendancePrompts.length > 0 && (
+            <View style={{ marginBottom: 12 }}>
+              <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
+                Pending Class Prompts ({attendancePrompts.length})
               </Text>
-              <Text style={[styles.cardSub, { color: a.belowTarget ? '#ef4444' : palette.textMuted }]}>
-                Attended {String(a.attendedCount)}/{String(a.totalCountedClasses)}
-                {a.impossibilityReason
-                  ? ` · ${String(a.impossibilityReason)}`
-                  : a.belowTarget
-                    ? ` · Need ${String(a.classesNeededToReachTarget)} consecutive classes`
-                    : ''}
-              </Text>
-            </GlassCard>
-          ))
-        )
+              {attendancePrompts.map((p) => {
+                const pid = String(p._id)
+                const isBusy = busyActionId === pid
+                return (
+                  <GlassCard key={pid} style={{ marginBottom: 10 }}>
+                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                      {String(p.subjectCode)} — {String(p.subjectName ?? 'Class')}
+                    </Text>
+                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
+                      {String(p.date)} · {String(p.startTime)}–{String(p.endTime)} · Room {String(p.roomNumber ?? 'TBD')}
+                    </Text>
+                    <View style={styles.actionRow}>
+                      <Button title="Present" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'present')} />
+                      <Button title="Absent" variant="danger" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'absent')} />
+                      <Button title="Duty Leave" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'duty_leave')} />
+                      <Button title="Later" variant="ghost" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'remind_later')} />
+                    </View>
+                  </GlassCard>
+                )
+              })}
+            </View>
+          )}
+          {attendanceSummaries.length === 0 ? (
+            <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects and mark Present/Absent." />
+          ) : (
+            attendanceSummaries.map((a) => (
+              <GlassCard key={String(a.subjectId)} style={{ marginBottom: 10 }}>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  {String(subjects.find((s) => s._id === a.subjectId)?.name ?? 'Subject')} — {String(a.percentage)}%
+                </Text>
+                <Text style={[styles.cardSub, { color: a.belowTarget ? '#ef4444' : palette.textMuted }]}>
+                  Attended {String(a.attendedCount)}/{String(a.totalCountedClasses)}
+                  {a.impossibilityReason
+                    ? ` · ${String(a.impossibilityReason)}`
+                    : a.belowTarget
+                      ? ` · Need ${String(a.classesNeededToReachTarget)} consecutive classes`
+                      : ''}
+                </Text>
+              </GlassCard>
+            ))
+          )}
+        </>
       )}
 
       {tab === 'assignments' && assignments.map((a) => (
@@ -511,12 +620,81 @@ export default function AcademicScreen() {
         </GlassCard>
       ))}
 
-      {tab === 'career' && careerItems.map((c) => (
-        <GlassCard key={String(c._id)} style={{ marginBottom: 10 }}>
-          <Text style={[styles.cardTitle, { color: palette.text }]}>{String(c.title)}</Text>
-          <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(c.kind)} · {String(c.issuerOrCompany ?? '')} · {String(c.status ?? '')}</Text>
-        </GlassCard>
-      ))}
+      {tab === 'career' && (
+        <>
+          <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
+            Campus Placement Drives ({placementOpportunities.length})
+          </Text>
+          {placementOpportunities.length === 0 ? (
+            <EmptyState icon="briefcase-outline" title="No active placement drives" subtitle="Published campus drives will appear here automatically." />
+          ) : (
+            placementOpportunities.map((opp) => {
+              const oid = String(opp._id)
+              const elig = opp.eligibility as { status?: string; summary?: string } | undefined
+              const app = opp.application as { status?: string; saved?: boolean } | undefined
+              const isBusy = busyActionId === oid
+              const applied = app?.status && app.status !== 'withdrawn' && app.status !== 'saved'
+              const eligTone =
+                elig?.status === 'eligible'
+                  ? 'success'
+                  : elig?.status === 'not_eligible'
+                    ? 'danger'
+                    : 'warning'
+              return (
+                <GlassCard key={oid} style={{ marginBottom: 10 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                      {String(opp.companyName)} — {String(opp.title)}
+                    </Text>
+                    <Badge
+                      label={
+                        elig?.status === 'eligible'
+                          ? 'Eligible'
+                          : elig?.status === 'not_eligible'
+                            ? 'Not Eligible'
+                            : 'Verify Profile'
+                      }
+                      tone={eligTone}
+                    />
+                  </View>
+                  <Text style={[styles.cardSub, { color: palette.textMuted, marginTop: 2 }]}>
+                    {String(opp.location ?? 'Campus')} · {String(opp.workMode ?? 'onsite')} · {String(opp.ctcDisplay ?? 'CTC TBA')}
+                  </Text>
+                  {elig?.summary ? (
+                    <Text style={[styles.cardSub, { color: palette.textSecondary, marginTop: 4 }]}>{elig.summary}</Text>
+                  ) : null}
+                  <View style={[styles.actionRow, { marginTop: 8 }]}>
+                    <Button
+                      title={app?.saved ? 'Saved' : 'Save'}
+                      variant="secondary"
+                      disabled={isBusy}
+                      onPress={() => void handlePlacementAction(oid, app?.saved ? 'unsave' : 'save')}
+                    />
+                    {applied ? (
+                      <Badge label={`Status: ${String(app?.status)}`} tone="accent" />
+                    ) : (
+                      <Button
+                        title="Apply"
+                        disabled={isBusy || elig?.status === 'not_eligible'}
+                        onPress={() => void handlePlacementAction(oid, 'apply')}
+                      />
+                    )}
+                  </View>
+                </GlassCard>
+              )
+            })
+          )}
+          <Text style={[styles.sectionTitle, { color: palette.text, marginTop: 10, marginBottom: 8 }]}>
+            Personal Career Tracker ({careerItems.length})
+          </Text>
+          {careerItems.map((c) => (
+            <GlassCard key={String(c._id)} style={{ marginBottom: 10 }}>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{String(c.title)}</Text>
+              <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(c.kind)} · {String(c.issuerOrCompany ?? '')} · {String(c.status ?? '')}</Text>
+            </GlassCard>
+          ))}
+        </>
+      )}
 
       {tab === 'flashcards' && decks.map((d) => (
         <GlassCard key={String(d._id)} style={{ marginBottom: 10 }}>
@@ -596,6 +774,9 @@ const styles = StyleSheet.create({
   kpiLbl: { fontSize: 11, marginTop: 2 },
   cardTitle: { fontSize: 15, fontWeight: '600' },
   cardSub: { fontSize: 12, marginTop: 3 },
+  sectionTitle: { fontSize: 14, fontWeight: '700' },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
   modalBody: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18 },
   modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },

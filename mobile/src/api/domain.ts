@@ -503,9 +503,31 @@ export const vaultApi = {
       body: { autoLockMinutes },
     })
   },
+  listAiPermissions() {
+    return apiRequest<{
+      vaultDocuments: Array<{ _id: string; title: string; extension?: string }>
+      activePermissions: Array<{ _id: string; documentIds: string[]; scope: string; expiresAt?: string }>
+    }>('/api/vault/ai-permission', { method: 'GET' })
+  },
+  grantAiPermission(input: { documentIds: string[]; scope?: 'request' | 'conversation'; purpose?: string }) {
+    return apiRequest<{
+      permission: { _id: string; documentIds: string[]; scope: string }
+    }>('/api/vault/ai-permission', {
+      method: 'POST',
+      body: {
+        documentIds: input.documentIds,
+        scope: input.scope ?? 'conversation',
+        purpose: input.purpose ?? 'LifeFlow AI Assistant request on mobile',
+      },
+    })
+  },
+  revokeAiPermission(permissionId?: string) {
+    const qs = permissionId ? `?permissionId=${encodeURIComponent(permissionId)}` : ''
+    return apiRequest<{ revoked: boolean }>(`/api/vault/ai-permission${qs}`, { method: 'DELETE' })
+  },
 }
 
-// ── LifeFlow AI Assistant (Read-only Personal Intelligence) ───────────────────
+// ── LifeFlow AI Assistant (Central Personal AI Agent) ─────────────────────────
 
 export const aiAssistantApi = {
   getContext(period: AssistantPeriod = 'monthly') {
@@ -514,6 +536,12 @@ export const aiAssistantApi = {
       context: PersonalAiContext
       providerStatus: AiProviderStatus
       messages?: AiChatMessageItem[]
+      pendingActions?: Array<{
+        id: string
+        toolName: string
+        summary: string
+        affectedPreview?: string
+      }>
     }>(`/api/ai-assistant?period=${period}`, { method: 'GET' })
   },
   ask(input: {
@@ -526,6 +554,20 @@ export const aiAssistantApi = {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
       body: input,
+    })
+  },
+  confirmPendingAction(input: {
+    confirmPendingActionId: string
+    decision: 'confirm' | 'cancel'
+    period?: AssistantPeriod
+  }) {
+    return apiRequest<AiQueryResponse>('/api/ai-assistant', {
+      method: 'POST',
+      body: {
+        confirmPendingActionId: input.confirmPendingActionId,
+        decision: input.decision,
+        period: input.period ?? 'monthly',
+      },
     })
   },
   clearHistory() {
@@ -845,6 +887,36 @@ export const academicApi = {
     return apiRequest<Record<string, unknown>>('/api/academic/flashcards', {
       method: 'PATCH',
       body: { id: deckId, action: 'review', cardId, quality },
+    })
+  },
+  listTimetable(semesterId?: string) {
+    const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+    return apiRequest<{ entries: Array<Record<string, unknown>> }>(`/api/academic/timetable${qs}`, {
+      method: 'GET',
+    })
+  },
+  listAttendancePrompts() {
+    return apiRequest<{
+      date: string
+      pendingPrompts: Array<Record<string, unknown>>
+      todaysClasses: Array<Record<string, unknown>>
+    }>('/api/academic/attendance/prompts', { method: 'GET' })
+  },
+  respondAttendancePrompt(promptId: string, action: 'present' | 'absent' | 'duty_leave' | 'remind_later') {
+    return apiRequest<Record<string, unknown>>('/api/academic/attendance/prompts', {
+      method: 'POST',
+      body: { promptId, action },
+    })
+  },
+  listPlacementOpportunities() {
+    return apiRequest<{ opportunities: Array<Record<string, unknown>> }>('/api/academic/placement', {
+      method: 'GET',
+    })
+  },
+  placementAction(opportunityId: string, action: 'save' | 'unsave' | 'apply' | 'withdraw') {
+    return apiRequest<Record<string, unknown>>('/api/academic/placement', {
+      method: 'POST',
+      body: { opportunityId, action },
     })
   },
 }
