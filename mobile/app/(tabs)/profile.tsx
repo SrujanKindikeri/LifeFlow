@@ -439,7 +439,7 @@ export default function ProfileScreen() {
           <View style={{ flex: 1 }}>
             <Text style={[styles.settingTitle, { color: palette.text }]}>Backend Server URL</Text>
             <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
-              {serverUrl || 'http://52.65.104.110'}
+              {serverUrl || 'http://20.124.80.67'}
             </Text>
           </View>
           <Ionicons name="server-outline" size={18} color={palette.textMuted} />
@@ -563,7 +563,7 @@ export default function ProfileScreen() {
               label="API Base URL"
               value={serverInput}
               onChangeText={setServerInput}
-              placeholder="http://52.65.104.110"
+              placeholder="http://20.124.80.67"
               autoCapitalize="none"
             />
             <View style={{ flexDirection: 'row', gap: 10 }}>

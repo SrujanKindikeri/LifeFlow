@@ -116,6 +116,8 @@ export async function POST(req: NextRequest) {
 
     const user = await User.findOne({ email: normalizedEmail })
     if (!user) {
+      // Dummy bcrypt comparison to equalize timing and prevent email enumeration
+      await bcrypt.compare(password, '$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234')
       // Record login failure for unknown email (no userId, non-fatal)
       void recordSecurityEvent({
         userId:    null,
@@ -129,8 +131,8 @@ export async function POST(req: NextRequest) {
         metadata:   { reason: 'account_not_found' },
       })
       return NextResponse.json(
-        { error: 'No account found with that email.', code: 'ACCOUNT_NOT_FOUND' },
-        { status: 404 }
+        { error: 'Invalid email or password' },
+        { status: 401 }
       )
     }
 
@@ -170,8 +172,8 @@ export async function POST(req: NextRequest) {
       // immediately fail on the restore endpoint).
       if (!scheduledDeletion || now >= scheduledDeletion) {
         return NextResponse.json(
-          { error: 'No account found with that email.', code: 'ACCOUNT_NOT_FOUND' },
-          { status: 404 }
+          { error: 'Invalid email or password' },
+          { status: 401 }
         )
       }
 

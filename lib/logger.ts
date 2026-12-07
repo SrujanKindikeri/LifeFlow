@@ -107,6 +107,13 @@ const BLOCKED_FIELDS = new Set([
   'EMAIL_API_KEY',
   'SCHEDULER_SECRET',
   'CRON_SECRET',
+  'DIAGNOSTIC_SECRET',
+  'ADMIN_SESSION_SECRET',
+  'TOTP_ENCRYPTION_KEY',
+  'VAULT_ENCRYPTION_KEY',
+  'otp',
+  'totpSecret',
+  'recoveryCode',
   // Web Push — private key must never appear in logs
   'VAPID_PRIVATE_KEY',
   'vapidPrivateKey',

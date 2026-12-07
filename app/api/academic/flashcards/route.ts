@@ -152,6 +152,8 @@ export async function DELETE(req: NextRequest) {
     await connectDB()
     const removed = await FlashcardDeck.findOneAndDelete({ _id: id, userId })
     if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'flashcardDeck', entityId: id })
     return NextResponse.json({ message: 'Deleted' })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

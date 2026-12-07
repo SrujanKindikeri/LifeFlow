@@ -203,7 +203,13 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
         )
       }
 
-      const { yourPersonId, category = 'other' } = body
+      const { yourPersonId, category: rawCategory = 'other' } = body
+      const allowedCategories = new Set([
+        'food', 'transport', 'shopping', 'bills', 'entertainment', 'education', 'health', 'subscriptions', 'other',
+      ])
+      const category = (typeof rawCategory === 'string' && allowedCategories.has(rawCategory)
+        ? rawCategory
+        : 'other') as import('@/models/Expense').ExpenseCategory
       if (!yourPersonId) {
         return NextResponse.json({ error: 'yourPersonId is required' }, { status: 400 })
       }

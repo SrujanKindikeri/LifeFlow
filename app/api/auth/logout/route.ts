@@ -27,11 +27,31 @@ export async function POST(req: NextRequest) {
   try {
     const session = await getSession()
 
-    // Capture userId and publicId before destroying
+    // Capture userId and sessionId before destroying
     const userId = session.userId ?? null
     const isLoggedIn = session.isLoggedIn === true
+    const sessionId = session.sessionId
+    const isBearer = session.isBearer === true
 
     await session.destroy()
+
+    if (userId && isLoggedIn) {
+      const { connectDB } = await import('@/lib/db')
+      await connectDB()
+      if (sessionId) {
+        const { default: UserSession } = await import('@/models/UserSession')
+        await UserSession.updateOne(
+          { sessionId, userId },
+          { $set: { status: 'logged_out', revokedAt: new Date() } },
+        ).catch(() => undefined)
+      } else if (isBearer) {
+        const { default: User } = await import('@/models/User')
+        await User.updateOne(
+          { _id: userId },
+          { $set: { sessionsInvalidBefore: new Date() } },
+        ).catch(() => undefined)
+      }
+    }
 
     // Record logout security event (non-fatal)
     if (userId && isLoggedIn) {

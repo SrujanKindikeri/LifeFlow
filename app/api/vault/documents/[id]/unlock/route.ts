@@ -6,7 +6,8 @@ import { checkVaultPinLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import { resolveClientIp } from '@/lib/ip'
 import VaultDocument from '@/models/VaultDocument'
-import { signVaultAccessTicket, verifyVaultPin } from '@/lib/vault/crypto'
+import VaultFolder from '@/models/VaultFolder'
+import { signVaultAccessTicket, verifyVaultAccessTicket, verifyVaultPin } from '@/lib/vault/crypto'
 import {
   detectVaultPlatform,
   getUserVaultSettings,
@@ -43,13 +44,48 @@ export async function POST(
       _id: new mongoose.Types.ObjectId(id),
       userId: new mongoose.Types.ObjectId(auth.userId),
       deleted: false,
-    }).select('+pinHash +textPreview pinProtected pinVersion')
+    }).select('+pinHash +textPreview pinProtected pinVersion folderId')
 
     if (!doc) {
       return NextResponse.json({ error: 'Document not found.' }, { status: 404 })
     }
 
     const platform = detectVaultPlatform(req.headers)
+    if (doc.folderId) {
+      const folder = await VaultFolder.findOne({
+        _id: doc.folderId,
+        userId: new mongoose.Types.ObjectId(auth.userId),
+        deleted: false,
+      })
+        .select('pinProtected pinVersion')
+        .lean<{ pinProtected?: boolean; pinVersion?: number } | null>()
+
+      if (folder?.pinProtected) {
+        const folderTicket = req.headers.get('x-vault-folder-ticket')?.trim() || ''
+        const folderOk = verifyVaultAccessTicket(folderTicket, {
+          userId: auth.userId,
+          folderId: String(doc.folderId),
+          pinVersion: folder.pinVersion ?? 0,
+        })
+        if (!folderOk) {
+          await recordVaultAccess({
+            userId: auth.userId,
+            lifeFlowId: auth.lifeFlowId,
+            documentId: String(doc._id),
+            folderId: String(doc.folderId),
+            action: 'unlock_failed',
+            outcome: 'denied',
+            platform,
+            reason: 'folder_pin_unlock_required',
+          })
+          return NextResponse.json(
+            { error: 'Parent folder PIN verification required.', code: 'VAULT_FOLDER_PIN_REQUIRED' },
+            { status: 403 },
+          )
+        }
+      }
+    }
+
     if (doc.pinProtected) {
       const ok = Boolean(doc.pinHash && verifyVaultPin(pin, doc.pinHash))
       if (!ok) {

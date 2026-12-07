@@ -91,7 +91,7 @@ describe('LifeFlow Android Environment & Production URL Security', () => {
 
   it('rejects invalid URL schemes or embedded credentials', () => {
     expect(() => validateApiUrl('')).toThrow()
-    expect(() => validateApiUrl('ftp://52.65.104.110')).toThrow()
+    expect(() => validateApiUrl('ftp://20.124.80.67')).toThrow()
     expect(() => validateApiUrl('https://user:pass@lifeflow.example')).toThrow()
   })
 })
@@ -125,7 +125,7 @@ describe('Mobile API Client, Bearer Session Rotation & 401 Protection', () => {
     expect(res.active).toBe(true)
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     const [url, init] = fetchSpy.mock.calls[0]
-    expect(url).toBe('http://52.65.104.110/api/auth/session-status')
+    expect(url).toBe('http://20.124.80.67/api/auth/session-status')
     const hdrs = init?.headers as Record<string, string>
     expect(hdrs['X-LifeFlow-Client']).toBe('mobile')
     expect(hdrs.Authorization).toBe('Bearer initial-sealed-token')

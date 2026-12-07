@@ -1,4 +1,4 @@
-export const DEFAULT_PRODUCTION_API_URL = 'http://52.65.104.110'
+export const DEFAULT_PRODUCTION_API_URL = 'http://20.124.80.67'
 export const DEFAULT_DEV_ANDROID_API_URL = 'http://10.0.2.2:3000'
 export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
 
@@ -69,7 +69,7 @@ export interface ApiUrlResolutionOptions {
 /**
  * Resolve the LifeFlow backend URL across development and Android release builds.
  * Release builds strictly reject accidental localhost URLs and default to
- * AWS production (http://52.65.104.110) or a configured HTTPS production domain.
+ * Azure production (http://20.124.80.67) or a configured HTTPS production domain.
  */
 export function resolveApiBaseUrl(options?: ApiUrlResolutionOptions): string {
   const runtimeIsDev =

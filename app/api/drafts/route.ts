@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import Draft from '@/models/Draft'
@@ -112,6 +113,9 @@ export async function POST(req: NextRequest) {
     // If caller provides a draftId, verify ownership and update in-place
     // This prevents duplicates when the same form autosaves multiple times.
     if (draftId) {
+      if (!isValidObjectId(draftId)) {
+        return NextResponse.json({ error: 'Invalid draft ID' }, { status: 400 })
+      }
       const existing = await Draft.findOne({ _id: draftId, userId }).lean()
       if (!existing) {
         return NextResponse.json({ error: 'Draft not found' }, { status: 404 })

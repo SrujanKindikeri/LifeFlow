@@ -433,7 +433,7 @@ export async function executeAgentTool(
   rawArgs: unknown,
   ctx: AgentToolContext & { allowVaultTool?: boolean },
 ): Promise<AgentToolResult> {
-  if (!isAllowedAgentTool(toolName, Boolean(ctx.allowVaultTool || toolName === 'read_permitted_vault_documents'))) {
+  if (!isAllowedAgentTool(toolName, Boolean(ctx.allowVaultTool))) {
     return { ok: false, error: `Tool "${toolName}" is not in the allowlist.` }
   }
   const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>

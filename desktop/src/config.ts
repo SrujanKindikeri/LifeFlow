@@ -6,7 +6,7 @@ import { parseAllowedHttpUrl } from './security'
 export const GITHUB_REPO_OWNER = 'SrujanKindikeri'
 export const GITHUB_REPO_NAME = 'LifeFlow'
 export const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
-export const DEFAULT_PRODUCTION_APP_URL = 'http://52.65.104.110'
+export const DEFAULT_PRODUCTION_APP_URL = 'http://20.124.80.67'
 export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
 
 export type DesktopCandidateLabel = 'override' | 'localhost' | 'lan' | 'dev-tunnel' | 'aws'
@@ -229,7 +229,7 @@ export function discoverLocalLanAppUrls(port = 3000): string[] {
  *  2. Localhost (http://localhost:3000)
  *  3. Local LAN IP(s) on port 3000 (optional/when reachable)
  *  4. Verified Dev Tunnel (https://45s898db-3000.inc1.devtunnels.ms)
- *  5. AWS production fallback (http://52.65.104.110 or bundled build URL)
+ *  5. Azure production fallback (http://20.124.80.67 or bundled build URL)
  */
 export function resolveDesktopBackendCandidates(
   options?: ResolveDesktopConfigOptions & { includeLanCandidates?: boolean },
@@ -256,19 +256,22 @@ export function resolveDesktopBackendCandidates(
     pushCandidate(resolved.appOrigin, 'override', 3500)
   }
 
-  pushCandidate(DEFAULT_LOCAL_APP_URL, 'localhost', 2000)
+  const allowDevCandidates = !options?.isPackaged || process.env.LIFEFLOW_ALLOW_DEV_CANDIDATES === '1'
+  if (allowDevCandidates) {
+    pushCandidate(DEFAULT_LOCAL_APP_URL, 'localhost', 2000)
 
-  const envLan = process.env.LIFEFLOW_LAN_URL?.trim()
-  if (envLan) {
-    pushCandidate(envLan, 'lan', 2000)
-  } else if (options?.includeLanCandidates !== false) {
-    for (const lanUrl of discoverLocalLanAppUrls(3000)) {
-      pushCandidate(lanUrl, 'lan', 2000)
+    const envLan = process.env.LIFEFLOW_LAN_URL?.trim()
+    if (envLan) {
+      pushCandidate(envLan, 'lan', 2000)
+    } else if (options?.includeLanCandidates !== false) {
+      for (const lanUrl of discoverLocalLanAppUrls(3000)) {
+        pushCandidate(lanUrl, 'lan', 2000)
+      }
     }
-  }
 
-  const devTunnelUrl = process.env.LIFEFLOW_DEV_TUNNEL_URL?.trim() || DEFAULT_DEV_TUNNEL_URL
-  pushCandidate(devTunnelUrl, 'dev-tunnel', 4000)
+    const devTunnelUrl = process.env.LIFEFLOW_DEV_TUNNEL_URL?.trim() || DEFAULT_DEV_TUNNEL_URL
+    pushCandidate(devTunnelUrl, 'dev-tunnel', 4000)
+  }
 
   if (resolved.configSource === 'build-config') {
     pushCandidate(resolved.appOrigin, 'aws', 4000)

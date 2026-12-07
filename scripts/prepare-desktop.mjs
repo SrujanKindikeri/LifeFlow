@@ -8,7 +8,7 @@ const assetsDir = path.join(desktopDir, 'assets')
 const standaloneStageDir = path.join(desktopDir, 'standalone')
 
 const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
-const DEFAULT_PRODUCTION_APP_URL = 'http://52.65.104.110'
+const DEFAULT_PRODUCTION_APP_URL = 'http://20.124.80.67'
 
 function isLoopbackHost(hostname) {
   const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase()

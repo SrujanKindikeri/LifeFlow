@@ -43,11 +43,11 @@ export async function authenticateWithBiometrics(
   try {
     const biometric = await getBiometricModule()
     if (!biometric) {
-      return { success: true }
+      return { success: false, error: 'Biometric hardware module unavailable' }
     }
     const cap = await getBiometricCapability()
     if (!cap.supported || !cap.enrolled) {
-      return { success: true }
+      return { success: false, error: 'Biometric authentication is not enrolled on this device' }
     }
     const result = await biometric.authenticateAsync(promptMessage, 'Cancel', false)
     return result.success

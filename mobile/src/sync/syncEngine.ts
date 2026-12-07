@@ -214,12 +214,18 @@ export class MobileSyncEngine {
               r.serverRecord ?? {},
             )
             this.db.ackMutation(userId, op.mutationId)
+          } else if (r.status === 'rejected') {
+            madeProgress = true
+            this.db.ackMutation(userId, op.mutationId)
           } else {
-            this.db.scheduleMutationRetry(
+            const { exhausted } = this.db.scheduleMutationRetry(
               userId,
               op.mutationId,
               r.reason ?? 'Server rejected operation',
             )
+            if (exhausted) {
+              this.db.ackMutation(userId, op.mutationId)
+            }
           }
         }
 

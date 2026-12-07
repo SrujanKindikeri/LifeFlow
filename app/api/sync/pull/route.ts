@@ -141,12 +141,24 @@ async function pullEntityTypeWithTombstones(
   // Do not emit a tombstone for an entity already overwritten by a newer active record
   const activeIds = new Set(result.records.map((r) => String(r._id)))
   const filteredTombstones = tombstones.filter((t) => !activeIds.has(t._id))
-  const merged = [...result.records, ...filteredTombstones].sort((a, b) =>
+  // When active records are paginated (result.hasMore === true), never advance
+  // the cursor past result.cursor — otherwise active records between
+  // result.cursor and a newer tombstone would be skipped on the next page.
+  const boundedTombstones =
+    result.hasMore && result.cursor
+      ? filteredTombstones.filter((t) => String(t.updatedAt ?? '') <= result.cursor!)
+      : filteredTombstones
+
+  const merged = [...result.records, ...boundedTombstones].sort((a, b) =>
     String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? '')),
   )
 
   const newestCursor =
-    merged.length > 0 ? String(merged[merged.length - 1].updatedAt ?? result.cursor ?? '') : result.cursor
+    result.hasMore && result.cursor
+      ? result.cursor
+      : merged.length > 0
+        ? String(merged[merged.length - 1].updatedAt ?? result.cursor ?? '')
+        : result.cursor
 
   return {
     records: merged,

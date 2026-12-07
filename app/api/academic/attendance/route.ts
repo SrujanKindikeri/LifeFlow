@@ -149,6 +149,8 @@ export async function DELETE(req: NextRequest) {
     if (!removed) {
       return NextResponse.json({ error: 'Attendance record not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'attendanceRecord', entityId: id })
     return NextResponse.json({ message: 'Attendance record deleted' })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

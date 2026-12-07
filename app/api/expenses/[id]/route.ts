@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { expenseSchema } from '@/lib/validations'
@@ -47,6 +48,9 @@ export async function GET(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid expense ID' }, { status: 400 })
+    }
     await connectDB()
 
     const expense = await Expense.findOne({ _id: id, userId }).lean()
@@ -77,6 +81,9 @@ export async function PATCH(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid expense ID' }, { status: 400 })
+    }
     const body = await req.json()
 
     const parsed = expenseSchema.partial().safeParse(body)
@@ -115,6 +122,9 @@ export async function DELETE(
   try {
     const { userId } = await requireAuth()
     const { id } = await params
+    if (!isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid expense ID' }, { status: 400 })
+    }
     await connectDB()
 
     const expense = await Expense.findOneAndDelete({ _id: id, userId })

@@ -226,6 +226,8 @@ export interface IUser extends Document {
    * Values: "2fa_enable" | "2fa_login" | "2fa_disable"
    */
   emailOtpPurpose: '2fa_enable' | '2fa_login' | '2fa_disable' | null
+  /** All sessions with loginAt before this timestamp are invalidated server-side. */
+  sessionsInvalidBefore?: Date
 
   // ── Account lifecycle (soft-delete) ──────────────────────────────────────
   /**
@@ -585,6 +587,7 @@ const UserSchema = new Schema<IUser>(
        */
       includeFinancial: { type: Boolean, default: true },
     },
+    sessionsInvalidBefore: { type: Date, default: null },
   },
   { timestamps: true }
 )

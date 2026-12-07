@@ -89,6 +89,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         revokeReason: reason,
         adminName: admin.name,
       })
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { sessionsInvalidBefore: new Date() } },
+      )
     } else {
       const success = await revokeSession({
         userId,

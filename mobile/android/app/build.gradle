@@ -39,7 +39,7 @@ def discoverHostLanApiUrl(int port = 3000) {
     return ""
 }
 
-def resolvedProdApiUrl = (System.getenv("LIFEFLOW_API_URL") ?: "http://52.65.104.110").trim().replaceAll("/\$", "")
+def resolvedProdApiUrl = (System.getenv("LIFEFLOW_API_URL") ?: "http://20.124.80.67").trim().replaceAll("/\$", "")
 def resolvedDevTunnelUrl = (System.getenv("LIFEFLOW_DEV_TUNNEL_URL") ?: "https://45s898db-3000.inc1.devtunnels.ms").trim().replaceAll("/\$", "")
 def resolvedLanApiUrl = discoverHostLanApiUrl(3000)
 

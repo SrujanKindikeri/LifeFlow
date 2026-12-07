@@ -33,6 +33,7 @@ services:
   # restart: unless-stopped ensures it survives Docker restarts and EC2 reboots.
   notification-worker:
     image: node:22-alpine
+    user: "1000:1000"
     working_dir: /scripts
     command: ["node", "notification-worker.mjs"]
     volumes:

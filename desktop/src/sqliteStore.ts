@@ -1048,11 +1048,18 @@ export class DesktopSqliteStore {
       .run(userId, mutationId)
   }
 
-  scheduleOutboxRetry(userId: string, mutationId: string, errorMessage: string): void {
+  scheduleOutboxRetry(
+    userId: string,
+    mutationId: string,
+    errorMessage: string,
+  ): { attempts: number; exhausted: boolean } {
     const row = this.db
       .prepare('SELECT attempts FROM sync_outbox WHERE user_id = ? AND mutation_id = ?')
       .get(userId, mutationId)
     const attempts = (row ? Number(row.attempts ?? 0) : 0) + 1
+    if (attempts >= 8) {
+      return { attempts, exhausted: true }
+    }
     const backoffMs = Math.min(2_000 * Math.pow(2, attempts - 1), 15 * 60 * 1000)
     const nextRetryAt = new Date(Date.now() + backoffMs).toISOString()
     this.db
@@ -1060,6 +1067,7 @@ export class DesktopSqliteStore {
         'UPDATE sync_outbox SET attempts = ?, next_retry_at = ?, last_error = ? WHERE user_id = ? AND mutation_id = ?',
       )
       .run(attempts, nextRetryAt, errorMessage.slice(0, 300), userId, mutationId)
+    return { attempts, exhausted: false }
   }
 
   countPendingOutbox(userId: string): number {

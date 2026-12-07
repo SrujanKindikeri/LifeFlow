@@ -93,14 +93,24 @@ export const COUNTER_KEY = 'active_users'
  * Throws on DB error — callers must handle and NOT create the user on failure.
  */
 export async function incrementCounter(): Promise<number> {
-  const doc = await RegistrationCounter.findOneAndUpdate(
-    { key: COUNTER_KEY },
-    { $inc: { count: 1 } },
-    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-  ).lean<{ count: number }>()
+  await RegistrationCounter.init()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const doc = await RegistrationCounter.findOneAndUpdate(
+        { key: COUNTER_KEY },
+        { $inc: { count: 1 } },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+      ).lean<{ count: number }>()
 
-  if (!doc) throw new Error('[RegistrationCounter] findOneAndUpdate returned null')
-  return doc.count
+      if (!doc) throw new Error('[RegistrationCounter] findOneAndUpdate returned null')
+      return doc.count
+    } catch (err: unknown) {
+      const code = (err as { code?: number } | null)?.code
+      if (code === 11000 && attempt < 2) continue
+      throw err
+    }
+  }
+  throw new Error('[RegistrationCounter] incrementCounter failed after retries')
 }
 
 /**

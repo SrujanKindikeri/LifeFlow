@@ -174,14 +174,14 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
       vi.stubEnv('NEXT_PUBLIC_APP_URL', 'http://localhost:3000')
 
       // Even if .env/NEXT_PUBLIC_APP_URL is localhost during dev, packaged builds default/guard away from localhost
-      expect(DEFAULT_PRODUCTION_APP_URL).toBe('http://52.65.104.110')
+      expect(DEFAULT_PRODUCTION_APP_URL).toBe('http://20.124.80.67')
       expect(DEFAULT_LOCAL_APP_URL).toBe('http://localhost:3000')
       expect(isLoopbackHostname('localhost')).toBe(true)
       expect(isLoopbackHostname('127.0.0.1')).toBe(true)
-      expect(isLoopbackHostname('52.65.104.110')).toBe(false)
+      expect(isLoopbackHostname('20.124.80.67')).toBe(false)
 
       const packagedCfg = resolveDesktopConfig({ isPackaged: true, userDataDir: tmpDir })
-      expect(packagedCfg.appUrl).toBe('http://52.65.104.110')
+      expect(packagedCfg.appUrl).toBe('http://20.124.80.67')
       expect(packagedCfg.isLoopback).toBe(false)
 
       // Runtime override file (server-config.json) switches URL (e.g. HTTPS domain) without rebuild
@@ -197,14 +197,14 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
 
       // prepare-desktop & GitHub workflow refuse production localhost leaks and default to AWS
       const prepareSource = fs.readFileSync(path.join(process.cwd(), 'scripts', 'prepare-desktop.mjs'), 'utf8')
-      expect(prepareSource).toContain('http://52.65.104.110')
+      expect(prepareSource).toContain('http://20.124.80.67')
       expect(prepareSource).toContain('Refusing to build production desktop package with loopback URL')
 
       const workflowSource = fs.readFileSync(
         path.join(process.cwd(), '.github', 'workflows', 'windows-desktop-release.yml'),
         'utf8',
       )
-      expect(workflowSource).toContain('http://52.65.104.110')
+      expect(workflowSource).toContain('http://20.124.80.67')
       expect(workflowSource).not.toContain('http://localhost:3000')
     } finally {
       vi.unstubAllEnvs()

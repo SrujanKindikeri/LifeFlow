@@ -198,6 +198,10 @@ export async function POST(req: NextRequest) {
     // Wrapped in try/catch — session destruction failure must NOT cause the
     // API to report failure after the password has already been changed.
     try {
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { sessionsInvalidBefore: new Date() } },
+      )
       const session = await getSession()
       await session.destroy()
       logger.info('[reset-password] Session invalidated after password reset', {

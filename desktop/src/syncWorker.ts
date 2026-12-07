@@ -398,13 +398,20 @@ export class DesktopSyncWorker {
             serverData: result.serverRecord ?? result.serverData ?? {},
           })
           this.store.ackOutboxMutation(userId, op.mutationId)
+        } else if (result.status === 'rejected') {
+          // Permanent rejection (validation / not-found) — remove from outbox so it does not retry forever
+          this.store.ackOutboxMutation(userId, op.mutationId)
+          anyAccepted = true
         } else {
-          // Retryable or rejected — schedule retry with backoff
-          this.store.scheduleOutboxRetry(
+          // Retryable failure — schedule exponential backoff (capped at 8 attempts)
+          const { exhausted } = this.store.scheduleOutboxRetry(
             userId,
             op.mutationId,
-            result.reason ?? 'Rejected by server',
+            result.reason ?? 'Retryable sync error',
           )
+          if (exhausted) {
+            this.store.ackOutboxMutation(userId, op.mutationId)
+          }
         }
       }
 

@@ -18,6 +18,7 @@ const eslintConfig = defineConfig([
     "desktop/node_modules/**",
     "dist-desktop/**",
     "mobile/**",
+    "services/**/.venv/**",
   ]),
   {
     rules: {

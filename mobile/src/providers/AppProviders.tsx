@@ -445,7 +445,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         const bioEnabled = await secureStorage.isBiometricEnabled(summary.userId)
         if (mounted) {
           setBiometricEnabledState(bioEnabled)
-          setBiometricLocked(bioEnabled && cap.supported && cap.enrolled)
+          setBiometricLocked(bioEnabled)
           setStatus('authenticated')
         }
 

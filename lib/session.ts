@@ -122,6 +122,10 @@ export interface SessionData {
    * Allows us to expire the pending session after a short window.
    */
   twoFactorPendingAt?: number
+  /** Server-side session tracking identifier (used for revocation & Bearer idle tracking). */
+  sessionId?: string
+  /** Internal marker indicating the session was loaded from a Bearer token. */
+  isBearer?: boolean
 
   /**
    * Unix timestamp (ms) of the last meaningful authenticated request.
@@ -504,6 +508,8 @@ export async function getSession(): Promise<IronSession<SessionData>> {
           twoFactorPendingAt: unsealed.twoFactorPendingAt,
           lastActiveAt: unsealed.lastActiveAt,
           loginAt: unsealed.loginAt,
+          sessionId: unsealed.sessionId,
+          isBearer: true,
           save: async () => {},
           destroy: () => {
             bearerSession.userId = ''
@@ -553,6 +559,11 @@ export function initializeAuthenticatedSession(
   session.twoFactorPendingAt = undefined
   session.lastActiveAt = now
   session.loginAt = now
+  if (!session.sessionId) {
+    session.sessionId = typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${user.userId}-${now}`
+  }
 }
 
 /**
@@ -593,6 +604,17 @@ export async function updateSessionActivity(
 
   if (options?.force || now - lastActive >= thresholdMs) {
     session.lastActiveAt = now
+    if (session.isBearer && session.sessionId) {
+      try {
+        const { default: UserSession } = await import('@/models/UserSession')
+        await UserSession.updateOne(
+          { sessionId: session.sessionId, userId: session.userId, status: 'active' },
+          { $set: { lastActiveAt: new Date(now) } },
+        )
+      } catch {
+        // Non-fatal
+      }
+    }
     await session.save()
     return true
   }
@@ -640,6 +662,27 @@ export async function requireAuth(
 
   if (!session.isLoggedIn || !session.userId) {
     throw new Error('Unauthorized')
+  }
+
+  if (session.isBearer && session.sessionId) {
+    try {
+      await connectDB()
+      const { default: UserSession } = await import('@/models/UserSession')
+      const tracked = await UserSession.findOne({
+        sessionId: session.sessionId,
+        userId: session.userId,
+      })
+        .select('status lastActiveAt')
+        .lean<{ status?: string; lastActiveAt?: Date } | null>()
+      if (tracked && tracked.status !== 'active') {
+        throw new Error('SessionExpired')
+      }
+      if (tracked?.lastActiveAt && (!session.lastActiveAt || tracked.lastActiveAt.getTime() > session.lastActiveAt)) {
+        session.lastActiveAt = tracked.lastActiveAt.getTime()
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SessionExpired') throw err
+    }
   }
 
   // ── Inactivity check ────────────────────────────────────────────────────────
@@ -718,8 +761,8 @@ export async function requireAuth(
   // with its real message.
   await connectDB()
   const user = await User.findById(session.userId)
-    .select('publicId name email accountStatus')
-    .lean<{ publicId: string; name: string; email: string; accountStatus?: string } | null>()
+    .select('publicId name email accountStatus sessionsInvalidBefore')
+    .lean<{ publicId: string; name: string; email: string; accountStatus?: string; sessionsInvalidBefore?: Date | null } | null>()
 
   if (!user) {
     // Session refers to a deleted or non-existent account (stale cookie).
@@ -750,9 +793,29 @@ export async function requireAuth(
     throw new Error('UserNotFound')
   }
 
-  // ── Soft-delete gate ──────────────────────────────────────────────────────
+  // ── Soft-delete & server-side session revocation gates ──────────────────
   if ((user.accountStatus ?? 'active') !== 'active') {
     throw new Error('AccountDeleted')
+  }
+
+  if (user.sessionsInvalidBefore && session.loginAt && session.loginAt < user.sessionsInvalidBefore.getTime()) {
+    throw new Error('SessionExpired')
+  }
+
+  if (session.sessionId) {
+    const { default: UserSession } = await import('@/models/UserSession')
+    const tracked = await UserSession.findOne({
+      sessionId: session.sessionId,
+      userId: session.userId,
+    })
+      .select('status lastActiveAt')
+      .lean<{ status?: string; lastActiveAt?: Date } | null>()
+    if (tracked && tracked.status !== 'active') {
+      throw new Error('SessionExpired')
+    }
+    if (session.isBearer && tracked?.lastActiveAt && (!session.lastActiveAt || tracked.lastActiveAt.getTime() > session.lastActiveAt)) {
+      session.lastActiveAt = tracked.lastActiveAt.getTime()
+    }
   }
 
   // ── Refresh activity timestamp (throttled) ────────────────────────────────

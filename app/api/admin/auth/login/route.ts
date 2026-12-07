@@ -15,6 +15,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { getClientIpTrusted } from '@/lib/ip'
 import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
 import { getAdminSession, writeAuditLog } from '@/lib/admin-auth'
@@ -47,17 +48,13 @@ function resetRateLimit(ip: string): void {
 }
 
 function getClientIp(req: NextRequest): string {
-  return (
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    req.headers.get('x-real-ip') ??
-    'unknown'
-  )
+  return getClientIpTrusted(req) ?? 'unknown'
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const ip = getClientIp(req)
 
-  if (!checkRateLimit(ip)) {
+  if (ip !== 'unknown' && !checkRateLimit(ip)) {
     return NextResponse.json(
       { error: { code: 'RATE_LIMITED', message: 'Too many login attempts. Try again in 15 minutes.' } },
       { status: 429 }
@@ -73,6 +70,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json(
       { error: { code: 'BAD_REQUEST', message: 'Invalid request body.' } },
       { status: 400 }
+    )
+  }
+
+  if (email && !checkRateLimit(`email:${email}`)) {
+    return NextResponse.json(
+      { error: { code: 'RATE_LIMITED', message: 'Too many login attempts. Try again in 15 minutes.' } },
+      { status: 429 }
     )
   }
 

@@ -1391,13 +1391,16 @@ export class MobileOfflineDatabase {
     mutationId: string,
     reason: string,
     now = Date.now(),
-  ): { attempts: number; nextRetryAt: number } {
+  ): { attempts: number; nextRetryAt: number; exhausted: boolean } {
     const row = this.db.getFirstSync<{ attempts: number }>(
       'SELECT attempts FROM pending_mutations WHERE user_id = ? AND mutation_id = ?',
       userId,
       mutationId,
     )
     const attempts = Number(row?.attempts ?? 0) + 1
+    if (attempts >= 8) {
+      return { attempts, nextRetryAt: now, exhausted: true }
+    }
     // Exponential backoff: 5s, 10s, 20s, 40s, ... capped at 5 minutes
     const backoffMs = Math.min(5 * 60_000, 5_000 * Math.pow(2, Math.min(6, attempts - 1)))
     const nextRetryAt = now + backoffMs
@@ -1411,7 +1414,7 @@ export class MobileOfflineDatabase {
       userId,
       mutationId,
     )
-    return { attempts, nextRetryAt }
+    return { attempts, nextRetryAt, exhausted: false }
   }
 
   promoteLocalId(

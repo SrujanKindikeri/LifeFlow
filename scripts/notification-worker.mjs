@@ -260,15 +260,15 @@ async function main() {
   })
 
   // Run first poll immediately
-  touchHeartbeat()
   await pollOnce()
+  if (consecutiveErrors === 0) touchHeartbeat()
   await pollSubscriptionsIfDue()
 
   while (running) {
     await sleep(POLL_INTERVAL_MS)
     if (!running) break
-    touchHeartbeat()
     await pollOnce()
+    if (consecutiveErrors === 0) touchHeartbeat()
     await pollSubscriptionsIfDue()
   }
 

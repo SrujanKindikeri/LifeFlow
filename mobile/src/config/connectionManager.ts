@@ -191,26 +191,28 @@ export function buildMobileBackendCandidates(
     }
   }
 
-  if (runtime.deviceKind === 'android-emulator') {
-    pushCandidate(DEFAULT_DEV_ANDROID_API_URL, 'emulator', 2000)
+  if (runtime.isDev) {
+    if (runtime.deviceKind === 'android-emulator') {
+      pushCandidate(DEFAULT_DEV_ANDROID_API_URL, 'emulator', 2000)
+    }
+
+    const hostUriLan = extractLanApiUrlFromHostUri(runtime.hostUri, 3000)
+    pushCandidate(
+      overrides?.envLanUrl ?? process.env.EXPO_PUBLIC_LAN_API_URL ?? runtime.extraLanApiUrl,
+      'lan',
+      2000,
+    )
+    pushCandidate(hostUriLan, 'lan', 2000)
+
+    pushCandidate(
+      overrides?.envDevTunnelUrl ??
+        process.env.EXPO_PUBLIC_DEV_TUNNEL_URL ??
+        runtime.extraDevTunnelUrl ??
+        DEFAULT_DEV_TUNNEL_URL,
+      'dev-tunnel',
+      3500,
+    )
   }
-
-  const hostUriLan = extractLanApiUrlFromHostUri(runtime.hostUri, 3000)
-  pushCandidate(
-    overrides?.envLanUrl ?? process.env.EXPO_PUBLIC_LAN_API_URL ?? runtime.extraLanApiUrl,
-    'lan',
-    2000,
-  )
-  pushCandidate(hostUriLan, 'lan', 2000)
-
-  pushCandidate(
-    overrides?.envDevTunnelUrl ??
-      process.env.EXPO_PUBLIC_DEV_TUNNEL_URL ??
-      runtime.extraDevTunnelUrl ??
-      DEFAULT_DEV_TUNNEL_URL,
-    'dev-tunnel',
-    3500,
-  )
 
   const envUrl =
     overrides?.envApiUrl ?? process.env.EXPO_PUBLIC_API_URL ?? runtime.extraApiUrl

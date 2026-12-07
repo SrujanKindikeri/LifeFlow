@@ -209,11 +209,15 @@ export async function DELETE(req: NextRequest) {
     if (!removed) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
+    const { recordTombstone } = await import('@/lib/sync/tombstones')
+    await recordTombstone({ userId, entityType: 'academicAssignment', entityId: id })
     if (removed.linkedTaskId && isValidObjectId(removed.linkedTaskId)) {
       await Task.findOneAndDelete({ _id: removed.linkedTaskId, userId }).catch(() => undefined)
+      await recordTombstone({ userId, entityType: 'task', entityId: String(removed.linkedTaskId) }).catch(() => undefined)
     }
     if (removed.linkedCalendarEventId && isValidObjectId(removed.linkedCalendarEventId)) {
       await CalendarEvent.findOneAndDelete({ _id: removed.linkedCalendarEventId, userId }).catch(() => undefined)
+      await recordTombstone({ userId, entityType: 'calendarEvent', entityId: String(removed.linkedCalendarEventId) }).catch(() => undefined)
     }
     return NextResponse.json({ message: 'Deleted' })
   } catch (error) {
