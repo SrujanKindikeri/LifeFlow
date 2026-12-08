@@ -9,7 +9,7 @@ export default async function TasksPage() {
     redirect((msg === 'UserNotFound' || msg === 'AccountDeleted' || msg === 'SessionExpired') ? '/api/auth/clear-session?reason=session_expired' : '/login')
   }
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-3xl mx-auto">
+    <div className="w-full py-6">
       <Suspense>
         <TasksClient />
       </Suspense>
