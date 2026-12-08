@@ -12,7 +12,7 @@ export default async function ExpensesPage() {
   }
 
   return (
-    <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-5xl mx-auto">
+    <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-7xl mx-auto">
       {/* Suspense required because ExpensesPageClient uses useSearchParams */}
       <Suspense>
         <ExpensesPageClient />
