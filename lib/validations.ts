@@ -45,10 +45,21 @@ export const resetPasswordSchema = z
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>
 export type ResetPasswordInput  = z.infer<typeof resetPasswordSchema>
 
+export const noteChecklistItemSchema = z.object({
+  id: z.string().min(1).max(60),
+  text: z.string().max(300),
+  checked: z.boolean().default(false),
+})
+
 export const noteSchema = z.object({
-  title: z.string().min(1, 'Title is required').max(100, 'Title is too long'),
-  content: z.string().max(10000, 'Content is too long'),
+  title: z.string().max(100, 'Title is too long').optional().default(''),
+  content: z.string().max(10000, 'Content is too long').optional().default(''),
   tags: z.array(z.string()).optional().default([]),
+  color: z.enum(['default', 'amber', 'sky', 'mint', 'rose', 'lavender']).optional().default('default'),
+  folder: z.string().max(60).optional().default(''),
+  noteType: z.enum(['plain', 'checklist', 'important', 'study', 'work', 'ideas']).optional().default('plain'),
+  checklist: z.array(noteChecklistItemSchema).max(100).optional().default([]),
+  boardOrder: z.number().finite().optional(),
   pinned: z.boolean().optional().default(false),
   archived: z.boolean().optional().default(false),
   projectId: z.string().nullable().optional(),

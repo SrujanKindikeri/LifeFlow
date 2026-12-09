@@ -4,11 +4,15 @@ import { requireAuth } from '@/lib/session'
 import { habitSchema } from '@/lib/validations'
 import { serializeHabit, resolveUserTimezoneAndToday } from '@/lib/habits/server'
 import Habit from '@/models/Habit'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'habits', headers: req.headers })
+    if (blocked) return blocked
 
     const habits = await Habit.find({ userId }).sort({ createdAt: 1 }).lean()
 

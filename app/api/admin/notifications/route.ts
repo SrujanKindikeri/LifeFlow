@@ -103,45 +103,70 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     await connectDB()
-    const log = await NotificationLog.findById(logId)
+    const now = new Date()
 
-    if (!log) {
-      return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Notification log entry not found.' } }, { status: 404 })
-    }
+    // Atomically transition only eligible failed/dead_letter records to pending to prevent duplicate retries
+    const updatedLog = await NotificationLog.findOneAndUpdate(
+      { _id: logId, status: { $in: ['failed', 'dead_letter'] } },
+      {
+        $set: {
+          status: 'pending',
+          errorMessage: null,
+          errorCategory: null,
+          attempts: 0,
+          nextRetryAt: now,
+        },
+        $push: {
+          retryHistory: {
+            retriedByAdminId: admin.adminId,
+            retriedAt: now,
+            note: typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 300) : 'Manual admin retry',
+          },
+        },
+      },
+      { new: true }
+    )
 
-    if (log.status === 'pending' || log.status === 'processing') {
+    if (!updatedLog) {
+      const existing = await NotificationLog.findById(logId).select('status').lean()
+      if (!existing) {
+        return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Notification log entry not found.' } }, { status: 404 })
+      }
+      if (existing.status === 'pending' || existing.status === 'processing') {
+        return NextResponse.json(
+          { error: { code: 'CONFLICT', message: `Job is already ${existing.status}. No action needed.` } },
+          { status: 409 }
+        )
+      }
+      if (existing.status === 'sent_to_smtp') {
+        return NextResponse.json(
+          { error: { code: 'CONFLICT', message: 'Notification was already sent successfully. Retrying would send a duplicate.' } },
+          { status: 409 }
+        )
+      }
       return NextResponse.json(
-        { error: { code: 'CONFLICT', message: `Job is already ${log.status}. No action needed.` } },
+        { error: { code: 'CONFLICT', message: `Notification status '${existing.status}' is not eligible for retry.` } },
         { status: 409 }
       )
     }
-
-    if (log.status === 'sent_to_smtp') {
-      return NextResponse.json(
-        { error: { code: 'CONFLICT', message: 'Notification was already sent successfully. Retrying would send a duplicate.' } },
-        { status: 409 }
-      )
-    }
-
-    // Reset to pending so the worker picks it up
-    log.status        = 'pending'
-    log.errorMessage  = null
-    log.errorCategory = null
-    log.attempts      = 0
-    log.nextRetryAt   = new Date()
-    await log.save()
 
     await writeAuditLog({
       actor:  admin,
-      action: 'notification_retry',
+      action: 'admin_notification_retried',
       result: 'success',
       target: { type: 'notification_log', id: logId },
-      metadata: { type: log.type, forDate: log.forDate },
+      metadata: { type: updatedLog.type, channel: updatedLog.channel ?? 'email', forDate: updatedLog.forDate, targetUserId: String(updatedLog.userId) },
     })
 
-    logger.info('[admin/notifications] Retry scheduled', { logId, adminId: admin.adminId, type: log.type })
+    logger.info('[admin/notifications] Retry scheduled', { logId, adminId: admin.adminId, type: updatedLog.type })
 
-    return NextResponse.json({ ok: true, message: 'Notification reset to pending. Worker will process on next cycle.', logId })
+    return NextResponse.json({
+      ok: true,
+      message: 'Notification reset to pending. Worker will process on next cycle.',
+      logId,
+      status: updatedLog.status,
+      retryHistory: updatedLog.retryHistory,
+    })
   } catch (err) {
     return handleAdminAuthError(err)
   }

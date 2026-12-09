@@ -28,6 +28,16 @@ import { DesktopConnectionManager } from './connectionManager'
 import { loadOrCreateDesktopMasterKey } from './crypto'
 import { DesktopLocalBridge } from './localBridge'
 import {
+  configureWindowsFirewallForPort,
+  DesktopControlServer,
+} from './lanManager'
+import {
+  loadDesktopRuntimeSettings,
+  resolveBackendRuntimeEnv,
+  saveDesktopRuntimeSettings,
+  type DesktopRuntimeSettings,
+} from './runtimeEnv'
+import {
   classifyNavigationTarget,
   DESKTOP_PARTITION,
   getBrowserWindowWebPreferences,
@@ -60,6 +70,14 @@ let syncWorker: DesktopSyncWorker | null = null
 let localBridge: DesktopLocalBridge | null = null
 let connectionManager: DesktopConnectionManager | null = null
 let standaloneServer: StandaloneServerHandle | null = null
+let controlServer: DesktopControlServer | null = null
+let runtimeSettings: DesktopRuntimeSettings = {
+  port: 43921,
+  lanModeEnabled: false,
+  firewallConfigured: false,
+}
+let crashRestartCount = 0
+let isShuttingDown = false
 
 function resolveAssetPath(filename: string): string {
   const candidates = [
@@ -174,6 +192,14 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
         },
         { type: 'separator' },
         {
+          label: 'Service Status & LAN...',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed() && activeUiOrigin) {
+              navigateToTarget(mainWindow, `${activeUiOrigin}/app/settings/desktop`)
+            }
+          },
+        },
+        {
           label: 'Check for Updates...',
           click: () => {
             void checkForUpdates(true)
@@ -216,6 +242,14 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
     {
       label: 'Help',
       submenu: [
+        {
+          label: 'Service Status & LAN...',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed() && activeUiOrigin) {
+              navigateToTarget(mainWindow, `${activeUiOrigin}/app/settings/desktop`)
+            }
+          },
+        },
         {
           label: 'Check for Updates...',
           click: () => {
@@ -450,19 +484,30 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   allowedOrigin: string
 }> {
   const userDataDir = app.getPath('userData')
+  const logsDir = path.join(userDataDir, 'logs')
+  fs.mkdirSync(logsDir, { recursive: true })
+
+  runtimeSettings = loadDesktopRuntimeSettings(userDataDir)
+  const runtimeEnv = resolveBackendRuntimeEnv({
+    userDataDir,
+    isPackaged: app.isPackaged,
+    safeStorage,
+  })
+
   const masterKey = loadOrCreateDesktopMasterKey(userDataDir, safeStorage)
   const dbPath = path.join(userDataDir, 'lifeflow-offline.db')
 
   const candidates = resolveDesktopBackendCandidates({
     isPackaged: app.isPackaged,
     userDataDir,
+    port: runtimeSettings.port,
+    includeLanCandidates: runtimeSettings.lanModeEnabled,
   })
   connectionManager = new DesktopConnectionManager({
     candidates,
     fallbackOrigin: config.appUrl,
   })
-  const initialDiag = await connectionManager.selectBestBackend({ force: true })
-  const activeRemoteOrigin = initialDiag.activeOrigin
+  const activeRemoteOrigin = `http://127.0.0.1:${runtimeSettings.port}`
 
   sqliteStore = new DesktopSqliteStore(dbPath, masterKey)
   syncWorker = new DesktopSyncWorker({
@@ -478,19 +523,93 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     connectionManager,
   })
 
-  connectionManager.onOriginChange((nextOrigin) => {
-    localBridge?.setRemoteOrigin(nextOrigin)
-  })
-
   const bridgeInfo = await localBridge.start()
   const standaloneDir = findStandaloneDir()
 
-  if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
-    standaloneServer = await startStandaloneNextServer({
+  const startLocalBackend = async (lanEnabled: boolean): Promise<StandaloneServerHandle> => {
+    const handle = await startStandaloneNextServer({
       bridgeUrl: bridgeInfo.baseUrl,
       bridgeToken: bridgeInfo.token,
-      standaloneDir,
+      standaloneDir: standaloneDir ?? undefined,
+      preferredPort: runtimeSettings.port,
+      lanModeEnabled: lanEnabled,
+      controlUrl: controlServer?.getUrl(),
+      controlToken: controlServer?.getToken(),
+      logsDir,
+      runtimeEnv,
+      onUnexpectedExit: (code) => {
+        if (isShuttingDown) return
+        console.error(`[LifeFlow Desktop] Local backend exited unexpectedly (code=${code}).`)
+        if (crashRestartCount < 3) {
+          crashRestartCount += 1
+          setTimeout(() => {
+            if (isShuttingDown) return
+            void startLocalBackend(runtimeSettings.lanModeEnabled)
+              .then((nextHandle) => {
+                standaloneServer = nextHandle
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.reload()
+                }
+              })
+              .catch((err) => console.error('[LifeFlow Desktop] Backend recovery failed:', err))
+          }, 1_500)
+        }
+      },
     })
+    if (handle.port !== runtimeSettings.port) {
+      runtimeSettings = saveDesktopRuntimeSettings(userDataDir, { port: handle.port })
+    }
+    return handle
+  }
+
+  controlServer = new DesktopControlServer({
+    getState: () => ({
+      lanModeEnabled: runtimeSettings.lanModeEnabled,
+      port: standaloneServer?.port ?? runtimeSettings.port,
+      firewallConfigured: runtimeSettings.firewallConfigured,
+      backendRunning: Boolean(standaloneServer),
+      logsDir,
+    }),
+    onToggleLanMode: async (enabled: boolean) => {
+      runtimeSettings = saveDesktopRuntimeSettings(userDataDir, { lanModeEnabled: enabled })
+      if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
+        if (standaloneServer) {
+          await standaloneServer.stop()
+          standaloneServer = null
+        }
+        standaloneServer = await startLocalBackend(enabled)
+        activeUiUrl = standaloneServer.uiUrl
+        activeUiOrigin = standaloneServer.uiOrigin
+      }
+    },
+    onConfigureFirewall: async (port: number) => {
+      const choice = await dialog.showMessageBox(
+        mainWindow ?? (undefined as unknown as BrowserWindow),
+        {
+          type: 'question',
+          buttons: ['Allow Private Wi-Fi Access', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+          title: 'Configure Windows Firewall',
+          message: `Allow LifeFlow on Private Wi-Fi networks (TCP port ${port})?`,
+          detail:
+            'Windows may ask for administrator permission to add an inbound Private-network firewall rule. Public networks remain blocked.',
+        }
+      )
+      if (choice.response !== 0) {
+        return { ok: false, message: 'Windows Firewall setup cancelled by user.' }
+      }
+      const res = await configureWindowsFirewallForPort(port)
+      if (res.ok) {
+        runtimeSettings = saveDesktopRuntimeSettings(userDataDir, { firewallConfigured: true })
+      }
+      return res
+    },
+  })
+  await controlServer.start()
+
+  if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
+    standaloneServer = await startLocalBackend(runtimeSettings.lanModeEnabled)
     syncWorker.start(30_000)
     startDesktopReminderTicker()
     setTimeout(() => {
@@ -504,8 +623,8 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   }
 
   return {
-    targetUrl: activeRemoteOrigin,
-    allowedOrigin: new URL(activeRemoteOrigin).origin,
+    targetUrl: config.appUrl,
+    allowedOrigin: new URL(config.appUrl).origin,
   }
 }
 
@@ -594,6 +713,7 @@ function startDesktopReminderTicker(): void {
 }
 
 async function shutdownDesktopServices(): Promise<void> {
+  isShuttingDown = true
   if (reminderTicker) {
     clearInterval(reminderTicker)
     reminderTicker = null
@@ -601,6 +721,10 @@ async function shutdownDesktopServices(): Promise<void> {
   syncWorker?.stop()
   syncWorker = null
   connectionManager = null
+  if (controlServer) {
+    await controlServer.stop()
+    controlServer = null
+  }
   if (standaloneServer) {
     await standaloneServer.stop()
     standaloneServer = null

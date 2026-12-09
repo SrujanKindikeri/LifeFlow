@@ -7,8 +7,8 @@ import { cn } from '@/lib/utils'
 import {
   LayoutDashboard, Users, Bell, RefreshCw, Activity,
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
-  UserCog, Settings, LogOut, StickyNote, CheckSquare,
-  Flame, FolderOpen, Wallet, CreditCard, UserCircle, Terminal,
+  UserCog, Settings, LogOut, Layers, Wallet, GraduationCap,
+  UserCircle, Terminal, UserSearch,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -28,18 +28,16 @@ const NAV_GROUPS = [
   {
     label: 'Users',
     items: [
-      { href: '/admin/users',      icon: Users,           label: 'User Management', roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/users',         icon: Users,      label: 'User Management',  roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/user-profiles', icon: UserSearch, label: 'User Diagnostics', roles: ['super_admin', 'admin', 'support', 'auditor'] },
     ],
   },
   {
-    label: 'Features',
+    label: 'Categories',
     items: [
-      { href: '/admin/notes',         icon: StickyNote,  label: 'Notes',         roles: ['super_admin', 'admin'] },
-      { href: '/admin/tasks',         icon: CheckSquare, label: 'Tasks',         roles: ['super_admin', 'admin'] },
-      { href: '/admin/habits',        icon: Flame,       label: 'Habits',        roles: ['super_admin', 'admin'] },
-      { href: '/admin/projects',      icon: FolderOpen,  label: 'Projects',      roles: ['super_admin', 'admin'] },
-      { href: '/admin/expenses',      icon: Wallet,      label: 'Expenses',      roles: ['super_admin', 'admin'] },
-      { href: '/admin/subscriptions', icon: CreditCard,  label: 'Subscriptions', roles: ['super_admin', 'admin'] },
+      { href: '/admin/analytics/personal', icon: Layers,        label: 'Personal', roles: ['super_admin', 'admin', 'support', 'auditor'] },
+      { href: '/admin/analytics/expenses', icon: Wallet,        label: 'Expenses', roles: ['super_admin', 'admin', 'support', 'auditor'] },
+      { href: '/admin/analytics/academic', icon: GraduationCap, label: 'Academic', roles: ['super_admin', 'admin', 'support', 'auditor'] },
     ],
   },
   {

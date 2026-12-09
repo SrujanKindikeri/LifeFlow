@@ -9,6 +9,8 @@ import {
   executeAgentTool,
   getAgentToolDefinitions,
   isAllowedAgentTool,
+  type FeaturePermissionRequestInfo,
+  type VaultPermissionRequestInfo,
 } from '@/lib/ai/agent-tools'
 import { getActiveVaultAiPermissions } from '@/lib/vault/ai-permission'
 import { runPersonalAiQuery } from '@/lib/ai/provider'
@@ -31,6 +33,8 @@ export interface AgentRunResult {
     summary: string
     affectedPreview: string[]
   } | null
+  vaultPermissionRequest?: VaultPermissionRequestInfo | null
+  featurePermissionRequest?: FeaturePermissionRequestInfo | null
   executedTools: Array<{ toolName: string; ok: boolean }>
 }
 
@@ -81,7 +85,7 @@ export async function runCentralLifeFlowAgent(params: {
     '3. Distinguish clearly between subscription cancellation (update_subscription with status="cancelled"), permanent deletion (delete_subscription / delete_expense), and savings withdrawal (withdraw_from_savings_goal).',
     '4. After any successful financial mutation, report the exact operation performed, affected record, amount + currency, date, and category returned by the backend. If a tool returns requiresConfirmation=true, explain clearly what will be affected and tell the user to click Confirm.',
     '5. NEVER fabricate success if a tool returns ok=false. Report the exact error.',
-    '6. Document Vault files are PRIVATE BY DEFAULT. Unless permittedDocIds are listed below, you have ZERO access to Document Vault files — ask the user to click "Grant Vault Access" in the AI panel to select and approve specific Vault documents.',
+    '6. Document Vault files are PRIVATE BY DEFAULT. Whenever the user asks to open, view, read, search, summarize, extract, or analyze a Document Vault file, call `request_vault_access` with the document title/query, operation, and purpose (or `read_permitted_vault_documents` if that exact document and operation are already permitted). Never access or claim you accessed a Vault file before explicit approval.',
     hasVaultPermission
       ? `Permitted Vault Document IDs (explicitly approved): ${permittedDocIds.join(', ')}`
       : 'Permitted Vault Document IDs: NONE (Vault access denied by default).',
@@ -241,6 +245,53 @@ export async function runCentralLifeFlowAgent(params: {
               summary: pending.summary,
               affectedPreview: pending.affectedPreview,
             },
+            executedTools,
+          }
+        }
+
+        if (toolResult.requiresFeaturePermission && toolResult.featurePermissionRequest) {
+          const reqInfo = toolResult.featurePermissionRequest
+          const answer = [
+            `### Permission Required: ${reqInfo.featureLabel}`,
+            '',
+            `LifeFlow AI needs your explicit permission to **${reqInfo.operation}** ${reqInfo.dataDescription}.`,
+            '',
+            `**Purpose:** ${reqInfo.purpose}`,
+            '',
+            `Choose **Allow Once**, **Allow for Conversation**, or **Deny** below.`,
+          ].join('\n')
+          return {
+            answer,
+            mode: 'ai_provider',
+            providerConfigured: true,
+            configurationMessage: cfg.configurationMessage,
+            featurePermissionRequest: reqInfo,
+            executedTools,
+          }
+        }
+
+        if (toolResult.requiresVaultPermission && toolResult.vaultPermissionRequest) {
+          const reqInfo = toolResult.vaultPermissionRequest
+          const docList = reqInfo.documents.map((d) => `- **${d.title}.${d.extension}**`).join('\n')
+          const answer = [
+            `### Document Vault Permission Required`,
+            '',
+            `LifeFlow AI needs your explicit permission before accessing your private Document Vault.`,
+            '',
+            `**Operation:** ${reqInfo.operation}`,
+            `**Purpose:** ${reqInfo.purpose}`,
+            `**Document(s):**`,
+            docList,
+            '',
+            `Choose **Allow** to grant access or **Deny** to keep these documents private.`,
+          ].join('\n')
+
+          return {
+            answer,
+            mode: 'ai_provider',
+            providerConfigured: true,
+            configurationMessage: cfg.configurationMessage,
+            vaultPermissionRequest: reqInfo,
             executedTools,
           }
         }

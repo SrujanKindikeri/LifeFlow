@@ -70,6 +70,9 @@ const AUTH_ONLY_PATHS = ['/login', '/signup', '/check-email']
 // locking out administrators and breaking health checks / auth flows.
 const MAINTENANCE_EXEMPT_PREFIXES = [
   '/maintenance',     // the maintenance page itself (prevents redirect loop)
+  '/login',           // unified user & admin login page (admins must be able to sign in)
+  '/forgot-password', // password recovery page
+  '/reset-password',  // password reset page
   '/admin',           // entire admin area — admins must be able to manage settings
   '/api/admin',       // admin API routes
   '/api/health',      // load-balancer / Docker health checks
@@ -142,8 +145,38 @@ const LEGACY_WEB_API_MATCH_PREFIXES = [
 
 // ── Main proxy function ───────────────────────────────────────────────────────
 
+function isPrivateOrLoopbackHost(hostHeader: string): boolean {
+  const host = hostHeader.split(':')[0].replace(/^\[|\]$/g, '').toLowerCase()
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true
+  // RFC1918 private LAN ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
+  if (/^10\./.test(host) || /^192\.168\./.test(host)) return true
+  const m = /^172\.(\d+)\./.exec(host)
+  if (m) {
+    const second = Number(m[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  return false
+}
+
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl
+
+  // Local-first desktop backend security: validate Host/Origin and restrict desktop-only
+  // control endpoints (/api/desktop/lan, /api/desktop/firewall) to loopback only.
+  if (process.env.LIFEFLOW_LOCAL_BACKEND === '1') {
+    const hostHeader = req.headers.get('host') ?? ''
+    if (hostHeader && !isPrivateOrLoopbackHost(hostHeader)) {
+      return NextResponse.json({ error: 'Forbidden host' }, { status: 403 })
+    }
+    const hostnameOnly = hostHeader.split(':')[0].replace(/^\[|\]$/g, '').toLowerCase()
+    const isLoopbackReq = hostnameOnly === 'localhost' || hostnameOnly === '127.0.0.1' || hostnameOnly === '::1'
+    if (
+      (pathname.startsWith('/api/desktop/lan') || pathname.startsWith('/api/desktop/firewall')) &&
+      !isLoopbackReq
+    ) {
+      return NextResponse.json({ error: 'Desktop control endpoints are restricted to localhost.' }, { status: 403 })
+    }
+  }
 
   // Electron Desktop Standalone Shell mode: delegate /api/* and auth checks to
   // the main-process encrypted SQLite bridge without requiring MONGODB_URI/SESSION_SECRET.
@@ -155,7 +188,7 @@ export async function proxy(req: NextRequest) {
 
   const publicOrigin = resolvePublicOrigin(req)
 
-  if (isDesktopShellMode()) {
+  if (process.env.LIFEFLOW_LOCAL_BACKEND !== '1' && isDesktopShellMode()) {
     if (pathname.startsWith('/api/')) {
       return forwardApiToDesktopBridge(req)
     }
@@ -309,6 +342,10 @@ export async function proxy(req: NextRequest) {
   //
   // /admin/login is deliberately excluded from protection so the login page
   // itself is always reachable (it is in the MAINTENANCE_EXEMPT_PREFIXES).
+  if (pathname === '/admin/login' || pathname.startsWith('/admin/login/')) {
+    return NextResponse.redirect(new URL('/login', publicOrigin))
+  }
+
   if (pathname.startsWith('/admin') && !pathname.startsWith('/admin/login')) {
     try {
       const opts = getAdminSessionOptions(req, response)
@@ -319,7 +356,9 @@ export async function proxy(req: NextRequest) {
         const isAdminLoggedIn = adminSession.isAdminLoggedIn === true && !!adminSession.adminId
 
         if (!isAdminLoggedIn) {
-          return NextResponse.redirect(new URL('/admin/login', publicOrigin))
+          const loginUrl = new URL('/login', publicOrigin)
+          loginUrl.searchParams.set('from', pathname)
+          return NextResponse.redirect(loginUrl)
         }
 
         // Lightweight expiry checks — identical to the full checks in requireAdmin()
@@ -328,18 +367,18 @@ export async function proxy(req: NextRequest) {
         const ADMIN_ABSOLUTE_MS = 8  * 60 * 60 * 1000  // 8 hours
 
         if (adminSession.lastActiveAt && (now - adminSession.lastActiveAt) > ADMIN_IDLE_MS) {
-          return NextResponse.redirect(new URL('/admin/login?reason=expired', publicOrigin))
+          return NextResponse.redirect(new URL('/login?reason=inactivity_expired', publicOrigin))
         }
         if (adminSession.loginAt && (now - adminSession.loginAt) > ADMIN_ABSOLUTE_MS) {
-          return NextResponse.redirect(new URL('/admin/login?reason=expired', publicOrigin))
+          return NextResponse.redirect(new URL('/login?reason=absolute_expired', publicOrigin))
         }
       } else {
         // ADMIN_SESSION_SECRET not configured — deny access to admin area
-        return NextResponse.redirect(new URL('/admin/login?reason=misconfigured', publicOrigin))
+        return NextResponse.redirect(new URL('/login?reason=misconfigured', publicOrigin))
       }
     } catch {
       // Any cookie/session parsing error → redirect to login
-      return NextResponse.redirect(new URL('/admin/login', publicOrigin))
+      return NextResponse.redirect(new URL('/login', publicOrigin))
     }
   }
 

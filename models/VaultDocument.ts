@@ -23,6 +23,7 @@ export interface IVaultDocument extends Document {
   pinProtected: boolean
   pinHash?: string | null
   pinVersion: number
+  isFavorite: boolean
   deleted: boolean
   deletedAt: Date | null
   createdAt: Date
@@ -54,6 +55,7 @@ const VaultDocumentSchema = new Schema<IVaultDocument>(
     pinProtected: { type: Boolean, default: false, index: true },
     pinHash: { type: String, default: null, select: false },
     pinVersion: { type: Number, default: 0 },
+    isFavorite: { type: Boolean, default: false, index: true },
     deleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date, default: null },
   },

@@ -22,6 +22,7 @@ import PlacementOpportunity from '@/models/PlacementOpportunity'
 import SavingsGoal from '@/models/SavingsGoal'
 import Subscription from '@/models/Subscription'
 import Task from '@/models/Task'
+import VaultAiPermission, { VAULT_AI_OPERATIONS, type VaultAiOperation } from '@/models/VaultAiPermission'
 import VaultDocument from '@/models/VaultDocument'
 import { paiseToRupees } from '@/lib/moneyCalculator'
 import { MONEY_TOOL_DEFINITIONS, executeMoneyAgentTool } from '@/lib/ai/money-tools'
@@ -29,7 +30,7 @@ import { calculateAttendanceSummary } from '@/lib/academic/engine'
 import { evaluatePlacementEligibility } from '@/lib/academic/placement-eligibility'
 import { buildStudentEligibilityProfile } from '@/lib/academic/placement-server'
 import { clearSemesterTimetable, createTimetableEntryWithCalendar } from '@/lib/academic/timetable-server'
-import { verifyVaultAiAccess } from '@/lib/vault/ai-permission'
+import { normalizeVaultAiOperation, verifyVaultAiAccess } from '@/lib/vault/ai-permission'
 import { decryptVaultBuffer, unwrapDocumentDek } from '@/lib/vault/crypto'
 import { readEncryptedVaultBlob } from '@/lib/vault/storage'
 import { runCentralAiCompletion } from '@/lib/ai/ai-client'
@@ -40,6 +41,9 @@ import {
   syllabusUnderstandingSchema,
 } from '@/lib/ai/ai-schemas'
 import { localDateTimeToUtc, resolveEventColor } from '@/lib/calendar/engine'
+import { FEATURE_MAP, type LifeFlowFeatureKey } from '@/lib/features/catalog'
+import { checkFeatureAiAccess, getGrantedAiFeatureSet, isFeatureEnabledForUser } from '@/lib/features/server'
+import type { FeatureAiOperation } from '@/models/FeatureAiPermission'
 
 export interface AgentToolContext {
   userId: string
@@ -47,11 +51,30 @@ export interface AgentToolContext {
   confirmed?: boolean
 }
 
+export interface VaultPermissionRequestInfo {
+  documents: Array<{ id: string; title: string; extension: string }>
+  operation: VaultAiOperation
+  purpose: string
+  scope: 'request' | 'conversation'
+}
+
+export interface FeaturePermissionRequestInfo {
+  featureKey: LifeFlowFeatureKey
+  featureLabel: string
+  operation: FeatureAiOperation
+  purpose: string
+  dataDescription: string
+}
+
 export interface AgentToolResult {
   ok: boolean
   requiresConfirmation?: boolean
   confirmationSummary?: string
   affectedPreview?: string[]
+  requiresVaultPermission?: boolean
+  vaultPermissionRequest?: VaultPermissionRequestInfo
+  requiresFeaturePermission?: boolean
+  featurePermissionRequest?: FeaturePermissionRequestInfo
   data?: Record<string, unknown>
   error?: string
 }
@@ -397,6 +420,25 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'request_vault_access',
+      description:
+        'Check whether the user already granted permission for a Document Vault operation, or ask the user for explicit Allow/Deny permission before accessing any Vault document content.',
+      parameters: {
+        type: 'object',
+        properties: {
+          documentQuery: { type: 'string', description: 'Document title or keyword mentioned by the user' },
+          documentIds: { type: 'array', items: { type: 'string' } },
+          operation: { type: 'string', enum: VAULT_AI_OPERATIONS },
+          purpose: { type: 'string', description: 'Clear explanation of why access is needed' },
+          scope: { type: 'string', enum: ['request', 'conversation'] },
+        },
+        required: ['operation', 'purpose'],
+      },
+    },
+  },
 ]
 
 export const VAULT_PERMITTED_TOOL_DEFINITION = {
@@ -404,11 +446,12 @@ export const VAULT_PERMITTED_TOOL_DEFINITION = {
   function: {
     name: 'read_permitted_vault_documents',
     description:
-      'Read ONLY the specific Document Vault files for which the user has explicitly granted active Vault AI permission.',
+      'Read ONLY the specific Document Vault files for which the user has explicitly granted active Vault AI permission for the requested operation.',
     parameters: {
       type: 'object',
       properties: {
         documentIds: { type: 'array', items: { type: 'string' } },
+        operation: { type: 'string', enum: VAULT_AI_OPERATIONS },
       },
       required: ['documentIds'],
     },
@@ -428,6 +471,51 @@ export function isAllowedAgentTool(name: string, hasActiveVaultPermission = fals
   return BASE_TOOL_NAMES.has(name)
 }
 
+function resolveToolFeatureRequirement(
+  toolName: string,
+  args: Record<string, unknown>,
+): { featureKey: LifeFlowFeatureKey; operation: FeatureAiOperation; purpose: string } | null {
+  if (toolName === 'request_vault_access' || toolName === 'read_permitted_vault_documents') {
+    // Vault enforces per-document VaultAiPermission; only feature-enable check runs here
+    return null
+  }
+  if (toolName === 'search_user_records') {
+    const mod = String(args.module || 'all')
+    if (mod === 'all') return null
+    const map: Record<string, LifeFlowFeatureKey> = {
+      tasks: 'tasks',
+      notes: 'notes',
+      expenses: 'expenses',
+      budgets: 'budgets',
+      subscriptions: 'subscriptions',
+      savings: 'savings',
+      money_records: 'money_records',
+      group_bills: 'money_records',
+      academic: 'academic',
+      timetable: 'academic',
+      career: 'academic',
+      calendar: 'calendar',
+    }
+    const fk = map[mod]
+    return fk ? { featureKey: fk, operation: 'search', purpose: `Search your ${FEATURE_MAP.get(fk)?.label ?? mod} records` } : null
+  }
+  if (toolName.includes('task')) return { featureKey: 'tasks', operation: 'modify', purpose: 'Manage your tasks' }
+  if (toolName.includes('note')) return { featureKey: 'notes', operation: 'modify', purpose: 'Manage your notes' }
+  if (toolName.includes('habit')) return { featureKey: 'habits', operation: 'modify', purpose: 'Track your habits' }
+  if (toolName.includes('calendar')) return { featureKey: 'calendar', operation: 'modify', purpose: 'Manage your calendar events' }
+  if (toolName.includes('academic') || toolName.includes('timetable') || toolName.includes('attendance') || toolName.includes('flashcard') || toolName.includes('assignment') || toolName.includes('exam')) {
+    return { featureKey: 'academic', operation: 'modify', purpose: 'Access or update your academic records' }
+  }
+  if (toolName.includes('budget')) return { featureKey: 'budgets', operation: toolName.startsWith('get_') || toolName.startsWith('list_') ? 'read' : 'modify', purpose: 'Access your budgets' }
+  if (toolName.includes('subscription')) return { featureKey: 'subscriptions', operation: toolName.startsWith('get_') || toolName.startsWith('list_') ? 'read' : 'modify', purpose: 'Access your subscriptions' }
+  if (toolName.includes('saving')) return { featureKey: 'savings', operation: toolName.startsWith('get_') || toolName.startsWith('list_') ? 'read' : 'modify', purpose: 'Access your savings goals' }
+  if (toolName.includes('money') || toolName.includes('group_bill')) return { featureKey: 'money_records', operation: toolName.startsWith('get_') || toolName.startsWith('list_') ? 'read' : 'modify', purpose: 'Access your Money Tracker records' }
+  if (toolName.includes('expense') || toolName.includes('income') || toolName.includes('financial')) {
+    return { featureKey: 'expenses', operation: toolName.startsWith('get_') || toolName.startsWith('list_') ? 'read' : 'modify', purpose: 'Access your income and expenses' }
+  }
+  return null
+}
+
 export async function executeAgentTool(
   toolName: string,
   rawArgs: unknown,
@@ -437,6 +525,48 @@ export async function executeAgentTool(
     return { ok: false, error: `Tool "${toolName}" is not in the allowlist.` }
   }
   const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>
+
+  if (toolName === 'request_vault_access' || toolName === 'read_permitted_vault_documents') {
+    const vaultEnabled = await isFeatureEnabledForUser(ctx.userId, 'vault')
+    if (!vaultEnabled) {
+      return {
+        ok: false,
+        error: 'Document Vault is disabled in your Profile → My Features settings.',
+      }
+    }
+  }
+
+  const featureReq = resolveToolFeatureRequirement(toolName, args)
+  if (featureReq) {
+    const access = await checkFeatureAiAccess({
+      userId: ctx.userId,
+      lifeFlowId: ctx.lifeFlowId,
+      featureKey: featureReq.featureKey,
+      operation: featureReq.operation,
+      purpose: featureReq.purpose,
+    })
+    if (!access.allowed) {
+      const meta = FEATURE_MAP.get(featureReq.featureKey)
+      if (access.reason === 'feature_disabled') {
+        return {
+          ok: false,
+          error: `${meta?.label ?? featureReq.featureKey} is disabled in your Profile → My Features settings.`,
+        }
+      }
+      return {
+        ok: false,
+        requiresFeaturePermission: true,
+        featurePermissionRequest: {
+          featureKey: featureReq.featureKey,
+          featureLabel: meta?.label ?? featureReq.featureKey,
+          operation: featureReq.operation,
+          purpose: featureReq.purpose,
+          dataDescription: meta?.aiDataDescription ?? 'records in this feature',
+        },
+        error: `AI access to ${meta?.label ?? featureReq.featureKey} is not granted.`,
+      }
+    }
+  }
 
   try {
     const moneyRes = await executeMoneyAgentTool(toolName, args, ctx)
@@ -449,8 +579,10 @@ export async function executeAgentTool(
         const limit = Math.min(25, Math.max(1, Number(args.limit) || 10))
         const matchStr = (s?: string | null) => !q || (s ?? '').toLowerCase().includes(q)
         const out: Record<string, unknown> = {}
+        const grantedSet = mod === 'all' ? await getGrantedAiFeatureSet(ctx.userId) : null
+        const canSearch = (k: LifeFlowFeatureKey) => (grantedSet ? grantedSet.has(k) : true)
 
-        if (mod === 'all' || mod === 'tasks') {
+        if ((mod === 'all' || mod === 'tasks') && canSearch('tasks')) {
           const rows = await Task.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(30).lean()
           out.tasks = rows.filter((r) => matchStr(r.title) || matchStr(r.description)).slice(0, limit).map((r) => ({
             id: String(r._id),
@@ -460,7 +592,7 @@ export async function executeAgentTool(
             dueDate: r.dueDate,
           }))
         }
-        if (mod === 'all' || mod === 'notes') {
+        if ((mod === 'all' || mod === 'notes') && canSearch('notes')) {
           const rows = await Note.find({ userId: ctx.userId, archived: false }).sort({ updatedAt: -1 }).limit(30).lean()
           out.notes = rows.filter((r) => matchStr(r.title) || matchStr(r.content)).slice(0, limit).map((r) => ({
             id: String(r._id),
@@ -469,7 +601,7 @@ export async function executeAgentTool(
             snippet: r.content.slice(0, 120),
           }))
         }
-        if (mod === 'all' || mod === 'expenses') {
+        if ((mod === 'all' || mod === 'expenses') && canSearch('expenses')) {
           const rows = await Expense.find({ userId: ctx.userId }).sort({ date: -1, createdAt: -1 }).limit(30).lean()
           out.expenses = rows.filter((r) => matchStr(r.description) || matchStr(r.category)).slice(0, limit).map((r) => ({
             id: String(r._id),
@@ -480,7 +612,7 @@ export async function executeAgentTool(
             date: r.date,
           }))
         }
-        if (mod === 'all' || mod === 'budgets') {
+        if ((mod === 'all' || mod === 'budgets') && canSearch('budgets')) {
           const rows = await Budget.find({ userId: ctx.userId }).sort({ month: -1 }).limit(20).lean()
           out.budgets = rows.map((b) => ({
             id: String(b._id),
@@ -491,7 +623,7 @@ export async function executeAgentTool(
             status: b.status,
           }))
         }
-        if (mod === 'all' || mod === 'subscriptions') {
+        if ((mod === 'all' || mod === 'subscriptions') && canSearch('subscriptions')) {
           const rows = await Subscription.find({ userId: ctx.userId }).sort({ nextBillingDate: 1 }).limit(25).lean()
           out.subscriptions = rows.filter((s) => matchStr(s.serviceName) || matchStr(s.category)).slice(0, limit).map((s) => ({
             id: String(s._id),
@@ -503,7 +635,7 @@ export async function executeAgentTool(
             status: s.status,
           }))
         }
-        if (mod === 'all' || mod === 'savings') {
+        if ((mod === 'all' || mod === 'savings') && canSearch('savings')) {
           const rows = await SavingsGoal.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(20).lean()
           out.savingsGoals = rows.filter((g) => matchStr(g.title)).slice(0, limit).map((g) => ({
             id: String(g._id),
@@ -513,7 +645,7 @@ export async function executeAgentTool(
             targetDate: g.targetDate,
           }))
         }
-        if (mod === 'all' || mod === 'money_records') {
+        if ((mod === 'all' || mod === 'money_records') && canSearch('money_records')) {
           const rows = await MoneyRecord.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(20).lean()
           out.moneyRecords = rows.filter((r) => matchStr(r.person?.name) || matchStr(r.reason)).slice(0, limit).map((r) => ({
             id: String(r._id),
@@ -525,7 +657,7 @@ export async function executeAgentTool(
             reason: r.reason,
           }))
         }
-        if (mod === 'all' || mod === 'group_bills') {
+        if ((mod === 'all' || mod === 'group_bills') && canSearch('money_records')) {
           const rows = await GroupBill.find({ userId: ctx.userId }).sort({ date: -1 }).limit(20).lean()
           out.groupBills = rows.filter((b) => matchStr(b.name)).slice(0, limit).map((b) => ({
             id: String(b._id),
@@ -535,7 +667,7 @@ export async function executeAgentTool(
             date: b.date,
           }))
         }
-        if (mod === 'all' || mod === 'academic') {
+        if ((mod === 'all' || mod === 'academic') && canSearch('academic')) {
           const [subjects, assignments, exams] = await Promise.all([
             AcademicSubject.find({ userId: ctx.userId }).limit(20).lean(),
             AcademicAssignment.find({ userId: ctx.userId }).sort({ createdAt: -1 }).limit(20).lean(),
@@ -545,7 +677,7 @@ export async function executeAgentTool(
           out.assignments = assignments.filter((a) => matchStr(a.title)).map((a) => ({ id: String(a._id), title: a.title, status: a.status, dueDate: a.dueDate }))
           out.exams = exams.filter((e) => matchStr(e.examName)).map((e) => ({ id: String(e._id), examName: e.examName, date: e.date }))
         }
-        if (mod === 'all' || mod === 'timetable') {
+        if ((mod === 'all' || mod === 'timetable') && canSearch('academic')) {
           const slots = await AcademicTimetableEntry.find({ userId: ctx.userId }).sort({ dayOfWeek: 1, startTime: 1 }).lean()
           out.timetable = slots.filter((s) => matchStr(s.subjectCode) || matchStr(s.dayName)).slice(0, 30).map((s) => ({
             id: String(s._id),
@@ -557,7 +689,7 @@ export async function executeAgentTool(
             classType: s.classType,
           }))
         }
-        if (mod === 'all' || mod === 'calendar') {
+        if ((mod === 'all' || mod === 'calendar') && canSearch('calendar')) {
           const events = await CalendarEvent.find({ userId: ctx.userId }).sort({ startDate: 1 }).limit(20).lean()
           out.calendarEvents = events.filter((e) => matchStr(e.title)).map((e) => ({
             id: String(e._id),
@@ -570,19 +702,110 @@ export async function executeAgentTool(
         return { ok: true, data: out }
       }
 
+      case 'request_vault_access': {
+        const op = normalizeVaultAiOperation(args.operation)
+        const purpose =
+          (typeof args.purpose === 'string' && args.purpose.trim())
+            ? args.purpose.trim().slice(0, 240)
+            : `Perform ${op} on selected Document Vault file(s)`
+        const scope: 'request' | 'conversation' = args.scope === 'conversation' ? 'conversation' : 'request'
+        const rawIds = Array.isArray(args.documentIds)
+          ? args.documentIds.map((id) => String(id).trim()).filter((id) => isValidObjectId(id)).slice(0, 10)
+          : []
+        const q = typeof args.documentQuery === 'string' ? args.documentQuery.trim().toLowerCase() : ''
+
+        const ownedDocs = rawIds.length > 0
+          ? await VaultDocument.find({ _id: { $in: rawIds }, userId: ctx.userId, deleted: false })
+              .select('_id title extension')
+              .lean()
+          : await VaultDocument.find({ userId: ctx.userId, deleted: false })
+              .sort({ updatedAt: -1 })
+              .limit(50)
+              .select('_id title extension')
+              .lean()
+
+        const matched = q
+          ? ownedDocs.filter((d) => `${d.title}.${d.extension}`.toLowerCase().includes(q)).slice(0, 5)
+          : ownedDocs.slice(0, 5)
+
+        if (matched.length === 0) {
+          return {
+            ok: false,
+            error: q
+              ? `No Document Vault files matching "${q}" were found in your account.`
+              : 'No documents found in your Document Vault.',
+          }
+        }
+
+        const now = new Date()
+        const activePerms = await VaultAiPermission.find({
+          userId: ctx.userId,
+          revoked: false,
+          expiresAt: { $gt: now },
+          allowedOperations: op,
+        })
+          .select('documentIds')
+          .lean()
+        const permittedSet = new Set(activePerms.flatMap((p) => p.documentIds))
+        const missingDocs = matched.filter((d) => !permittedSet.has(String(d._id)))
+
+        if (missingDocs.length === 0) {
+          return {
+            ok: true,
+            data: {
+              alreadyPermitted: true,
+              documentIds: matched.map((d) => String(d._id)),
+              operation: op,
+            },
+          }
+        }
+
+        return {
+          ok: true,
+          requiresVaultPermission: true,
+          vaultPermissionRequest: {
+            documents: missingDocs.map((d) => ({
+              id: String(d._id),
+              title: d.title,
+              extension: d.extension,
+            })),
+            operation: op,
+            purpose,
+            scope,
+          },
+        }
+      }
+
       case 'read_permitted_vault_documents': {
         const docIds = Array.isArray(args.documentIds)
           ? args.documentIds.map((id) => String(id).trim()).filter(Boolean).slice(0, 5)
           : []
+        const op = normalizeVaultAiOperation(args.operation)
         if (docIds.length === 0) {
           return { ok: false, error: 'VAULT_PERMISSION_REQUIRED: No Vault document IDs specified.' }
         }
         const results: Array<{ id: string; title: string; extension: string; excerpt: string }> = []
         for (const docId of docIds) {
-          const check = await verifyVaultAiAccess({ userId: ctx.userId, documentId: docId })
+          const check = await verifyVaultAiAccess({ userId: ctx.userId, documentId: docId, operation: op })
           if (!check.allowed) {
+            const meta = isValidObjectId(docId)
+              ? await VaultDocument.findOne({ _id: docId, userId: ctx.userId, deleted: false })
+                  .select('_id title extension')
+                  .lean()
+              : null
             return {
               ok: false,
+              ...(meta
+                ? {
+                    requiresVaultPermission: true,
+                    vaultPermissionRequest: {
+                      documents: [{ id: String(meta._id), title: meta.title, extension: meta.extension }],
+                      operation: op,
+                      purpose: `Perform "${op}" on ${meta.title}.${meta.extension}`,
+                      scope: 'request' as const,
+                    },
+                  }
+                : {}),
               error: `VAULT_PERMISSION_REQUIRED: ${check.reason || 'Explicit permission required for this Vault document.'}`,
             }
           }

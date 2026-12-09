@@ -40,6 +40,12 @@ import { requireAuth }               from '@/lib/session'
 import { connectDB }                 from '@/lib/db'
 import AnalyticsEvent, { TRACKED_SECTIONS } from '@/models/AnalyticsEvent'
 import type { TrackedSection }       from '@/models/AnalyticsEvent'
+import {
+  detectUsagePlatform,
+  recordFeatureUsage,
+  resolveTrackedFeatureKey,
+} from '@/lib/analytics/feature-usage'
+import type { FeatureUsageAction } from '@/models/FeatureUsageEvent'
 import mongoose                      from 'mongoose'
 
 export const dynamic = 'force-dynamic'
@@ -57,16 +63,24 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   // ── Parse body ────────────────────────────────────────────────────────────
   let section: string
+  let action: FeatureUsageAction = 'open'
   try {
     const body = await req.json()
     section = typeof body?.section === 'string' ? body.section.trim() : ''
+    if (
+      typeof body?.action === 'string' &&
+      ['open', 'create', 'update', 'complete', 'delete'].includes(body.action)
+    ) {
+      action = body.action as FeatureUsageAction
+    }
   } catch {
     return new NextResponse(null, { status: 204 })
   }
 
-  // ── Validate section ──────────────────────────────────────────────────────
-  if (!TRACKED_SECTIONS.includes(section as TrackedSection)) {
-    // Unknown section — silently discard, do not error
+  // ── Validate section or feature key ──────────────────────────────────────
+  const featureEntry = resolveTrackedFeatureKey(section)
+  const isLegacySection = TRACKED_SECTIONS.includes(section as TrackedSection)
+  if (!isLegacySection && !featureEntry) {
     return new NextResponse(null, { status: 204 })
   }
 
@@ -79,13 +93,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // ── Persist (duplicate silently ignored) ──────────────────────────────────
   try {
     await connectDB()
-    await AnalyticsEvent.create({
-      userId:     new mongoose.Types.ObjectId(user.userId),
-      section:    section as TrackedSection,
-      dateString,
-      hour,
-      key,
-    })
+    if (isLegacySection && action === 'open') {
+      await AnalyticsEvent.create({
+        userId:     new mongoose.Types.ObjectId(user.userId),
+        section:    section as TrackedSection,
+        dateString,
+        hour,
+        key,
+      }).catch((err: { code?: number }) => {
+        if (err?.code !== 11000) throw err
+      })
+    }
+
+    if (featureEntry) {
+      await recordFeatureUsage({
+        userId: user.userId,
+        featureKey: featureEntry.featureKey,
+        action,
+        platform: detectUsagePlatform(req.headers),
+        dedupKey: `${action}:${user.userId}:${featureEntry.featureKey}:${dateString}:${hour}`,
+        timestamp: now,
+      })
+    }
   } catch (err) {
     // E11000 duplicate key — normal, ignore
     const mongoCode = (err as { code?: number }).code

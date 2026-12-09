@@ -67,7 +67,7 @@ export async function getUserVaultSettings(userId: string, lifeFlowId: string): 
 
 export async function getUserVaultUsage(userId: string, lifeFlowId: string) {
   const uid = new mongoose.Types.ObjectId(userId)
-  const [agg, folderCount, settings] = await Promise.all([
+  const [agg, folderCount, protectedFolderCount, deletedCount, settings] = await Promise.all([
     VaultDocument.aggregate<{
       documentCount: number
       usedBytes: number
@@ -86,6 +86,8 @@ export async function getUserVaultUsage(userId: string, lifeFlowId: string) {
       },
     ]),
     VaultFolder.countDocuments({ userId: uid, deleted: false }),
+    VaultFolder.countDocuments({ userId: uid, deleted: false, pinProtected: true }),
+    VaultDocument.countDocuments({ userId: uid, deleted: true }),
     getUserVaultSettings(userId, lifeFlowId),
   ])
 
@@ -102,6 +104,8 @@ export async function getUserVaultUsage(userId: string, lifeFlowId: string) {
     documentCount: stats.documentCount,
     folderCount,
     protectedCount: stats.protectedCount,
+    protectedFolderCount,
+    deletedCount,
     usedBytes: stats.usedBytes,
     encryptedUsedBytes: stats.encryptedUsedBytes,
     quotaBytes,
@@ -127,6 +131,9 @@ export function serializeVaultDocument(
     textPreview?: string | null
     pinProtected: boolean
     pinVersion: number
+    isFavorite?: boolean
+    deleted?: boolean
+    deletedAt?: Date | string | null
     createdAt: Date | string
     updatedAt: Date | string
   },
@@ -149,6 +156,13 @@ export function serializeVaultDocument(
     pinProtected: Boolean(doc.pinProtected),
     folderPinProtected,
     pinVersion: doc.pinVersion ?? 0,
+    isFavorite: Boolean(doc.isFavorite),
+    deleted: Boolean(doc.deleted),
+    deletedAt: doc.deletedAt
+      ? doc.deletedAt instanceof Date
+        ? doc.deletedAt.toISOString()
+        : String(doc.deletedAt)
+      : null,
     createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
     updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : String(doc.updatedAt),
   }

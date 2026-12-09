@@ -1,10 +1,22 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type VaultAiPermissionScope = 'request' | 'conversation'
+export type VaultAiOperation = 'open' | 'view' | 'read' | 'search' | 'summarize' | 'extract' | 'analyze'
+
+export const VAULT_AI_OPERATIONS: VaultAiOperation[] = [
+  'open',
+  'view',
+  'read',
+  'search',
+  'summarize',
+  'extract',
+  'analyze',
+]
 
 export interface IVaultAiAuditEvent {
   action: 'granted' | 'accessed' | 'revoked' | 'denied'
   documentId?: string
+  operation?: VaultAiOperation
   reason?: string
   at: Date
 }
@@ -14,6 +26,7 @@ export interface IVaultAiPermission extends Document {
   userId: mongoose.Types.ObjectId
   lifeFlowId: string
   documentIds: string[]
+  allowedOperations: VaultAiOperation[]
   scope: VaultAiPermissionScope
   purpose: string
   tokenHash: string
@@ -30,6 +43,12 @@ const VaultAiPermissionSchema = new Schema<IVaultAiPermission>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     lifeFlowId: { type: String, required: true, index: true },
     documentIds: { type: [String], required: true, default: [] },
+    allowedOperations: {
+      type: [String],
+      enum: VAULT_AI_OPERATIONS,
+      required: true,
+      default: ['read'],
+    },
     scope: { type: String, enum: ['request', 'conversation'], default: 'request' },
     purpose: { type: String, required: true, trim: true, maxlength: 240 },
     tokenHash: { type: String, required: true, index: true },
@@ -42,6 +61,7 @@ const VaultAiPermissionSchema = new Schema<IVaultAiPermission>(
           {
             action: { type: String, enum: ['granted', 'accessed', 'revoked', 'denied'], required: true },
             documentId: { type: String },
+            operation: { type: String, enum: VAULT_AI_OPERATIONS },
             reason: { type: String, maxlength: 300 },
             at: { type: Date, default: Date.now },
           },

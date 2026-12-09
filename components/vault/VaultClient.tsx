@@ -1,103 +1,63 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ShieldCheck, Upload, FolderPlus, Search, Lock, Unlock,
-  FileText, Image as ImageIcon, FileSpreadsheet, Archive, File,
-  Eye, Download, Pencil, Trash2, KeyRound, Clock, RefreshCw, X, CheckCircle2,
-} from 'lucide-react'
-import { GlassCard } from '@/components/ui/GlassCard'
-import { GlassButton } from '@/components/ui/GlassButton'
-import { Modal } from '@/components/ui/Modal'
+import { Upload } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
-
-export interface VaultFolderItem {
-  id: string
-  name: string
-  parentId: string | null
-  color: string
-  pinProtected: boolean
-  pinVersion: number
-  createdAt: string
-}
-
-export interface VaultDocItem {
-  id: string
-  folderId: string | null
-  title: string
-  originalFilename: string
-  extension: string
-  mimeType: string
-  sizeBytes: number
-  checksumSha256: string
-  tags: string[]
-  description: string
-  textPreview: string | null
-  pinProtected: boolean
-  folderPinProtected: boolean
-  pinVersion: number
-  createdAt: string
-  updatedAt: string
-}
-
-export interface VaultUsageInfo {
-  documentCount: number
-  folderCount: number
-  protectedCount: number
-  usedBytes: number
-  encryptedUsedBytes: number
-  quotaBytes: number
-  maxFileBytes: number
-  utilizationPct: number
-  autoLockMinutes: number
-  storageProvider: string
-}
-
-interface VaultLogItem {
-  _id: string
-  action: string
-  outcome: string
-  platform: string
-  reason?: string | null
-  sizeBytes?: number | null
-  createdAt: string
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  const value = bytes / Math.pow(1024, idx)
-  return `${value >= 10 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`
-}
-
-function renderFileIcon(ext: string) {
-  if (['jpg', 'jpeg', 'png', 'heic'].includes(ext)) return <ImageIcon size={18} className="text-sky-500" />
-  if (['xls', 'xlsx'].includes(ext)) return <FileSpreadsheet size={18} className="text-emerald-500" />
-  if (ext === 'zip') return <Archive size={18} className="text-amber-500" />
-  if (['pdf', 'doc', 'docx', 'ppt', 'pptx', 'txt'].includes(ext)) return <FileText size={18} className="text-blue-500" />
-  return <File size={18} className="text-slate-400" />
-}
+import { VaultSidebar } from './VaultSidebar'
+import { VaultToolbar } from './VaultToolbar'
+import { VaultBrowser } from './VaultBrowser'
+import { VaultPreviewModal } from './VaultPreviewModal'
+import { VaultSecurityDrawer } from './VaultSecurityDrawer'
+import { VaultModals } from './VaultModals'
+import type {
+  VaultDocItem,
+  VaultFolderItem,
+  VaultLogItem,
+  VaultSidebarSection,
+  VaultSortBy,
+  VaultSortOrder,
+  VaultUsageInfo,
+  VaultViewMode,
+} from './types'
 
 export function VaultClient() {
   const { success, error: toastError, info } = useToast()
+  const toastErrorRef = useRef(toastError)
+  useEffect(() => {
+    toastErrorRef.current = toastError
+  }, [toastError])
 
   const [documents, setDocuments] = useState<VaultDocItem[]>([])
   const [folders, setFolders] = useState<VaultFolderItem[]>([])
   const [usage, setUsage] = useState<VaultUsageInfo | null>(null)
   const [recentLogs, setRecentLogs] = useState<VaultLogItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [page, setPage] = useState(1)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
 
+  // Apple Files Navigation & View State
+  const [section, setSection] = useState<VaultSidebarSection>('all')
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
-  const [selectedFolder, setSelectedFolder] = useState<string>('all')
-  const [extFilter, setExtFilter] = useState<string>('all')
-  const [showLogs, setShowLogs] = useState(false)
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [viewMode, setViewMode] = useState<VaultViewMode>('grid')
+  const [sortBy, setSortBy] = useState<VaultSortBy>('date')
+  const [sortOrder, setSortOrder] = useState<VaultSortOrder>('desc')
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [securityOpen, setSecurityOpen] = useState(false)
 
-  // Unlocked PIN tickets stored strictly in memory — wiped on auto-lock or page leave
+  // Multi-selection
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set())
+
+  // Short-lived in-memory unlock tickets (never persisted to disk/localStorage)
   const [docTickets, setDocTickets] = useState<Record<string, string>>({})
   const [folderTickets, setFolderTickets] = useState<Record<string, string>>({})
 
-  // Drag & drop + Upload UI state
+  // Drag & drop + Upload state
   const [dragActive, setDragActive] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [queuedFiles, setQueuedFiles] = useState<File[]>([])
@@ -108,49 +68,73 @@ export function VaultClient() {
   const [uploadFolderId, setUploadFolderId] = useState<string>('root')
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [failedRetryFiles, setFailedRetryFiles] = useState<File[]>([])
+  const uploadInFlightRef = useRef(false)
 
-  // Modals
+  // Folder Modal
   const [folderModalOpen, setFolderModalOpen] = useState(false)
-  const [newFolderName, setNewFolderName] = useState('')
-  const [newFolderPin, setNewFolderPin] = useState('')
+  const [editingFolder, setEditingFolder] = useState<VaultFolderItem | null>(null)
+  const [folderNameInput, setFolderNameInput] = useState('')
+  const [folderPinInput, setFolderPinInput] = useState('')
 
+  // PIN Unlock Modal
+  const [unlockPrompt, setUnlockPrompt] = useState<{
+    kind: 'doc' | 'folder'
+    id: string
+    label: string
+    pendingAction?: (ticket: string) => void
+  } | null>(null)
+  const [unlockPinInput, setUnlockPinInput] = useState('')
+  const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [unlockBusy, setUnlockBusy] = useState(false)
+
+  // Edit Metadata Modal
   const [editDoc, setEditDoc] = useState<VaultDocItem | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editDescription, setEditDescription] = useState('')
   const [editTags, setEditTags] = useState('')
-  const [editFolderId, setEditFolderId] = useState<string>('root')
+  const [editFolderId, setEditFolderId] = useState('root')
 
+  // Manage PIN Modal
   const [pinDoc, setPinDoc] = useState<VaultDocItem | null>(null)
   const [pinAction, setPinAction] = useState<'set' | 'change' | 'remove'>('set')
   const [currentPinInput, setCurrentPinInput] = useState('')
   const [newPinInput, setNewPinInput] = useState('')
   const [accountPwInput, setAccountPwInput] = useState('')
 
-  const [unlockPrompt, setUnlockPrompt] = useState<{
-    kind: 'doc' | 'folder'
-    id: string
-    label: string
-    pendingAction?: () => void
-  } | null>(null)
-  const [unlockPinInput, setUnlockPinInput] = useState('')
-  const [unlockBusy, setUnlockBusy] = useState(false)
-
+  // Preview Modal
   const [previewState, setPreviewState] = useState<{
     doc: VaultDocItem
     objectUrl: string | null
     textContent: string | null
   } | null>(null)
 
-  const [deleteTarget, setDeleteTarget] = useState<VaultDocItem | null>(null)
+  // Delete Confirm Modal
+  const [deleteConfirm, setDeleteConfirm] = useState<{ doc: VaultDocItem; permanent: boolean } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const autoLockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const activeFetchRef = useRef<AbortController | null>(null)
 
-  const lockAllTickets = useCallback((silent = false) => {
-    setDocTickets({})
-    setFolderTickets({})
-    if (!silent) info('Vault tickets locked.')
-  }, [info])
+  // Debounce search input
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 220)
+    return () => clearTimeout(t)
+  }, [search])
+
+  const unlockedTicketCount = Object.keys(docTickets).length + Object.keys(folderTickets).length
+
+  const lockAllTickets = useCallback(
+    (silent = false) => {
+      setDocTickets({})
+      setFolderTickets({})
+      setPreviewState((prev) => {
+        if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl)
+        return null
+      })
+      if (!silent) info('All Vault PIN tickets locked.')
+    },
+    [info],
+  )
 
   const resetAutoLockTimer = useCallback(() => {
     if (autoLockTimerRef.current) clearTimeout(autoLockTimerRef.current)
@@ -168,49 +152,195 @@ export function VaultClient() {
     }
   }, [docTickets, folderTickets, resetAutoLockTimer])
 
-  const fetchVault = useCallback(async () => {
-    setLoading(true)
-    try {
-      const params = new URLSearchParams()
-      if (search.trim()) params.set('q', search.trim())
-      if (selectedFolder !== 'all') params.set('folderId', selectedFolder)
-      if (extFilter !== 'all') params.set('extension', extFilter)
+  // Clear preview blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (previewState?.objectUrl) URL.revokeObjectURL(previewState.objectUrl)
+    }
+  }, [previewState])
 
-      const [docsRes, usageRes] = await Promise.all([
-        fetch(`/api/vault/documents?${params.toString()}`, { cache: 'no-store' }),
-        fetch('/api/vault/usage', { cache: 'no-store' }),
-      ])
-      if (docsRes.ok) {
+  const fetchVault = useCallback(
+    async (opts?: { append?: boolean; targetPage?: number; isRefresh?: boolean }) => {
+      const append = Boolean(opts?.append)
+      const targetPage = opts?.targetPage ?? 1
+
+      if (!append) {
+        activeFetchRef.current?.abort()
+      }
+      const controller = new AbortController()
+      if (!append) {
+        activeFetchRef.current = controller
+      }
+      const timeoutId = setTimeout(() => controller.abort(), 15000)
+
+      if (append) {
+        setLoadingMore(true)
+      } else if (opts?.isRefresh) {
+        setRefreshing(true)
+      } else {
+        setLoading(true)
+      }
+      setLoadError(null)
+
+      try {
+        const params = new URLSearchParams()
+        if (debouncedSearch) params.set('q', debouncedSearch)
+        if (section === 'folder' && selectedFolderId) {
+          params.set('folderId', selectedFolderId)
+        } else if (section === 'favorites') {
+          params.set('view', 'favorites')
+        } else if (section === 'trash') {
+          params.set('view', 'trash')
+        } else if (section === 'recents') {
+          params.set('view', 'recents')
+        }
+        params.set('sort', sortBy)
+        params.set('order', sortOrder)
+        params.set('page', String(targetPage))
+        params.set('limit', '60')
+
+        const [docsRes, usageRes] = await Promise.all([
+          fetch(`/api/vault/documents?${params.toString()}`, {
+            cache: 'no-store',
+            signal: controller.signal,
+          }),
+          fetch('/api/vault/usage', {
+            cache: 'no-store',
+            signal: controller.signal,
+          }),
+        ])
+
+        if (!docsRes.ok) {
+          const errBody = (await docsRes.json().catch(() => ({}))) as { error?: string }
+          throw new Error(errBody.error || `Vault request failed (${docsRes.status})`)
+        }
+
         const data = (await docsRes.json()) as {
           documents: VaultDocItem[]
           folders: VaultFolderItem[]
           usage: VaultUsageInfo
+          pagination?: { page: number; hasMore: boolean }
         }
-        setDocuments(data.documents)
+
+        setDocuments((prev) => (append ? [...prev, ...data.documents] : data.documents))
         setFolders(data.folders)
         setUsage(data.usage)
+        setPage(data.pagination?.page ?? targetPage)
+        setHasMore(Boolean(data.pagination?.hasMore))
+
+        if (usageRes.ok) {
+          const uData = (await usageRes.json()) as { recentLogs?: VaultLogItem[] }
+          setRecentLogs(uData.recentLogs ?? [])
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          // Only surface timeout if this controller wasn't superseded by a newer request
+          if (activeFetchRef.current === controller) {
+            setLoadError('Request timed out while loading your Document Vault. Please retry.')
+          }
+          return
+        }
+        const msg = err instanceof Error ? err.message : 'Failed to load Document Vault.'
+        setLoadError(msg)
+        toastErrorRef.current(msg)
+      } finally {
+        clearTimeout(timeoutId)
+        setLoading(false)
+        setRefreshing(false)
+        setLoadingMore(false)
       }
-      if (usageRes.ok) {
-        const uData = (await usageRes.json()) as { recentLogs?: VaultLogItem[] }
-        setRecentLogs(uData.recentLogs ?? [])
-      }
-    } catch {
-      toastError('Failed to load Document Vault.')
-    } finally {
-      setLoading(false)
-    }
-  }, [search, selectedFolder, extFilter, toastError])
+    },
+    [debouncedSearch, section, selectedFolderId, sortBy, sortOrder],
+  )
 
   useEffect(() => {
-    void fetchVault()
+    setSelectedDocIds(new Set())
+    void fetchVault({ targetPage: 1 })
   }, [fetchVault])
 
-  const executeUpload = (filesToSend: File[]) => {
-    if (filesToSend.length === 0) return
-    const fd = new FormData()
-    for (const f of filesToSend) {
-      fd.append('files', f)
+  // Breadcrumb path
+  const breadcrumbs = useMemo(() => {
+    if (section === 'recents') return [{ id: null, label: 'Recents' }]
+    if (section === 'favorites') return [{ id: null, label: 'Favorites' }]
+    if (section === 'trash') return [{ id: null, label: 'Recently Deleted' }]
+
+    const base: Array<{ id: string | null; label: string }> = [{ id: null, label: 'All Documents' }]
+    if (section === 'folder' && selectedFolderId) {
+      const folderMap = new Map(folders.map((f) => [f.id, f]))
+      const chain: VaultFolderItem[] = []
+      let curr: VaultFolderItem | undefined = folderMap.get(selectedFolderId)
+      while (curr) {
+        chain.unshift(curr)
+        curr = curr.parentId ? folderMap.get(curr.parentId) : undefined
+      }
+      for (const f of chain) {
+        base.push({ id: f.id, label: f.name })
+      }
     }
+    return base
+  }, [section, selectedFolderId, folders])
+
+  // Subfolders visible in the current folder view
+  const visibleFolders = useMemo(() => {
+    if (debouncedSearch || section === 'recents' || section === 'favorites' || section === 'trash') {
+      return []
+    }
+    const parentTarget = section === 'folder' ? selectedFolderId : null
+    const list = folders.filter((f) => (f.parentId ?? null) === parentTarget)
+    return [...list].sort((a, b) =>
+      sortOrder === 'asc' ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name),
+    )
+  }, [debouncedSearch, section, selectedFolderId, folders, sortOrder])
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (previewState) {
+          if (previewState.objectUrl) URL.revokeObjectURL(previewState.objectUrl)
+          setPreviewState(null)
+        } else if (selectionMode || selectedDocIds.size > 0) {
+          setSelectionMode(false)
+          setSelectedDocIds(new Set())
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        const tag = (document.activeElement?.tagName ?? '').toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && documents.length > 0) {
+          e.preventDefault()
+          setSelectionMode(true)
+          setSelectedDocIds(new Set(documents.map((d) => d.id)))
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [previewState, selectionMode, selectedDocIds.size, documents])
+
+  const handleOpenFolder = (folder: VaultFolderItem) => {
+    if (folder.pinProtected && !folderTickets[folder.id]) {
+      setUnlockPinInput('')
+      setUnlockError(null)
+      setUnlockPrompt({
+        kind: 'folder',
+        id: folder.id,
+        label: folder.name,
+        pendingAction: () => {
+          setSection('folder')
+          setSelectedFolderId(folder.id)
+        },
+      })
+      return
+    }
+    setSection('folder')
+    setSelectedFolderId(folder.id)
+  }
+
+  const executeUpload = (filesToSend: File[]) => {
+    if (filesToSend.length === 0 || uploadInFlightRef.current) return
+    uploadInFlightRef.current = true
+
+    const fd = new FormData()
+    for (const f of filesToSend) fd.append('files', f)
     if (uploadFolderId && uploadFolderId !== 'root') fd.append('folderId', uploadFolderId)
     if (uploadTitle.trim() && filesToSend.length === 1) fd.append('title', uploadTitle.trim())
     if (uploadDescription.trim()) fd.append('description', uploadDescription.trim())
@@ -221,11 +351,10 @@ export function VaultClient() {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/vault/documents')
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        setUploadProgress(Math.round((ev.loaded / ev.total) * 100))
-      }
+      if (ev.lengthComputable) setUploadProgress(Math.round((ev.loaded / ev.total) * 100))
     }
     xhr.onload = () => {
+      uploadInFlightRef.current = false
       setUploadProgress(null)
       try {
         const data = JSON.parse(xhr.responseText || '{}') as {
@@ -234,8 +363,7 @@ export function VaultClient() {
           rejectedFiles?: Array<{ filename: string; reason: string }>
         }
         if (xhr.status >= 200 && xhr.status < 300) {
-          const count = data.documents?.length ?? filesToSend.length
-          success(`Encrypted and stored ${count} document(s).`)
+          success(`Encrypted and stored ${data.documents?.length ?? filesToSend.length} document(s).`)
           if (data.rejectedFiles && data.rejectedFiles.length > 0) {
             toastError(
               `Rejected: ${data.rejectedFiles.map((r) => `${r.filename} (${r.reason})`).join('; ')}`,
@@ -248,7 +376,7 @@ export function VaultClient() {
           setUploadDescription('')
           setUploadPin('')
           setUploadOpen(false)
-          void fetchVault()
+          void fetchVault({ targetPage: 1 })
         } else {
           setFailedRetryFiles(filesToSend)
           toastError(data.error || 'Upload failed.')
@@ -259,9 +387,10 @@ export function VaultClient() {
       }
     }
     xhr.onerror = () => {
+      uploadInFlightRef.current = false
       setUploadProgress(null)
       setFailedRetryFiles(filesToSend)
-      toastError('Network error during upload. You can retry without re-selecting files.')
+      toastError('Network error during upload. Click Retry to resend.')
     }
     xhr.send(fd)
   }
@@ -270,7 +399,7 @@ export function VaultClient() {
     if (!filesList || filesList.length === 0) return
     const next = Array.from(filesList).slice(0, 10)
     setQueuedFiles(next)
-    setUploadFolderId(selectedFolder === 'all' ? 'root' : selectedFolder)
+    setUploadFolderId(section === 'folder' && selectedFolderId ? selectedFolderId : 'root')
     setUploadOpen(true)
   }
 
@@ -293,92 +422,67 @@ export function VaultClient() {
   ) => {
     if (doc.pinProtected && !(overrideDocTicket ?? docTickets[doc.id])) {
       setUnlockPinInput('')
+      setUnlockError(null)
       setUnlockPrompt({
         kind: 'doc',
         id: doc.id,
         label: doc.title,
-        pendingAction: () => {
-          void handleAccessDocument(doc, mode)
-        },
+        pendingAction: (t) => void handleAccessDocument(doc, mode, t, overrideFolderTicket),
       })
       return
     }
     if (doc.folderPinProtected && doc.folderId && !(overrideFolderTicket ?? folderTickets[doc.folderId])) {
-      const folderName = folders.find((f) => f.id === doc.folderId)?.name ?? 'Protected Folder'
+      const folder = folders.find((f) => f.id === doc.folderId)
       setUnlockPinInput('')
+      setUnlockError(null)
       setUnlockPrompt({
         kind: 'folder',
         id: doc.folderId,
-        label: folderName,
-        pendingAction: () => {
-          void handleAccessDocument(doc, mode)
-        },
+        label: folder?.name || 'Protected Folder',
+        pendingAction: (ft) => void handleAccessDocument(doc, mode, overrideDocTicket, ft),
       })
       return
     }
 
     try {
-      resetAutoLockTimer()
       const res = await fetch(
         `/api/vault/documents/${doc.id}/download?mode=${mode === 'preview' ? 'inline' : 'attachment'}`,
-        {
-          headers: buildAuthHeaders(doc, overrideDocTicket, overrideFolderTicket),
-          cache: 'no-store',
-        },
+        { headers: buildAuthHeaders(doc, overrideDocTicket, overrideFolderTicket) },
       )
-      if (res.status === 403) {
-        const errData = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-        if (errData.code === 'VAULT_FOLDER_PIN_REQUIRED' && doc.folderId) {
-          setFolderTickets((prev) => {
-            const copy = { ...prev }
-            delete copy[doc.folderId!]
-            return copy
-          })
-          setUnlockPrompt({ kind: 'folder', id: doc.folderId, label: 'Folder PIN required' })
-          return
-        }
-        setDocTickets((prev) => {
-          const copy = { ...prev }
-          delete copy[doc.id]
-          return copy
-        })
-        setUnlockPrompt({ kind: 'doc', id: doc.id, label: doc.title })
-        return
-      }
       if (!res.ok) {
-        toastError('Unable to stream decrypted document.')
+        const err = (await res.json().catch(() => ({}))) as { error?: string }
+        toastError(err.error || 'Failed to decrypt document.')
         return
       }
-
       const blob = await res.blob()
-      if (mode === 'preview') {
-        if (doc.extension === 'txt') {
-          const textContent = await blob.text()
-          setPreviewState({ doc, objectUrl: null, textContent })
-        } else {
-          const objectUrl = URL.createObjectURL(blob)
-          setPreviewState({ doc, objectUrl, textContent: null })
-        }
+      if (mode === 'download') {
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = doc.originalFilename
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 5000)
         return
       }
 
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = doc.originalFilename
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 10_000)
-      success(`Downloaded ${doc.originalFilename}`)
+      if (doc.extension === 'txt') {
+        const textContent = await blob.text()
+        setPreviewState({ doc, objectUrl: null, textContent })
+      } else {
+        const objectUrl = URL.createObjectURL(blob)
+        setPreviewState({ doc, objectUrl, textContent: null })
+      }
     } catch {
-      toastError('Document request failed.')
+      toastError('Network error while decrypting document.')
     }
   }
 
   const handleSubmitUnlock = async () => {
     if (!unlockPrompt || !unlockPinInput.trim()) return
     setUnlockBusy(true)
+    setUnlockError(null)
     try {
       const endpoint =
         unlockPrompt.kind === 'doc'
@@ -389,813 +493,535 @@ export function VaultClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: unlockPinInput.trim() }),
       })
-      const data = (await res.json()) as {
-        ticket?: string
-        folderTicket?: string
-        error?: string
-      }
-      if (!res.ok) {
-        toastError(data.error || 'Incorrect PIN.')
+      const data = (await res.json().catch(() => ({}))) as { ticket?: string; error?: string }
+      if (!res.ok || !data.ticket) {
+        setUnlockError(data.error || 'Invalid PIN.')
         return
       }
-      const nextDocTicket = unlockPrompt.kind === 'doc' ? data.ticket : undefined
-      const nextFolderTicket = unlockPrompt.kind === 'folder' ? data.folderTicket : undefined
-      if (nextDocTicket) {
-        setDocTickets((prev) => ({ ...prev, [unlockPrompt.id]: nextDocTicket }))
+      if (unlockPrompt.kind === 'doc') {
+        setDocTickets((prev) => ({ ...prev, [unlockPrompt.id]: data.ticket! }))
+      } else {
+        setFolderTickets((prev) => ({ ...prev, [unlockPrompt.id]: data.ticket! }))
       }
-      if (nextFolderTicket) {
-        setFolderTickets((prev) => ({ ...prev, [unlockPrompt.id]: nextFolderTicket }))
-      }
-      const targetDoc =
-        unlockPrompt.kind === 'doc' ? documents.find((d) => d.id === unlockPrompt.id) : undefined
       const pending = unlockPrompt.pendingAction
+      const ticket = data.ticket
       setUnlockPrompt(null)
       setUnlockPinInput('')
-      success('Unlocked securely.')
-      if (targetDoc && pending) {
-        void handleAccessDocument(targetDoc, 'preview', nextDocTicket, nextFolderTicket)
-      }
+      if (pending) pending(ticket)
+    } catch {
+      setUnlockError('Failed to verify PIN.')
     } finally {
       setUnlockBusy(false)
     }
   }
 
-  const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return
-    const res = await fetch('/api/vault/folders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newFolderName.trim(),
-        pin: newFolderPin.trim() || undefined,
-      }),
-    })
-    const data = (await res.json()) as { error?: string }
-    if (!res.ok) {
-      toastError(data.error || 'Unable to create folder.')
+  const handleSaveFolder = async () => {
+    if (!folderNameInput.trim()) {
+      toastError('Folder name is required.')
       return
     }
-    success('Folder created.')
-    setNewFolderName('')
-    setNewFolderPin('')
-    setFolderModalOpen(false)
-    void fetchVault()
-  }
-
-  const handleSaveDocMeta = async () => {
-    if (!editDoc) return
-    const res = await fetch(`/api/vault/documents/${editDoc.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: editTitle.trim(),
-        description: editDescription.trim(),
-        tags: editTags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean),
-        folderId: editFolderId === 'root' ? null : editFolderId,
-      }),
-    })
-    const data = (await res.json()) as { error?: string }
-    if (!res.ok) {
-      toastError(data.error || 'Unable to update document.')
-      return
+    try {
+      const res = editingFolder
+        ? await fetch(`/api/vault/folders/${editingFolder.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: folderNameInput.trim() }),
+          })
+        : await fetch('/api/vault/folders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: folderNameInput.trim(),
+              parentId: section === 'folder' ? selectedFolderId : null,
+              pin: folderPinInput.trim() || undefined,
+            }),
+          })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        toastError(data.error || 'Folder operation failed.')
+        return
+      }
+      success(editingFolder ? 'Folder renamed.' : 'Folder created.')
+      setFolderModalOpen(false)
+      setEditingFolder(null)
+      setFolderNameInput('')
+      setFolderPinInput('')
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while saving folder.')
     }
-    success('Document updated.')
-    setEditDoc(null)
-    void fetchVault()
   }
 
-  const handleSavePinAction = async () => {
+  const handleDeleteFolder = async (folder: VaultFolderItem) => {
+    try {
+      const res = await fetch(`/api/vault/folders/${folder.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        toastError('Failed to delete folder.')
+        return
+      }
+      success(`Deleted folder "${folder.name}". Documents were moved safely to All Documents.`)
+      if (selectedFolderId === folder.id) {
+        setSection('all')
+        setSelectedFolderId(null)
+      }
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while deleting folder.')
+    }
+  }
+
+  const handleToggleFavorite = async (doc: VaultDocItem) => {
+    try {
+      const res = await fetch(`/api/vault/documents/${doc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isFavorite: !doc.isFavorite }),
+      })
+      if (!res.ok) {
+        toastError('Failed to update favorite status.')
+        return
+      }
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === doc.id ? { ...d, isFavorite: !doc.isFavorite } : d)),
+      )
+      setPreviewState((prev) =>
+        prev && prev.doc.id === doc.id
+          ? { ...prev, doc: { ...prev.doc, isFavorite: !doc.isFavorite } }
+          : prev,
+      )
+    } catch {
+      toastError('Network error while updating favorite.')
+    }
+  }
+
+  const handleSaveEditDoc = async () => {
+    if (!editDoc || !editTitle.trim()) return
+    try {
+      const res = await fetch(`/api/vault/documents/${editDoc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          description: editDescription.trim(),
+          tags: editTags
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+          folderId: editFolderId === 'root' ? null : editFolderId,
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        toastError(data.error || 'Failed to update document.')
+        return
+      }
+      success('Document updated.')
+      setEditDoc(null)
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while updating document.')
+    }
+  }
+
+  const handleSubmitManagePin = async () => {
     if (!pinDoc) return
-    const res = await fetch(`/api/vault/documents/${pinDoc.id}/pin`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: pinAction,
-        currentPin: currentPinInput.trim() || undefined,
-        newPin: newPinInput.trim() || undefined,
-        accountPassword: accountPwInput || undefined,
-      }),
-    })
-    const data = (await res.json()) as { error?: string }
-    if (!res.ok) {
-      toastError(data.error || 'Unable to update PIN.')
-      return
+    try {
+      const res = await fetch(`/api/vault/documents/${pinDoc.id}/pin`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: pinAction,
+          currentPin: currentPinInput.trim() || undefined,
+          newPin: newPinInput.trim() || undefined,
+          accountPassword: accountPwInput || undefined,
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        toastError(data.error || 'Failed to update PIN.')
+        return
+      }
+      success(pinAction === 'remove' ? 'PIN lock removed.' : 'Document PIN updated.')
+      setDocTickets((prev) => {
+        const next = { ...prev }
+        delete next[pinDoc.id]
+        return next
+      })
+      setPinDoc(null)
+      setCurrentPinInput('')
+      setNewPinInput('')
+      setAccountPwInput('')
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while updating PIN.')
     }
-    setDocTickets((prev) => {
-      const next = { ...prev }
-      delete next[pinDoc.id]
-      return next
-    })
-    success('Document PIN settings updated.')
-    setPinDoc(null)
-    setCurrentPinInput('')
-    setNewPinInput('')
-    setAccountPwInput('')
-    void fetchVault()
   }
 
-  const handleDeleteDoc = async () => {
-    if (!deleteTarget) return
-    const res = await fetch(`/api/vault/documents/${deleteTarget.id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      toastError('Failed to delete document.')
-      return
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirm) return
+    const { doc, permanent } = deleteConfirm
+    try {
+      const res = await fetch(
+        `/api/vault/documents/${doc.id}${permanent ? '?permanent=true' : ''}`,
+        { method: 'DELETE' },
+      )
+      if (!res.ok) {
+        toastError('Failed to delete document.')
+        return
+      }
+      success(permanent ? 'Document permanently deleted.' : 'Moved to Recently Deleted.')
+      setDeleteConfirm(null)
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while deleting document.')
     }
-    success('Document permanently deleted.')
-    setDeleteTarget(null)
-    void fetchVault()
   }
 
-  const handleUpdateAutoLock = async (minutes: number) => {
-    const res = await fetch('/api/vault/usage', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ autoLockMinutes: minutes }),
-    })
-    if (res.ok) {
+  const handleRestoreDoc = async (doc: VaultDocItem) => {
+    try {
+      const res = await fetch(`/api/vault/documents/${doc.id}/restore`, { method: 'POST' })
+      if (!res.ok) {
+        toastError('Failed to restore document.')
+        return
+      }
+      success(`Restored "${doc.title}".`)
+      void fetchVault({ targetPage: 1 })
+    } catch {
+      toastError('Network error while restoring document.')
+    }
+  }
+
+  const handleChangeAutoLock = async (minutes: number) => {
+    try {
+      const res = await fetch('/api/vault/usage', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoLockMinutes: minutes }),
+      })
+      if (!res.ok) {
+        toastError('Failed to update auto-lock setting.')
+        return
+      }
       const data = (await res.json()) as { usage: VaultUsageInfo }
       setUsage(data.usage)
-      success(`Vault auto-lock set to ${minutes} minute(s).`)
+      success(`Auto-lock set to ${minutes} minute(s).`)
+    } catch {
+      toastError('Network error while updating auto-lock.')
     }
   }
 
-  const unlockedCount = useMemo(
-    () => Object.keys(docTickets).length + Object.keys(folderTickets).length,
-    [docTickets, folderTickets],
-  )
+  const handleBatchFavorite = async (favorite: boolean) => {
+    const ids = Array.from(selectedDocIds)
+    await Promise.all(
+      ids.map((id) =>
+        fetch(`/api/vault/documents/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ isFavorite: favorite }),
+        }),
+      ),
+    )
+    setSelectedDocIds(new Set())
+    setSelectionMode(false)
+    void fetchVault({ targetPage: 1 })
+  }
+
+  const handleBatchDelete = async (permanent: boolean) => {
+    const ids = Array.from(selectedDocIds)
+    await Promise.all(
+      ids.map((id) =>
+        fetch(`/api/vault/documents/${id}${permanent ? '?permanent=true' : ''}`, {
+          method: 'DELETE',
+        }),
+      ),
+    )
+    success(permanent ? `Permanently deleted ${ids.length} item(s).` : `Moved ${ids.length} item(s) to Recently Deleted.`)
+    setSelectedDocIds(new Set())
+    setSelectionMode(false)
+    void fetchVault({ targetPage: 1 })
+  }
+
+  const handleBatchRestore = async () => {
+    const ids = Array.from(selectedDocIds)
+    await Promise.all(ids.map((id) => fetch(`/api/vault/documents/${id}/restore`, { method: 'POST' })))
+    success(`Restored ${ids.length} item(s).`)
+    setSelectedDocIds(new Set())
+    setSelectionMode(false)
+    void fetchVault({ targetPage: 1 })
+  }
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <ShieldCheck size={22} className="text-blue-500" />
-            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Secure Document Vault
-            </h1>
+    <div
+      className="relative flex gap-3 min-h-[640px] lg:h-[calc(100vh-2.25rem)] bg-transparent"
+      onDragOver={(e) => {
+        e.preventDefault()
+        setDragActive(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragActive(false)
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        setDragActive(false)
+        handleDropFiles(e.dataTransfer.files)
+      }}
+    >
+      {/* Hidden File Picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleDropFiles(e.target.files)
+          e.target.value = ''
+        }}
+      />
+
+      {/* Drag & Drop Overlay */}
+      {dragActive && (
+        <div className="absolute inset-0 z-40 bg-[#007AFF]/12 backdrop-blur-xs border-2 border-dashed border-[#007AFF] rounded-2xl flex flex-col items-center justify-center gap-2 pointer-events-none">
+          <div className="w-14 h-14 rounded-2xl bg-[#007AFF] text-white flex items-center justify-center shadow-lg">
+            <Upload size={26} />
           </div>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
-            Encrypted private files with optional PIN locks and authenticated streaming.
-          </p>
+          <p className="text-sm font-semibold text-[#007AFF]">Drop files to encrypt and store in Vault</p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {unlockedCount > 0 && (
-            <GlassButton variant="secondary" size="sm" icon={<Lock size={14} />} onClick={() => lockAllTickets(false)}>
-              Lock All ({unlockedCount})
-            </GlassButton>
-          )}
-          <GlassButton variant="secondary" size="sm" icon={<FolderPlus size={14} />} onClick={() => setFolderModalOpen(true)}>
-            New Folder
-          </GlassButton>
-          <GlassButton
-            variant="primary"
-            size="sm"
-            icon={<Upload size={14} />}
-            onClick={() => {
-              setUploadFolderId(selectedFolder === 'all' ? 'root' : selectedFolder)
-              setUploadOpen(true)
-            }}
-          >
-            Upload Files
-          </GlassButton>
-        </div>
-      </div>
-
-      {/* Storage & Auto-Lock Banner */}
-      {usage && (
-        <GlassCard className="p-4">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div className="flex-1 space-y-2">
-              <div className="flex items-center justify-between text-xs font-medium">
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  Storage Used: {formatBytes(usage.usedBytes)} of {formatBytes(usage.quotaBytes)} ({usage.utilizationPct}%)
-                </span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {usage.documentCount} files • {usage.protectedCount} PIN-locked • AES-256-GCM
-                </span>
-              </div>
-              <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--glass-subtle-bg)' }}>
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{
-                    width: `${Math.max(2, usage.utilizationPct)}%`,
-                    background: usage.utilizationPct > 85 ? '#ef4444' : 'var(--accent)',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 text-xs">
-              <label className="flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                <Clock size={13} />
-                Auto-lock:
-                <select
-                  value={usage.autoLockMinutes}
-                  onChange={(e) => void handleUpdateAutoLock(Number(e.target.value))}
-                  className="glass-input rounded-lg px-2 py-1 text-xs"
-                >
-                  {[1, 5, 10, 15, 30, 60].map((m) => (
-                    <option key={m} value={m}>{m} min</option>
-                  ))}
-                </select>
-              </label>
-              <GlassButton variant="ghost" size="xs" onClick={() => setShowLogs((v) => !v)}>
-                {showLogs ? 'Hide Activity' : 'Audit Activity'}
-              </GlassButton>
-            </div>
-          </div>
-        </GlassCard>
       )}
 
-      {/* Drag & Drop Dropzone */}
-      <div
-        onDragOver={(e) => {
-          e.preventDefault()
-          setDragActive(true)
+      {/* Apple Files Sidebar */}
+      <VaultSidebar
+        section={section}
+        selectedFolderId={selectedFolderId}
+        folders={folders}
+        usage={usage}
+        unlockedTicketCount={unlockedTicketCount}
+        onSelectSection={(nextSection, nextFolderId) => {
+          setSection(nextSection)
+          setSelectedFolderId(nextFolderId ?? null)
         }}
-        onDragLeave={() => setDragActive(false)}
-        onDrop={(e) => {
-          e.preventDefault()
-          setDragActive(false)
-          handleDropFiles(e.dataTransfer.files)
+        onOpenSecurity={() => setSecurityOpen(true)}
+        onLockAll={() => lockAllTickets(false)}
+        onRenameFolder={(folder) => {
+          setEditingFolder(folder)
+          setFolderNameInput(folder.name)
+          setFolderPinInput('')
+          setFolderModalOpen(true)
         }}
-        onClick={() => fileInputRef.current?.click()}
-        className="glass-subtle rounded-2xl p-5 text-center cursor-pointer transition-all border border-dashed"
-        style={{
-          borderColor: dragActive ? 'var(--accent)' : 'var(--glass-border)',
-          background: dragActive ? 'rgba(37,99,235,0.08)' : undefined,
-        }}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            handleDropFiles(e.target.files)
-            e.target.value = ''
+        onDeleteFolder={(folder) => void handleDeleteFolder(folder)}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 rounded-2xl bg-white/45 dark:bg-zinc-900/45 backdrop-blur-xl overflow-hidden">
+        <VaultToolbar
+          breadcrumbs={breadcrumbs}
+          onNavigateCrumb={(fid) => {
+            if (fid === null) {
+              setSection('all')
+              setSelectedFolderId(null)
+            } else {
+              setSection('folder')
+              setSelectedFolderId(fid)
+            }
           }}
+          search={search}
+          onSearchChange={setSearch}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          sortBy={sortBy}
+          sortOrder={sortOrder}
+          onSortChange={(by, order) => {
+            setSortBy(by)
+            setSortOrder(order)
+          }}
+          refreshing={refreshing}
+          onRefresh={() => void fetchVault({ targetPage: 1, isRefresh: true })}
+          onNewFolder={() => {
+            setEditingFolder(null)
+            setFolderNameInput('')
+            setFolderPinInput('')
+            setFolderModalOpen(true)
+          }}
+          onOpenUpload={() => {
+            setUploadFolderId(section === 'folder' && selectedFolderId ? selectedFolderId : 'root')
+            setUploadOpen(true)
+          }}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onOpenSecurity={() => setSecurityOpen(true)}
+          onLockAll={() => lockAllTickets(false)}
+          unlockedTicketCount={unlockedTicketCount}
+          selectionMode={selectionMode}
+          onToggleSelectionMode={() => {
+            setSelectionMode((v) => !v)
+            setSelectedDocIds(new Set())
+          }}
+          selectedCount={selectedDocIds.size}
+          isTrashView={section === 'trash'}
+          folders={folders}
         />
-        <Upload size={20} className="mx-auto mb-1.5 text-blue-500" />
-        <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-          Drag and drop documents here, or click to select multiple files
-        </p>
-        <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-          PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, JPG/PNG/HEIC, TXT, ZIP (max {formatBytes(usage?.maxFileBytes ?? 15 * 1024 * 1024)} each)
-        </p>
+
+        <VaultBrowser
+          loading={loading}
+          loadError={loadError}
+          onRetry={() => void fetchVault({ targetPage: 1 })}
+          viewMode={viewMode}
+          sortBy={sortBy}
+          sortOrder={sortOrder}
+          onSortChange={(by, order) => {
+            setSortBy(by)
+            setSortOrder(order)
+          }}
+          visibleFolders={visibleFolders}
+          documents={documents}
+          docTickets={docTickets}
+          folderTickets={folderTickets}
+          selectionMode={selectionMode}
+          selectedDocIds={selectedDocIds}
+          onToggleSelectDoc={(id) =>
+            setSelectedDocIds((prev) => {
+              const next = new Set(prev)
+              if (next.has(id)) next.delete(id)
+              else next.add(id)
+              return next
+            })
+          }
+          onSelectAllDocs={() => setSelectedDocIds(new Set(documents.map((d) => d.id)))}
+          onClearSelection={() => setSelectedDocIds(new Set())}
+          onOpenFolder={handleOpenFolder}
+          onPreviewDoc={(doc) => void handleAccessDocument(doc, 'preview')}
+          onDownloadDoc={(doc) => void handleAccessDocument(doc, 'download')}
+          onToggleFavorite={(doc) => void handleToggleFavorite(doc)}
+          onEditDoc={(doc) => {
+            setEditDoc(doc)
+            setEditTitle(doc.title)
+            setEditDescription(doc.description)
+            setEditTags(doc.tags.join(', '))
+            setEditFolderId(doc.folderId ?? 'root')
+          }}
+          onManagePin={(doc) => {
+            setPinDoc(doc)
+            setPinAction(doc.pinProtected ? 'change' : 'set')
+            setCurrentPinInput('')
+            setNewPinInput('')
+            setAccountPwInput('')
+          }}
+          onLockDoc={(doc) => {
+            setDocTickets((prev) => {
+              const next = { ...prev }
+              delete next[doc.id]
+              return next
+            })
+            info(`Locked "${doc.title}".`)
+          }}
+          onDeleteDoc={(doc, permanent = false) => setDeleteConfirm({ doc, permanent })}
+          onRestoreDoc={(doc) => void handleRestoreDoc(doc)}
+          onBatchFavorite={(fav) => void handleBatchFavorite(fav)}
+          onBatchDelete={(perm) => void handleBatchDelete(perm)}
+          onBatchRestore={() => void handleBatchRestore()}
+          onOpenUpload={() => {
+            setUploadFolderId(section === 'folder' && selectedFolderId ? selectedFolderId : 'root')
+            setUploadOpen(true)
+          }}
+          isTrashView={section === 'trash'}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void fetchVault({ append: true, targetPage: page + 1 })}
+          usage={usage}
+        />
       </div>
-
-      {/* Filters & Folders */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by title, filename, tags, or description..."
-            className="glass-input w-full pl-9 pr-3 py-2 rounded-xl text-sm"
-          />
-        </div>
-        <select
-          value={extFilter}
-          onChange={(e) => setExtFilter(e.target.value)}
-          className="glass-input rounded-xl px-3 py-2 text-sm"
-        >
-          <option value="all">All Types</option>
-          {['pdf', 'docx', 'xlsx', 'pptx', 'jpg', 'png', 'heic', 'txt', 'zip'].map((ext) => (
-            <option key={ext} value={ext}>.{ext.toUpperCase()}</option>
-          ))}
-        </select>
-        <GlassButton variant="secondary" size="sm" icon={<RefreshCw size={14} />} onClick={() => void fetchVault()}>
-          Refresh
-        </GlassButton>
-      </div>
-
-      {/* Folder pills */}
-      <div className="flex flex-wrap gap-2">
-        <button
-          onClick={() => setSelectedFolder('all')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
-            selectedFolder === 'all' ? 'nav-active-pill text-blue-600' : 'glass-subtle'
-          }`}
-        >
-          All Documents
-        </button>
-        <button
-          onClick={() => setSelectedFolder('root')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
-            selectedFolder === 'root' ? 'nav-active-pill text-blue-600' : 'glass-subtle'
-          }`}
-        >
-          Root Vault
-        </button>
-        {folders.map((folder) => (
-          <div key={folder.id} className="flex items-center gap-1">
-            <button
-              onClick={() => setSelectedFolder(folder.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all ${
-                selectedFolder === folder.id ? 'nav-active-pill text-blue-600' : 'glass-subtle'
-              }`}
-            >
-              {folder.pinProtected && <Lock size={11} className="text-amber-500" />}
-              <span>{folder.name}</span>
-            </button>
-          </div>
-        ))}
-      </div>
-
-      {/* Optional Activity Panel */}
-      {showLogs && (
-        <GlassCard className="p-4">
-          <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>
-            Recent Vault Access Audit
-          </h3>
-          <div className="space-y-2 max-h-56 overflow-y-auto text-xs">
-            {recentLogs.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)' }}>No vault activity recorded yet.</p>
-            ) : (
-              recentLogs.map((log) => (
-                <div key={log._id} className="flex items-center justify-between py-1.5 border-b border-black/5">
-                  <div>
-                    <span className="font-medium capitalize">{log.action.replace('_', ' ')}</span>
-                    <span className="ml-2 px-1.5 py-0.5 rounded bg-black/5 uppercase text-[10px]">
-                      {log.platform}
-                    </span>
-                    {log.reason && <span className="ml-2 text-rose-500">({log.reason})</span>}
-                  </div>
-                  <div className="flex items-center gap-3" style={{ color: 'var(--text-muted)' }}>
-                    <span className={log.outcome === 'success' ? 'text-emerald-600' : 'text-rose-500'}>
-                      {log.outcome}
-                    </span>
-                    <span>{new Date(log.createdAt).toLocaleString()}</span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </GlassCard>
-      )}
-
-      {/* Document Grid */}
-      {loading ? (
-        <GlassCard className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-          Loading encrypted vault records...
-        </GlassCard>
-      ) : documents.length === 0 ? (
-        <GlassCard className="p-10 text-center space-y-2">
-          <ShieldCheck size={32} className="mx-auto text-blue-500/70" />
-          <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-            No documents in this view
-          </p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Upload files above to encrypt and store them privately under your LifeFlow account.
-          </p>
-        </GlassCard>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {documents.map((doc) => {
-            const unlocked = !doc.pinProtected || Boolean(docTickets[doc.id])
-            return (
-              <GlassCard key={doc.id} className="p-4 flex flex-col justify-between gap-3">
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-xl glass-subtle flex items-center justify-center shrink-0">
-                        {renderFileIcon(doc.extension)}
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                          {doc.title}
-                        </h3>
-                        <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                          {doc.originalFilename} • {formatBytes(doc.sizeBytes)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {doc.pinProtected || doc.folderPinProtected ? (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 shrink-0 ${
-                          unlocked ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
-                        }`}
-                      >
-                        {unlocked ? <Unlock size={10} /> : <Lock size={10} />}
-                        {unlocked ? 'Unlocked' : 'PIN'}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {doc.description ? (
-                    <p className="text-xs line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
-                      {doc.description}
-                    </p>
-                  ) : null}
-
-                  {doc.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {doc.tags.map((tag) => (
-                        <span key={tag} className="px-2 py-0.5 rounded-md text-[10px] glass-subtle">
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Updated {new Date(doc.updatedAt).toLocaleDateString()}
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-black/5">
-                  <div className="flex items-center gap-1">
-                    <GlassButton
-                      variant="secondary"
-                      size="xs"
-                      icon={<Eye size={12} />}
-                      onClick={() => void handleAccessDocument(doc, 'preview')}
-                    >
-                      Preview
-                    </GlassButton>
-                    <GlassButton
-                      variant="ghost"
-                      size="xs"
-                      icon={<Download size={12} />}
-                      onClick={() => void handleAccessDocument(doc, 'download')}
-                    >
-                      Download
-                    </GlassButton>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      title="Manage PIN"
-                      onClick={() => {
-                        setPinDoc(doc)
-                        setPinAction(doc.pinProtected ? 'change' : 'set')
-                        setCurrentPinInput('')
-                        setNewPinInput('')
-                        setAccountPwInput('')
-                      }}
-                      className="p-1.5 rounded-lg hover:bg-black/5 text-slate-500"
-                    >
-                      <KeyRound size={14} />
-                    </button>
-                    <button
-                      title="Rename / Tags / Move"
-                      onClick={() => {
-                        setEditDoc(doc)
-                        setEditTitle(doc.title)
-                        setEditDescription(doc.description)
-                        setEditTags(doc.tags.join(', '))
-                        setEditFolderId(doc.folderId ?? 'root')
-                      }}
-                      className="p-1.5 rounded-lg hover:bg-black/5 text-slate-500"
-                    >
-                      <Pencil size={14} />
-                    </button>
-                    <button
-                      title="Delete Document"
-                      onClick={() => setDeleteTarget(doc)}
-                      className="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-500"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              </GlassCard>
-            )
-          })}
-        </div>
-      )}
-
-      {/* Upload Modal */}
-      <Modal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} title="Upload Encrypted Documents">
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Selected: {queuedFiles.length} file(s)
-            </span>
-            <GlassButton variant="secondary" size="xs" onClick={() => fileInputRef.current?.click()}>
-              Choose Files
-            </GlassButton>
-          </div>
-          {queuedFiles.length > 0 && (
-            <div className="max-h-28 overflow-y-auto space-y-1 text-xs">
-              {queuedFiles.map((f, idx) => (
-                <div key={`${f.name}-${idx}`} className="flex items-center justify-between glass-subtle px-2.5 py-1.5 rounded-lg">
-                  <span className="truncate">{f.name}</span>
-                  <span style={{ color: 'var(--text-muted)' }}>{formatBytes(f.size)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {queuedFiles.length === 1 && (
-            <input
-              value={uploadTitle}
-              onChange={(e) => setUploadTitle(e.target.value)}
-              placeholder="Display title (optional)"
-              className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-            />
-          )}
-
-          <select
-            value={uploadFolderId}
-            onChange={(e) => setUploadFolderId(e.target.value)}
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          >
-            <option value="root">Root Vault</option>
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>{f.name}</option>
-            ))}
-          </select>
-
-          <input
-            value={uploadTags}
-            onChange={(e) => setUploadTags(e.target.value)}
-            placeholder="Tags (comma separated, e.g. tax, identity, receipt)"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-
-          <textarea
-            value={uploadDescription}
-            onChange={(e) => setUploadDescription(e.target.value)}
-            placeholder="Private description (optional)"
-            rows={2}
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-
-          <input
-            type="password"
-            inputMode="numeric"
-            value={uploadPin}
-            onChange={(e) => setUploadPin(e.target.value)}
-            placeholder="Optional PIN (4–12 digits; leave empty for no PIN)"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-
-          {uploadProgress !== null && (
-            <div className="space-y-1">
-              <div className="text-xs flex justify-between">
-                <span>Encrypting & uploading...</span>
-                <span>{uploadProgress}%</span>
-              </div>
-              <div className="h-2 rounded-full bg-black/10 overflow-hidden">
-                <div className="h-full bg-blue-500 transition-all" style={{ width: `${uploadProgress}%` }} />
-              </div>
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2">
-            {failedRetryFiles.length > 0 && (
-              <GlassButton variant="secondary" onClick={() => executeUpload(failedRetryFiles)}>
-                Retry Failed Upload
-              </GlassButton>
-            )}
-            <GlassButton
-              variant="primary"
-              loading={uploadProgress !== null}
-              disabled={queuedFiles.length === 0}
-              onClick={() => executeUpload(queuedFiles)}
-            >
-              Encrypt & Upload
-            </GlassButton>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Folder Create Modal */}
-      <Modal isOpen={folderModalOpen} onClose={() => setFolderModalOpen(false)} title="Create Vault Folder" size="sm">
-        <div className="space-y-3">
-          <input
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            placeholder="Folder name (e.g. Tax 2026)"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <input
-            type="password"
-            inputMode="numeric"
-            value={newFolderPin}
-            onChange={(e) => setNewFolderPin(e.target.value)}
-            placeholder="Optional folder PIN (4–12 digits)"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setFolderModalOpen(false)}>Cancel</GlassButton>
-            <GlassButton variant="primary" onClick={() => void handleCreateFolder()}>Create</GlassButton>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Edit Metadata Modal */}
-      <Modal isOpen={Boolean(editDoc)} onClose={() => setEditDoc(null)} title="Edit Document Details" size="sm">
-        <div className="space-y-3">
-          <input
-            value={editTitle}
-            onChange={(e) => setEditTitle(e.target.value)}
-            placeholder="Title"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <select
-            value={editFolderId}
-            onChange={(e) => setEditFolderId(e.target.value)}
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          >
-            <option value="root">Root Vault</option>
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>{f.name}</option>
-            ))}
-          </select>
-          <input
-            value={editTags}
-            onChange={(e) => setEditTags(e.target.value)}
-            placeholder="Tags (comma separated)"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <textarea
-            value={editDescription}
-            onChange={(e) => setEditDescription(e.target.value)}
-            placeholder="Description"
-            rows={2}
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setEditDoc(null)}>Cancel</GlassButton>
-            <GlassButton variant="primary" onClick={() => void handleSaveDocMeta()}>Save</GlassButton>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Document PIN Configuration Modal */}
-      <Modal isOpen={Boolean(pinDoc)} onClose={() => setPinDoc(null)} title="Document PIN Protection" size="sm">
-        <div className="space-y-3">
-          {pinDoc?.pinProtected && (
-            <div className="flex gap-2">
-              <GlassButton
-                variant={pinAction === 'change' ? 'primary' : 'secondary'}
-                size="xs"
-                onClick={() => setPinAction('change')}
-              >
-                Change PIN
-              </GlassButton>
-              <GlassButton
-                variant={pinAction === 'remove' ? 'danger' : 'secondary'}
-                size="xs"
-                onClick={() => setPinAction('remove')}
-              >
-                Remove PIN
-              </GlassButton>
-            </div>
-          )}
-
-          {pinDoc?.pinProtected && (
-            <>
-              <input
-                type="password"
-                inputMode="numeric"
-                value={currentPinInput}
-                onChange={(e) => setCurrentPinInput(e.target.value)}
-                placeholder="Current document PIN"
-                className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-              />
-              <input
-                type="password"
-                value={accountPwInput}
-                onChange={(e) => setAccountPwInput(e.target.value)}
-                placeholder="Or account password (if forgot PIN)"
-                className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-              />
-            </>
-          )}
-
-          {(pinAction === 'set' || pinAction === 'change') && (
-            <input
-              type="password"
-              inputMode="numeric"
-              value={newPinInput}
-              onChange={(e) => setNewPinInput(e.target.value)}
-              placeholder="New PIN (4–12 digits)"
-              className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-            />
-          )}
-
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setPinDoc(null)}>Cancel</GlassButton>
-            <GlassButton variant="primary" onClick={() => void handleSavePinAction()}>
-              {pinAction === 'remove' ? 'Remove PIN' : 'Save PIN'}
-            </GlassButton>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Unlock PIN Modal */}
-      <Modal isOpen={Boolean(unlockPrompt)} onClose={() => setUnlockPrompt(null)} title="Unlock Protected Item" size="xs">
-        <div className="space-y-3">
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Enter PIN for <strong>{unlockPrompt?.label}</strong>
-          </p>
-          <input
-            type="password"
-            inputMode="numeric"
-            autoFocus
-            value={unlockPinInput}
-            onChange={(e) => setUnlockPinInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void handleSubmitUnlock() }}
-            placeholder="4–12 digit PIN"
-            className="glass-input w-full px-3 py-2 rounded-xl text-sm"
-          />
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setUnlockPrompt(null)}>Cancel</GlassButton>
-            <GlassButton variant="primary" loading={unlockBusy} onClick={() => void handleSubmitUnlock()}>
-              Unlock
-            </GlassButton>
-          </div>
-        </div>
-      </Modal>
 
       {/* Preview Modal */}
-      <Modal
-        isOpen={Boolean(previewState)}
+      <VaultPreviewModal
+        preview={previewState}
         onClose={() => {
           if (previewState?.objectUrl) URL.revokeObjectURL(previewState.objectUrl)
           setPreviewState(null)
         }}
-        title={previewState?.doc.title ?? 'Preview'}
-        size="xl"
-      >
-        {previewState && (
-          <div className="space-y-3">
-            {['jpg', 'jpeg', 'png'].includes(previewState.doc.extension) && previewState.objectUrl ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={previewState.objectUrl}
-                alt={previewState.doc.title}
-                className="max-h-[65vh] mx-auto rounded-xl object-contain"
-              />
-            ) : previewState.doc.extension === 'pdf' && previewState.objectUrl ? (
-              <iframe
-                src={previewState.objectUrl}
-                title={previewState.doc.title}
-                className="w-full h-[65vh] rounded-xl border border-black/10"
-              />
-            ) : previewState.textContent !== null ? (
-              <pre className="p-4 rounded-xl glass-subtle text-xs overflow-auto max-h-[60vh] whitespace-pre-wrap">
-                {previewState.textContent}
-              </pre>
-            ) : (
-              <div className="p-6 text-center space-y-2">
-                <CheckCircle2 size={28} className="mx-auto text-blue-500" />
-                <p className="text-sm font-medium">
-                  Decrypted and ready for download ({previewState.doc.originalFilename})
-                </p>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  Inline browser rendering is unavailable for .{previewState.doc.extension.toUpperCase()} files.
-                </p>
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <GlassButton
-                variant="primary"
-                size="sm"
-                icon={<Download size={14} />}
-                onClick={() => void handleAccessDocument(previewState.doc, 'download')}
-              >
-                Download Original
-              </GlassButton>
-              <GlassButton
-                variant="secondary"
-                size="sm"
-                icon={<X size={14} />}
-                onClick={() => {
-                  if (previewState.objectUrl) URL.revokeObjectURL(previewState.objectUrl)
-                  setPreviewState(null)
-                }}
-              >
-                Close
-              </GlassButton>
-            </div>
-          </div>
-        )}
-      </Modal>
+        onDownload={(doc) => void handleAccessDocument(doc, 'download')}
+        onRename={(doc) => {
+          setEditDoc(doc)
+          setEditTitle(doc.title)
+          setEditDescription(doc.description)
+          setEditTags(doc.tags.join(', '))
+          setEditFolderId(doc.folderId ?? 'root')
+        }}
+        onToggleFavorite={(doc) => void handleToggleFavorite(doc)}
+      />
 
-      {/* Delete Confirmation Modal */}
-      <Modal isOpen={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete Document?" size="xs">
-        <div className="space-y-3">
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Permanently erase <strong>{deleteTarget?.title}</strong> and invalidate all download links? This cannot be undone.
-          </p>
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setDeleteTarget(null)}>Cancel</GlassButton>
-            <GlassButton variant="danger" onClick={() => void handleDeleteDoc()}>Delete Permanently</GlassButton>
-          </div>
-        </div>
-      </Modal>
+      {/* Security & Audit Drawer */}
+      <VaultSecurityDrawer
+        open={securityOpen}
+        onClose={() => setSecurityOpen(false)}
+        usage={usage}
+        unlockedTicketCount={unlockedTicketCount}
+        recentLogs={recentLogs}
+        onChangeAutoLock={(m) => void handleChangeAutoLock(m)}
+        onLockAll={() => lockAllTickets(false)}
+      />
+
+      {/* Modals */}
+      <VaultModals
+        folders={folders}
+        maxFileBytes={usage?.maxFileBytes ?? 15 * 1024 * 1024}
+        uploadOpen={uploadOpen}
+        onCloseUpload={() => setUploadOpen(false)}
+        queuedFiles={queuedFiles}
+        onPickMoreFiles={() => fileInputRef.current?.click()}
+        uploadTitle={uploadTitle}
+        onUploadTitleChange={setUploadTitle}
+        uploadFolderId={uploadFolderId}
+        onUploadFolderIdChange={setUploadFolderId}
+        uploadTags={uploadTags}
+        onUploadTagsChange={setUploadTags}
+        uploadDescription={uploadDescription}
+        onUploadDescriptionChange={setUploadDescription}
+        uploadPin={uploadPin}
+        onUploadPinChange={setUploadPin}
+        uploadProgress={uploadProgress}
+        failedRetryFiles={failedRetryFiles}
+        onStartUpload={executeUpload}
+        folderModalOpen={folderModalOpen}
+        editingFolder={editingFolder}
+        onCloseFolderModal={() => setFolderModalOpen(false)}
+        folderNameInput={folderNameInput}
+        onFolderNameInputChange={setFolderNameInput}
+        folderPinInput={folderPinInput}
+        onFolderPinInputChange={setFolderPinInput}
+        onSaveFolder={() => void handleSaveFolder()}
+        unlockPrompt={unlockPrompt}
+        onCloseUnlock={() => setUnlockPrompt(null)}
+        unlockPinInput={unlockPinInput}
+        onUnlockPinInputChange={setUnlockPinInput}
+        unlockError={unlockError}
+        unlockBusy={unlockBusy}
+        onSubmitUnlock={() => void handleSubmitUnlock()}
+        editDoc={editDoc}
+        onCloseEditDoc={() => setEditDoc(null)}
+        editTitle={editTitle}
+        onEditTitleChange={setEditTitle}
+        editDescription={editDescription}
+        onEditDescriptionChange={setEditDescription}
+        editTags={editTags}
+        onEditTagsChange={setEditTags}
+        editFolderId={editFolderId}
+        onEditFolderIdChange={setEditFolderId}
+        onSaveEditDoc={() => void handleSaveEditDoc()}
+        pinDoc={pinDoc}
+        onClosePinDoc={() => setPinDoc(null)}
+        pinAction={pinAction}
+        onPinActionChange={setPinAction}
+        currentPinInput={currentPinInput}
+        onCurrentPinInputChange={setCurrentPinInput}
+        newPinInput={newPinInput}
+        onNewPinInputChange={setNewPinInput}
+        accountPwInput={accountPwInput}
+        onAccountPwInputChange={setAccountPwInput}
+        onSubmitManagePin={() => void handleSubmitManagePin()}
+        deleteConfirm={deleteConfirm}
+        onCloseDeleteConfirm={() => setDeleteConfirm(null)}
+        onConfirmDelete={() => void handleConfirmDelete()}
+      />
     </div>
   )
 }

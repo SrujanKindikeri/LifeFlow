@@ -74,6 +74,7 @@ export async function PATCH(
       description?: unknown
       tags?: unknown
       folderId?: unknown
+      isFavorite?: unknown
     }
 
     await connectDB()
@@ -89,7 +90,12 @@ export async function PATCH(
     }
 
     const platform = detectVaultPlatform(req.headers)
-    let action: 'rename' | 'move' = 'rename'
+    let action: 'rename' | 'move' | 'favorite' = 'rename'
+
+    if (typeof body.isFavorite === 'boolean') {
+      doc.isFavorite = body.isFavorite
+      action = 'favorite'
+    }
 
     if (typeof body.title === 'string') {
       const clean = body.title.trim()
@@ -175,38 +181,53 @@ export async function DELETE(
       return NextResponse.json({ error: 'Document not found.' }, { status: 404 })
     }
 
+    const permanent = req.nextUrl.searchParams.get('permanent') === 'true'
     await connectDB()
     const doc = await VaultDocument.findOne({
       _id: new mongoose.Types.ObjectId(id),
       userId: new mongoose.Types.ObjectId(auth.userId),
-      deleted: false,
+      ...(permanent ? {} : { deleted: false }),
     })
 
     if (!doc) {
       return NextResponse.json({ error: 'Document not found.' }, { status: 404 })
     }
 
-    // Increment pinVersion and mark deleted so every outstanding ticket fails immediately
-    doc.deleted = true
-    doc.deletedAt = new Date()
-    doc.pinVersion = (doc.pinVersion ?? 0) + 1
-    await doc.save()
+    if (permanent) {
+      await deleteEncryptedVaultBlob({
+        userId: auth.userId,
+        storageKey: doc.storageKey,
+        provider: doc.storageProvider,
+      })
+      await VaultDocument.deleteOne({ _id: doc._id, userId: new mongoose.Types.ObjectId(auth.userId) })
 
-    await deleteEncryptedVaultBlob({
-      userId: auth.userId,
-      storageKey: doc.storageKey,
-      provider: doc.storageProvider,
-    })
+      await recordVaultAccess({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        documentId: String(doc._id),
+        action: 'permanent_delete',
+        outcome: 'success',
+        platform: detectVaultPlatform(req.headers),
+        sizeBytes: doc.sizeBytes,
+      })
+    } else {
+      // Soft delete: move to Recently Deleted while preserving encrypted blob for restore;
+      // increment pinVersion so any outstanding unlock tickets fail immediately.
+      doc.deleted = true
+      doc.deletedAt = new Date()
+      doc.pinVersion = (doc.pinVersion ?? 0) + 1
+      await doc.save()
 
-    await recordVaultAccess({
-      userId: auth.userId,
-      lifeFlowId: auth.lifeFlowId,
-      documentId: String(doc._id),
-      action: 'delete',
-      outcome: 'success',
-      platform: detectVaultPlatform(req.headers),
-      sizeBytes: doc.sizeBytes,
-    })
+      await recordVaultAccess({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        documentId: String(doc._id),
+        action: 'delete',
+        outcome: 'success',
+        platform: detectVaultPlatform(req.headers),
+        sizeBytes: doc.sizeBytes,
+      })
+    }
 
     const usage = await getUserVaultUsage(auth.userId, auth.lifeFlowId)
     return NextResponse.json({ ok: true, usage })

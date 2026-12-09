@@ -51,8 +51,10 @@ export default function LoginScreen() {
         router.push({
           pathname: '/(auth)/2fa',
           params: {
-            method: res.twoFactorMethod ?? 'totp',
+            method: res.twoFactorMethod ?? 'email_otp',
             maskedEmail: res.maskedEmail ?? '',
+            challengeId: res.challengeId ?? '',
+            otpExpiresAt: res.otpExpiresAt ?? '',
             email: cleanEmail,
           },
         })

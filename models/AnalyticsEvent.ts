@@ -25,6 +25,8 @@ export const TRACKED_SECTIONS = [
   'projects',
   'people',
   'calendar',
+  'vault',
+  'academic',
   'analytics',
   'notifications',
   'money',

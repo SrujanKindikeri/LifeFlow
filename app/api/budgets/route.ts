@@ -5,6 +5,7 @@ import Budget from '@/models/Budget'
 import Expense from '@/models/Expense'
 import { rupeesToPaise, paiseToRupees } from '@/lib/moneyCalculator'
 import { z } from 'zod'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 const budgetSchema = z.object({
   category:  z.enum(['food','transport','shopping','bills','entertainment','education','health','subscriptions','other']),
@@ -17,8 +18,11 @@ const budgetSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'budgets', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = req.nextUrl
     const month = searchParams.get('month') ?? new Date().toISOString().slice(0, 7)

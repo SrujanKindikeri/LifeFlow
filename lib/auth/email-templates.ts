@@ -3057,6 +3057,42 @@ export function buildTwoFaLoginOtpEmail(opts: TwoFaOtpEmailOptions): {
   return { subject, html, text }
 }
 
+/**
+ * Password-reset OTP email — separate purpose from login OTP.
+ */
+export function buildPasswordResetOtpEmail(opts: TwoFaOtpEmailOptions): {
+  subject: string
+  html: string
+  text: string
+} {
+  const { toName, toEmail, otp, validMinutes } = opts
+  const firstName   = toName.split(' ')[0] ?? toName
+  const maskedEmail = maskEmail(toEmail)
+
+  const subject = `Your ${BRAND_NAME} password reset code`
+
+  const html = wrapHtml(
+    buildOtpInnerHtml(
+      'Reset your password',
+      `Hi ${firstName}, we received a request to reset your ${BRAND_NAME} password. Enter this verification code to continue.`,
+      otp,
+      validMinutes,
+      maskedEmail,
+    )
+  )
+
+  const text =
+    `Your ${BRAND_NAME} password reset code\n\n` +
+    `Hi ${firstName},\n\n` +
+    `We received a request to reset your ${BRAND_NAME} password.\n\n` +
+    `Your password reset code is: ${otp}\n\n` +
+    `This code expires in ${validMinutes} minutes and can only be used once.\n\n` +
+    `If you did not request a password reset, you can safely ignore this email and your password will remain unchanged.\n\n` +
+    `— The ${BRAND_NAME} Team`
+
+  return { subject, html, text }
+}
+
 // ─── 2FA disable / security verification OTP email ───────────────────────────
 
 /**

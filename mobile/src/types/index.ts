@@ -21,6 +21,7 @@ export interface MobileUser {
   emailOtpEnabled: boolean
   twoFactorEnabled?: boolean
   twoFactorEnabledAt: string | null
+  enabledFeatures?: string[]
   notificationPreferences: {
     taskReminders: boolean
     habitReminders: boolean
@@ -98,16 +99,33 @@ export interface BudgetSummary {
   status?: 'active' | 'paused'
 }
 
+export type NoteColor = 'default' | 'amber' | 'sky' | 'mint' | 'rose' | 'lavender'
+export type NoteType = 'plain' | 'checklist' | 'important' | 'study' | 'work' | 'ideas'
+
+export interface NoteChecklistItem {
+  id: string
+  text: string
+  checked: boolean
+}
+
 export interface NoteRecord {
   _id: string
   userId: string
   title: string
   content: string
   tags: string[]
+  color?: NoteColor
+  folder?: string
+  noteType?: NoteType
+  checklist?: NoteChecklistItem[]
   pinned: boolean
   archived: boolean
+  deleted?: boolean
+  deletedAt?: string | null
+  boardOrder?: number
   projectId?: string | null
   reminderAt?: string | null
+  reminderSent?: boolean
   serverRevision?: number
   syncStatus?: SyncStatus
   createdAt: string
@@ -345,6 +363,9 @@ export interface VaultDocumentItem {
   pinProtected: boolean
   folderPinProtected: boolean
   pinVersion: number
+  isFavorite?: boolean
+  deleted?: boolean
+  deletedAt?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -353,6 +374,8 @@ export interface VaultUsageSummary {
   documentCount: number
   folderCount: number
   protectedCount: number
+  protectedFolderCount?: number
+  deletedCount?: number
   usedBytes: number
   encryptedUsedBytes: number
   quotaBytes: number
@@ -469,6 +492,13 @@ export interface AiPendingActionItem {
   affectedPreview?: string
 }
 
+export interface VaultPermissionRequestItem {
+  documents: Array<{ id: string; title: string; extension: string }>
+  operation: string
+  purpose: string
+  scope: 'request' | 'conversation'
+}
+
 export interface AiQueryResponse {
   userId?: string
   question: string
@@ -481,6 +511,7 @@ export interface AiQueryResponse {
   mode: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
   messages?: AiChatMessageItem[]
   pendingAction?: AiPendingActionItem
+  vaultPermissionRequest?: VaultPermissionRequestItem | null
   confirmResult?: {
     ok: boolean
     status: string

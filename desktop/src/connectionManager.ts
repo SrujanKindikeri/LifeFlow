@@ -1,5 +1,5 @@
 import {
-  DEFAULT_PRODUCTION_APP_URL,
+  DEFAULT_LOCAL_APP_URL,
   type DesktopBackendCandidate,
   type DesktopCandidateLabel,
 } from './config'
@@ -145,7 +145,7 @@ export class DesktopConnectionManager {
     this.fallbackOrigin = (
       params.fallbackOrigin ??
       params.candidates[params.candidates.length - 1]?.origin ??
-      DEFAULT_PRODUCTION_APP_URL
+      DEFAULT_LOCAL_APP_URL
     ).replace(/\/$/, '')
     this.activeOrigin = this.fallbackOrigin
     this.customFetch = params.fetchImpl

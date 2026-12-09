@@ -90,6 +90,9 @@ export default function VaultScreen() {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all')
+  const [vaultView, setVaultView] = useState<'all' | 'recents' | 'favorites' | 'trash'>('all')
+  const [sortBy, setSortBy] = useState<'date' | 'name' | 'type' | 'size'>('date')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
 
   // Short-lived in-memory unlock tickets (never persisted to disk)
   const [docTickets, setDocTickets] = useState<Record<string, { ticket: string; expiresAt: number }>>({})
@@ -167,7 +170,10 @@ export default function VaultScreen() {
     try {
       const res = await vaultApi.listDocuments({
         q: searchQuery.trim() || undefined,
-        folderId: selectedFolderId === 'all' ? undefined : selectedFolderId,
+        folderId: vaultView === 'all' && selectedFolderId !== 'all' ? selectedFolderId : undefined,
+        view: vaultView,
+        sort: sortBy,
+        order: sortOrder,
       })
       setDocuments(res.documents ?? [])
       setFolders(res.folders ?? [])
@@ -177,7 +183,7 @@ export default function VaultScreen() {
     } finally {
       setLoading(false)
     }
-  }, [searchQuery, selectedFolderId, showToast])
+  }, [searchQuery, selectedFolderId, vaultView, sortBy, sortOrder, showToast])
 
   useFocusEffect(
     useCallback(() => {
@@ -478,24 +484,52 @@ export default function VaultScreen() {
     }
   }
 
-  const handleDeleteDoc = (doc: VaultDocumentItem) => {
-    Alert.alert('Delete Encrypted File', `Permanently delete "${doc.title}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await vaultApi.deleteDocument(doc.id)
-            setManageDoc(null)
-            await fetchVault()
-            showToast('Document deleted permanently', 'success')
-          } catch (err) {
-            showToast(err instanceof Error ? err.message : 'Delete failed', 'danger')
-          }
+  const handleToggleFavorite = async (doc: VaultDocumentItem) => {
+    try {
+      await vaultApi.updateDocument(doc.id, { isFavorite: !doc.isFavorite })
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === doc.id ? { ...d, isFavorite: !doc.isFavorite } : d)),
+      )
+      showToast(!doc.isFavorite ? 'Added to Favorites' : 'Removed from Favorites', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Favorite update failed', 'danger')
+    }
+  }
+
+  const handleRestoreDoc = async (doc: VaultDocumentItem) => {
+    try {
+      await vaultApi.restoreDocument(doc.id)
+      await fetchVault()
+      showToast(`Restored "${doc.title}"`, 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed', 'danger')
+    }
+  }
+
+  const handleDeleteDoc = (doc: VaultDocumentItem, permanent = false) => {
+    Alert.alert(
+      permanent ? 'Delete Permanently' : 'Move to Recently Deleted',
+      permanent
+        ? `Permanently delete "${doc.title}"? This cannot be undone.`
+        : `Move "${doc.title}" to Recently Deleted?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: permanent ? 'Delete Forever' : 'Move to Trash',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await vaultApi.deleteDocument(doc.id, permanent)
+              setManageDoc(null)
+              await fetchVault()
+              showToast(permanent ? 'Document deleted permanently' : 'Moved to Recently Deleted', 'success')
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Delete failed', 'danger')
+            }
+          },
         },
-      },
-    ])
+      ],
+    )
   }
 
   const activeUnlockedCount = useMemo(() => {
@@ -576,32 +610,78 @@ export default function VaultScreen() {
         placeholder="Search title, tag, or filename..."
       />
 
-      {/* Folder Filter Chips */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+      {/* Apple Files Locations & Folder Filter Chips */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
         <View style={styles.chipRow}>
           {[
-            { id: 'all', label: 'All Files', pin: false },
-            { id: 'root', label: 'Root', pin: false },
-            ...folders.map((f) => ({ id: f.id, label: f.name, pin: f.pinProtected })),
-          ].map((f) => {
-            const active = selectedFolderId === f.id
+            { key: 'view:all', label: 'All Documents', pin: false, onPress: () => { setVaultView('all'); setSelectedFolderId('all') }, active: vaultView === 'all' && selectedFolderId === 'all' },
+            { key: 'view:recents', label: 'Recents', pin: false, onPress: () => { setVaultView('recents'); setSelectedFolderId('all') }, active: vaultView === 'recents' },
+            { key: 'view:favorites', label: 'Favorites', pin: false, onPress: () => { setVaultView('favorites'); setSelectedFolderId('all') }, active: vaultView === 'favorites' },
+            { key: 'view:trash', label: `Recently Deleted${usage?.deletedCount ? ` (${usage.deletedCount})` : ''}`, pin: false, onPress: () => { setVaultView('trash'); setSelectedFolderId('all') }, active: vaultView === 'trash' },
+            { key: 'folder:root', label: 'Root', pin: false, onPress: () => { setVaultView('all'); setSelectedFolderId('root') }, active: vaultView === 'all' && selectedFolderId === 'root' },
+            ...folders.map((f) => ({
+              key: `folder:${f.id}`,
+              label: f.name,
+              pin: f.pinProtected,
+              onPress: () => { setVaultView('all'); setSelectedFolderId(f.id) },
+              active: vaultView === 'all' && selectedFolderId === f.id,
+            })),
+          ].map((item) => (
+            <TouchableOpacity
+              key={item.key}
+              onPress={item.onPress}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: item.active ? palette.accent : palette.surface,
+                  borderColor: item.active ? palette.accent : palette.border,
+                },
+              ]}
+            >
+              {item.pin ? (
+                <Ionicons name="lock-closed" size={12} color={item.active ? '#FFF' : palette.warning} />
+              ) : null}
+              <Text style={{ color: item.active ? '#FFF' : palette.text, fontSize: 13, fontWeight: '600' }}>
+                {item.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </ScrollView>
+
+      {/* Sort Bar */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+        <View style={styles.chipRow}>
+          {(
+            [
+              { id: 'date', label: 'Date' },
+              { id: 'name', label: 'Name' },
+              { id: 'type', label: 'Kind' },
+              { id: 'size', label: 'Size' },
+            ] as const
+          ).map((s) => {
+            const active = sortBy === s.id
             return (
               <TouchableOpacity
-                key={f.id}
-                onPress={() => setSelectedFolderId(f.id)}
+                key={s.id}
+                onPress={() => {
+                  if (active) setSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'))
+                  else {
+                    setSortBy(s.id)
+                    setSortOrder(s.id === 'name' || s.id === 'type' ? 'asc' : 'desc')
+                  }
+                }}
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active ? palette.accent : palette.surface,
+                    paddingVertical: 5,
+                    backgroundColor: active ? palette.accentSoft : palette.surface,
                     borderColor: active ? palette.accent : palette.border,
                   },
                 ]}
               >
-                {f.pin ? (
-                  <Ionicons name="lock-closed" size={12} color={active ? '#FFF' : palette.warning} />
-                ) : null}
-                <Text style={{ color: active ? '#FFF' : palette.text, fontSize: 13, fontWeight: '600' }}>
-                  {f.label}
+                <Text style={{ color: active ? palette.accent : palette.textMuted, fontSize: 12, fontWeight: '600' }}>
+                  {s.label} {active ? (sortOrder === 'asc' ? '↑' : '↓') : ''}
                 </Text>
               </TouchableOpacity>
             )
@@ -656,22 +736,53 @@ export default function VaultScreen() {
               ) : null}
 
               <View style={styles.docActions}>
-                <TouchableOpacity
-                  onPress={() => void performPreview(doc)}
-                  style={[styles.docBtn, { backgroundColor: palette.accentSoft }]}
-                >
-                  <Ionicons name={isLocked ? 'lock-open-outline' : 'eye-outline'} size={15} color={palette.accent} />
-                  <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
-                    {isLocked ? 'Unlock' : 'Preview'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => void performDownload(doc)}
-                  style={[styles.docBtn, { backgroundColor: palette.surfaceMuted }]}
-                >
-                  <Ionicons name="download-outline" size={15} color={palette.text} />
-                  <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>Save</Text>
-                </TouchableOpacity>
+                {vaultView === 'trash' ? (
+                  <>
+                    <TouchableOpacity
+                      onPress={() => void handleRestoreDoc(doc)}
+                      style={[styles.docBtn, { backgroundColor: palette.accentSoft }]}
+                    >
+                      <Ionicons name="refresh-outline" size={15} color={palette.accent} />
+                      <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>Restore</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleDeleteDoc(doc, true)}
+                      style={[styles.docBtn, { backgroundColor: palette.dangerSoft }]}
+                    >
+                      <Ionicons name="trash-outline" size={15} color={palette.danger} />
+                      <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '700' }}>Erase</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <TouchableOpacity
+                      onPress={() => void performPreview(doc)}
+                      style={[styles.docBtn, { backgroundColor: palette.accentSoft }]}
+                    >
+                      <Ionicons name={isLocked ? 'lock-open-outline' : 'eye-outline'} size={15} color={palette.accent} />
+                      <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
+                        {isLocked ? 'Unlock' : 'Preview'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => void performDownload(doc)}
+                      style={[styles.docBtn, { backgroundColor: palette.surfaceMuted }]}
+                    >
+                      <Ionicons name="download-outline" size={15} color={palette.text} />
+                      <Text style={{ color: palette.text, fontSize: 12, fontWeight: '700' }}>Save</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => void handleToggleFavorite(doc)}
+                      style={[styles.docBtn, { backgroundColor: palette.surfaceMuted }]}
+                    >
+                      <Ionicons
+                        name={doc.isFavorite ? 'star' : 'star-outline'}
+                        size={15}
+                        color={doc.isFavorite ? '#F59E0B' : palette.text}
+                      />
+                    </TouchableOpacity>
+                  </>
+                )}
                 <TouchableOpacity
                   onPress={() => openManageDoc(doc)}
                   style={[styles.docBtn, { backgroundColor: palette.surfaceMuted }]}

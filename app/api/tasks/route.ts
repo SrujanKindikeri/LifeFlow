@@ -5,11 +5,15 @@ import { requireAuth } from '@/lib/session'
 import { taskSchema } from '@/lib/validations'
 import Task from '@/models/Task'
 import Project from '@/models/Project'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'tasks', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = new URL(req.url)
     const date = searchParams.get('date')

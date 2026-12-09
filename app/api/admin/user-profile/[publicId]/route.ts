@@ -27,7 +27,20 @@ import { resolveSessionStatus } from '@/lib/session-tracking'
 import SecurityEvent from '@/models/SecurityEvent'
 import ModuleEvent from '@/models/ModuleEvent'
 import AnalyticsEvent from '@/models/AnalyticsEvent'
+import FeatureUsageEvent from '@/models/FeatureUsageEvent'
+import NotificationLog from '@/models/NotificationLog'
+import SystemIssue from '@/models/SystemIssue'
+import { FEATURE_USAGE_CATALOG } from '@/lib/analytics/feature-usage'
 import mongoose from 'mongoose'
+
+function sanitizeDiagText(text: string | null | undefined): string | null {
+  if (!text) return null
+  return text
+    .replace(/(bearer\s+)[a-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi, '$1=[REDACTED]')
+    .replace(/(mongodb(\+srv)?|smtps?|https?):\/\/[^@\s]+@/gi, '$1://[REDACTED]@')
+    .slice(0, 400)
+}
 
 export const dynamic = 'force-dynamic'
 
@@ -58,13 +71,13 @@ export async function GET(
       )
     }
 
-    // Record audit log for user profile view
+    // Record audit log for user diagnostic view
     void writeAuditLog({
       actor: admin,
-      action: 'user_viewed',
+      action: 'admin_user_diagnostic_viewed',
       result: 'success',
       target: { type: 'user', id: publicId },
-      metadata: { source: 'intelligence_profile' },
+      metadata: { source: 'user_diagnostic_profile' },
     })
 
     const now = new Date()
@@ -193,6 +206,138 @@ export async function GET(
       ]),
     ])
 
+    // ── Extended Diagnostic Queries (Feature Usage, Notifications, System Issues) ─
+    const [
+      featureUsageAgg,
+      platformAgg,
+      userNotifLogs,
+      userSystemIssues,
+      syncFailuresCount,
+    ] = await Promise.all([
+      FeatureUsageEvent.aggregate<{
+        _id: { category: string; featureKey: string }
+        interactions: number
+        lastUsedAt: Date
+      }>([
+        { $match: { userId: userObjectId } },
+        {
+          $group: {
+            _id: { category: '$category', featureKey: '$featureKey' },
+            interactions: { $sum: 1 },
+            lastUsedAt: { $max: '$timestamp' },
+          },
+        },
+        { $sort: { interactions: -1 } },
+      ]).catch(() => []),
+      FeatureUsageEvent.aggregate<{ _id: string; count: number }>([
+        { $match: { userId: userObjectId } },
+        { $group: { _id: '$platform', count: { $sum: 1 } } },
+      ]).catch(() => []),
+      NotificationLog.find({ userId: userObjectId })
+        .sort({ lastAttemptAt: -1, createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+      SystemIssue.find({
+        $or: [{ userId: userObjectId }, { lifeFlowId: publicId }],
+      })
+        .sort({ timestamp: -1, createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+      ModuleEvent.countDocuments({
+        userId: userObjectId,
+        source: 'sync',
+        outcome: 'failure',
+      }).catch(() => 0),
+    ])
+
+    const catalogLabelMap = new Map(FEATURE_USAGE_CATALOG.map((c) => [c.featureKey, c.label]))
+    const featureUsageList = featureUsageAgg.map((f) => ({
+      category: f._id?.category || 'personal',
+      featureKey: f._id?.featureKey || 'unknown',
+      label: catalogLabelMap.get(f._id?.featureKey || '') || f._id?.featureKey || 'Unknown',
+      interactions: Number(f.interactions || 0),
+      lastUsedAt: f.lastUsedAt ? f.lastUsedAt.toISOString() : null,
+    }))
+
+    const featureByCategory = {
+      personal: featureUsageList.filter((f) => f.category === 'personal'),
+      expenses: featureUsageList.filter((f) => f.category === 'expenses'),
+      academic: featureUsageList.filter((f) => f.category === 'academic'),
+    }
+
+    const totalFeatureInteractions = featureUsageList.reduce((acc, f) => acc + f.interactions, 0)
+    const mostUsedFeature = featureUsageList[0] ?? null
+    const leastUsedFeature = featureUsageList.length > 0 ? featureUsageList[featureUsageList.length - 1] : null
+
+    const platformUsage: Record<string, number> = { web: 0, desktop: 0, android: 0, unknown: 0 }
+    for (const p of platformAgg) {
+      const k = p._id || 'unknown'
+      platformUsage[k] = Number(p.count || 0)
+    }
+
+    let notifDelivered = 0
+    let notifFailed = 0
+    let notifPending = 0
+    let notifDeadLetter = 0
+    for (const n of userNotifLogs) {
+      if (n.status === 'sent_to_smtp') notifDelivered++
+      else if (n.status === 'failed') notifFailed++
+      else if (n.status === 'dead_letter') notifDeadLetter++
+      else if (n.status === 'pending' || n.status === 'processing') notifPending++
+    }
+
+    const recentNotificationFailures = userNotifLogs
+      .filter((n) => n.status === 'failed' || n.status === 'dead_letter')
+      .map((n) => ({
+        notificationId: String(n._id),
+        type: n.type,
+        channel: n.channel || 'email',
+        status: n.status,
+        failureReason: sanitizeDiagText(n.errorMessage),
+        errorCategory: n.errorCategory || null,
+        providerResponse: sanitizeDiagText(n.providerResponse),
+        attempts: n.attempts,
+        maxAttempts: n.maxAttempts,
+        lastAttemptAt: (n.lastAttemptAt || n.createdAt)?.toISOString?.() ?? null,
+        attemptHistory: (n.attemptHistory || []).map((a) => ({
+          attemptNumber: a.attemptNumber,
+          attemptedAt: a.timestamp,
+          status: a.status,
+          errorMessage: sanitizeDiagText(a.errorMessage),
+          providerResponse: sanitizeDiagText(a.providerResponse),
+        })),
+        retryHistory: n.retryHistory || [],
+      }))
+
+    const notificationItems = userNotifLogs.map((n) => ({
+      notificationId: String(n._id),
+      type: n.type,
+      channel: n.channel || 'email',
+      status: n.status,
+      failureReason: sanitizeDiagText(n.errorMessage),
+      attempts: n.attempts,
+      lastAttemptAt: (n.lastAttemptAt || n.createdAt)?.toISOString?.() ?? null,
+      sentAt: n.sentAt ? n.sentAt.toISOString() : null,
+      retryHistory: n.retryHistory || [],
+    }))
+
+    const systemIssuesFormatted = userSystemIssues.map((iss) => ({
+      issueId: String(iss._id),
+      scope: iss.scope,
+      category: iss.category || null,
+      featureKey: iss.featureKey || null,
+      issueType: iss.issueType,
+      errorCategory: iss.errorCategory || null,
+      correlationId: iss.correlationId || null,
+      failureReason: sanitizeDiagText(iss.failureReason),
+      status: iss.status,
+      resolutionNote: iss.resolutionNote || null,
+      reviewedAt: iss.reviewedAt ? iss.reviewedAt.toISOString() : null,
+      timestamp: (iss.timestamp || iss.createdAt)?.toISOString?.() ?? null,
+    }))
+
     // ── Compute usage summary ────────────────────────────────────────────────
     const moduleVisits = moduleUsage.map((m) => ({
       module:        m._id,
@@ -313,6 +458,28 @@ export async function GET(
         } : null,
       },
       timeline,
+      featureUsage: {
+        totalInteractions: totalFeatureInteractions,
+        mostUsedFeature,
+        leastUsedFeature,
+        byCategory: featureByCategory,
+        allFeatures: featureUsageList,
+      },
+      platformUsage,
+      notifications: {
+        total: userNotifLogs.length,
+        delivered: notifDelivered,
+        failed: notifFailed,
+        pending: notifPending,
+        deadLetter: notifDeadLetter,
+        recentFailures: recentNotificationFailures,
+        items: notificationItems,
+      },
+      systemIssues: {
+        total: systemIssuesFormatted.length,
+        syncFailuresCount,
+        items: systemIssuesFormatted,
+      },
     })
   } catch (err) {
     return handleAdminAuthError(err)

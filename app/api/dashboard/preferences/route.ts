@@ -15,7 +15,10 @@ export async function GET() {
     const pref = await DashboardPreference.findOne({ userId }).lean()
     const sections = pref ? pref.sections : DEFAULT_SECTIONS
 
-    return NextResponse.json({ sections })
+    return NextResponse.json({
+      sections,
+      dailyFocus: pref?.dailyFocus ?? null,
+    })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -35,35 +38,64 @@ export async function PUT(req: NextRequest) {
     const body = await req.json()
     await connectDB()
 
-    const { sections } = body as {
-      sections: { id: DashboardSectionId; visible: boolean; order: number }[]
+    const { sections, dailyFocus } = body as {
+      sections?: { id: DashboardSectionId; visible: boolean; order: number }[]
+      dailyFocus?: { text: string; date: string } | null
     }
 
-    if (!Array.isArray(sections) || sections.length === 0) {
-      return NextResponse.json({ error: 'sections array is required' }, { status: 400 })
+    const updateSet: Record<string, unknown> = {}
+
+    if (sections !== undefined) {
+      if (!Array.isArray(sections) || sections.length === 0) {
+        return NextResponse.json({ error: 'sections array is required' }, { status: 400 })
+      }
+
+      // Validate each section entry
+      const validIds = new Set(DEFAULT_SECTIONS.map((s) => s.id))
+      for (const s of sections) {
+        if (!validIds.has(s.id)) {
+          return NextResponse.json({ error: `Invalid section id: ${s.id}` }, { status: 400 })
+        }
+        if (typeof s.visible !== 'boolean' || typeof s.order !== 'number') {
+          return NextResponse.json({ error: 'Each section must have visible (boolean) and order (number)' }, { status: 400 })
+        }
+      }
+      updateSet.sections = sections
     }
 
-    // Validate each section entry
-    const validIds = new Set(DEFAULT_SECTIONS.map((s) => s.id))
-    for (const s of sections) {
-      if (!validIds.has(s.id)) {
-        return NextResponse.json({ error: `Invalid section id: ${s.id}` }, { status: 400 })
+    if (dailyFocus !== undefined) {
+      if (dailyFocus === null) {
+        updateSet.dailyFocus = null
+      } else if (
+        typeof dailyFocus === 'object' &&
+        typeof dailyFocus.text === 'string' &&
+        typeof dailyFocus.date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(dailyFocus.date)
+      ) {
+        const cleanText = dailyFocus.text.trim().slice(0, 160)
+        updateSet.dailyFocus = cleanText ? { text: cleanText, date: dailyFocus.date } : null
+      } else {
+        return NextResponse.json({ error: 'Invalid dailyFocus payload' }, { status: 400 })
       }
-      if (typeof s.visible !== 'boolean' || typeof s.order !== 'number') {
-        return NextResponse.json({ error: 'Each section must have visible (boolean) and order (number)' }, { status: 400 })
-      }
+    }
+
+    if (Object.keys(updateSet).length === 0) {
+      return NextResponse.json({ error: 'sections or dailyFocus is required' }, { status: 400 })
     }
 
     const pref = await DashboardPreference.findOneAndUpdate(
       { userId },
       {
-        $set: { sections },
+        $set: updateSet,
         $setOnInsert: { lifeFlowId },
       },
       { upsert: true, returnDocument: 'after' }
     ).lean()
 
-    return NextResponse.json({ sections: pref!.sections })
+    return NextResponse.json({
+      sections: pref!.sections,
+      dailyFocus: pref!.dailyFocus ?? null,
+    })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

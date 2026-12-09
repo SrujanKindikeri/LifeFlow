@@ -22,6 +22,8 @@ import {
   type AttendanceRecordLike,
   type GradeRecordLike,
 } from '@/lib/academic/engine'
+import { getGrantedAiFeatureSet } from '@/lib/features/server'
+import type { LifeFlowFeatureKey } from '@/lib/features/catalog'
 
 export type AssistantPeriod = 'daily' | 'weekly' | 'monthly'
 
@@ -98,6 +100,7 @@ export interface PersonalAiContext {
   dataTransparency: {
     userIdScoped: true
     readOnly: true
+    grantedAiFeatures: LifeFlowFeatureKey[]
     sourcesUsed: Array<{ source: string; recordCount: number }>
     note: string
   }
@@ -174,6 +177,15 @@ export async function buildPersonalAiContext(params: {
 }): Promise<PersonalAiContext> {
   const uid = new mongoose.Types.ObjectId(params.userId)
   const windowInfo = resolvePeriodWindow(params.period)
+  const grantedAiFeatures = await getGrantedAiFeatureSet(params.userId)
+
+  const allowExpenses = grantedAiFeatures.has('expenses')
+  const allowBudgets = grantedAiFeatures.has('budgets')
+  const allowActivity = grantedAiFeatures.has('activity')
+  const allowTasks = grantedAiFeatures.has('tasks')
+  const allowHabits = grantedAiFeatures.has('habits')
+  const allowNotes = grantedAiFeatures.has('notes')
+  const allowAcademic = grantedAiFeatures.has('academic')
 
   const [
     userDoc,
@@ -188,59 +200,77 @@ export async function buildPersonalAiContext(params: {
     notes,
   ] = await Promise.all([
     User.findById(uid).select('name currency').lean<{ name?: string; currency?: string } | null>(),
-    Expense.find({
-      userId: uid,
-      date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate },
-    })
-      .select('amount entryType category date')
-      .lean<Array<{ amount: number; entryType?: string; category: string; date: string }>>(),
-    Expense.find({
-      userId: uid,
-      entryType: { $ne: 'income' },
-      date: { $gte: windowInfo.prevStartDate, $lte: windowInfo.prevEndDate },
-    })
-      .select('amount')
-      .lean<Array<{ amount: number }>>(),
-    Expense.find({
-      userId: uid,
-      entryType: { $ne: 'income' },
-      date: { $gte: `${windowInfo.currentMonth}-01`, $lte: `${windowInfo.currentMonth}-31` },
-    })
-      .select('amount category')
-      .lean<Array<{ amount: number; category: string }>>(),
-    Budget.find({
-      userId: uid,
-      month: windowInfo.currentMonth,
-      status: 'active',
-    })
-      .select('category amountMinor')
-      .lean<Array<{ category: string; amountMinor: number }>>(),
-    Activity.find({
-      userId: uid,
-      createdAt: { $gte: windowInfo.startTs },
-    })
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .select('type title createdAt')
-      .lean<Array<{ type: string; title: string; createdAt: Date }>>(),
-    Task.find({ userId: uid })
-      .sort({ updatedAt: -1 })
-      .limit(200)
-      .select('title completed dueDate updatedAt')
-      .lean<Array<{ title: string; completed: boolean; dueDate?: string | null; updatedAt: Date }>>(),
-    Habit.find({ userId: uid }).select('_id name').lean<Array<{ _id: unknown; name: string }>>(),
-    HabitLog.find({
-      userId: uid,
-      date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate },
-      completed: true,
-    })
-      .select('habitId date')
-      .lean<Array<{ habitId: unknown; date: string }>>(),
-    Note.find({ userId: uid, archived: { $ne: true } })
-      .sort({ pinned: -1, updatedAt: -1 })
-      .limit(100)
-      .select('title content tags pinned updatedAt')
-      .lean<Array<{ title: string; content: string; tags?: string[]; pinned: boolean; updatedAt: Date }>>(),
+    allowExpenses
+      ? Expense.find({
+          userId: uid,
+          date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate },
+        })
+          .select('amount entryType category date')
+          .lean<Array<{ amount: number; entryType?: string; category: string; date: string }>>()
+      : Promise.resolve([]),
+    allowExpenses
+      ? Expense.find({
+          userId: uid,
+          entryType: { $ne: 'income' },
+          date: { $gte: windowInfo.prevStartDate, $lte: windowInfo.prevEndDate },
+        })
+          .select('amount')
+          .lean<Array<{ amount: number }>>()
+      : Promise.resolve([]),
+    allowExpenses || allowBudgets
+      ? Expense.find({
+          userId: uid,
+          entryType: { $ne: 'income' },
+          date: { $gte: `${windowInfo.currentMonth}-01`, $lte: `${windowInfo.currentMonth}-31` },
+        })
+          .select('amount category')
+          .lean<Array<{ amount: number; category: string }>>()
+      : Promise.resolve([]),
+    allowBudgets
+      ? Budget.find({
+          userId: uid,
+          month: windowInfo.currentMonth,
+          status: 'active',
+        })
+          .select('category amountMinor')
+          .lean<Array<{ category: string; amountMinor: number }>>()
+      : Promise.resolve([]),
+    allowActivity
+      ? Activity.find({
+          userId: uid,
+          createdAt: { $gte: windowInfo.startTs },
+        })
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .select('type title createdAt')
+          .lean<Array<{ type: string; title: string; createdAt: Date }>>()
+      : Promise.resolve([]),
+    allowTasks
+      ? Task.find({ userId: uid })
+          .sort({ updatedAt: -1 })
+          .limit(200)
+          .select('title completed dueDate updatedAt')
+          .lean<Array<{ title: string; completed: boolean; dueDate?: string | null; updatedAt: Date }>>()
+      : Promise.resolve([]),
+    allowHabits
+      ? Habit.find({ userId: uid }).select('_id name').lean<Array<{ _id: unknown; name: string }>>()
+      : Promise.resolve([]),
+    allowHabits
+      ? HabitLog.find({
+          userId: uid,
+          date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate },
+          completed: true,
+        })
+          .select('habitId date')
+          .lean<Array<{ habitId: unknown; date: string }>>()
+      : Promise.resolve([]),
+    allowNotes
+      ? Note.find({ userId: uid, archived: { $ne: true } })
+          .sort({ pinned: -1, updatedAt: -1 })
+          .limit(100)
+          .select('title content tags pinned updatedAt')
+          .lean<Array<{ title: string; content: string; tags?: string[]; pinned: boolean; updatedAt: Date }>>()
+      : Promise.resolve([]),
   ])
 
   const currency = userDoc?.currency || 'INR'
@@ -343,7 +373,9 @@ export async function buildPersonalAiContext(params: {
 
   // Personal Trends & Observations (purely data-backed, never invented)
   const trends: string[] = []
-  if (periodExpenses.length === 0) {
+  if (!allowExpenses) {
+    trends.push('Expenses & Income AI access is not granted.')
+  } else if (periodExpenses.length === 0) {
     trends.push(`No income or expense transactions recorded for ${windowInfo.periodLabel}.`)
   } else {
     if (expenseChangePct !== null) {
@@ -387,17 +419,19 @@ export async function buildPersonalAiContext(params: {
     acadStudy,
     acadDecks,
     acadCareerCount,
-  ] = await Promise.all([
-    AcademicProfile.findOne({ userId: uid }).select('universityName degree currentSemester attendanceTargetPercent').lean(),
-    AcademicSubject.find({ userId: uid, status: 'active' }).select('code name attendanceTargetOverride').lean(),
-    AcademicAssignment.find({ userId: uid, status: { $nin: ['submitted', 'evaluated'] } }).sort({ dueDate: 1 }).limit(10).select('title dueDate priority').lean(),
-    AcademicExam.find({ userId: uid, date: { $gte: windowInfo.startDate } }).sort({ date: 1 }).limit(8).select('examName date').lean(),
-    AcademicGrade.find({ userId: uid }).select('semesterId subjectName credits gradePoints gradeLetter isEstimated includeInGpa').lean(),
-    AttendanceSession.find({ userId: uid }).select('subjectId date status').lean(),
-    StudySession.find({ userId: uid, date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate } }).select('durationMinutes').lean(),
-    FlashcardDeck.find({ userId: uid }).select('cards.nextReviewDate').lean(),
-    CareerItem.countDocuments({ userId: uid }),
-  ])
+  ] = allowAcademic
+    ? await Promise.all([
+        AcademicProfile.findOne({ userId: uid }).select('universityName degree currentSemester attendanceTargetPercent').lean(),
+        AcademicSubject.find({ userId: uid, status: 'active' }).select('code name attendanceTargetOverride').lean(),
+        AcademicAssignment.find({ userId: uid, status: { $nin: ['submitted', 'evaluated'] } }).sort({ dueDate: 1 }).limit(10).select('title dueDate priority').lean(),
+        AcademicExam.find({ userId: uid, date: { $gte: windowInfo.startDate } }).sort({ date: 1 }).limit(8).select('examName date').lean(),
+        AcademicGrade.find({ userId: uid }).select('semesterId subjectName credits gradePoints gradeLetter isEstimated includeInGpa').lean(),
+        AttendanceSession.find({ userId: uid }).select('subjectId date status').lean(),
+        StudySession.find({ userId: uid, date: { $gte: windowInfo.startDate, $lte: windowInfo.endDate } }).select('durationMinutes').lean(),
+        FlashcardDeck.find({ userId: uid }).select('cards.nextReviewDate').lean(),
+        CareerItem.countDocuments({ userId: uid }),
+      ])
+    : [null, [], [], [], [], [], [], [], 0]
 
   const defaultTarget = acadProfile?.attendanceTargetPercent ?? 75
   const attLikes = acadAttendance.map((a) => ({
@@ -514,15 +548,16 @@ export async function buildPersonalAiContext(params: {
     dataTransparency: {
       userIdScoped: true,
       readOnly: true,
+      grantedAiFeatures: Array.from(grantedAiFeatures),
       sourcesUsed: [
-        { source: 'Expenses & Income', recordCount: periodExpenses.length },
-        { source: 'Monthly Budgets', recordCount: budgets.length },
-        { source: 'Activities', recordCount: activities.length },
-        { source: 'Tasks & Habits', recordCount: tasks.length + habitLogs.length },
-        { source: 'Notes', recordCount: notes.length },
-        { source: 'Authorized Vault Documents', recordCount: accessibleCount },
+        ...(allowExpenses ? [{ source: 'Expenses & Income', recordCount: periodExpenses.length }] : []),
+        ...(allowBudgets ? [{ source: 'Monthly Budgets', recordCount: budgets.length }] : []),
+        ...(allowActivity ? [{ source: 'Activities', recordCount: activities.length }] : []),
+        ...(allowTasks || allowHabits ? [{ source: 'Tasks & Habits', recordCount: tasks.length + habitLogs.length }] : []),
+        ...(allowNotes ? [{ source: 'Notes', recordCount: notes.length }] : []),
+        ...(grantedAiFeatures.has('vault') ? [{ source: 'Authorized Vault Documents', recordCount: accessibleCount }] : []),
       ],
-      note: 'All figures are calculated exclusively from your authenticated LifeFlow account. Read-only mode: AI Assistant cannot edit or delete records.',
+      note: 'All figures are calculated exclusively from your authenticated LifeFlow account and only include features with explicit AI permission.',
     },
   }
 }

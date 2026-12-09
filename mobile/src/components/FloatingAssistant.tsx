@@ -14,7 +14,7 @@ import {
 } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@react-native-vector-icons/ionicons'
-import { aiAssistantApi, vaultApi } from '../api/domain'
+import { aiAssistantApi } from '../api/domain'
 import { AiMarkdownMessage } from './AiMarkdownMessage'
 import { Badge } from './ui'
 import { useAppTheme, useAuthSync, useToast } from '../providers/AppProviders'
@@ -24,6 +24,7 @@ import type {
   AiProviderStatus,
   AssistantPeriod,
   PersonalAiContext,
+  VaultPermissionRequestItem,
 } from '../types'
 
 const SUGGESTED_QUESTIONS = [
@@ -40,7 +41,7 @@ export function FloatingAssistant() {
   const { showToast } = useToast()
 
   const [keyboardVisible, setKeyboardVisible] = useState(false)
-  const [period, setPeriod] = useState<AssistantPeriod>('monthly')
+  const period: AssistantPeriod = 'monthly'
   const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
   const [messages, setMessages] = useState<AiChatMessageItem[]>([])
@@ -50,9 +51,8 @@ export function FloatingAssistant() {
   const [inputValue, setInputValue] = useState('')
   const [pendingAction, setPendingAction] = useState<AiPendingActionItem | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
-  const [vaultDocs, setVaultDocs] = useState<Array<{ _id: string; title: string; extension?: string }>>([])
-  const [vaultPermissions, setVaultPermissions] = useState<Array<{ _id: string; documentIds: string[]; scope: string }>>([])
-  const [vaultPickerOpen, setVaultPickerOpen] = useState(false)
+  const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionRequestItem | null>(null)
+  const [lastVaultQuestion, setLastVaultQuestion] = useState('')
   const [vaultBusy, setVaultBusy] = useState(false)
 
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null)
@@ -76,21 +76,10 @@ export function FloatingAssistant() {
       setErrorMsg(null)
       setInputValue('')
       setPendingAction(null)
-      setVaultDocs([])
-      setVaultPermissions([])
-      setVaultPickerOpen(false)
+      setVaultPermissionRequest(null)
+      setLastVaultQuestion('')
     }
   }, [userId])
-
-  const loadVaultPermissions = useCallback(async () => {
-    try {
-      const vp = await vaultApi.listAiPermissions()
-      setVaultDocs(vp.vaultDocuments ?? [])
-      setVaultPermissions(vp.activePermissions ?? [])
-    } catch {
-      // Keep default denied state if offline
-    }
-  }, [])
 
   const loadConversation = useCallback(
     async (targetPeriod: AssistantPeriod) => {
@@ -98,10 +87,7 @@ export function FloatingAssistant() {
       setLoading(true)
       setErrorMsg(null)
       try {
-        const [res] = await Promise.all([
-          aiAssistantApi.getContext(targetPeriod),
-          loadVaultPermissions(),
-        ])
+        const res = await aiAssistantApi.getContext(targetPeriod)
         if (activeOwnerRef.current !== userId) return
         setContext(res.context)
         setProviderStatus(res.providerStatus)
@@ -115,7 +101,7 @@ export function FloatingAssistant() {
         setLoading(false)
       }
     },
-    [status, userId, loadVaultPermissions],
+    [status, userId],
   )
 
   useEffect(() => {
@@ -166,6 +152,12 @@ export function FloatingAssistant() {
         setMessages(res.messages)
       }
       setPendingAction(res.pendingAction ?? null)
+      if (res.vaultPermissionRequest) {
+        setVaultPermissionRequest(res.vaultPermissionRequest)
+        setLastVaultQuestion(text)
+      } else {
+        setVaultPermissionRequest(null)
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Assistant request blocked or failed.'
       setErrorMsg(msg)
@@ -196,38 +188,33 @@ export function FloatingAssistant() {
     }
   }
 
-  const handleGrantVaultDoc = async (docId: string) => {
-    if (vaultBusy) return
+  const handleVaultDecision = async (
+    decision: 'allow' | 'deny',
+    scopeOverride?: 'request' | 'conversation',
+  ) => {
+    if (!vaultPermissionRequest || vaultBusy) return
     setVaultBusy(true)
+    setErrorMsg(null)
     try {
-      await vaultApi.grantAiPermission({ documentIds: [docId], scope: 'conversation' })
-      await loadVaultPermissions()
-      setVaultPickerOpen(false)
-      showToast('Vault document shared with AI for this session', 'success')
+      const res = await aiAssistantApi.respondVaultPermission({
+        decision,
+        documentIds: vaultPermissionRequest.documents.map((d) => d.id),
+        operation: vaultPermissionRequest.operation,
+        purpose: vaultPermissionRequest.purpose,
+        scope: scopeOverride ?? vaultPermissionRequest.scope,
+        originalQuestion: decision === 'allow' ? lastVaultQuestion : undefined,
+        period,
+      })
+      if (Array.isArray(res.messages)) {
+        setMessages(res.messages)
+      }
+      setVaultPermissionRequest(res.vaultPermissionRequest ?? null)
+      showToast(decision === 'allow' ? 'Vault access granted' : 'Vault access denied', 'info')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to grant Vault access', 'danger')
+      showToast(err instanceof Error ? err.message : 'Failed to update Vault permission', 'danger')
     } finally {
       setVaultBusy(false)
     }
-  }
-
-  const handleRevokeVaultAccess = async () => {
-    if (vaultBusy) return
-    setVaultBusy(true)
-    try {
-      await vaultApi.revokeAiPermission()
-      await loadVaultPermissions()
-      showToast('Vault AI access revoked', 'info')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to revoke Vault access', 'danger')
-    } finally {
-      setVaultBusy(false)
-    }
-  }
-
-  const handleSummaryShortcut = async (targetPeriod: AssistantPeriod) => {
-    setPeriod(targetPeriod)
-    await sendMessage({ summaryOnly: true, targetPeriod })
   }
 
   const handleClear = async () => {
@@ -313,92 +300,11 @@ export function FloatingAssistant() {
               </TouchableOpacity>
             </View>
 
-            {/* Greeting + Summary Shortcuts */}
+            {/* Greeting */}
             <View style={[styles.topSection, { borderBottomColor: palette.border }]}>
               <Text style={[styles.greetingText, { color: palette.textSecondary }]}>
                 Hi <Text style={{ color: palette.text, fontWeight: '700' }}>{firstName}</Text> — ask questions or perform actions across expenses, tasks, habits, academic, calendar, and placements.
               </Text>
-
-              <View style={styles.shortcutRow}>
-                {(['daily', 'weekly', 'monthly'] as const).map((p) => {
-                  const active = period === p
-                  return (
-                    <TouchableOpacity
-                      key={p}
-                      disabled={sending}
-                      onPress={() => void handleSummaryShortcut(p)}
-                      style={[
-                        styles.shortcutBtn,
-                        {
-                          backgroundColor: active ? palette.accentSoft : palette.surface,
-                          borderColor: active ? palette.accent : palette.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          color: active ? palette.accent : palette.textSecondary,
-                          fontSize: 12,
-                          fontWeight: '700',
-                          textTransform: 'capitalize',
-                        }}
-                      >
-                        {p} Summary
-                      </Text>
-                    </TouchableOpacity>
-                  )
-                })}
-              </View>
-
-              {/* Document Vault Privacy Boundary */}
-              <View style={[styles.vaultBar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-                <Ionicons
-                  name={vaultPermissions.length > 0 ? 'lock-open-outline' : 'lock-closed-outline'}
-                  size={14}
-                  color={vaultPermissions.length > 0 ? palette.accent : palette.textMuted}
-                />
-                <Text style={{ flex: 1, fontSize: 11.5, color: palette.textSecondary }}>
-                  {vaultPermissions.length > 0
-                    ? `Vault AI Access: ${vaultPermissions.reduce((acc, p) => acc + p.documentIds.length, 0)} doc(s) shared`
-                    : 'Document Vault: Private (AI Denied)'}
-                </Text>
-                {vaultPermissions.length > 0 ? (
-                  <TouchableOpacity
-                    disabled={vaultBusy}
-                    onPress={() => void handleRevokeVaultAccess()}
-                    style={[styles.vaultBtn, { borderColor: palette.danger }]}
-                  >
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.danger }}>Revoke</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    disabled={vaultBusy || vaultDocs.length === 0}
-                    onPress={() => setVaultPickerOpen((v) => !v)}
-                    style={[styles.vaultBtn, { borderColor: palette.accent, opacity: vaultDocs.length === 0 ? 0.5 : 1 }]}
-                  >
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.accent }}>
-                      {vaultPickerOpen ? 'Close' : 'Grant Access'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {vaultPickerOpen && vaultDocs.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  {vaultDocs.map((doc) => (
-                    <TouchableOpacity
-                      key={doc._id}
-                      disabled={vaultBusy}
-                      onPress={() => void handleGrantVaultDoc(doc._id)}
-                      style={[styles.quickChip, { backgroundColor: palette.accentSoft, borderColor: palette.accent }]}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '600', color: palette.accent }}>
-                        + {doc.title}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              ) : null}
 
               {providerStatus && !providerStatus.configured ? (
                 <View style={[styles.noticePill, { backgroundColor: palette.warningSoft }]}>
@@ -432,7 +338,7 @@ export function FloatingAssistant() {
                       Ask about your LifeFlow data
                     </Text>
                     <Text style={[styles.emptySub, { color: palette.textMuted }]}>
-                      Tap a summary shortcut above or pick a prompt below.
+                      Ask a question or pick a suggested prompt below.
                     </Text>
                   </View>
 
@@ -491,6 +397,54 @@ export function FloatingAssistant() {
                   )
                 })
               )}
+
+              {vaultPermissionRequest ? (
+                <View style={[styles.pendingCard, { backgroundColor: palette.accentSoft, borderColor: palette.accent }]}>
+                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
+                    Document Vault Permission Required
+                  </Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 3 }}>
+                    Operation: {vaultPermissionRequest.operation}
+                  </Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>
+                    Purpose: {vaultPermissionRequest.purpose}
+                  </Text>
+                  {vaultPermissionRequest.documents.map((doc) => (
+                    <Text key={doc.id} style={{ color: palette.textMuted, fontSize: 11.5, marginTop: 2 }}>
+                      • {doc.title}.{doc.extension}
+                    </Text>
+                  ))}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                    <TouchableOpacity
+                      disabled={vaultBusy}
+                      onPress={() => void handleVaultDecision('allow', 'request')}
+                      style={[styles.confirmBtn, { backgroundColor: palette.accent }]}
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                        {vaultBusy ? 'Working...' : 'Allow'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={vaultBusy}
+                      onPress={() => void handleVaultDecision('allow', 'conversation')}
+                      style={[styles.confirmBtn, { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.accent }]}
+                    >
+                      <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
+                        Allow Session
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={vaultBusy}
+                      onPress={() => void handleVaultDecision('deny')}
+                      style={[styles.confirmBtn, { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.danger }]}
+                    >
+                      <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '700' }}>
+                        Deny
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
 
               {pendingAction ? (
                 <View style={[styles.pendingCard, { backgroundColor: palette.warningSoft, borderColor: palette.warning }]}>
@@ -649,14 +603,6 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 6 },
   topSection: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, gap: 8 },
   greetingText: { fontSize: 12.5, lineHeight: 18 },
-  shortcutRow: { flexDirection: 'row', gap: 8 },
-  shortcutBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
   noticePill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -677,21 +623,6 @@ const styles = StyleSheet.create({
   bubbleLeft: { justifyContent: 'flex-start' },
   bubble: { maxWidth: '86%', borderRadius: 16, paddingHorizontal: 13, paddingVertical: 9 },
   errorCard: { padding: 10, borderRadius: 10 },
-  vaultBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  vaultBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
   pendingCard: {
     padding: 12,
     borderRadius: 12,

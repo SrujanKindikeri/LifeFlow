@@ -3,15 +3,22 @@ import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
 import {
   getSession,
-  initializeAuthenticatedSession,
   isMobileClientRequest,
   sealSessionData,
   setPendingTwoFactorSession,
 } from '@/lib/session'
 import { loginSchema } from '@/lib/validations'
 import User from '@/models/User'
-import { checkLoginLimit, checkEmailOtpLoginSendLimit, getClientIp } from '@/lib/auth/rate-limit'
-import { generateEmailOtp, EMAIL_OTP_VALID_MINUTES, EMAIL_OTP_MAX_ATTEMPTS } from '@/lib/auth/otp'
+import AuthOtpChallenge from '@/models/AuthOtpChallenge'
+import { checkLoginLimit, getClientIp } from '@/lib/auth/rate-limit'
+import {
+  generateEmailOtp,
+  generateChallengeId,
+  EMAIL_OTP_VALID_MINUTES,
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EMAIL_OTP_MAX_RESENDS_15M,
+  EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
+} from '@/lib/auth/otp'
 import { getNotificationService } from '@/lib/notifications'
 import { buildTwoFaLoginOtpEmail, maskEmail } from '@/lib/auth/email-templates'
 import logger from '@/lib/logger'
@@ -19,9 +26,114 @@ import { resolveClientIp, isValidIp } from '@/lib/ip'
 import { parseUserAgent } from '@/lib/useragent'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
 
+async function issueMandatoryLoginOtpChallenge(params: {
+  userId: string
+  accountType: 'user' | 'admin'
+  name: string
+  email: string
+  req: NextRequest
+}): Promise<NextResponse> {
+  const { userId, accountType, name, email, req } = params
+  const { otp, otpHash } = generateEmailOtp()
+  const challengeId = generateChallengeId()
+  const now = new Date()
+  const otpExpiresAt = new Date(now.getTime() + EMAIL_OTP_VALID_MINUTES * 60 * 1000)
+
+  await AuthOtpChallenge.create({
+    challengeId,
+    userId,
+    accountType,
+    email: email.toLowerCase(),
+    purpose: 'login',
+    otpHash,
+    expiresAt: otpExpiresAt,
+    attemptCount: 0,
+    maxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
+    resendCount: 0,
+    maxResends: EMAIL_OTP_MAX_RESENDS_15M,
+    resendWindowStart: now,
+    lastSentAt: now,
+    used: false,
+  })
+
+  try {
+    const notifier = await getNotificationService()
+    const { subject, html, text } = buildTwoFaLoginOtpEmail({
+      toName: name,
+      toEmail: email,
+      otp,
+      validMinutes: EMAIL_OTP_VALID_MINUTES,
+    })
+    const result = await notifier.send({ to: email, subject, html, text })
+    if (!result.ok) {
+      await AuthOtpChallenge.updateOne({ challengeId }, { $set: { used: true } })
+      logger.error('[login] OTP email delivery failed', {
+        userId,
+        accountType,
+        challengeId,
+        errorCategory: result.errorCategory,
+      })
+      return NextResponse.json(
+        {
+          error: 'Unable to send verification code to your email. Please try again.',
+          code: 'EMAIL_DELIVERY_FAILED',
+          retryable: true,
+        },
+        { status: 503 }
+      )
+    }
+  } catch (emailErr) {
+    await AuthOtpChallenge.updateOne({ challengeId }, { $set: { used: true } })
+    logger.error('[login] OTP email delivery error', {
+      userId,
+      accountType,
+      challengeId,
+      errorMessage: emailErr instanceof Error ? emailErr.message : String(emailErr),
+    })
+    return NextResponse.json(
+      {
+        error: 'Unable to send verification code to your email. Please try again.',
+        code: 'EMAIL_DELIVERY_FAILED',
+        retryable: true,
+      },
+      { status: 503 }
+    )
+  }
+
+  const session = await getSession()
+  setPendingTwoFactorSession(session, userId, now.getTime(), {
+    challengeId,
+    accountType,
+  })
+  await session.save()
+
+  const sessionToken = isMobileClientRequest(req.headers)
+    ? await sealSessionData(session, req.headers)
+    : undefined
+
+  logger.info('[login] Mandatory Email OTP challenge issued', {
+    userId,
+    accountType,
+    challengeId,
+  })
+
+  return NextResponse.json(
+    {
+      twoFactorRequired: true,
+      twoFactorMethod: 'email_otp',
+      challengeId,
+      maskedEmail: maskEmail(email),
+      otpExpiresAt: otpExpiresAt.toISOString(),
+      resendCooldownSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
+      message: 'Please enter the verification code sent to your email.',
+      ...(sessionToken ? { sessionToken } : {}),
+    },
+    { status: 200 }
+  )
+}
+
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req)
-  // Resolve IP and device info once for security event recording (non-fatal)
   const _ipResult = resolveClientIp(req)
   const _securityIp = isValidIp(_ipResult.ip) ? _ipResult.ip : null
   const _securityIpSource = _ipResult.source
@@ -42,7 +154,7 @@ export async function POST(req: NextRequest) {
     const { email, password } = parsed.data
     const normalizedEmail = email.toLowerCase()
 
-    // ── Rate limiting ────────────────────────────────────────────────────────
+    // ── Rate limiting by IP and account ──────────────────────────────────────
     const rateResult = checkLoginLimit(ip, normalizedEmail)
     if (!rateResult.allowed) {
       return NextResponse.json(
@@ -53,10 +165,7 @@ export async function POST(req: NextRequest) {
 
     await connectDB()
 
-    // ── Admin check (runs before user lookup) ────────────────────────────────
-    // If the email belongs to an AdminUser, issue an admin session and redirect
-    // to /admin/dashboard. Admin credentials never produce a user session.
-    // We always hash-compare to avoid timing oracles even on unknown emails.
+    // ── Admin credential check (mandatory Email OTP before admin session) ────
     try {
       const AdminUser = (await import('@/models/AdminUser')).default
       const adminCandidate = await AdminUser.findOne({ email: normalizedEmail })
@@ -66,69 +175,35 @@ export async function POST(req: NextRequest) {
       if (adminCandidate) {
         const adminValid = await bcrypt.compare(password, adminCandidate.passwordHash)
         if (adminValid && adminCandidate.isActive) {
-          // Issue admin session using the admin-auth cookie (and Bearer token for mobile)
-          const { getAdminSession, sealAdminSessionData, writeAuditLog } = await import('@/lib/admin-auth')
-          const adminSession = await getAdminSession()
-          adminSession.adminId         = String(adminCandidate._id)
-          adminSession.adminName       = adminCandidate.name
-          adminSession.adminEmail      = adminCandidate.email
-          adminSession.adminRole       = adminCandidate.role as never
-          adminSession.isAdminLoggedIn = true
-          adminSession.loginAt         = Date.now()
-          adminSession.lastActiveAt    = Date.now()
-          await adminSession.save()
-
-          // Update last login timestamp — fire and forget
-          void AdminUser.findByIdAndUpdate(adminCandidate._id, { lastLoginAt: new Date() }).exec()
-
-          const actor = { adminId: String(adminCandidate._id), name: adminCandidate.name, email: adminCandidate.email, role: adminCandidate.role as never }
-          await writeAuditLog({ actor, action: 'admin_login', result: 'success', metadata: { ip, via: isMobileClientRequest(req.headers) ? 'mobile_login' : 'shared_login' } })
-
-          const adminSessionToken = isMobileClientRequest(req.headers)
-            ? await sealAdminSessionData(adminSession)
-            : undefined
-
-          logger.info('[login] Admin login via shared login page', { adminId: String(adminCandidate._id) })
-
-          return NextResponse.json({
-            message:    'Logged in successfully',
-            redirectTo: '/admin/dashboard',
-            user:       { name: adminCandidate.name, email: adminCandidate.email },
-            ...(adminSessionToken
-              ? {
-                  isAdminSession: true,
-                  adminSessionToken,
-                  admin: actor,
-                }
-              : {}),
+          return await issueMandatoryLoginOtpChallenge({
+            userId: String(adminCandidate._id),
+            accountType: 'admin',
+            name: adminCandidate.name,
+            email: adminCandidate.email,
+            req,
           })
         }
-        // Wrong password for a known admin email — fall through to user lookup
-        // so the error message stays generic (no oracle on whether email is admin)
       }
     } catch (adminErr) {
-      // AdminUser model may not exist yet (pre-bootstrap) — non-fatal, continue
       logger.warn('[login] Admin check skipped', {
         errorMessage: adminErr instanceof Error ? adminErr.message : String(adminErr),
       })
     }
-    // ── End admin check ──────────────────────────────────────────────────────
 
+    // ── User lookup & password check ─────────────────────────────────────────
     const user = await User.findOne({ email: normalizedEmail })
     if (!user) {
-      // Dummy bcrypt comparison to equalize timing and prevent email enumeration
       await bcrypt.compare(password, '$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234')
-      // Record login failure for unknown email (no userId, non-fatal)
       void recordSecurityEvent({
-        userId:    null,
-        publicId:  null,
-        eventType:  'login_failure',
-        outcome:    'failure',
-        ip:         _securityIp,
-        ipSource:   _securityIpSource,
+        userId: null,
+        publicId: null,
+        eventType: 'login_failure',
+        outcome: 'failure',
+        ip: _securityIp,
+        ipSource: _securityIpSource,
         deviceCategory: _parsedUa.deviceCategory,
-        browser:    _parsedUa.browser,
-        metadata:   { reason: 'account_not_found' },
+        browser: _parsedUa.browser,
+        metadata: { reason: 'account_not_found' },
       })
       return NextResponse.json(
         { error: 'Invalid email or password' },
@@ -136,20 +211,18 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // ── Password verification ────────────────────────────────────────────────
     const isValid = await bcrypt.compare(password, user.passwordHash)
     if (!isValid) {
-      // Record login failure (non-fatal, fire-and-forget)
       void recordSecurityEvent({
-        userId:    user._id.toString(),
-        publicId:  user.publicId,
-        eventType:  'login_failure',
-        outcome:    'failure',
-        ip:         _securityIp,
-        ipSource:   _securityIpSource,
+        userId: user._id.toString(),
+        publicId: user.publicId,
+        eventType: 'login_failure',
+        outcome: 'failure',
+        ip: _securityIp,
+        ipSource: _securityIpSource,
         deviceCategory: _parsedUa.deviceCategory,
-        browser:    _parsedUa.browser,
-        metadata:   { reason: 'bad_password' },
+        browser: _parsedUa.browser,
+        metadata: { reason: 'bad_password' },
       })
       return NextResponse.json(
         { error: 'Invalid email or password' },
@@ -158,33 +231,19 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Soft-deleted account gate ────────────────────────────────────────────
-    // IMPORTANT: We check this AFTER password verification so we do NOT leak
-    // whether a given email has a deleted account to unauthenticated callers.
-    // An attacker who doesn't know the password gets a generic 401 and never
-    // reaches this branch.  Only the real account owner (who knows the correct
-    // password) sees the recovery screen.
     if ((user.accountStatus ?? 'active') === 'deleted') {
       const now = new Date()
       const scheduledDeletion = user.scheduledPermanentDeletionAt
-
-      // If somehow the cleanup job hasn't run yet and we're past the window,
-      // treat the account as gone (avoids showing a "restore" option that would
-      // immediately fail on the restore endpoint).
       if (!scheduledDeletion || now >= scheduledDeletion) {
         return NextResponse.json(
           { error: 'Invalid email or password' },
           { status: 401 }
         )
       }
-
-      logger.info('[login] Deleted account login attempt — showing recovery screen', {
-        userId: user._id.toString(),
-      })
-
       return NextResponse.json(
         {
           code: 'ACCOUNT_DELETED',
-          deletedAt:                    user.deletedAt?.toISOString() ?? null,
+          deletedAt: user.deletedAt?.toISOString() ?? null,
           scheduledPermanentDeletionAt: scheduledDeletion.toISOString(),
         },
         { status: 403 }
@@ -213,12 +272,6 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // ── Email verification gate ──────────────────────────────────────────────
-    // Existing users created before this feature was added will have
-    // emailVerified=false (the Mongoose default). We treat any user whose
-    // emailVerified field is explicitly false as unverified.
-    // Users whose field is undefined/null (legacy) are treated as verified
-    // to preserve access for accounts created before this feature shipped.
     if (user.emailVerified === false) {
       return NextResponse.json(
         {
@@ -229,134 +282,13 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // ── TOTP / Google Authenticator 2FA challenge ────────────────────────────
-    if (user.twoFactorEnabled) {
-      // Issue a short-lived pending session. Client completes at /api/auth/verify-2fa.
-      const session = await getSession()
-      setPendingTwoFactorSession(session, user._id.toString())
-      await session.save()
-
-      logger.info('[login] TOTP 2FA challenge issued', { userId: user._id.toString() })
-
-      const sessionToken = isMobileClientRequest(req.headers)
-        ? await sealSessionData(session, req.headers)
-        : undefined
-
-      return NextResponse.json(
-        {
-          twoFactorRequired: true,
-          twoFactorMethod: 'totp',
-          message: 'Please enter your authenticator code.',
-          ...(sessionToken ? { sessionToken } : {}),
-        },
-        { status: 200 }
-      )
-    }
-
-    // ── Email OTP 2FA challenge ───────────────────────────────────────────────
-    if (user.emailOtpEnabled) {
-      // Generate and email a 6-digit OTP, then issue a pending session.
-      // Client completes at /api/auth/2fa/email/login-verify.
-
-      const otpRateResult = checkEmailOtpLoginSendLimit(ip, user._id.toString())
-      if (otpRateResult.allowed) {
-        // Generate exactly ONE OTP
-        const { otp, otpHash } = generateEmailOtp()
-        const now              = new Date()
-        const otpExpiresAt     = new Date(now.getTime() + EMAIL_OTP_VALID_MINUTES * 60 * 1000)
-
-        user.emailOtpHash        = otpHash
-        user.emailOtpExpiresAt   = otpExpiresAt
-        user.emailOtpAttempts    = 0
-        user.emailOtpMaxAttempts = EMAIL_OTP_MAX_ATTEMPTS
-        user.emailOtpSentAt      = now
-        user.emailOtpPurpose     = '2fa_login'
-        await user.save()
-
-        logger.info('[2FA] verification challenge created', { userId: user._id.toString(), purpose: '2fa_login' })
-
-        try {
-          const notifier = await getNotificationService()
-          const { subject, html, text } = buildTwoFaLoginOtpEmail({
-            toName: user.name, toEmail: user.email,
-            otp, validMinutes: EMAIL_OTP_VALID_MINUTES,
-          })
-          const result = await notifier.send({ to: user.email, subject, html, text })
-          if (result.ok) {
-            logger.info('[2FA] OTP email sent', { userId: user._id.toString(), purpose: '2fa_login' })
-          } else {
-            logger.error('[2FA] OTP email delivery failed', {
-              userId: user._id.toString(), purpose: '2fa_login', emailError: result.error,
-            })
-          }
-        } catch (emailErr) {
-          logger.error('[2FA] OTP email error', {
-            userId: user._id.toString(),
-            errorMessage: emailErr instanceof Error ? emailErr.message : String(emailErr),
-          })
-        }
-      } else {
-        logger.info('[login] Email OTP send rate limited — pending session issued, user must resend', {
-          userId: user._id.toString(),
-        })
-      }
-
-      // Issue pending session regardless of whether OTP email was sent
-      const session = await getSession()
-      setPendingTwoFactorSession(session, user._id.toString())
-      await session.save()
-
-      logger.info('[login] Email OTP 2FA challenge issued', { userId: user._id.toString() })
-
-      const emailChallengeToken = isMobileClientRequest(req.headers)
-        ? await sealSessionData(session, req.headers)
-        : undefined
-
-      return NextResponse.json(
-        {
-          twoFactorRequired: true,
-          twoFactorMethod:   'email_otp',
-          maskedEmail:       maskEmail(user.email),
-          message:           'Please enter the verification code sent to your email.',
-          ...(emailChallengeToken ? { sessionToken: emailChallengeToken } : {}),
-        },
-        { status: 200 }
-      )
-    }
-
-    // ── Full login (no 2FA) ──────────────────────────────────────────────────
-    const session = await getSession()
-    initializeAuthenticatedSession(session, {
+    // ── Mandatory Email OTP for all normal users ─────────────────────────────
+    return await issueMandatoryLoginOtpChallenge({
       userId: user._id.toString(),
+      accountType: 'user',
       name: user.name,
       email: user.email,
-      emailVerified: true, // only verified users reach this point
-    })
-    await session.save()
-
-    logger.info('[login] Successful login', { userId: user._id.toString() })
-
-    // Record login success (non-fatal, fire-and-forget)
-    void recordSecurityEvent({
-      userId:    user._id.toString(),
-      publicId:  user.publicId,
-      eventType:  'login_success',
-      outcome:    'success',
-      ip:         _securityIp,
-      ipSource:   _securityIpSource,
-      deviceCategory: _parsedUa.deviceCategory,
-      browser:    _parsedUa.browser,
-    })
-
-    const sessionToken = isMobileClientRequest(req.headers)
-      ? await sealSessionData(session, req.headers)
-      : undefined
-
-    return NextResponse.json({
-      message:    'Logged in successfully',
-      redirectTo: '/app/dashboard',
-      user: { name: user.name, email: user.email },
-      ...(sessionToken ? { sessionToken } : {}),
+      req,
     })
   } catch (error) {
     logger.error('[login]', {

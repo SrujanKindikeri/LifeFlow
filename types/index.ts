@@ -92,14 +92,32 @@ export interface User {
   updatedAt: string
 }
 
+export type NoteColor = 'default' | 'amber' | 'sky' | 'mint' | 'rose' | 'lavender'
+export type NoteType = 'plain' | 'checklist' | 'important' | 'study' | 'work' | 'ideas'
+
+export interface NoteChecklistItem {
+  id: string
+  text: string
+  checked: boolean
+}
+
 export interface Note {
   _id: string
   userId: string
   title: string
   content: string
   tags: string[]
+  color?: NoteColor
+  folder?: string
+  noteType?: NoteType
+  checklist?: NoteChecklistItem[]
+  boardOrder?: number
   pinned: boolean
   archived: boolean
+  deleted?: boolean
+  deletedAt?: string | null
+  reminderAt?: string | null
+  reminderSent?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -114,6 +132,7 @@ export interface Task {
   dueDate?: string
   dueTime?: string
   recurring: 'none' | 'daily' | 'weekly' | 'monthly'
+  projectId?: string | null
   createdAt: string
   updatedAt: string
 }

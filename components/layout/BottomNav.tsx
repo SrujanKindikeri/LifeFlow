@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import { useState, useEffect, useRef } from 'react'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
+import { getFeatureByHref } from '@/lib/features/catalog'
 
 const mainNav = [
   { href: '/app/dashboard', icon: LayoutDashboard, label: 'Home'     },
@@ -44,6 +45,35 @@ export function BottomNav() {
   const pathname = usePathname()
   const { success, error } = useToast()
   const [moreOpen, setMoreOpen] = useState(false)
+  const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
+
+  useEffect(() => {
+    fetch('/api/auth/me')
+      .then((r) => r.ok ? r.json() : null)
+      .then((d) => {
+        if (Array.isArray(d?.user?.enabledFeatures)) {
+          setEnabledFeatures(new Set(d.user.enabledFeatures))
+        }
+      })
+      .catch(() => {})
+
+    function onFeaturesUpdated(e: Event) {
+      const detail = (e as CustomEvent<{ enabledFeatures?: string[] }>).detail
+      if (Array.isArray(detail?.enabledFeatures)) {
+        setEnabledFeatures(new Set(detail.enabledFeatures))
+      }
+    }
+    window.addEventListener('lifeflow:features-updated', onFeaturesUpdated)
+    return () => window.removeEventListener('lifeflow:features-updated', onFeaturesUpdated)
+  }, [])
+
+  const isHrefEnabled = (href: string) => {
+    if (!enabledFeatures) return true
+    const feat = getFeatureByHref(href)
+    return !feat || enabledFeatures.has(feat.key)
+  }
+  const visibleMainNav = mainNav.filter((it) => isHrefEnabled(it.href))
+  const visibleMoreNav = moreNav.filter((it) => isHrefEnabled(it.href))
 
   // Ref on the More button so pointer-down outside the panel closes it
   const moreBtnRef  = useRef<HTMLButtonElement>(null)
@@ -101,7 +131,7 @@ export function BottomNav() {
     }
   }
 
-  const moreIsActive = moreNav.some((n) => pathname === n.href)
+  const moreIsActive = visibleMoreNav.some((n) => pathname === n.href)
 
   return (
     <>
@@ -205,7 +235,7 @@ export function BottomNav() {
                   flex flex-col ensures children stack as a column with no
                   implicit inline-block gaps — critical for <a> elements. */}
               <div className="flex flex-col py-1 px-1.5">
-                {moreNav.map((item) => {
+                {visibleMoreNav.map((item) => {
                   const isActive = pathname === item.href
                   return (
                     <Link
@@ -356,7 +386,7 @@ export function BottomNav() {
             paddingRight: 'env(safe-area-inset-right, 0px)',
           }}
         >
-          {mainNav.map((item) => {
+          {visibleMainNav.map((item) => {
             const isActive = pathname === item.href
             return (
               <Link

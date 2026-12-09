@@ -62,6 +62,87 @@ export default function ProfileScreen() {
   const [serverModal, setServerModal] = useState(false)
   const [serverInput, setServerInput] = useState('')
 
+  // My Features & AI Permissions
+  const [featuresList, setFeaturesList] = useState<
+    Array<{
+      key: string
+      label: string
+      description: string
+      category: string
+      enabled: boolean
+      aiAccessGranted: boolean
+    }>
+  >([])
+  const [featuresBusy, setFeaturesBusy] = useState(false)
+  const [activeTab, setActiveTab] = useState<'all' | 'preferences' | 'features' | 'ai' | 'security'>('all')
+
+  const loadFeatures = async () => {
+    try {
+      const res = await profileApi.getFeatures()
+      setFeaturesList(res.features ?? [])
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  useEffect(() => {
+    void loadFeatures()
+  }, [])
+
+  const handleToggleFeature = async (key: string, enabled: boolean) => {
+    if (featuresBusy) return
+    setFeaturesBusy(true)
+    try {
+      const res = await profileApi.updateFeatures({ featureKey: key, enabled })
+      if (res.enabledFeatures && user) {
+        updateUserLocal({ ...user, enabledFeatures: res.enabledFeatures })
+      }
+      await loadFeatures()
+      void refreshProfile()
+      showToast(enabled ? 'Feature enabled' : 'Feature hidden (data preserved)', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update feature', 'danger')
+    } finally {
+      setFeaturesBusy(false)
+    }
+  }
+
+  const handleRestoreAllFeatures = async () => {
+    if (featuresBusy) return
+    setFeaturesBusy(true)
+    try {
+      const res = await profileApi.updateFeatures({ restoreAll: true })
+      if (res.enabledFeatures && user) {
+        updateUserLocal({ ...user, enabledFeatures: res.enabledFeatures })
+      }
+      await loadFeatures()
+      void refreshProfile()
+      showToast('All features restored', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed', 'danger')
+    } finally {
+      setFeaturesBusy(false)
+    }
+  }
+
+  const handleToggleAiPermission = async (key: string, grant: boolean) => {
+    if (featuresBusy) return
+    setFeaturesBusy(true)
+    try {
+      await profileApi.updateAiPermission({
+        action: grant ? 'grant' : 'revoke',
+        featureKey: key,
+        scope: 'persistent',
+      })
+      await loadFeatures()
+      showToast(grant ? 'AI permission granted' : 'AI permission revoked immediately', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update AI permission', 'danger')
+    } finally {
+      setFeaturesBusy(false)
+    }
+  }
+
   useEffect(() => {
     getConfiguredApiBaseUrl()
       .then((u) => {
@@ -210,7 +291,7 @@ export default function ProfileScreen() {
 
   return (
     <Screen>
-      <Text style={[styles.screenTitle, { color: palette.text }]}>Profile & Settings</Text>
+      <Text style={[styles.screenTitle, { color: palette.text }]}>Account &amp; Settings</Text>
 
       {/* Account Card */}
       <GlassCard style={{ marginBottom: 14 }}>
@@ -232,22 +313,132 @@ export default function ProfileScreen() {
         </View>
       </GlassCard>
 
-      {/* Theme */}
-      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Appearance</Text>
-      <GlassCard style={{ marginBottom: 14 }}>
-        <SegmentedControl<AppTheme>
-          value={themePreference}
-          onChange={(t) => void setThemePreference(t, true)}
-          options={[
-            { label: 'System', value: 'system' },
-            { label: 'Light', value: 'light' },
-            { label: 'Dark', value: 'dark' },
-          ]}
-        />
-      </GlassCard>
+      {/* Horizontal Tab Switcher */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(
+            [
+              { id: 'all', label: 'Overview' },
+              { id: 'preferences', label: 'Preferences' },
+              { id: 'features', label: 'My Features' },
+              { id: 'ai', label: 'AI Permissions' },
+              { id: 'security', label: 'Security' },
+            ] as const
+          ).map((t) => {
+            const active = activeTab === t.id
+            return (
+              <TouchableOpacity
+                key={t.id}
+                onPress={() => setActiveTab(t.id)}
+                style={{
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 999,
+                  backgroundColor: active ? palette.accent : palette.surface,
+                  borderWidth: 1,
+                  borderColor: active ? palette.accent : palette.border,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: '600', color: active ? '#FFF' : palette.text }}>
+                  {t.label}
+                </Text>
+              </TouchableOpacity>
+            )
+          })}
+        </View>
+      </ScrollView>
 
-      {/* Security */}
-      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Security</Text>
+      {/* Theme */}
+      {(activeTab === 'all' || activeTab === 'preferences') && (
+        <>
+          <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Appearance</Text>
+          <GlassCard style={{ marginBottom: 14 }}>
+            <SegmentedControl<AppTheme>
+              value={themePreference}
+              onChange={(t) => void setThemePreference(t, true)}
+              options={[
+                { label: 'System', value: 'system' },
+                { label: 'Light', value: 'light' },
+                { label: 'Dark', value: 'dark' },
+              ]}
+            />
+          </GlassCard>
+        </>
+      )}
+
+      {/* My Features */}
+      {(activeTab === 'all' || activeTab === 'features') && (
+        <>
+          <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>
+            My Features ({featuresList.filter((f) => f.enabled).length} enabled · {featuresList.filter((f) => !f.enabled).length} hidden)
+          </Text>
+      <GlassCard style={{ marginBottom: 14 }}>
+        <View style={[styles.settingRow, { marginBottom: 8 }]}>
+          <Text style={[styles.settingSub, { color: palette.textMuted, flex: 1 }]}>
+            Disabled features are hidden without deleting your data.
+          </Text>
+          <Button title="Restore All" variant="secondary" onPress={() => void handleRestoreAllFeatures()} />
+        </View>
+        {featuresList.map((f, idx) => (
+          <View
+            key={f.key}
+            style={[
+              styles.settingRow,
+              idx > 0 ? [styles.rowDivider, { borderTopColor: palette.border }] : null,
+            ]}
+          >
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={[styles.settingTitle, { color: palette.text }]}>{f.label}</Text>
+              <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+                {f.enabled ? 'Enabled' : 'Hidden'}
+              </Text>
+            </View>
+            <Switch
+              value={f.enabled}
+              disabled={featuresBusy}
+              onValueChange={(v) => void handleToggleFeature(f.key, v)}
+            />
+          </View>
+        ))}
+      </GlassCard>
+        </>
+      )}
+
+      {/* LifeFlow AI Permissions */}
+      {(activeTab === 'all' || activeTab === 'ai') && (
+        <>
+          <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>LifeFlow AI Permissions</Text>
+          <GlassCard style={{ marginBottom: 14 }}>
+            <Text style={[styles.settingSub, { color: palette.textMuted, marginBottom: 8 }]}>
+              Enabling a feature never grants automatic AI access. Control AI access per feature below.
+            </Text>
+            {featuresList.map((f, idx) => (
+              <View
+                key={`ai-${f.key}`}
+                style={[
+                  styles.settingRow,
+                  idx > 0 ? [styles.rowDivider, { borderTopColor: palette.border }] : null,
+                ]}
+              >
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.settingTitle, { color: palette.text }]}>{f.label}</Text>
+                  <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+                    {!f.enabled ? 'Feature Hidden · AI Blocked' : f.aiAccessGranted ? 'AI Access Granted' : 'AI Access Denied'}
+                  </Text>
+                </View>
+                <Switch
+                  value={f.aiAccessGranted}
+                  disabled={!f.enabled || featuresBusy}
+                  onValueChange={(v) => void handleToggleAiPermission(f.key, v)}
+                />
+              </View>
+            ))}
+          </GlassCard>
+        </>
+      )}
+
+      {/* Privacy and Security */}
+      <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Privacy and Security</Text>
       <GlassCard style={{ marginBottom: 14 }}>
         <View style={styles.settingRow}>
           <View style={{ flex: 1, paddingRight: 10 }}>

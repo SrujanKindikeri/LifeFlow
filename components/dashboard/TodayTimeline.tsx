@@ -1,181 +1,178 @@
 'use client'
 
 import { useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { Clock, CheckCircle2, AlertTriangle, Plus } from 'lucide-react'
+import Link from 'next/link'
+import { CalendarDays, CheckCircle2, Circle, Clock, MapPin, Plus, ArrowRight } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
-import type { TimelineItem } from '@/lib/dashboard'
+import type { DashboardScheduleItem, TimelineItem } from '@/lib/dashboard'
 
 interface Props {
-  items: TimelineItem[]
+  schedule?: DashboardScheduleItem[]
+  items?: TimelineItem[]
+  calendarEnabled?: boolean
+  tasksEnabled?: boolean
   onAddTask?: () => void
-  onItemToggled?: (id: string, completed: boolean) => void
+  onTaskToggled?: (id: string, completed: boolean) => void
 }
 
-function StatusDot({ status }: { status: TimelineItem['status'] }) {
-  if (status === 'completed') {
-    return <CheckCircle2 size={14} className="text-emerald-500 shrink-0" />
-  }
-  if (status === 'overdue') {
-    return <AlertTriangle size={14} className="text-red-400 shrink-0" />
-  }
-  return (
-    <div className="w-3.5 h-3.5 rounded-full border-2 shrink-0"
-      style={{ borderColor: 'rgba(99,102,241,0.45)' }} />
-  )
-}
+export function TodayTimeline({
+  schedule,
+  items = [],
+  calendarEnabled = true,
+  tasksEnabled = true,
+  onAddTask,
+  onTaskToggled,
+}: Props) {
+  const { error: toastError } = useToast()
+  const initialSchedule: DashboardScheduleItem[] =
+    schedule ??
+    items.map((t) => ({
+      _id: t._id,
+      kind: 'task',
+      title: t.title,
+      timeLabel: t.dueTime,
+      completed: t.completed,
+      href: '/app/tasks',
+    }))
 
-export function TodayTimeline({ items, onAddTask, onItemToggled }: Props) {
-  const { success, error: toastError } = useToast()
-  const [localItems, setLocalItems] = useState<TimelineItem[]>(items)
-  const [loading, setLoading] = useState<string | null>(null)
+  const [localSchedule, setLocalSchedule] = useState<DashboardScheduleItem[]>(initialSchedule)
+  const [loadingId, setLoadingId] = useState<string | null>(null)
 
-  async function toggleItem(item: TimelineItem) {
-    if (loading) return
-    const newCompleted = !item.completed
-    setLoading(item._id)
-    setLocalItems((prev) =>
-      prev.map((i) => {
-        if (i._id !== item._id) return i
-        const newStatus = newCompleted ? 'completed' : (i.dueTime < new Date().toTimeString().slice(0, 5) ? 'overdue' : 'upcoming')
-        return { ...i, completed: newCompleted, status: newStatus }
-      })
+  async function toggleTask(item: DashboardScheduleItem) {
+    if (item.kind !== 'task' || loadingId) return
+    const nextCompleted = !item.completed
+    setLoadingId(item._id)
+    setLocalSchedule((prev) =>
+      prev.map((s) => (s._id === item._id && s.kind === 'task' ? { ...s, completed: nextCompleted } : s))
     )
     try {
       const res = await fetch(`/api/tasks/${item._id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ completed: newCompleted }),
+        body: JSON.stringify({ completed: nextCompleted }),
       })
       if (!res.ok) throw new Error()
-      if (newCompleted) success('Task completed ✓')
-      onItemToggled?.(item._id, newCompleted)
+      onTaskToggled?.(item._id, nextCompleted)
     } catch {
-      setLocalItems((prev) =>
-        prev.map((i) => i._id === item._id ? { ...i, completed: item.completed, status: item.status } : i)
+      setLocalSchedule((prev) =>
+        prev.map((s) => (s._id === item._id && s.kind === 'task' ? { ...s, completed: !nextCompleted } : s))
       )
       toastError('Failed to update task')
     } finally {
-      setLoading(null)
+      setLoadingId(null)
     }
   }
 
   return (
     <GlassCard padding="md" level="regular">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-3.5">
         <div className="flex items-center gap-2">
           <div className="w-7 h-7 rounded-xl bg-sky-500/12 border border-sky-500/20 flex items-center justify-center">
-            <Clock size={13} className="text-sky-500" />
+            <CalendarDays size={13} className="text-sky-500" />
           </div>
           <h2 className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Today
+            Today&apos;s Schedule
           </h2>
         </div>
-        <span className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
-          {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
-        </span>
+        {calendarEnabled && (
+          <Link
+            href="/app/calendar"
+            className="flex items-center gap-1 text-[11px] hover:text-indigo-500 transition-colors"
+            style={{ color: 'var(--text-faint)' }}
+          >
+            Calendar <ArrowRight size={10} />
+          </Link>
+        )}
       </div>
 
-      {/* Empty state */}
-      {localItems.length === 0 && (
-        <div className="py-6 text-center">
-          <div className="w-10 h-10 rounded-2xl glass flex items-center justify-center text-lg mx-auto mb-2">📅</div>
-          <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No scheduled items today.</p>
-          <p className="text-[11px] mt-0.5 mb-3" style={{ color: 'var(--text-faint)' }}>
-            Tasks with a set time will appear here.
+      {localSchedule.length === 0 ? (
+        <div className="py-4 flex items-center justify-between gap-3">
+          <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
+            Your day is open.
           </p>
-          {onAddTask && (
-            <button
-              onClick={onAddTask}
-              className="text-xs text-indigo-500 hover:text-indigo-600 flex items-center gap-1 mx-auto transition-colors"
-            >
-              <Plus size={11} /> Add Task
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Timeline */}
-      {localItems.length > 0 && (
-        <div className="relative">
-          {/* Vertical line */}
-          <div
-            className="absolute left-[17px] top-3 bottom-3 w-px"
-            style={{ background: 'rgba(0,0,0,0.06)' }}
-          />
-
-          <div className="space-y-1">
-            <AnimatePresence initial={false}>
-              {localItems.map((item, idx) => {
-                const isLoading = loading === item._id
-                const isOverdue = item.status === 'overdue'
-                const isDone = item.status === 'completed'
-
-                return (
-                  <motion.div
-                    key={item._id}
-                    layout
-                    initial={{ opacity: 0, x: -6 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.22, delay: idx * 0.04 }}
-                    className={cn(
-                      'flex items-center gap-3 pl-1 pr-2 py-2 rounded-xl transition-colors group cursor-pointer',
-                      'hover:bg-white/[0.04]',
-                      isDone && 'opacity-50'
-                    )}
-                    onClick={() => toggleItem(item)}
-                    role="button"
-                    aria-label={`${isDone ? 'Mark incomplete' : 'Mark complete'}: ${item.title}`}
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && toggleItem(item)}
-                  >
-                    {/* Dot / icon */}
-                    <div className="flex-shrink-0 relative z-10 w-8 flex justify-center">
-                      {isLoading
-                        ? <div className="w-3.5 h-3.5 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin" />
-                        : <StatusDot status={item.status} />
-                      }
-                    </div>
-
-                    {/* Time */}
-                    <span
-                      className={cn(
-                        'text-[11px] font-mono tabular-nums w-10 shrink-0',
-                        isOverdue ? 'text-red-400' : '',
-                        isDone    ? '' : ''
-                      )}
-                      style={!isOverdue && !isDone ? { color: 'var(--text-muted)' } : {}}
-                    >
-                      {item.dueTime}
-                    </span>
-
-                    {/* Title */}
-                    <span
-                      className={cn('text-sm flex-1 truncate', isDone && 'line-through')}
-                      style={{ color: isOverdue ? 'var(--danger)' : 'var(--text-primary)' }}
-                    >
-                      {item.title}
-                    </span>
-
-                    {/* Status badge */}
-                    {isOverdue && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-500/10 text-red-500 font-medium shrink-0">
-                        Overdue
-                      </span>
-                    )}
-                    {isDone && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-medium shrink-0">
-                        Done
-                      </span>
-                    )}
-                  </motion.div>
-                )
-              })}
-            </AnimatePresence>
+          <div className="flex items-center gap-2 shrink-0">
+            {calendarEnabled && (
+              <Link
+                href="/app/calendar"
+                className="inline-flex items-center gap-1 rounded-xl bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-colors"
+              >
+                Open Calendar
+              </Link>
+            )}
+            {tasksEnabled && onAddTask && (
+              <button
+                type="button"
+                onClick={onAddTask}
+                className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Plus size={12} />
+                Add Task
+              </button>
+            )}
           </div>
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {localSchedule.slice(0, 6).map((item) => (
+            <div
+              key={`${item.kind}-${item._id}`}
+              className="flex items-center gap-3 rounded-xl px-2.5 py-2 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
+            >
+              <span
+                className="w-16 shrink-0 text-[11.5px] font-medium tabular-nums flex items-center gap-1"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Clock size={10} />
+                {item.timeLabel}
+              </span>
+
+              {item.kind === 'task' ? (
+                <button
+                  type="button"
+                  onClick={() => void toggleTask(item)}
+                  aria-label={item.completed ? 'Mark incomplete' : 'Mark complete'}
+                  className="shrink-0"
+                >
+                  {item.completed ? (
+                    <CheckCircle2 size={16} className="text-indigo-500" />
+                  ) : (
+                    <Circle size={16} style={{ color: 'var(--text-faint)' }} />
+                  )}
+                </button>
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0 mx-1" />
+              )}
+
+              <div className="min-w-0 flex-1">
+                <Link
+                  href={item.href}
+                  className={cn(
+                    'text-[13px] font-medium block truncate hover:underline',
+                    item.completed && 'line-through opacity-60'
+                  )}
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {item.title}
+                </Link>
+                {item.location && (
+                  <p className="text-[11px] flex items-center gap-1 truncate" style={{ color: 'var(--text-faint)' }}>
+                    <MapPin size={10} />
+                    {item.location}
+                  </p>
+                )}
+              </div>
+
+              <span
+                className="text-[10px] px-2 py-0.5 rounded-full capitalize shrink-0 bg-black/[0.04] dark:bg-white/[0.07]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {item.kind === 'event' ? item.category || 'event' : 'task'}
+              </span>
+            </div>
+          ))}
         </div>
       )}
     </GlassCard>

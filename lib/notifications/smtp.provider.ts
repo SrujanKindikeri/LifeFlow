@@ -27,6 +27,24 @@ const SMTP_GREETING_TIMEOUT_MS = 10_000
 const SMTP_SOCKET_TIMEOUT_MS = 15_000
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+const HEADER_INJECTION_RE = /[\r\n]/
+
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return ''
+  let val = raw.trim()
+  if (
+    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+    (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+  ) {
+    val = val.slice(1, -1).trim()
+  }
+  return val
+}
+
+function isGmailHost(host: string): boolean {
+  const lower = host.toLowerCase()
+  return lower === 'smtp.gmail.com' || lower === 'smtp.googlemail.com' || lower.endsWith('.gmail.com')
+}
 
 export function isValidEmailAddress(email: string): boolean {
   const clean = email.trim()
@@ -91,20 +109,30 @@ export function getSmtpConfig(): {
   smtpAuth: { user: string; pass: string }
   from: string
 } {
-  const host = process.env.SMTP_HOST ?? ''
-  const parsedPort = parseInt(process.env.SMTP_PORT ?? '587', 10)
-  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587
-  const user = process.env.SMTP_USER ?? ''
-  const credential = process.env.SMTP_PASSWORD ?? process.env.SMTP_PASS ?? ''
-  const rawFrom = process.env.EMAIL_FROM ?? user ?? 'noreply@lifeflow.app'
-  const fromName = process.env.EMAIL_FROM_NAME?.trim()
+  const host = cleanEnvValue(process.env.SMTP_HOST)
+  const rawPort = cleanEnvValue(process.env.SMTP_PORT) || '587'
+  const parsedPort = Number(rawPort)
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    throw new Error('[SMTP] SMTP_PORT must be a valid port number (1-65535)')
+  }
+  const port = parsedPort
+  const user = cleanEnvValue(process.env.SMTP_USER)
+  const rawCredential =
+    cleanEnvValue(process.env.SMTP_PASSWORD) || cleanEnvValue(process.env.SMTP_PASS)
+  // Google App Passwords are often pasted with spaces ("xxxx xxxx xxxx xxxx").
+  const credential = isGmailHost(host) ? rawCredential.replace(/\s+/g, '') : rawCredential
+  const rawFrom = cleanEnvValue(process.env.EMAIL_FROM) || user || 'noreply@lifeflow.app'
+  const fromName = cleanEnvValue(process.env.EMAIL_FROM_NAME)
   const from =
     fromName && rawFrom && !rawFrom.includes('<')
-      ? `"${fromName.replace(/["<>]/g, '')}" <${rawFrom}>`
+      ? `"${fromName.replace(/["<>\r\n]/g, '')}" <${rawFrom}>`
       : rawFrom || 'noreply@lifeflow.app'
 
   if (!host) throw new Error('[SMTP] SMTP_HOST environment variable is required')
   if (!user) throw new Error('[SMTP] SMTP_USER environment variable is required')
+  if (isGmailHost(host) && !isValidEmailAddress(user)) {
+    throw new Error('[SMTP] Gmail SMTP_USER must be a full email address (e.g. you@gmail.com)')
+  }
   if (!credential) throw new Error('[SMTP] SMTP_PASSWORD environment variable is required')
 
   return {
@@ -123,6 +151,7 @@ export function createSmtpTransport(cfg = getSmtpConfig()): Transporter<SentMess
     port: number
     secure: boolean
     requireTLS: boolean
+    tls: { minVersion: 'TLSv1.2' }
     connectionTimeout: number
     greetingTimeout: number
     socketTimeout: number
@@ -132,6 +161,7 @@ export function createSmtpTransport(cfg = getSmtpConfig()): Transporter<SentMess
     port: cfg.port,
     secure: cfg.secure,
     requireTLS: cfg.port === 587,
+    tls: { minVersion: 'TLSv1.2' },
     connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
     greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
     socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
@@ -169,7 +199,10 @@ export class SmtpProvider implements NotificationProvider {
     // fail loudly on startup rather than silently on first send.
     getSmtpConfig()
 
-    const smtpReady = !!(process.env.SMTP_USER && (process.env.SMTP_PASSWORD ?? process.env.SMTP_PASS))
+    const smtpReady = !!(
+      cleanEnvValue(process.env.SMTP_USER) &&
+      (cleanEnvValue(process.env.SMTP_PASSWORD) || cleanEnvValue(process.env.SMTP_PASS))
+    )
 
     logger.info('[SMTP] Provider configured', {
       smtpHost: process.env.SMTP_HOST,
@@ -187,49 +220,71 @@ export class SmtpProvider implements NotificationProvider {
       }
     }
 
-    const cfg = getSmtpConfig()
-
-    try {
-      const transporter = createSmtpTransport(cfg)
-
-      const info: SentMessageInfo = await transporter.sendMail({
-        from: message.from ?? cfg.from,
-        to: message.to.trim(),
-        subject: message.subject,
-        text: message.text,
-        html: message.html,
-        ...(message.headers ? { headers: message.headers } : {}),
-      })
-
-      logger.info('[SMTP] Message accepted', {
-        provider: 'smtp',
-        smtpHost: cfg.host,
-        smtpPort: cfg.port,
-        messageId: info.messageId,
-      })
-
-      return { ok: true, messageId: info.messageId }
-    } catch (err) {
-      const classified = classifySmtpError(err)
-      const errorCode =
-        (err as { code?: string; responseCode?: number })?.code ??
-        (err as { responseCode?: number })?.responseCode
-
-      logger.error('[SMTP] Delivery failed', {
-        to: message.to,
-        provider: 'smtp',
-        smtpHost: cfg.host,
-        smtpPort: cfg.port,
-        errorCategory: classified.category,
-        errorMessage: classified.safeMessage,
-        errorCode,
-      })
-
+    if (
+      HEADER_INJECTION_RE.test(message.subject) ||
+      (message.from && HEADER_INJECTION_RE.test(message.from)) ||
+      (message.headers && Object.entries(message.headers).some(([k, v]) => HEADER_INJECTION_RE.test(k) || HEADER_INJECTION_RE.test(v)))
+    ) {
       return {
         ok: false,
-        error: classified.safeMessage,
-        errorCategory: classified.category,
+        error: 'Invalid email header characters detected',
+        errorCategory: 'validation',
       }
     }
+
+    const cfg = getSmtpConfig()
+    const maxAttempts = 2
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const transporter = createSmtpTransport(cfg)
+
+        const info: SentMessageInfo = await transporter.sendMail({
+          from: message.from ?? cfg.from,
+          to: message.to.trim(),
+          subject: message.subject,
+          text: message.text,
+          html: message.html,
+          ...(message.headers ? { headers: message.headers } : {}),
+        })
+
+        logger.info('[SMTP] Message accepted', {
+          provider: 'smtp',
+          smtpHost: cfg.host,
+          smtpPort: cfg.port,
+          messageId: info.messageId,
+        })
+
+        return { ok: true, messageId: info.messageId }
+      } catch (err) {
+        const classified = classifySmtpError(err)
+        const errorCode =
+          (err as { code?: string; responseCode?: number })?.code ??
+          (err as { responseCode?: number })?.responseCode
+
+        const isRetryable = classified.category === 'transient' || classified.category === 'timeout'
+        if (isRetryable && attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          continue
+        }
+
+        logger.error('[SMTP] Delivery failed', {
+          provider: 'smtp',
+          smtpHost: cfg.host,
+          smtpPort: cfg.port,
+          errorCategory: classified.category,
+          errorMessage: classified.safeMessage,
+          errorCode,
+        })
+
+        return {
+          ok: false,
+          error: classified.safeMessage,
+          errorCategory: classified.category,
+        }
+      }
+    }
+
+    return { ok: false, error: 'SMTP temporary delivery failure', errorCategory: 'transient' }
   }
 }

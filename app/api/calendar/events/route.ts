@@ -6,11 +6,15 @@ import CalendarEvent from '@/models/CalendarEvent'
 import User from '@/models/User'
 import { buildValidatedEventFields, serializeCalendarEvent } from '@/lib/calendar/server'
 import { expandCalendarEventOccurrences, isValidYmd } from '@/lib/calendar/engine'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'calendar', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = req.nextUrl
     const from = searchParams.get('from')

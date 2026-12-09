@@ -161,6 +161,32 @@ export async function recordModuleEvent(params: RecordModuleEventParams): Promis
       durationMs:    params.durationMs,
       retryCount:    params.retryCount,
     })
+
+    if (params.outcome === 'success' && (params.source ?? 'api') === 'api') {
+      const actionMap: Partial<Record<ModuleOperation, 'create' | 'update' | 'complete' | 'delete'>> = {
+        create: 'create',
+        update: 'update',
+        archive: 'update',
+        restore: 'update',
+        pause: 'update',
+        reopen: 'update',
+        complete: 'complete',
+        log: 'complete',
+        delete: 'delete',
+        cancel: 'delete',
+      }
+      const mappedAction = actionMap[params.operation]
+      if (mappedAction) {
+        const { recordFeatureUsage } = await import('@/lib/analytics/feature-usage')
+        await recordFeatureUsage({
+          userId: params.userId,
+          featureKey: params.module,
+          action: mappedAction,
+          platform: 'web',
+          dedupKey: params.correlationId ? `mod:${params.correlationId}` : undefined,
+        })
+      }
+    }
   } catch (err) {
     // E11000 duplicate correlationId — expected, silently discard
     const code = (err as NodeJS.ErrnoException).code

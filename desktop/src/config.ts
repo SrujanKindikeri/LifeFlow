@@ -5,9 +5,8 @@ import { parseAllowedHttpUrl } from './security'
 
 export const GITHUB_REPO_OWNER = 'SrujanKindikeri'
 export const GITHUB_REPO_NAME = 'LifeFlow'
-export const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
-export const DEFAULT_PRODUCTION_APP_URL = 'http://20.124.80.67'
-export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
+export const DEFAULT_LOCAL_BACKEND_PORT = 43921
+export const DEFAULT_LOCAL_APP_URL = `http://127.0.0.1:${DEFAULT_LOCAL_BACKEND_PORT}`
 
 export type DesktopCandidateLabel = 'override' | 'localhost' | 'lan' | 'dev-tunnel' | 'aws'
 
@@ -118,7 +117,6 @@ export function resolveDesktopConfig(
   const bundled = readBundledBuildConfig()
   const isPackaged = Boolean(options?.isPackaged)
   const isProduction = isPackaged || process.env.NODE_ENV === 'production'
-  const allowLocalhost = process.env.LIFEFLOW_ALLOW_LOCALHOST === '1'
 
   const envUrl =
     process.env.LIFEFLOW_REMOTE_URL?.trim() ||
@@ -129,7 +127,7 @@ export function resolveDesktopConfig(
   const runtimeOverrideUrl = readRuntimeServerOverride(options?.userDataDir)
   const bundledUrl = bundled?.appUrl?.trim() || ''
 
-  let rawUrl = DEFAULT_PRODUCTION_APP_URL
+  let rawUrl = DEFAULT_LOCAL_APP_URL
   let configSource: ResolvedDesktopConfig['configSource'] = 'default'
 
   if (envUrl) {
@@ -138,30 +136,15 @@ export function resolveDesktopConfig(
   } else if (runtimeOverrideUrl) {
     rawUrl = runtimeOverrideUrl
     configSource = 'runtime-file'
-  } else if (bundledUrl) {
+  } else if (bundledUrl && isLoopbackHostname(new URL(bundledUrl).hostname)) {
     rawUrl = bundledUrl
     configSource = 'build-config'
   } else {
-    rawUrl = isProduction ? DEFAULT_PRODUCTION_APP_URL : DEFAULT_LOCAL_APP_URL
+    rawUrl = DEFAULT_LOCAL_APP_URL
     configSource = 'default'
   }
 
-  let parsed = parseAllowedHttpUrl(rawUrl)
-
-  // Production safeguard: a packaged installer must never connect to localhost
-  // unless an explicit developer override (`LIFEFLOW_REMOTE_URL` / `LIFEFLOW_ALLOW_LOCALHOST=1`) is supplied.
-  if (
-    isPackaged &&
-    isLoopbackHostname(parsed.hostname) &&
-    !allowLocalhost &&
-    !process.env.LIFEFLOW_REMOTE_URL?.trim()
-  ) {
-    console.warn(
-      `[LifeFlow Desktop] Packaged build refused loopback server URL "${parsed.origin}"; switching to ${DEFAULT_PRODUCTION_APP_URL}.`,
-    )
-    parsed = parseAllowedHttpUrl(DEFAULT_PRODUCTION_APP_URL)
-    configSource = 'default'
-  }
+  const parsed = parseAllowedHttpUrl(rawUrl)
 
   const normalizedUrl = parsed.toString().replace(/\/$/, '')
   const githubOwner = bundled?.githubOwner?.trim() || GITHUB_REPO_OWNER
@@ -232,11 +215,12 @@ export function discoverLocalLanAppUrls(port = 3000): string[] {
  *  5. Azure production fallback (http://20.124.80.67 or bundled build URL)
  */
 export function resolveDesktopBackendCandidates(
-  options?: ResolveDesktopConfigOptions & { includeLanCandidates?: boolean },
+  options?: ResolveDesktopConfigOptions & { includeLanCandidates?: boolean; port?: number },
 ): DesktopBackendCandidate[] {
   const resolved = resolveDesktopConfig(options)
   const rawList: DesktopBackendCandidate[] = []
   const seen = new Set<string>()
+  const port = options?.port ?? DEFAULT_LOCAL_BACKEND_PORT
 
   const pushCandidate = (rawUrl: string | undefined | null, label: DesktopCandidateLabel, timeoutMs: number) => {
     const trimmed = rawUrl?.trim()
@@ -256,27 +240,14 @@ export function resolveDesktopBackendCandidates(
     pushCandidate(resolved.appOrigin, 'override', 3500)
   }
 
-  const allowDevCandidates = !options?.isPackaged || process.env.LIFEFLOW_ALLOW_DEV_CANDIDATES === '1'
-  if (allowDevCandidates) {
-    pushCandidate(DEFAULT_LOCAL_APP_URL, 'localhost', 2000)
+  pushCandidate(`http://127.0.0.1:${port}`, 'localhost', 2000)
+  pushCandidate('http://localhost:3000', 'localhost', 2000)
 
-    const envLan = process.env.LIFEFLOW_LAN_URL?.trim()
-    if (envLan) {
-      pushCandidate(envLan, 'lan', 2000)
-    } else if (options?.includeLanCandidates !== false) {
-      for (const lanUrl of discoverLocalLanAppUrls(3000)) {
-        pushCandidate(lanUrl, 'lan', 2000)
-      }
+  if (options?.includeLanCandidates) {
+    for (const lanUrl of discoverLocalLanAppUrls(port)) {
+      pushCandidate(lanUrl, 'lan', 2000)
     }
-
-    const devTunnelUrl = process.env.LIFEFLOW_DEV_TUNNEL_URL?.trim() || DEFAULT_DEV_TUNNEL_URL
-    pushCandidate(devTunnelUrl, 'dev-tunnel', 4000)
   }
-
-  if (resolved.configSource === 'build-config') {
-    pushCandidate(resolved.appOrigin, 'aws', 4000)
-  }
-  pushCandidate(DEFAULT_PRODUCTION_APP_URL, 'aws', 4000)
 
   return rawList
 }

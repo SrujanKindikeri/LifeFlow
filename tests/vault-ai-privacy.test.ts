@@ -7,13 +7,17 @@ vi.mock('server-only', () => ({}))
 import { buildPersonalAiContext } from '@/lib/ai/context'
 import { formatGroundedSummaryMessage } from '@/lib/ai/provider'
 import { executeAgentTool, getAgentToolDefinitions, isAllowedAgentTool } from '@/lib/ai/agent-tools'
+import fs from 'node:fs'
+import path from 'node:path'
 import {
   getActiveVaultAiPermissions,
   grantVaultAiPermission,
+  recordVaultAiDenial,
   revokeVaultAiPermissions,
   verifyVaultAiAccess,
 } from '@/lib/vault/ai-permission'
 import User from '@/models/User'
+import VaultAccessLog from '@/models/VaultAccessLog'
 import VaultAiPermission from '@/models/VaultAiPermission'
 import VaultDocument from '@/models/VaultDocument'
 
@@ -184,5 +188,93 @@ describe('LifeFlow — Strict Document Vault Privacy & Explicit AI Permission', 
     )
     expect(crossRead.ok).toBe(false)
     expect(crossRead.error).toContain('VAULT_PERMISSION_REQUIRED')
+  })
+
+  it('requests permission contextually, enforces operation-level scope, logs denials, and blocks expired permissions', async () => {
+    // 1. No permission yet -> request_vault_access returns contextual Allow/Deny prompt without content
+    const reqRes = await executeAgentTool(
+      'request_vault_access',
+      { documentQuery: 'Tax Return', operation: 'read', purpose: 'Answer user question about 2026 taxes' },
+      { userId: userAId, lifeFlowId: 'LF-ALICE1', allowVaultTool: false },
+    )
+    expect(reqRes.ok).toBe(true)
+    expect(reqRes.requiresVaultPermission).toBe(true)
+    expect(reqRes.vaultPermissionRequest?.operation).toBe('read')
+    expect(reqRes.vaultPermissionRequest?.documents).toHaveLength(1)
+    expect(reqRes.vaultPermissionRequest?.documents[0].title).toBe('Tax Return 2026')
+    expect(JSON.stringify(reqRes)).not.toContain('CONFIDENTIAL')
+
+    // 2. Explicit denial logs to VaultAccessLog without exposing content
+    await recordVaultAiDenial({
+      userId: userAId,
+      lifeFlowId: 'LF-ALICE1',
+      documentIds: [doc1Id],
+      operation: 'read',
+      purpose: 'Answer user question about 2026 taxes',
+    })
+    const denyLog = await VaultAccessLog.findOne({ userId: userAId, action: 'ai_permission_denied' }).lean()
+    expect(denyLog).not.toBeNull()
+    expect(denyLog?.outcome).toBe('denied')
+
+    // 3. Grant ONLY 'read' on doc1 -> 'read' succeeds, 'summarize' is blocked!
+    const { permission, accessToken } = await grantVaultAiPermission({
+      userId: userAId,
+      lifeFlowId: 'LF-ALICE1',
+      documentIds: [doc1Id],
+      operations: ['read'],
+      scope: 'request',
+      purpose: 'Read Tax Return',
+    })
+    const readCheck = await verifyVaultAiAccess({
+      userId: userAId,
+      documentId: doc1Id,
+      operation: 'read',
+      accessToken,
+    })
+    expect(readCheck.allowed).toBe(true)
+
+    const summarizeCheck = await verifyVaultAiAccess({
+      userId: userAId,
+      documentId: doc1Id,
+      operation: 'summarize',
+      accessToken,
+    })
+    expect(summarizeCheck.allowed).toBe(false)
+    expect(summarizeCheck.insufficientOperation).toBe(true)
+
+    // 4. Expired permission blocks access immediately
+    await VaultAiPermission.updateOne(
+      { _id: permission._id },
+      { $set: { expiresAt: new Date(Date.now() - 10_000) } },
+    )
+    const expiredCheck = await verifyVaultAiAccess({
+      userId: userAId,
+      documentId: doc1Id,
+      operation: 'read',
+      accessToken,
+    })
+    expect(expiredCheck.allowed).toBe(false)
+  })
+
+  it('removes obsolete AI UI labels and pre-emptive Vault Grant Access controls across Web and Mobile', () => {
+    const uiFiles = [
+      path.join(process.cwd(), 'components', 'ai', 'FloatingAssistant.tsx'),
+      path.join(process.cwd(), 'components', 'ai', 'AssistantClient.tsx'),
+      path.join(process.cwd(), 'mobile', 'src', 'components', 'FloatingAssistant.tsx'),
+    ]
+    const forbiddenStrings = [
+      'Daily Summary',
+      'Weekly Summary',
+      'Monthly Summary',
+      'Scoped to your account',
+      'Document Vault: Private (AI Denied)',
+      'Grant Access',
+    ]
+    for (const file of uiFiles) {
+      const src = fs.readFileSync(file, 'utf8')
+      for (const s of forbiddenStrings) {
+        expect(src).not.toContain(s)
+      }
+    }
   })
 })

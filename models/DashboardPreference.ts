@@ -10,12 +10,18 @@ export interface IDashboardSection {
   order: number
 }
 
+export interface IDailyFocus {
+  text: string
+  date: string // YYYY-MM-DD in user's timezone
+}
+
 export interface IDashboardPreference extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
   /** Owner's LifeFlow ID (LF-XXXXXXXX). Sourced from User.publicId at creation. */
   lifeFlowId: string
   sections: IDashboardSection[]
+  dailyFocus?: IDailyFocus | null
   createdAt: Date
   updatedAt: Date
 }
@@ -35,6 +41,14 @@ const DashboardPreferenceSchema = new Schema<IDashboardPreference>(
     /** Owner's LifeFlow ID (LF-XXXXXXXX). Server-derived from authenticated session. */
     lifeFlowId: { type: String, required: true, index: true },
     sections: { type: [DashboardSectionSchema], default: DEFAULT_SECTIONS },
+    dailyFocus: {
+      type: {
+        text: { type: String, trim: true, maxlength: 160 },
+        date: { type: String },
+      },
+      _id: false,
+      default: null,
+    },
   },
   { timestamps: true }
 )

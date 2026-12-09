@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw, Database, Cpu, HardDrive, Clock, CheckCircle, XCircle } from 'lucide-react'
 import { AdminCard, SectionHeader, ErrorState, LoadingSpinner, StatCard, StatusBadge } from '@/components/admin/AdminCard'
+import { SystemIssuesPanel } from '@/components/admin/SystemIssuesPanel'
 import { formatRelativeTime } from '@/lib/utils'
 
 interface HealthData {
@@ -129,6 +130,9 @@ export function HealthClient() {
           </div>
         </AdminCard>
       </div>
+
+      {/* System & User Issues Monitoring */}
+      <SystemIssuesPanel />
     </div>
   )
 }

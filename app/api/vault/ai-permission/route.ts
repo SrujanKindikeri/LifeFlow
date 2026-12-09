@@ -36,6 +36,7 @@ export async function GET() {
       activePermissions: activePermissions.map((p) => ({
         _id: String(p._id),
         documentIds: p.documentIds,
+        allowedOperations: p.allowedOperations ?? ['read'],
         scope: p.scope,
         purpose: p.purpose,
         expiresAt: p.expiresAt,
@@ -55,12 +56,18 @@ export async function POST(req: NextRequest) {
       : []
     const scope = body?.scope === 'conversation' ? 'conversation' : 'request'
     const purpose = typeof body?.purpose === 'string' ? body.purpose : undefined
+    const operations = Array.isArray(body?.operations)
+      ? body.operations.map((o: unknown) => String(o))
+      : typeof body?.operation === 'string'
+        ? [body.operation]
+        : ['read']
 
     await connectDB()
     const { permission, accessToken } = await grantVaultAiPermission({
       userId: auth.userId,
       lifeFlowId: auth.lifeFlowId,
       documentIds,
+      operations: operations as import('@/models/VaultAiPermission').VaultAiOperation[],
       scope,
       purpose,
     })
@@ -70,6 +77,7 @@ export async function POST(req: NextRequest) {
         permission: {
           _id: String(permission._id),
           documentIds: permission.documentIds,
+          allowedOperations: permission.allowedOperations,
           scope: permission.scope,
           purpose: permission.purpose,
           expiresAt: permission.expiresAt,

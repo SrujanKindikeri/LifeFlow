@@ -16,6 +16,11 @@ import RecentActivity from '@/models/RecentActivity'
 import DashboardPreference, { DEFAULT_SECTIONS, type IDashboardSection } from '@/models/DashboardPreference'
 import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
+import User from '@/models/User'
+import CalendarEvent from '@/models/CalendarEvent'
+import Subscription from '@/models/Subscription'
+import { ALL_FEATURE_KEYS, type LifeFlowFeatureKey } from '@/lib/features/catalog'
+import { getUserEnabledFeatures } from '@/lib/features/server'
 import { calcBalance } from '@/lib/moneyCalculator'
 import type { IMoneyRecord } from '@/models/MoneyRecord'
 import type { IMoneyPayment } from '@/models/MoneyPayment'
@@ -51,6 +56,7 @@ export interface DashboardNote {
   _id: string
   title: string
   content: string
+  pinned?: boolean
   updatedAt: string
 }
 
@@ -166,8 +172,49 @@ export interface MoneyTrackerSummary {
   topCreditors: { name: string; youOweMinor: number }[]
 }
 
+export interface DashboardAttentionItem {
+  _id: string
+  kind: 'overdue_task' | 'overdue_subscription' | 'pending_reminder' | 'notification'
+  title: string
+  subtitle: string
+  href: string
+}
+
+export interface DashboardAttentionSummary {
+  overdueTasks: DashboardAttentionItem[]
+  overdueSubscriptions: DashboardAttentionItem[]
+  pendingReminders: DashboardAttentionItem[]
+  importantNotifications: DashboardAttentionItem[]
+  totalCount: number
+}
+
+export interface DashboardScheduleItem {
+  _id: string
+  kind: 'event' | 'task'
+  title: string
+  timeLabel: string
+  endTimeLabel?: string
+  completed?: boolean
+  category?: string
+  location?: string
+  href: string
+}
+
+export interface DashboardGroupBillSummary {
+  pendingBillsCount: number
+  totalOwedToMe: number
+  totalIOwe: number
+  currency: string
+  recentPendingBills: GroupBillReminder[]
+}
+
 export interface DashboardData {
   user: { name: string; email: string }
+  currency?: string
+  timezone?: string
+  enabledFeatures?: LifeFlowFeatureKey[]
+  dailyFocus?: { text: string; date: string } | null
+  todayDate?: string
   today: {
     tasks: DashboardTask[]
     completedCount: number
@@ -192,6 +239,9 @@ export interface DashboardData {
   continueItems: ContinueItem[]
   sectionPrefs: DashboardSectionPref[]
   moneySummary: MoneyTrackerSummary
+  attention?: DashboardAttentionSummary
+  schedule?: DashboardScheduleItem[]
+  groupBillSummary?: DashboardGroupBillSummary
 }
 
 // ─── Helper: streak calculation ───────────────────────────────────────────────
@@ -219,6 +269,44 @@ function getYouPersonId(people: { id: string; name: string }[]): string {
 
 // ─── Main aggregation function ────────────────────────────────────────────────
 
+function getLocalDateParts(now: Date, timeZone: string): {
+  today: string
+  hour: number
+  minute: number
+  timeStr: string
+} {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now)
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00'
+    const hour = Number(get('hour')) % 24
+    const minute = Number(get('minute'))
+    return {
+      today: `${get('year')}-${get('month')}-${get('day')}`,
+      hour,
+      minute,
+      timeStr: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    }
+  } catch {
+    const iso = now.toISOString()
+    const hour = now.getUTCHours()
+    const minute = now.getUTCMinutes()
+    return {
+      today: iso.split('T')[0],
+      hour,
+      minute,
+      timeStr: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    }
+  }
+}
+
 export async function getDashboardData(
   userId: string,
   userName: string,
@@ -231,11 +319,22 @@ export async function getDashboardData(
 
   await connectDB()
 
+  const [userDoc, enabledFeatures] = await Promise.all([
+    User.findById(userId).select('currency timezone').lean<{ currency?: string; timezone?: string } | null>(),
+    getUserEnabledFeatures(userId),
+  ])
+
+  const currency = userDoc?.currency || 'INR'
+  const timezone = userDoc?.timezone || 'Asia/Kolkata'
+  const enabledSet = new Set<LifeFlowFeatureKey>(enabledFeatures.length > 0 || userDoc ? enabledFeatures : ALL_FEATURE_KEYS)
+  const has = (k: LifeFlowFeatureKey) => enabledSet.has(k)
+
   const now = new Date()
-  const today = now.toISOString().split('T')[0]
-  const currentHour = now.getHours()
-  const currentMinute = now.getMinutes()
-  const currentTimeStr = `${String(currentHour).padStart(2, '0')}:${String(currentMinute).padStart(2, '0')}`
+  const localParts = getLocalDateParts(now, timezone)
+  const today = localParts.today
+  const currentHour = localParts.hour
+  const currentMinute = localParts.minute
+  const currentTimeStr = localParts.timeStr
 
   // ── Date window calculations ──
   const todayDate = new Date(today)
@@ -292,7 +391,7 @@ export async function getDashboardData(
   threeDaysAgo.setDate(todayDate.getDate() - 3)
   const threeDaysAgoStr = threeDaysAgo.toISOString().split('T')[0]
 
-  // ── Parallel DB fetch ──────────────────────────────────────────────────────
+  // ── Parallel DB fetch (strictly gated by Profile -> My Features) ─────────
   const [
     todayTasks,
     overdueTasks,
@@ -318,127 +417,201 @@ export async function getDashboardData(
     thisWeekGroupBills,
     rollingDailyExpenses,
     moneyRecordsRaw,
+    todayEventsRaw,
+    overdueSubsRaw,
+    pendingReminderNotesRaw,
+    unreadNotifsRaw,
   ] = await Promise.all([
     // Today's tasks (with dueDate = today)
-    Task.find({ userId, dueDate: today }).sort({ priority: -1 }).lean(),
+    has('tasks') ? Task.find({ userId, dueDate: today }).sort({ priority: -1 }).lean() : Promise.resolve([]),
 
-    // Overdue tasks (not completed, dueDate in last 3 days up to yesterday)
-    Task.find({
-      userId,
-      completed: false,
-      dueDate: { $gte: threeDaysAgoStr, $lt: today },
-    }).sort({ dueDate: 1, priority: -1 }).limit(5).lean(),
+    // Overdue tasks (not completed, dueDate before today)
+    has('tasks')
+      ? Task.find({
+          userId,
+          completed: false,
+          dueDate: { $lt: today },
+        }).sort({ dueDate: 1, priority: -1 }).limit(5).lean()
+      : Promise.resolve([]),
 
     // All habits
-    Habit.find({ userId }).lean(),
+    has('habits') ? Habit.find({ userId }).lean() : Promise.resolve([]),
 
     // Today's habit logs
-    HabitLog.find({ userId, date: today }).lean(),
+    has('habits') ? HabitLog.find({ userId, date: today }).lean() : Promise.resolve([]),
 
     // Last 30 days habit logs for streak
-    HabitLog.find({
-      userId,
-      date: { $gte: thirtyDaysAgoStr },
-      completed: true,
-    }).lean(),
+    has('habits')
+      ? HabitLog.find({
+          userId,
+          date: { $gte: thirtyDaysAgoStr },
+          completed: true,
+        }).lean()
+      : Promise.resolve([]),
 
     // Today's expenses
-    Expense.find({ userId, date: today }).lean(),
+    has('expenses') ? Expense.find({ userId, date: today, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
 
     // This week's expenses
-    Expense.find({ userId, date: { $gte: weekStartStr, $lte: today } }).lean(),
+    has('expenses') ? Expense.find({ userId, date: { $gte: weekStartStr, $lte: today }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
 
     // This month's expenses
-    Expense.find({ userId, date: { $gte: monthStart, $lte: today } }).lean(),
+    has('expenses') ? Expense.find({ userId, date: { $gte: monthStart, $lte: today }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
 
     // Previous month's expenses (for spending warning comparison)
-    Expense.find({ userId, date: { $gte: prevMonthStart, $lte: prevMonthEnd } }).lean(),
+    has('expenses') ? Expense.find({ userId, date: { $gte: prevMonthStart, $lte: prevMonthEnd }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
 
-    // Recent notes (not archived)
-    Note.find({ userId, archived: false })
-      .sort({ updatedAt: -1 })
-      .limit(4)
-      .lean(),
+    // Recent notes (not archived, not deleted)
+    has('notes')
+      ? Note.find({ userId, archived: false, deleted: { $ne: true } })
+          .sort({ pinned: -1, updatedAt: -1 })
+          .limit(3)
+          .lean()
+      : Promise.resolve([]),
 
     // Upcoming tasks (tomorrow through next 7 days, not completed)
-    Task.find({
-      userId,
-      dueDate: { $gte: tomorrowStr, $lte: nextWeekStr },
-      completed: false,
-    })
-      .sort({ dueDate: 1, priority: -1 })
-      .limit(6)
-      .lean(),
+    has('tasks')
+      ? Task.find({
+          userId,
+          dueDate: { $gte: tomorrowStr, $lte: nextWeekStr },
+          completed: false,
+        })
+          .sort({ dueDate: 1, priority: -1 })
+          .limit(6)
+          .lean()
+      : Promise.resolve([]),
 
     // Recent group bills for "recent group bills" widget (3)
-    GroupBill.find({ userId })
-      .sort({ createdAt: -1 })
-      .limit(3)
-      .lean(),
+    has('money_records')
+      ? GroupBill.find({ userId })
+          .sort({ createdAt: -1 })
+          .limit(3)
+          .lean()
+      : Promise.resolve([]),
 
     // All group bills for reminders (unsettled settlements)
-    GroupBill.find({ userId })
-      .sort({ date: -1 })
-      .lean(),
+    has('money_records')
+      ? GroupBill.find({ userId })
+          .sort({ date: -1 })
+          .lean()
+      : Promise.resolve([]),
 
     // Unread notification count
-    Notification.countDocuments({ userId, read: false }),
+    has('notifications') ? Notification.countDocuments({ userId, read: false }) : Promise.resolve(0),
 
     // Recent activity for "Continue" section
-    RecentActivity.find({ userId })
-      .sort({ timestamp: -1 })
-      .limit(10)
-      .lean(),
+    has('activity')
+      ? RecentActivity.find({ userId })
+          .sort({ timestamp: -1 })
+          .limit(10)
+          .lean()
+      : Promise.resolve([]),
 
     // Dashboard section preferences
     DashboardPreference.findOne({ userId }).lean(),
 
     // This week's tasks for weekly review
-    Task.find({
-      userId,
-      dueDate: { $gte: weekStartStr, $lte: today },
-    }).lean(),
+    has('tasks')
+      ? Task.find({
+          userId,
+          dueDate: { $gte: weekStartStr, $lte: today },
+        }).lean()
+      : Promise.resolve([]),
 
     // Previous week expenses
-    Expense.find({
-      userId,
-      date: { $gte: prevWeekStartStr, $lte: prevWeekEndStr },
-    }).lean(),
+    has('expenses')
+      ? Expense.find({
+          userId,
+          date: { $gte: prevWeekStartStr, $lte: prevWeekEndStr },
+          entryType: { $ne: 'income' },
+        }).lean()
+      : Promise.resolve([]),
 
     // This week habit logs (for weekly review consistency)
-    HabitLog.find({
-      userId,
-      date: { $gte: weekStartStr, $lte: today },
-      completed: true,
-    }).lean(),
+    has('habits')
+      ? HabitLog.find({
+          userId,
+          date: { $gte: weekStartStr, $lte: today },
+          completed: true,
+        }).lean()
+      : Promise.resolve([]),
 
     // Previous week habit logs — kept for future comparison features
-    HabitLog.find({
-      userId,
-      date: { $gte: prevWeekStartStr, $lte: prevWeekEndStr },
-      completed: true,
-    }).lean(),
+    Promise.resolve([]),
 
     // Notes created this week
-    Note.countDocuments({
-      userId,
-      createdAt: { $gte: weekStart, $lte: now },
-    }),
+    has('notes')
+      ? Note.countDocuments({
+          userId,
+          deleted: { $ne: true },
+          createdAt: { $gte: weekStart, $lte: now },
+        })
+      : Promise.resolve(0),
 
     // Group bills created this week
-    GroupBill.countDocuments({
-      userId,
-      createdAt: { $gte: weekStart, $lte: now },
-    }),
+    has('money_records')
+      ? GroupBill.countDocuments({
+          userId,
+          createdAt: { $gte: weekStart, $lte: now },
+        })
+      : Promise.resolve(0),
 
     // Rolling 30-day daily expenses for average
-    Expense.find({
-      userId,
-      date: { $gte: thirtyDaysAgoStr, $lt: today },
-    }).lean(),
+    has('expenses')
+      ? Expense.find({
+          userId,
+          date: { $gte: thirtyDaysAgoStr, $lt: today },
+          entryType: { $ne: 'income' },
+        }).lean()
+      : Promise.resolve([]),
 
     // Money records for dashboard summary
-    MoneyRecord.find({ userId }).lean(),
+    has('money_records') ? MoneyRecord.find({ userId }).lean() : Promise.resolve([]),
+
+    // Today's calendar events
+    has('calendar')
+      ? CalendarEvent.find({
+          userId,
+          deletedAt: null,
+          startDate: today,
+        })
+          .sort({ startAt: 1 })
+          .limit(8)
+          .lean()
+      : Promise.resolve([]),
+
+    // Overdue or due-today active subscriptions
+    has('subscriptions')
+      ? Subscription.find({
+          userId,
+          status: 'active',
+          nextBillingDate: { $lte: today },
+        })
+          .sort({ nextBillingDate: 1 })
+          .limit(4)
+          .lean()
+      : Promise.resolve([]),
+
+    // Pending note reminders (due or within next 24h)
+    has('notes')
+      ? Note.find({
+          userId,
+          archived: false,
+          deleted: { $ne: true },
+          reminderAt: { $ne: null, $lte: new Date(now.getTime() + 24 * 60 * 60 * 1000) },
+        })
+          .sort({ reminderAt: 1 })
+          .limit(4)
+          .lean()
+      : Promise.resolve([]),
+
+    // Important unread notifications
+    has('notifications')
+      ? Notification.find({ userId, read: false })
+          .sort({ createdAt: -1 })
+          .limit(3)
+          .lean()
+      : Promise.resolve([]),
   ])
 
   // ── Process today's tasks ──────────────────────────────────────────────────
@@ -513,8 +686,9 @@ export async function getDashboardData(
   // ── Recent notes ───────────────────────────────────────────────────────────
   const recentNotes: DashboardNote[] = recentNotesRaw.map((n) => ({
     _id: n._id.toString(),
-    title: n.title,
+    title: n.title || 'Untitled note',
     content: n.content,
+    pinned: Boolean((n as { pinned?: boolean }).pinned),
     updatedAt: n.updatedAt.toISOString(),
   }))
 
@@ -824,6 +998,119 @@ export async function getDashboardData(
     }
   }
 
+  const groupBillSummary: DashboardGroupBillSummary = {
+    pendingBillsCount: groupBillReminders.length,
+    totalOwedToMe: Math.round(groupBillReminders.reduce((s, b) => s + b.owedToMe, 0) * 100) / 100,
+    totalIOwe: Math.round(groupBillReminders.reduce((s, b) => s + b.iOwe, 0) * 100) / 100,
+    currency,
+    recentPendingBills: groupBillReminders.slice(0, 3),
+  }
+
+  // ── 7b. NEEDS YOUR ATTENTION ──────────────────────────────────────────────
+  const attentionOverdueTasks: DashboardAttentionItem[] = overdueTasks.map((t) => ({
+    _id: t._id.toString(),
+    kind: 'overdue_task',
+    title: t.title,
+    subtitle: `Due ${t.dueDate}`,
+    href: '/app/tasks',
+  }))
+
+  const attentionOverdueSubs: DashboardAttentionItem[] = overdueSubsRaw.map((s) => ({
+    _id: s._id.toString(),
+    kind: 'overdue_subscription',
+    title: s.serviceName,
+    subtitle: `${s.nextBillingDate === today ? 'Due today' : `Overdue (${s.nextBillingDate})`} · ${(s.amountMinor / 100).toFixed(0)} ${s.currency}`,
+    href: '/app/subscriptions',
+  }))
+
+  const attentionReminders: DashboardAttentionItem[] = pendingReminderNotesRaw.map((n) => ({
+    _id: n._id.toString(),
+    kind: 'pending_reminder',
+    title: n.title || 'Note reminder',
+    subtitle: n.reminderAt
+      ? new Date(n.reminderAt).toLocaleString('en-US', {
+          timeZone: timezone,
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        })
+      : 'Reminder',
+    href: `/app/notes?noteId=${n._id.toString()}`,
+  }))
+
+  const attentionNotifs: DashboardAttentionItem[] = unreadNotifsRaw.map((n) => ({
+    _id: n._id.toString(),
+    kind: 'notification',
+    title: (n as { title?: string }).title || 'Notification',
+    subtitle: (n as { message?: string }).message || '',
+    href: '/app/notifications',
+  }))
+
+  const attention: DashboardAttentionSummary = {
+    overdueTasks: attentionOverdueTasks,
+    overdueSubscriptions: attentionOverdueSubs,
+    pendingReminders: attentionReminders,
+    importantNotifications: attentionNotifs,
+    totalCount:
+      attentionOverdueTasks.length +
+      attentionOverdueSubs.length +
+      attentionReminders.length +
+      attentionNotifs.length,
+  }
+
+  // ── 7c. TODAY'S SCHEDULE (Calendar events + time-based tasks) ──────────────
+  const scheduleEvents: DashboardScheduleItem[] = todayEventsRaw.map((ev) => {
+    const startTime = ev.allDay
+      ? 'All day'
+      : new Date(ev.startAt).toLocaleTimeString('en-US', {
+          timeZone: timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+    const endTime = ev.allDay
+      ? undefined
+      : new Date(ev.endAt).toLocaleTimeString('en-US', {
+          timeZone: timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+    return {
+      _id: ev._id.toString(),
+      kind: 'event',
+      title: ev.title,
+      timeLabel: startTime,
+      endTimeLabel: endTime,
+      category: ev.category,
+      location: ev.location,
+      href: '/app/calendar',
+    }
+  })
+
+  const scheduleTasks: DashboardScheduleItem[] = timeline.map((t) => ({
+    _id: t._id,
+    kind: 'task',
+    title: t.title,
+    timeLabel: t.dueTime,
+    completed: t.completed,
+    href: '/app/tasks',
+  }))
+
+  const schedule: DashboardScheduleItem[] = [...scheduleEvents, ...scheduleTasks].sort((a, b) => {
+    if (a.timeLabel === 'All day') return -1
+    if (b.timeLabel === 'All day') return 1
+    return a.timeLabel.localeCompare(b.timeLabel)
+  })
+
+  // ── 7d. DAILY FOCUS (only if set for today) ───────────────────────────────
+  const rawDailyFocus = (prefDoc as { dailyFocus?: { text?: string; date?: string } | null } | null)?.dailyFocus
+  const dailyFocus =
+    rawDailyFocus?.text && rawDailyFocus?.date === today
+      ? { text: rawDailyFocus.text, date: rawDailyFocus.date }
+      : null
+
   // ── 7. CONTINUE WHERE YOU LEFT OFF ────────────────────────────────────────
   const hrefMap: Record<string, string> = {
     note: '/app/notes',
@@ -905,6 +1192,11 @@ export async function getDashboardData(
 
   return {
     user: { name: userName, email: userEmail },
+    currency,
+    timezone,
+    enabledFeatures: Array.from(enabledSet),
+    dailyFocus,
+    todayDate: today,
     today: {
       tasks,
       completedCount,
@@ -928,5 +1220,8 @@ export async function getDashboardData(
     continueItems,
     sectionPrefs,
     moneySummary,
+    attention,
+    schedule,
+    groupBillSummary,
   }
 }

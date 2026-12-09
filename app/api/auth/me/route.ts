@@ -15,6 +15,7 @@ import User from '@/models/User'
 import type { IUser } from '@/models/User'
 import type { AppearancePreferences } from '@/types'
 import { dispatchSecurityAlert } from '@/lib/securityNotifications'
+import { ALL_FEATURE_KEYS, normalizeEnabledFeatures } from '@/lib/features/catalog'
 import logger from '@/lib/logger'
 
 const hhmmRegex = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -96,6 +97,7 @@ function serializeUser(user: Partial<IUser> & { _id: { toString(): string }; cre
       emailEvening: false,
       includeFinancial: true,
     },
+    enabledFeatures:              user.enabledFeatures === undefined ? ALL_FEATURE_KEYS : normalizeEnabledFeatures(user.enabledFeatures),
     createdAt:                    user.createdAt.toISOString(),
     updatedAt:                    user.updatedAt.toISOString(),
   }

@@ -117,6 +117,10 @@ export interface SessionData {
    * account to complete the login for.  Only valid when twoFactorPending=true.
    */
   pendingUserId?: string
+  /** Unique challengeId for the active Email OTP login challenge. */
+  challengeId?: string
+  /** Account store for the active Email OTP login challenge ('user' | 'admin'). */
+  pendingAccountType?: 'user' | 'admin'
   /**
    * Unix timestamp (ms) when the 2FA challenge was issued.
    * Allows us to expire the pending session after a short window.
@@ -427,6 +431,8 @@ export async function sealSessionData(
     ...(sessionData.emailVerified !== undefined ? { emailVerified: sessionData.emailVerified } : {}),
     ...(sessionData.twoFactorPending !== undefined ? { twoFactorPending: sessionData.twoFactorPending } : {}),
     ...(sessionData.pendingUserId !== undefined ? { pendingUserId: sessionData.pendingUserId } : {}),
+    ...(sessionData.challengeId !== undefined ? { challengeId: sessionData.challengeId } : {}),
+    ...(sessionData.pendingAccountType !== undefined ? { pendingAccountType: sessionData.pendingAccountType } : {}),
     ...(sessionData.twoFactorPendingAt !== undefined ? { twoFactorPendingAt: sessionData.twoFactorPendingAt } : {}),
     ...(sessionData.lastActiveAt !== undefined ? { lastActiveAt: sessionData.lastActiveAt } : {}),
     ...(sessionData.loginAt !== undefined ? { loginAt: sessionData.loginAt } : {}),
@@ -505,6 +511,8 @@ export async function getSession(): Promise<IronSession<SessionData>> {
           emailVerified: unsealed.emailVerified,
           twoFactorPending: unsealed.twoFactorPending,
           pendingUserId: unsealed.pendingUserId,
+          challengeId: unsealed.challengeId,
+          pendingAccountType: unsealed.pendingAccountType,
           twoFactorPendingAt: unsealed.twoFactorPendingAt,
           lastActiveAt: unsealed.lastActiveAt,
           loginAt: unsealed.loginAt,
@@ -556,6 +564,8 @@ export function initializeAuthenticatedSession(
   session.emailVerified = user.emailVerified ?? true
   session.twoFactorPending = false
   session.pendingUserId = undefined
+  session.challengeId = undefined
+  session.pendingAccountType = undefined
   session.twoFactorPendingAt = undefined
   session.lastActiveAt = now
   session.loginAt = now
@@ -574,6 +584,7 @@ export function setPendingTwoFactorSession(
   session: Partial<SessionData>,
   pendingUserId: string,
   now = Date.now(),
+  extra?: { challengeId?: string; accountType?: 'user' | 'admin' },
 ): void {
   session.userId = pendingUserId
   session.name = ''
@@ -582,6 +593,8 @@ export function setPendingTwoFactorSession(
   session.emailVerified = undefined
   session.twoFactorPending = true
   session.pendingUserId = pendingUserId
+  session.challengeId = extra?.challengeId
+  session.pendingAccountType = extra?.accountType
   session.twoFactorPendingAt = now
   session.lastActiveAt = undefined
   session.loginAt = undefined

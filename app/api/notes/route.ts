@@ -7,20 +7,31 @@ import { noteSchema } from '@/lib/validations'
 import Note from '@/models/Note'
 import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'notes', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = new URL(req.url)
     const all = searchParams.get('all') === 'true'
     const archivedOnly = searchParams.get('archived') === 'true'
+    const deletedOnly = searchParams.get('deleted') === 'true'
+    const includeDeleted = searchParams.get('includeDeleted') === 'true'
     const projectId = searchParams.get('projectId')
 
     const query: Record<string, unknown> = { userId }
-    if (!all) {
-      query.archived = archivedOnly ? true : false
+    if (deletedOnly) {
+      query.deleted = true
+    } else if (!includeDeleted) {
+      query.deleted = { $ne: true }
+      if (!all) {
+        query.archived = archivedOnly ? true : false
+      }
     }
     if (projectId) {
       if (!mongoose.Types.ObjectId.isValid(projectId)) {
@@ -30,7 +41,7 @@ export async function GET(req: NextRequest) {
     }
 
     const notes = await Note.find(query)
-      .sort({ pinned: -1, updatedAt: -1 })
+      .sort({ pinned: -1, boardOrder: 1, updatedAt: -1 })
       .lean()
 
     return NextResponse.json({
@@ -40,8 +51,15 @@ export async function GET(req: NextRequest) {
         title: n.title,
         content: n.content,
         tags: n.tags,
+        color: n.color ?? 'default',
+        folder: n.folder ?? '',
+        noteType: n.noteType ?? 'plain',
+        checklist: Array.isArray(n.checklist) ? n.checklist : [],
+        boardOrder: n.boardOrder ?? 0,
         pinned: n.pinned,
         archived: n.archived,
+        deleted: Boolean(n.deleted),
+        deletedAt: n.deletedAt ? (n.deletedAt instanceof Date ? n.deletedAt.toISOString() : new Date(String(n.deletedAt)).toISOString()) : null,
         projectId: n.projectId ? n.projectId.toString() : null,
         reminderAt: n.reminderAt ? (n.reminderAt instanceof Date ? n.reminderAt.toISOString() : new Date(String(n.reminderAt)).toISOString()) : null,
         reminderSent: n.reminderSent ?? false,
@@ -73,8 +91,27 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId, featureKey: 'notes', headers: req.headers })
+    if (blocked) return blocked
 
-    const noteData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId }
+    const rawTitle = (parsed.data.title ?? '').trim()
+    const rawContent = (parsed.data.content ?? '').trim()
+    const rawChecklist = parsed.data.checklist ?? []
+    if (!rawTitle && !rawContent && rawChecklist.length === 0) {
+      return NextResponse.json({ error: 'Add note content, a title, or a checklist item.' }, { status: 400 })
+    }
+    const derivedTitle =
+      rawTitle ||
+      rawContent.split(/\r?\n/)[0]?.trim().slice(0, 80) ||
+      rawChecklist[0]?.text?.trim().slice(0, 80) ||
+      'Untitled Note'
+
+    const noteData: Record<string, unknown> = {
+      ...parsed.data,
+      title: derivedTitle,
+      userId,
+      lifeFlowId,
+    }
     if (parsed.data.projectId) {
       if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
         return NextResponse.json({ error: 'Invalid projectId' }, { status: 400 })
@@ -106,8 +143,15 @@ export async function POST(req: NextRequest) {
           title: note.title,
           content: note.content,
           tags: note.tags,
+          color: note.color ?? 'default',
+          folder: note.folder ?? '',
+          noteType: note.noteType ?? 'plain',
+          checklist: Array.isArray(note.checklist) ? note.checklist : [],
+          boardOrder: note.boardOrder ?? 0,
           pinned: note.pinned,
           archived: note.archived,
+          deleted: Boolean(note.deleted),
+          deletedAt: note.deletedAt ? note.deletedAt.toISOString() : null,
           projectId: note.projectId ? note.projectId.toString() : null,
           reminderAt: note.reminderAt ? (note.reminderAt instanceof Date ? note.reminderAt.toISOString() : new Date(String(note.reminderAt)).toISOString()) : null,
           reminderSent: note.reminderSent ?? false,

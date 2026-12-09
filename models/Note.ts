@@ -1,5 +1,14 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
+export type NoteColor = 'default' | 'amber' | 'sky' | 'mint' | 'rose' | 'lavender'
+export type NoteType = 'plain' | 'checklist' | 'important' | 'study' | 'work' | 'ideas'
+
+export interface INoteChecklistItem {
+  id: string
+  text: string
+  checked: boolean
+}
+
 export interface INote extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -8,8 +17,15 @@ export interface INote extends Document {
   title: string
   content: string
   tags: string[]
+  color: NoteColor
+  folder: string
+  noteType: NoteType
+  checklist: INoteChecklistItem[]
+  boardOrder: number
   pinned: boolean
   archived: boolean
+  deleted: boolean
+  deletedAt: Date | null
   /** Optional project association */
   projectId?: mongoose.Types.ObjectId | string | null
   /**
@@ -42,8 +58,32 @@ const NoteSchema = new Schema<INote>(
     title: { type: String, required: true, trim: true, maxlength: 100 },
     content: { type: String, default: '', maxlength: 10000 },
     tags: [{ type: String, trim: true, maxlength: 30 }],
+    color: {
+      type: String,
+      enum: ['default', 'amber', 'sky', 'mint', 'rose', 'lavender'],
+      default: 'default',
+    },
+    folder: { type: String, default: '', trim: true, maxlength: 60 },
+    noteType: {
+      type: String,
+      enum: ['plain', 'checklist', 'important', 'study', 'work', 'ideas'],
+      default: 'plain',
+    },
+    checklist: {
+      type: [
+        {
+          id: { type: String, required: true },
+          text: { type: String, required: true, maxlength: 300 },
+          checked: { type: Boolean, default: false },
+        },
+      ],
+      default: [],
+    },
+    boardOrder: { type: Number, default: 0 },
     pinned: { type: Boolean, default: false },
     archived: { type: Boolean, default: false },
+    deleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null },
     projectId: { type: Schema.Types.ObjectId, ref: 'Project', default: null },
     reminderAt:   { type: Date, default: null },
     reminderSent: { type: Boolean, default: false },

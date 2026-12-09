@@ -35,8 +35,12 @@ export interface LoginResponse {
   message?: string
   twoFactorRequired?: boolean
   twoFactorMethod?: 'totp' | 'email_otp'
+  challengeId?: string
   maskedEmail?: string
+  otpExpiresAt?: string
+  resendCooldownSeconds?: number
   sessionToken?: string
+  redirectTo?: string
   user?: { name: string; email: string }
   isAdminSession?: boolean
   adminSessionToken?: string
@@ -72,7 +76,14 @@ export const authApi = {
       skipAuthVerificationOn401: true,
     })
   },
-  resetPassword(input: { token: string; password: string; confirmPassword: string }) {
+  verifyPasswordResetOtp(email: string, otp: string) {
+    return apiRequest<{ verified: boolean; resetToken: string }>('/api/auth/forgot-password/verify-otp', {
+      method: 'POST',
+      body: { email, otp },
+      skipAuthVerificationOn401: true,
+    })
+  },
+  resetPassword(input: { resetToken?: string; token?: string; password: string; confirmPassword: string }) {
     return apiRequest<{ message: string }>('/api/auth/reset-password', {
       method: 'POST',
       body: input,
@@ -80,7 +91,7 @@ export const authApi = {
     })
   },
   verifyTotp2fa(code: string, isRecovery = false) {
-    return apiRequest<{ message: string; user: { name: string; email: string }; sessionToken?: string }>(
+    return apiRequest<LoginResponse>(
       '/api/auth/verify-2fa',
       {
         method: 'POST',
@@ -90,21 +101,28 @@ export const authApi = {
       },
     )
   },
-  verifyEmailOtp2fa(otp: string) {
-    return apiRequest<{ message: string; user: { name: string; email: string }; sessionToken?: string }>(
+  verifyEmailOtp2fa(otp: string, challengeId?: string) {
+    return apiRequest<LoginResponse>(
       '/api/auth/2fa/email/login-verify',
       {
         method: 'POST',
-        body: { otp },
+        body: { otp, ...(challengeId ? { challengeId } : {}) },
         usePendingToken: true,
         skipAuthVerificationOn401: true,
       },
     )
   },
-  resendEmail2faOtp() {
-    return apiRequest<{ message: string }>('/api/auth/2fa/email/resend', {
+  resendEmail2faOtp(challengeId?: string) {
+    return apiRequest<{ message: string; otpExpiresAt?: string; resendCooldownSeconds?: number }>('/api/auth/2fa/email/resend', {
       method: 'POST',
-      body: { purpose: '2fa_login' },
+      body: { purpose: '2fa_login', ...(challengeId ? { challengeId } : {}) },
+      usePendingToken: true,
+      skipAuthVerificationOn401: true,
+    })
+  },
+  cancelLoginChallenge() {
+    return apiRequest<{ ok: boolean }>('/api/auth/login/cancel', {
+      method: 'POST',
       usePendingToken: true,
       skipAuthVerificationOn401: true,
     })
@@ -222,24 +240,52 @@ export const moneyApi = {
 // ── Notes ─────────────────────────────────────────────────────────────────────
 
 export const notesApi = {
-  list(params?: { archived?: boolean; all?: boolean }) {
+  list(params?: { archived?: boolean; all?: boolean; includeDeleted?: boolean; deleted?: boolean }) {
     const qs = new URLSearchParams()
     if (params?.all) qs.set('all', 'true')
     else if (params?.archived) qs.set('archived', 'true')
+    if (params?.includeDeleted) qs.set('includeDeleted', 'true')
+    if (params?.deleted) qs.set('deleted', 'true')
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return apiRequest<{ notes: NoteRecord[] }>(`/api/notes${suffix}`, { method: 'GET' })
   },
-  create(input: { title: string; content: string; tags?: string[]; pinned?: boolean }) {
+  create(input: {
+    title?: string
+    content?: string
+    tags?: string[]
+    color?: NoteRecord['color']
+    folder?: string
+    noteType?: NoteRecord['noteType']
+    checklist?: NoteRecord['checklist']
+    pinned?: boolean
+    reminderAt?: string | null
+  }) {
     return apiRequest<{ note: NoteRecord }>('/api/notes', { method: 'POST', body: input })
   },
   update(
     id: string,
-    patch: Partial<{ title: string; content: string; tags: string[]; pinned: boolean; archived: boolean }>,
+    patch: Partial<{
+      title: string
+      content: string
+      tags: string[]
+      color: NoteRecord['color']
+      folder: string
+      noteType: NoteRecord['noteType']
+      checklist: NoteRecord['checklist']
+      pinned: boolean
+      archived: boolean
+      boardOrder: number
+      reminderAt: string | null
+    }>,
   ) {
     return apiRequest<{ note: NoteRecord }>(`/api/notes/${id}`, { method: 'PATCH', body: patch })
   },
-  remove(id: string) {
-    return apiRequest<{ message?: string }>(`/api/notes/${id}`, { method: 'DELETE' })
+  remove(id: string, permanent = false) {
+    const suffix = permanent ? '?permanent=true' : ''
+    return apiRequest<{ message?: string }>(`/api/notes/${id}${suffix}`, { method: 'DELETE' })
+  },
+  restore(id: string) {
+    return apiRequest<{ note: NoteRecord }>(`/api/notes/${id}/restore`, { method: 'POST' })
   },
 }
 
@@ -353,6 +399,31 @@ export const profileApi = {
       body: { code },
     })
   },
+  getFeatures() {
+    return apiRequest<{
+      enabledFeatures: string[]
+      features: Array<{
+        key: string
+        label: string
+        description: string
+        category: string
+        enabled: boolean
+        aiAccessGranted: boolean
+      }>
+    }>('/api/profile/features', { method: 'GET' })
+  },
+  updateFeatures(input: { featureKey?: string; enabled?: boolean; restoreAll?: boolean }) {
+    return apiRequest<{ enabledFeatures: string[] }>('/api/profile/features', {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  updateAiPermission(input: { action: 'grant' | 'revoke'; featureKey: string; scope?: 'persistent' | 'conversation' | 'request' }) {
+    return apiRequest<{ ok: boolean }>('/api/profile/ai-permissions', {
+      method: 'POST',
+      body: input,
+    })
+  },
   disableTotp2fa(password: string) {
     return apiRequest<{ message: string }>('/api/auth/2fa/disable', {
       method: 'POST',
@@ -388,12 +459,27 @@ export const profileApi = {
 // ── Secure Document Vault ─────────────────────────────────────────────────────
 
 export const vaultApi = {
-  listDocuments(params?: { q?: string; folderId?: string; tag?: string; extension?: string }) {
+  listDocuments(params?: {
+    q?: string
+    folderId?: string
+    tag?: string
+    extension?: string
+    view?: 'all' | 'recents' | 'favorites' | 'trash'
+    sort?: 'name' | 'date' | 'type' | 'size'
+    order?: 'asc' | 'desc'
+    page?: number
+    limit?: number
+  }) {
     const qs = new URLSearchParams()
     if (params?.q) qs.set('q', params.q)
     if (params?.folderId) qs.set('folderId', params.folderId)
     if (params?.tag) qs.set('tag', params.tag)
     if (params?.extension) qs.set('extension', params.extension)
+    if (params?.view && params.view !== 'all') qs.set('view', params.view)
+    if (params?.sort) qs.set('sort', params.sort)
+    if (params?.order) qs.set('order', params.order)
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.limit) qs.set('limit', String(params.limit))
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return apiRequest<{
       documents: VaultDocumentItem[]
@@ -431,17 +517,24 @@ export const vaultApi = {
   },
   updateDocument(
     id: string,
-    patch: Partial<{ title: string; description: string; tags: string[]; folderId: string | null }>,
+    patch: Partial<{ title: string; description: string; tags: string[]; folderId: string | null; isFavorite: boolean }>,
   ) {
     return apiRequest<{ document: VaultDocumentItem }>(`/api/vault/documents/${id}`, {
       method: 'PATCH',
       body: patch,
     })
   },
-  deleteDocument(id: string) {
-    return apiRequest<{ message?: string; usage?: VaultUsageSummary }>(`/api/vault/documents/${id}`, {
-      method: 'DELETE',
-    })
+  deleteDocument(id: string, permanent = false) {
+    return apiRequest<{ message?: string; usage?: VaultUsageSummary }>(
+      `/api/vault/documents/${id}${permanent ? '?permanent=true' : ''}`,
+      { method: 'DELETE' },
+    )
+  },
+  restoreDocument(id: string) {
+    return apiRequest<{ document: VaultDocumentItem; usage?: VaultUsageSummary }>(
+      `/api/vault/documents/${id}/restore`,
+      { method: 'POST' },
+    )
   },
   manageDocumentPin(
     id: string,
@@ -567,6 +660,30 @@ export const aiAssistantApi = {
         confirmPendingActionId: input.confirmPendingActionId,
         decision: input.decision,
         period: input.period ?? 'monthly',
+      },
+    })
+  },
+  respondVaultPermission(input: {
+    decision: 'allow' | 'deny'
+    documentIds: string[]
+    operation: string
+    purpose: string
+    scope: 'request' | 'conversation'
+    originalQuestion?: string
+    period?: AssistantPeriod
+  }) {
+    return apiRequest<AiQueryResponse>('/api/ai-assistant', {
+      method: 'POST',
+      body: {
+        period: input.period ?? 'monthly',
+        vaultPermissionDecision: {
+          decision: input.decision,
+          documentIds: input.documentIds,
+          operation: input.operation,
+          purpose: input.purpose,
+          scope: input.scope,
+          originalQuestion: input.originalQuestion,
+        },
       },
     })
   },

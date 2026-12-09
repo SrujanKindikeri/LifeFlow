@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
+import { getFeatureByHref } from '@/lib/features/catalog'
 import { useEffect, useState } from 'react'
 
 // ── Tiny sidebar avatar ───────────────────────────────────────────────────────
@@ -110,6 +111,7 @@ export function Sidebar() {
   // ── User identity (avatar + name for the Profile nav item) ───────────────
   const [userAvatar,   setUserAvatar]   = useState<string | null>(null)
   const [userInitials, setUserInitials] = useState<string>('?')
+  const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
 
   useEffect(() => {
     fetch('/api/auth/me')
@@ -120,9 +122,27 @@ export function Sidebar() {
         const initials = name.split(' ').slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || '?'
         setUserInitials(initials)
         setUserAvatar(d.user.avatar ?? null)
+        if (Array.isArray(d.user.enabledFeatures)) {
+          setEnabledFeatures(new Set(d.user.enabledFeatures))
+        }
       })
       .catch(() => {})
+
+    function onFeaturesUpdated(e: Event) {
+      const detail = (e as CustomEvent<{ enabledFeatures?: string[] }>).detail
+      if (Array.isArray(detail?.enabledFeatures)) {
+        setEnabledFeatures(new Set(detail.enabledFeatures))
+      }
+    }
+    window.addEventListener('lifeflow:features-updated', onFeaturesUpdated)
+    return () => window.removeEventListener('lifeflow:features-updated', onFeaturesUpdated)
   }, [])
+
+  const isHrefEnabled = (href: string) => {
+    if (!enabledFeatures) return true
+    const feat = getFeatureByHref(href)
+    return !feat || enabledFeatures.has(feat.key)
+  }
 
   // Fetch draft count for the badge
   useEffect(() => {
@@ -230,7 +250,10 @@ export function Sidebar() {
           className="flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto overflow-x-hidden sidebar-nav-scroll"
           aria-label="Main navigation"
         >
-          {navGroups.map((group, gi) => (
+          {navGroups
+            .map((group) => ({ ...group, items: group.items.filter((it) => isHrefEnabled(it.href)) }))
+            .filter((group) => group.items.length > 0)
+            .map((group, gi) => (
             <div key={gi}>
               {/* Group label */}
               {group.label && (
@@ -308,7 +331,7 @@ export function Sidebar() {
         {/* ── Bottom items — flex-shrink-0 keeps footer pinned at the bottom
             even when the nav above is very tall.  Only the nav scrolls. ── */}
         <div className="flex flex-col gap-0.5 flex-shrink-0">
-          {bottomItems.map((item) => {
+          {bottomItems.filter((it) => isHrefEnabled(it.href)).map((item) => {
             const isActive = pathname === item.href
             const isProfile = item.href === '/app/profile'
             return (

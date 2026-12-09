@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Monitor, Smartphone, Tablet, Globe, CheckCircle, XCircle,
-  RefreshCw, Layers, Shield,
+  RefreshCw, Layers, Shield, Bell, ShieldAlert,
   HelpCircle,
 } from 'lucide-react'
 import {
@@ -37,6 +37,49 @@ interface ProfileData {
     lastError: { module: string; errorCategory: string; errorMessage: string; timestamp: string } | null
   }
   timeline: TimelineEvent[]
+  featureUsage?: {
+    totalInteractions: number
+    mostUsedFeature: { category: string; featureKey: string; label: string; interactions: number; lastUsedAt: string | null } | null
+    leastUsedFeature: { category: string; featureKey: string; label: string; interactions: number; lastUsedAt: string | null } | null
+    byCategory: {
+      personal: Array<{ category: string; featureKey: string; label: string; interactions: number; lastUsedAt: string | null }>
+      expenses: Array<{ category: string; featureKey: string; label: string; interactions: number; lastUsedAt: string | null }>
+      academic: Array<{ category: string; featureKey: string; label: string; interactions: number; lastUsedAt: string | null }>
+    }
+  }
+  platformUsage?: Record<string, number>
+  notifications?: {
+    total: number
+    delivered: number
+    failed: number
+    pending: number
+    deadLetter: number
+    items: Array<{
+      notificationId: string
+      type: string
+      channel: string
+      status: string
+      failureReason: string | null
+      attempts: number
+      lastAttemptAt: string | null
+      sentAt: string | null
+    }>
+  }
+  systemIssues?: {
+    total: number
+    syncFailuresCount: number
+    items: Array<{
+      issueId: string
+      scope: string
+      category: string | null
+      featureKey: string | null
+      issueType: string
+      failureReason: string | null
+      status: 'open' | 'reviewed' | 'resolved'
+      resolutionNote: string | null
+      timestamp: string | null
+    }>
+  }
 }
 
 interface SessionItem {
@@ -98,7 +141,12 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [tab, setTab]         = useState<'usage' | 'sessions' | 'timeline' | 'security'>('usage')
+  const [tab, setTab]         = useState<'usage' | 'notifications' | 'issues' | 'sessions' | 'security' | 'timeline'>('usage')
+  const [retryingNotifId, setRetryingNotifId] = useState<string | null>(null)
+  const [diagBanner, setDiagBanner] = useState<string | null>(null)
+  const [tlModuleFilter, setTlModuleFilter] = useState('all')
+  const [tlOutcomeFilter, setTlOutcomeFilter] = useState('all')
+  const [tlDateFilter, setTlDateFilter] = useState('')
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true); else setLoading(true)
@@ -113,6 +161,43 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
   }, [publicId])
 
   useEffect(() => { void load() }, [load])
+
+  const retryNotification = async (notificationId: string) => {
+    setRetryingNotifId(notificationId)
+    setDiagBanner(null)
+    try {
+      const res = await fetch('/api/admin/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'retry', logId: notificationId, note: `Retried from user diagnostic profile (${publicId})` }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Retry failed')
+      setDiagBanner(json.message ?? 'Notification queued for retry.')
+      await load(true)
+    } catch (e) {
+      setDiagBanner(e instanceof Error ? e.message : 'Retry failed')
+    } finally {
+      setRetryingNotifId(null)
+    }
+  }
+
+  const updateIssueStatus = async (issueId: string, status: 'reviewed' | 'resolved') => {
+    setDiagBanner(null)
+    try {
+      const res = await fetch('/api/admin/system-health/issues', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ issueId, status, resolutionNote: `Marked ${status} from user diagnostic profile (${publicId})` }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Update failed')
+      setDiagBanner(`Issue marked as ${status}.`)
+      await load(true)
+    } catch (e) {
+      setDiagBanner(e instanceof Error ? e.message : 'Failed to update issue')
+    }
+  }
 
   if (loading) return <div className="flex justify-center py-20"><LoadingSpinner size="lg" /></div>
   if (error)   return <ErrorState message={error} />
@@ -156,16 +241,23 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
       </div>
 
       {/* Summary stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <StatCard label="Active Sessions" value={data.activeSessionCount} icon={<Monitor size={16} />} color="success" />
         <StatCard label="Total Failures" value={reliability.totalFailures} icon={<XCircle size={16} />} color={reliability.totalFailures > 0 ? 'danger' : 'default'} />
-        <StatCard label="Top Module" value={usage.mostUsedModuleLabel ?? '—'} icon={<Layers size={16} />} color="info" />
-        <StatCard label="Login Events (30d)" value={loginHistory.length} icon={<Shield size={16} />} />
+        <StatCard label="Notif Failed" value={(data.notifications?.failed ?? 0) + (data.notifications?.deadLetter ?? 0)} icon={<Bell size={16} />} color={((data.notifications?.failed ?? 0) + (data.notifications?.deadLetter ?? 0)) > 0 ? 'warning' : 'default'} />
+        <StatCard label="User Issues" value={data.systemIssues?.total ?? 0} icon={<ShieldAlert size={16} />} />
+        <StatCard label="Top Feature" value={data.featureUsage?.mostUsedFeature?.label ?? usage.mostUsedModuleLabel ?? '—'} icon={<Layers size={16} />} color="info" />
       </div>
+
+      {diagBanner && (
+        <div className="px-3 py-2 rounded-xl text-xs font-medium bg-sky-500/10 text-sky-600 dark:text-sky-400">
+          {diagBanner}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex gap-1 flex-wrap">
-        {(['usage', 'sessions', 'security', 'timeline'] as const).map(t => (
+        {(['usage', 'notifications', 'issues', 'sessions', 'security', 'timeline'] as const).map(t => (
           <button key={t} onClick={() => setTab(t)}
             className="px-3 py-1.5 rounded-lg text-[12px] font-medium capitalize transition-colors"
             style={{
@@ -179,6 +271,42 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
       {/* Tab: Usage */}
       {tab === 'usage' && (
         <div className="space-y-4">
+          {data.featureUsage && (
+            <AdminCard>
+              <SectionHeader
+                title="Feature Usage Breakdown"
+                subtitle={`Total Interactions: ${data.featureUsage.totalInteractions} · Most Used: ${data.featureUsage.mostUsedFeature?.label ?? '—'} · Least Used: ${data.featureUsage.leastUsedFeature?.label ?? '—'}`}
+              />
+              {data.platformUsage && (
+                <div className="flex flex-wrap gap-2 mb-4 text-xs">
+                  {Object.entries(data.platformUsage).map(([plat, cnt]) => (
+                    <span key={plat} className="px-2.5 py-1 rounded-lg border capitalize" style={{ borderColor: 'var(--border)' }}>
+                      {plat}: <strong>{cnt}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(['personal', 'expenses', 'academic'] as const).map((cat) => (
+                  <div key={cat} className="rounded-xl p-3 border" style={{ borderColor: 'var(--border)' }}>
+                    <p className="text-xs font-bold capitalize mb-2">{cat}</p>
+                    {(data.featureUsage?.byCategory[cat]?.length ?? 0) === 0 ? (
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>No interactions yet</p>
+                    ) : (
+                      <div className="space-y-1">
+                        {data.featureUsage!.byCategory[cat].map((f) => (
+                          <div key={f.featureKey} className="flex justify-between text-xs">
+                            <span>{f.label}</span>
+                            <span className="font-semibold tabular-nums">{f.interactions}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </AdminCard>
+          )}
           <AdminCard>
             <SectionHeader title="Module Usage (last 30 days)" subtitle="Operations recorded by server-side instrumentation" />
             {usage.moduleVisits.length === 0
@@ -303,15 +431,134 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
         </AdminCard>
       )}
 
+      {/* Tab: Notifications */}
+      {tab === 'notifications' && (
+        <AdminCard>
+          <SectionHeader
+            title="User Notification Delivery Diagnostics"
+            subtitle={`Delivered: ${data.notifications?.delivered ?? 0} · Failed: ${data.notifications?.failed ?? 0} · Pending: ${data.notifications?.pending ?? 0} · Dead Letter: ${data.notifications?.deadLetter ?? 0}`}
+          />
+          {!data.notifications || data.notifications.items.length === 0 ? (
+            <EmptyState message="No notifications recorded for this user." />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                    <th className="py-2 pr-3">Type</th>
+                    <th className="py-2 px-3">Channel</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Failure Reason</th>
+                    <th className="py-2 px-3 text-right">Attempts</th>
+                    <th className="py-2 px-3">Last Attempt</th>
+                    <th className="py-2 pl-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.notifications.items.map((n) => (
+                    <tr key={n.notificationId} className="border-b last:border-0" style={{ borderColor: 'var(--border)' }}>
+                      <td className="py-2 pr-3 capitalize">{n.type.replace(/_/g, ' ')}</td>
+                      <td className="py-2 px-3 uppercase text-[10.5px] font-semibold">{n.channel.replace(/_/g, ' ')}</td>
+                      <td className="py-2 px-3 capitalize">{n.status.replace(/_/g, ' ')}</td>
+                      <td className="py-2 px-3 max-w-[220px] truncate" title={n.failureReason || ''}>{n.failureReason || '—'}</td>
+                      <td className="py-2 px-3 text-right tabular-nums">{n.attempts}</td>
+                      <td className="py-2 px-3" style={{ color: 'var(--text-muted)' }}>{n.lastAttemptAt ? formatRelativeTime(n.lastAttemptAt) : '—'}</td>
+                      <td className="py-2 pl-3 text-right">
+                        {(n.status === 'failed' || n.status === 'dead_letter') && (
+                          <button
+                            type="button"
+                            disabled={retryingNotifId === n.notificationId}
+                            onClick={() => void retryNotification(n.notificationId)}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white disabled:opacity-50"
+                            style={{ background: 'var(--accent)' }}
+                          >
+                            {retryingNotifId === n.notificationId ? 'Retrying…' : 'Retry'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AdminCard>
+      )}
+
+      {/* Tab: System Issues */}
+      {tab === 'issues' && (
+        <AdminCard>
+          <SectionHeader
+            title="User-Scoped System & Sync Issues"
+            subtitle={`Sync Failures: ${data.systemIssues?.syncFailuresCount ?? 0} · Logged Issues: ${data.systemIssues?.total ?? 0}`}
+          />
+          {!data.systemIssues || data.systemIssues.items.length === 0 ? (
+            <EmptyState message="No user-scoped system issues recorded." />
+          ) : (
+            <div className="space-y-2">
+              {data.systemIssues.items.map((iss) => (
+                <div key={iss.issueId} className="rounded-xl p-3 border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold capitalize">{iss.issueType.replace(/_/g, ' ')}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold capitalize border" style={{ borderColor: 'var(--border)' }}>{iss.status}</span>
+                      {iss.category && <span style={{ color: 'var(--text-muted)' }}>{iss.category}</span>}
+                    </div>
+                    {iss.failureReason && <p className="text-rose-500 font-mono">{iss.failureReason}</p>}
+                    {iss.resolutionNote && <p style={{ color: 'var(--text-muted)' }}>Note: {iss.resolutionNote}</p>}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {iss.status === 'open' && (
+                      <button type="button" onClick={() => void updateIssueStatus(iss.issueId, 'reviewed')} className="px-2.5 py-1 rounded-lg border text-[11px]" style={{ borderColor: 'var(--border)' }}>
+                        Mark Reviewed
+                      </button>
+                    )}
+                    {iss.status !== 'resolved' && (
+                      <button type="button" onClick={() => void updateIssueStatus(iss.issueId, 'resolved')} className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white" style={{ background: 'var(--accent)' }}>
+                        Resolve
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </AdminCard>
+      )}
+
       {/* Tab: Timeline */}
       {tab === 'timeline' && (
         <AdminCard padding="sm">
-          <SectionHeader title="Activity Timeline (last 100 events)" subtitle="Module operations. Content never included." />
-          {timeline.length === 0
-            ? <EmptyState message="No module operations recorded." />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <SectionHeader title="Activity Timeline (last 100 events)" subtitle="Module operations. Content never included." />
+            <div className="flex flex-wrap gap-2">
+              <select value={tlModuleFilter} onChange={(e) => setTlModuleFilter(e.target.value)} className="rounded-lg px-2 py-1 text-xs border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <option value="all">All Features</option>
+                {Array.from(new Set(timeline.map((t) => t.module))).map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+              <select value={tlOutcomeFilter} onChange={(e) => setTlOutcomeFilter(e.target.value)} className="rounded-lg px-2 py-1 text-xs border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <option value="all">All Outcomes</option>
+                <option value="success">Success</option>
+                <option value="failure">Failure</option>
+              </select>
+              <input type="date" value={tlDateFilter} onChange={(e) => setTlDateFilter(e.target.value)} className="rounded-lg px-2 py-1 text-xs border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }} />
+            </div>
+          </div>
+          {timeline.filter((e) =>
+            (tlModuleFilter === 'all' || e.module === tlModuleFilter) &&
+            (tlOutcomeFilter === 'all' || e.outcome === tlOutcomeFilter) &&
+            (!tlDateFilter || e.timestamp.slice(0, 10) === tlDateFilter)
+          ).length === 0
+            ? <EmptyState message="No module operations match your filters." />
             : (
               <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                {timeline.map((e, i) => (
+                {timeline.filter((e) =>
+                  (tlModuleFilter === 'all' || e.module === tlModuleFilter) &&
+                  (tlOutcomeFilter === 'all' || e.outcome === tlOutcomeFilter) &&
+                  (!tlDateFilter || e.timestamp.slice(0, 10) === tlDateFilter)
+                ).map((e, i) => (
                   <div key={i} className="py-2 flex flex-col gap-0.5">
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <div className="flex items-center gap-2">

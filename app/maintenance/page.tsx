@@ -127,7 +127,7 @@ export default async function MaintenancePage() {
           >
             If you are an administrator,{' '}
             <a
-              href="/admin/login"
+              href="/login"
               className="underline underline-offset-2"
               style={{ color: 'var(--accent-text)' }}
             >

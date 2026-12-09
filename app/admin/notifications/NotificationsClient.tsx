@@ -6,6 +6,7 @@ import {
   AdminCard, SectionHeader, ErrorState, LoadingSpinner,
   StatusBadge, Pagination, EmptyState,
 } from '@/components/admin/AdminCard'
+import { NotificationMonitoringPanel } from '@/components/admin/NotificationMonitoringPanel'
 import { formatRelativeTime } from '@/lib/utils'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -68,7 +69,10 @@ export function NotificationsClient({ adminRole }: { adminRole: AdminRole }) {
   const summary = data?.summary ?? {}
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      {/* Channel-aware Notification Monitoring & User-Level Failures */}
+      <NotificationMonitoringPanel />
+
       {/* Summary */}
       <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
         {['sent_to_smtp', 'pending', 'failed', 'processing', 'skipped'].map((s) => (

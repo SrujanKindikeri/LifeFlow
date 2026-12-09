@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import {
-  Sparkles, Send, ShieldCheck, Wallet, BarChart2,
+  Sparkles, Send, Wallet, BarChart2,
   Activity, StickyNote, FolderLock, TrendingUp, AlertTriangle, RefreshCw,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
@@ -12,6 +12,13 @@ import { AiMarkdownMessage } from './AiMarkdownMessage'
 import type { AssistantPeriod, PersonalAiContext } from '@/lib/ai/context'
 import type { AiProviderStatus } from '@/lib/ai/provider'
 
+interface VaultPermissionReq {
+  documents: Array<{ id: string; title: string; extension: string }>
+  operation: string
+  purpose: string
+  scope: 'request' | 'conversation'
+}
+
 interface QaResponse {
   question: string
   answer: string | null
@@ -20,6 +27,7 @@ interface QaResponse {
   configurationMessage: string
   mode: 'ai_provider' | 'unconfigured' | 'provider_error'
   context: PersonalAiContext
+  vaultPermissionRequest?: VaultPermissionReq | null
 }
 
 const SAMPLE_PROMPTS = [
@@ -32,7 +40,7 @@ const SAMPLE_PROMPTS = [
 export function AssistantClient() {
   const { error: toastError } = useToast()
 
-  const [period, setPeriod] = useState<AssistantPeriod>('monthly')
+  const period: AssistantPeriod = 'monthly'
   const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -40,6 +48,8 @@ export function AssistantClient() {
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [lastAnswer, setLastAnswer] = useState<QaResponse | null>(null)
+  const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
+  const [lastVaultQuestion, setLastVaultQuestion] = useState('')
 
   const loadContext = useCallback(async (selectedPeriod: AssistantPeriod) => {
     setLoading(true)
@@ -83,9 +93,49 @@ export function AssistantClient() {
       }
       setLastAnswer(data)
       setContext(data.context)
+      if (data.vaultPermissionRequest) {
+        setVaultPermissionRequest(data.vaultPermissionRequest)
+        setLastVaultQuestion(q)
+      } else {
+        setVaultPermissionRequest(null)
+      }
       if (!promptText) setQuestion('')
     } catch {
       toastError('Failed to query AI Assistant.')
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  const handleVaultDecision = async (decision: 'allow' | 'deny', scopeOverride?: 'request' | 'conversation') => {
+    if (!vaultPermissionRequest || asking) return
+    setAsking(true)
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          period,
+          vaultPermissionDecision: {
+            decision,
+            documentIds: vaultPermissionRequest.documents.map((d) => d.id),
+            operation: vaultPermissionRequest.operation,
+            purpose: vaultPermissionRequest.purpose,
+            scope: scopeOverride ?? vaultPermissionRequest.scope,
+            originalQuestion: decision === 'allow' ? lastVaultQuestion : undefined,
+          },
+        }),
+      })
+      const data = (await res.json()) as QaResponse & { error?: string }
+      if (!res.ok) {
+        toastError(data.error || 'Vault permission action failed.')
+        return
+      }
+      setLastAnswer({ ...data, question: lastVaultQuestion })
+      if (data.context) setContext(data.context)
+      setVaultPermissionRequest(data.vaultPermissionRequest ?? null)
+    } catch {
+      toastError('Failed to process Vault permission.')
     } finally {
       setAsking(false)
     }
@@ -103,56 +153,30 @@ export function AssistantClient() {
             </h1>
           </div>
           <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
-            Personal read-only data intelligence strictly scoped to your account records.
+            Centralized personal AI assistant across your LifeFlow workspace.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          {(['daily', 'weekly', 'monthly'] as AssistantPeriod[]).map((p) => (
-            <button
-              key={p}
-              onClick={() => setPeriod(p)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize transition-all ${
-                period === p ? 'nav-active-pill text-blue-600' : 'glass-subtle'
-              }`}
-            >
-              {p}
-            </button>
-          ))}
           <GlassButton variant="secondary" size="sm" icon={<RefreshCw size={14} />} onClick={() => void loadContext(period)}>
             Refresh
           </GlassButton>
         </div>
       </div>
 
-      {/* Provider Configuration / Privacy Status */}
-      {providerStatus && (
+      {/* Provider Configuration Warning (only when unconfigured) */}
+      {providerStatus && !providerStatus.configured && (
         <GlassCard className="p-4">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              {providerStatus.configured ? (
-                <ShieldCheck size={18} className="text-emerald-500 shrink-0 mt-0.5" />
-              ) : (
-                <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
-              )}
-              <div>
-                <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {providerStatus.configured
-                    ? providerStatus.configurationMessage
-                    : 'AI Natural-Language Provider Not Configured'}
-                </p>
-                {!providerStatus.configured && (
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    {providerStatus.configurationMessage}
-                  </p>
-                )}
-              </div>
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                AI Natural-Language Provider Not Configured
+              </p>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {providerStatus.configurationMessage}
+              </p>
             </div>
-            {context && (
-              <span className="text-[11px] px-2.5 py-1 rounded-full glass-subtle shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                Period: {context.periodLabel} • Read-Only
-              </span>
-            )}
           </div>
         </GlassCard>
       )}
@@ -219,6 +243,32 @@ export function AssistantClient() {
                   <strong>{lastAnswer.context.budgets.overallUtilizationPct}%</strong>,{' '}
                   {lastAnswer.context.notes.activeCount} notes, {lastAnswer.context.documents.accessibleCount} accessible vault documents.
                 </p>
+              </div>
+            )}
+            {vaultPermissionRequest && (
+              <div className="mt-3 p-3 rounded-xl border border-indigo-500/35 bg-indigo-500/[0.08] space-y-2 text-xs">
+                <div className="font-semibold text-indigo-700 dark:text-indigo-300">
+                  Document Vault Permission Required ({vaultPermissionRequest.operation})
+                </div>
+                <p style={{ color: 'var(--text-secondary)' }}>{vaultPermissionRequest.purpose}</p>
+                <ul className="list-disc pl-4 text-[11px]">
+                  {vaultPermissionRequest.documents.map((doc) => (
+                    <li key={doc.id}>
+                      {doc.title}.{doc.extension}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2 pt-1">
+                  <GlassButton size="sm" variant="primary" onClick={() => void handleVaultDecision('allow', 'request')}>
+                    Allow
+                  </GlassButton>
+                  <GlassButton size="sm" variant="secondary" onClick={() => void handleVaultDecision('allow', 'conversation')}>
+                    Allow for Conversation
+                  </GlassButton>
+                  <GlassButton size="sm" variant="danger" onClick={() => void handleVaultDecision('deny')}>
+                    Deny
+                  </GlassButton>
+                </div>
               </div>
             )}
           </div>

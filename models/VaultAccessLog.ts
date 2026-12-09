@@ -12,11 +12,18 @@ export type VaultAuditAction =
   | 'pin_removed'
   | 'rename'
   | 'move'
+  | 'favorite'
   | 'delete'
+  | 'restore'
+  | 'permanent_delete'
   | 'folder_created'
   | 'folder_updated'
   | 'folder_deleted'
   | 'settings_updated'
+  | 'ai_permission_granted'
+  | 'ai_permission_denied'
+  | 'ai_permission_revoked'
+  | 'ai_document_accessed'
 
 export interface IVaultAccessLog extends Document {
   userId: mongoose.Types.ObjectId
@@ -51,11 +58,18 @@ const VaultAccessLogSchema = new Schema<IVaultAccessLog>(
         'pin_removed',
         'rename',
         'move',
+        'favorite',
         'delete',
+        'restore',
+        'permanent_delete',
         'folder_created',
         'folder_updated',
         'folder_deleted',
         'settings_updated',
+        'ai_permission_granted',
+        'ai_permission_denied',
+        'ai_permission_revoked',
+        'ai_document_accessed',
       ],
       required: true,
       index: true,

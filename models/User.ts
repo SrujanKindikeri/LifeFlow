@@ -271,6 +271,11 @@ export interface IUser extends Document {
     emailEvening: boolean      // send evening as email
     includeFinancial: boolean  // include budget/subscription/money alerts
   }
+  /**
+   * Profile-controlled enabled LifeFlow feature keys.
+   * When undefined (legacy accounts), all features are treated as enabled.
+   */
+  enabledFeatures?: string[]
 
   createdAt: Date
   updatedAt: Date
@@ -545,6 +550,10 @@ const UserSchema = new Schema<IUser>(
       default:   null,
       maxlength: 100,
       trim:      true,
+    },
+    enabledFeatures: {
+      type:    [String],
+      default: undefined,
     },
 
     // ── Daily Intelligence preferences ───────────────────────────────────────

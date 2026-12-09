@@ -527,7 +527,12 @@ export async function checkAndRecord(
     if (existing.status === 'failed') {
       const attempts = existing.attempts ?? 1
       const maxAttempts = existing.maxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS
-      if (existing.errorCategory === 'permanent' || attempts >= maxAttempts) {
+      if (
+        existing.errorCategory === 'permanent' ||
+        existing.errorCategory === 'auth' ||
+        existing.errorCategory === 'validation' ||
+        attempts >= maxAttempts
+      ) {
         await NotificationLog.updateOne(
           { key, status: 'failed' },
           { $set: { status: 'dead_letter' as NotificationDeliveryStatus } }
@@ -733,7 +738,11 @@ export async function markNotificationFailed(
 
   const attempts    = (doc?.attempts ?? 0) + 1
   const maxAttempts = doc?.maxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS
-  const isPermanent = errorCategory === 'permanent' || attempts >= maxAttempts
+  const isPermanent =
+    errorCategory === 'permanent' ||
+    errorCategory === 'auth' ||
+    errorCategory === 'validation' ||
+    attempts >= maxAttempts
   const nextStatus: NotificationDeliveryStatus = isPermanent ? 'dead_letter' : 'failed'
 
   await NotificationLog.updateOne(

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { User, Mail, Lock, LogOut, Trash2, Save, Eye, EyeOff, Shield, Bell, Copy, Check, Fingerprint, ChevronDown, CheckCircle2, Loader2, History, Camera, Wifi, WifiOff, RefreshCw, AlertTriangle, Clock, CloudOff, Database } from 'lucide-react'
+import { User, Mail, Lock, LogOut, Trash2, Save, Eye, EyeOff, Shield, Bell, Copy, Check, Fingerprint, ChevronDown, CheckCircle2, Loader2, History, Camera, Wifi, WifiOff, RefreshCw, AlertTriangle, Clock, CloudOff, Database, SlidersHorizontal, Sparkles, Monitor, Palette } from 'lucide-react'
 import { SupportCenterSection } from '@/components/support/SupportCenterSection'
 import { WindowsDownloadSection } from '@/components/desktop/WindowsDownloadSection'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -18,6 +18,11 @@ import { NotificationHistorySection } from '@/components/notifications/Notificat
 import { ProfilePhotoUploadModal } from '@/components/profile/ProfilePhotoUploadModal'
 import { AppearanceSection } from '@/components/profile/AppearanceSection'
 import { TwoFactorSection } from '@/components/profile/TwoFactorSection'
+import {
+  useFeaturePermissionsState,
+  MyFeaturesSection,
+  AiPermissionsSection,
+} from '@/components/profile/FeaturePermissionsSection'
 import { useAppearance } from '@/hooks/useAppearance'
 import { useSync } from '@/hooks/useSync'
 import { prewarmAudio } from '@/lib/tonePlayer'
@@ -44,8 +49,6 @@ const TIMEZONES = [
   { value: 'Asia/Singapore',     label: 'Asia/Singapore (SGT)'        },
   { value: 'Australia/Sydney',   label: 'Australia/Sydney (AEDT)'     },
 ]
-
-const fadeUp = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0, transition: { duration: 0.3 } } }
 
 // ─── Push status type ─────────────────────────────────────────────────────────
 
@@ -87,10 +90,31 @@ export interface InitialUser {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
+const PROFILE_TABS = [
+  { id: 'personal',        label: 'Personal',             icon: User },
+  { id: 'preferences',     label: 'Preferences',          icon: SlidersHorizontal },
+  { id: 'features',        label: 'My Features',          icon: Palette },
+  { id: 'ai-permissions',  label: 'AI Permissions',       icon: Sparkles },
+  { id: 'notifications',   label: 'Notifications',        icon: Bell },
+  { id: 'security',        label: 'Security',             icon: Shield },
+  { id: 'support-desktop', label: 'Support & Desktop App',icon: Monitor },
+] as const
+
+type ProfileTabKey = (typeof PROFILE_TABS)[number]['id']
+
+function resolveTabFromUrl(): ProfileTabKey {
+  if (typeof window === 'undefined') return 'personal'
+  const t = new URLSearchParams(window.location.search).get('tab')
+  return PROFILE_TABS.some((item) => item.id === t) ? (t as ProfileTabKey) : 'personal'
+}
+
 export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   const router = useRouter()
-  const { success, error: toastError } = useToast()
+  const { success, error: toastError, info } = useToast()
   const { applyAppearance, setTimezone } = useAppearance()
+  const [activeTab, setActiveTab] = useState<ProfileTabKey>(resolveTabFromUrl)
+  const featureState = useFeaturePermissionsState(activeTab === 'features' || activeTab === 'ai-permissions')
+  const [copiedHeroId, setCopiedHeroId] = useState(false)
 
   const [user,         setUser]        = useState<UserType | null>(null)
   // Secondary data (form fields, prefs, etc.) is still loading — but the hero
@@ -104,6 +128,32 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
     upiId:    '' as string,
   })
   const [savingProfile,setSavingProfile]=useState(false)
+
+  const hasUnsavedChanges = Boolean(
+    !loading &&
+      user &&
+      (profileForm.name !== (user.name ?? '') ||
+        profileForm.currency !== (user.currency ?? 'INR') ||
+        profileForm.timezone !== (user.timezone ?? 'Asia/Kolkata') ||
+        profileForm.upiId !== (user.upiId ?? '')),
+  )
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveTab(resolveTabFromUrl())
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasUnsavedChanges])
   const [pwForm,       setPwForm]      = useState({ currentPassword: '', newPassword: '', confirmNewPassword: '' })
   const [showPw,       setShowPw]      = useState({ current: false, new: false, confirm: false })
   const [savingPw,     setSavingPw]    = useState(false)
@@ -586,123 +636,172 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   /** Whether the Enable/Disable button should be shown */
   const showPushButton = pushStatus === 'subscribed' || pushStatus === 'unsubscribed'
 
+  const handleSelectTab = (nextTab: ProfileTabKey) => {
+    if (nextTab === activeTab) return
+    if (hasUnsavedChanges && (activeTab === 'personal' || activeTab === 'preferences')) {
+      info('You have unsaved profile changes — your edits are preserved until you save.')
+    }
+    setActiveTab(nextTab)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      url.searchParams.set('tab', nextTab)
+      window.history.pushState({ tab: nextTab }, '', url.toString())
+    }
+  }
+
+  const copyHeroLifeFlowId = async () => {
+    if (!displayId || displayId === 'LF-••••••••') return
+    try {
+      await navigator.clipboard.writeText(displayId)
+      setCopiedHeroId(true)
+      setTimeout(() => setCopiedHeroId(false), 2000)
+    } catch {
+      // ignore
+    }
+  }
+
   return (
     <motion.div
-      variants={{ hidden: {}, show: { transition: { staggerChildren: 0.08 } } }}
-      initial="hidden" animate="show"
-      className="px-4 sm:px-6 lg:px-8 py-6 flex flex-col gap-4 max-w-2xl mx-auto"
+      variants={{ hidden: {}, show: { transition: { staggerChildren: 0.05 } } }}
+      initial="hidden"
+      animate="show"
+      className="px-3 sm:px-6 py-4 sm:py-5 w-full max-w-[1360px] mx-auto flex flex-col gap-5"
     >
-      {/* ── Profile hero ── */}
-      <motion.div
-        variants={fadeUp}
-        className="glass-elevated glass-catchlight rounded-2xl relative overflow-hidden"
-      >
-        {/* Decorative glows — wrapped in aria-hidden so they are NOT direct
-            children of .glass-catchlight. The .glass-catchlight > * rule sets
-            position:relative on every direct child, which overrides absolute
-            positioning and adds ~320px of invisible height above the content. */}
-        <div aria-hidden="true" className="pointer-events-none select-none">
-          <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/12 to-transparent" />
-          <div className="absolute -top-10 -right-10 w-40 h-40 bg-indigo-500/06 rounded-full blur-3xl" />
-          <div className="absolute -bottom-8 -left-8 w-28 h-28 bg-violet-500/05 rounded-full blur-2xl" />
-        </div>
+      {/* ── 1. Main Header ── */}
+      <header>
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          Account &amp; Settings
+        </h1>
+        <p className="text-xs sm:text-[13px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          Manage your profile, preferences, privacy and LifeFlow experience.
+        </p>
+      </header>
 
-        <div className="relative p-5 sm:p-6">
-          {/* ── Desktop: horizontal ── Mobile: vertical-centered ── */}
-          <div className="flex flex-col sm:flex-row items-center sm:items-center gap-5">
-
-            {/* Avatar with camera button */}
-            <div className="relative flex-shrink-0 self-center sm:self-auto">
-              {/* Avatar circle */}
-              <button
-                onClick={() => setAvatarModalOpen(true)}
-                aria-label="Change profile photo"
-                className="block focus-ring rounded-full group"
-              >
-                <div
-                  className="w-20 h-20 sm:w-[72px] sm:h-[72px] rounded-full overflow-hidden flex items-center justify-center transition-all duration-200 group-hover:ring-2 group-hover:ring-indigo-500/40 group-hover:ring-offset-1"
-                  style={
-                    displayAvatar
-                      ? { border: '2px solid rgba(99,102,241,0.25)' }
-                      : {
-                          background: 'linear-gradient(135deg, rgba(99,102,241,0.18) 0%, rgba(139,92,246,0.14) 100%)',
-                          border: '2px solid rgba(99,102,241,0.22)',
-                          boxShadow: '0 4px 16px rgba(99,102,241,0.15)',
-                        }
+      {/* ── Compact Profile Identity Area (visually separate from tabs) ── */}
+      <div className="glass-elevated rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
+        <button
+          type="button"
+          onClick={() => setAvatarModalOpen(true)}
+          aria-label="Change profile photo"
+          className="relative shrink-0 group focus-ring rounded-full"
+        >
+          <div
+            className="w-16 h-16 rounded-full overflow-hidden flex items-center justify-center"
+            style={
+              displayAvatar
+                ? { border: '2px solid rgba(99,102,241,0.25)' }
+                : {
+                    background: 'linear-gradient(135deg, rgba(99,102,241,0.18) 0%, rgba(139,92,246,0.14) 100%)',
+                    border: '2px solid rgba(99,102,241,0.22)',
                   }
-                >
-                  {displayAvatar ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      src={displayAvatar}
-                      alt={`${displayName} profile photo`}
-                      className="w-full h-full object-cover"
-                      draggable={false}
-                    />
-                  ) : (
-                    <span
-                      className="text-[24px] font-bold select-none"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      {initials}
-                    </span>
-                  )}
-                </div>
-              </button>
+            }
+          >
+            {displayAvatar ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img src={displayAvatar} alt={displayName} className="w-full h-full object-cover" draggable={false} />
+            ) : (
+              <span className="text-xl font-bold select-none" style={{ color: 'var(--accent)' }}>{initials}</span>
+            )}
+          </div>
+          <span
+            className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full flex items-center justify-center shadow-sm"
+            style={{ background: 'var(--accent)', color: '#fff', border: '2px solid var(--glass-panel-bg)' }}
+          >
+            <Camera size={11} />
+          </span>
+        </button>
 
-              {/* Camera badge */}
-              <button
-                onClick={() => setAvatarModalOpen(true)}
-                aria-label="Edit profile photo"
-                className="absolute -bottom-0.5 -right-0.5 w-7 h-7 rounded-full flex items-center justify-center shadow-md transition-all duration-200 hover:scale-110 focus-ring"
+        <div className="flex-1 min-w-0 text-center sm:text-left">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+            <h2 className="text-base sm:text-lg font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              {displayName}
+            </h2>
+            {!loading && user && (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full"
                 style={{
-                  background: 'var(--accent)',
-                  color: '#fff',
-                  border: '2px solid var(--glass-panel-bg)',
+                  background: (user.accountStatus ?? 'active') === 'active' ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)',
+                  color: (user.accountStatus ?? 'active') === 'active' ? '#059669' : '#dc2626',
                 }}
               >
-                <Camera size={12} />
-              </button>
-            </div>
-
-            {/* Identity info */}
-            <div className="min-w-0 flex-1 text-center sm:text-left">
-              {/* Name — primary, prominent */}
-              <h2
-                className="text-[20px] sm:text-[22px] font-bold leading-tight"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {displayName}
-              </h2>
-
-              {/* Email — secondary */}
-              <p
-                className="text-[13px] mt-0.5 truncate"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {displayEmail}
-              </p>
-
-              {/* LifeFlow ID badge */}
-              <div className="flex items-center justify-center sm:justify-start gap-1.5 mt-2.5">
-                <span
-                  className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold tracking-widest px-2.5 py-1 rounded-full"
-                  style={{
-                    background: 'rgba(99,102,241,0.08)',
-                    border: '1px solid rgba(99,102,241,0.20)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  <Fingerprint size={9} />
-                  {displayId}
-                </span>
-              </div>
-            </div>
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                {(user.accountStatus ?? 'active') === 'active' ? 'Active' : 'Scheduled for deletion'}
+              </span>
+            )}
           </div>
+          <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            {displayEmail}
+          </p>
         </div>
-      </motion.div>
 
-      {/* ── Profile photo modal ── */}
+        <button
+          type="button"
+          onClick={() => void copyHeroLifeFlowId()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono font-semibold tracking-wider glass-subtle hover:opacity-85 transition-opacity shrink-0"
+          style={{ color: 'var(--accent)' }}
+          title="Copy immutable LifeFlow ID"
+        >
+          <Fingerprint size={11} />
+          <span>{displayId}</span>
+          {copiedHeroId ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+        </button>
+      </div>
+
+      {/* ── 2. Horizontal Tab Navigation ── */}
+      <nav
+        aria-label="Account and Settings tabs"
+        className="sticky top-2 z-20 rounded-2xl glass-elevated px-2 py-1.5 border"
+        style={{ borderColor: 'var(--border)' }}
+      >
+        <div
+          role="tablist"
+          className="flex items-center gap-1 overflow-x-auto lg:overflow-visible lg:flex-wrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {PROFILE_TABS.map((tab) => {
+            const Icon = tab.icon
+            const active = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => handleSelectTab(tab.id)}
+                className={cn(
+                  'relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 transition-colors min-h-[38px]',
+                  active
+                    ? 'text-[#007AFF] dark:text-[#409CFF]'
+                    : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]',
+                )}
+                style={active ? undefined : { color: 'var(--text-secondary)' }}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="profile-active-tab-bg"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-[#007AFF]/12 dark:bg-[#0A84FF]/20"
+                  />
+                )}
+                <Icon size={13} className="relative z-10 shrink-0" />
+                <span className="relative z-10">{tab.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      {/* Unsaved Changes Banner */}
+      {hasUnsavedChanges && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] text-xs">
+          <span className="font-medium text-amber-700 dark:text-amber-300">
+            You have unsaved changes to your personal info or preferences.
+          </span>
+          <GlassButton variant="primary" size="sm" onClick={saveProfile} loading={savingProfile}>
+            <Save size={12} /> Save Now
+          </GlassButton>
+        </div>
+      )}
+
       <ProfilePhotoUploadModal
         isOpen={avatarModalOpen}
         onClose={() => setAvatarModalOpen(false)}
@@ -713,109 +812,196 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
         }}
       />
 
-      {/* ── LifeFlow ID ── */}
-      <LifeFlowIdSection publicId={displayId} variants={fadeUp} />
+      {/* ── 3. Active Tab Content ── */}
+      <AnimatePresence mode="wait">
+        {activeTab === 'personal' && (
+          <motion.div
+            key="tab-personal"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+          >
+            <div className="lg:col-span-7">
+              <ProfileSection title="Personal Information" icon={<User size={14} />}>
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-4 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div>
+                      <p className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>Profile Photo</p>
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Upload or change your account avatar</p>
+                    </div>
+                    <GlassButton variant="secondary" size="sm" onClick={() => setAvatarModalOpen(true)}>
+                      <Camera size={12} /> Change Photo
+                    </GlassButton>
+                  </div>
 
-      {/* ── Account section ── */}
-      <ProfileSection title="Account" icon={<User size={14} />} variants={fadeUp}>
-        {loading ? (
-          <div className="flex flex-col gap-4">
-            <Skeleton className="h-10 w-full rounded-xl" />
-            <Skeleton className="h-10 w-full rounded-xl" />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Skeleton className="h-10 rounded-xl" />
-              <Skeleton className="h-10 rounded-xl" />
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
+                    <div className="flex-1">
+                      <GlassInput
+                        label="Full Name"
+                        value={profileForm.name}
+                        onChange={(e) => setProfileForm((f) => ({ ...f, name: e.target.value }))}
+                        leftIcon={<User size={13} />}
+                      />
+                    </div>
+                    <GlassButton variant="primary" size="sm" onClick={saveProfile} loading={savingProfile}>
+                      <Save size={12} /> Save Name
+                    </GlassButton>
+                  </div>
+
+                  <div className="flex items-center gap-3 glass-subtle rounded-xl px-3.5 py-2.5">
+                    <Mail size={13} style={{ color: 'var(--text-faint)' }} />
+                    <span className="text-[13px] flex-1 truncate" style={{ color: 'var(--text-muted)' }}>{displayEmail}</span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08]" style={{ color: 'var(--text-faint)' }}>
+                      Immutable
+                    </span>
+                  </div>
+
+                  {!loading && user && (
+                    <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <span className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Account Status</span>
+                      <span
+                        className="text-xs font-semibold"
+                        style={{ color: (user.accountStatus ?? 'active') === 'active' ? '#059669' : '#dc2626' }}
+                      >
+                        {(user.accountStatus ?? 'active') === 'active' ? 'Active' : 'Scheduled for deletion'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </ProfileSection>
             </div>
-            <div className="flex justify-end">
-              <Skeleton className="h-8 w-28 rounded-xl" />
+
+            <div className="lg:col-span-5">
+              <LifeFlowIdSection publicId={displayId} />
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <GlassInput label="Full Name" value={profileForm.name} onChange={(e) => setProfileForm((f) => ({ ...f, name: e.target.value }))} leftIcon={<User size={13} />} />
-            <div className="flex items-center gap-3 glass-subtle rounded-xl px-3.5 py-2.5">
-              <Mail size={13} style={{ color: 'var(--text-faint)' }} />
-              <span className="text-[13px] flex-1 truncate" style={{ color: 'var(--text-muted)' }}>{displayEmail}</span>
-              <span className="text-[10px]" style={{ color: 'var(--text-faint)' }}>Cannot change</span>
+          </motion.div>
+        )}
+
+        {activeTab === 'preferences' && (
+          <motion.div
+            key="tab-preferences"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+          >
+            <div className="lg:col-span-6">
+              <ProfileSection title="Regional & Payment Preferences" icon={<SlidersHorizontal size={14} />}>
+                {loading ? (
+                  <div className="flex flex-col gap-3">
+                    <Skeleton className="h-10 rounded-xl" />
+                    <Skeleton className="h-10 rounded-xl" />
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <GlassSelect label="Currency" value={profileForm.currency} onChange={(v) => setProfileForm((f) => ({ ...f, currency: v }))} options={CURRENCIES} />
+                      <GlassSelect label="Timezone" value={profileForm.timezone} onChange={(v) => setProfileForm((f) => ({ ...f, timezone: v }))} options={TIMEZONES} />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <GlassInput
+                        label="UPI ID"
+                        value={profileForm.upiId}
+                        onChange={(e) => {
+                          setProfileForm((f) => ({ ...f, upiId: e.target.value }))
+                          if (upiError) setUpiError(null)
+                        }}
+                        placeholder="e.g. yourname@upi"
+                        error={upiError ?? undefined}
+                        leftIcon={<span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'ui-monospace,monospace', color: 'var(--text-faint)' }}>₹</span>}
+                      />
+                      {!upiError && (
+                        <p className="text-[11px] px-1" style={{ color: 'var(--text-faint)' }}>
+                          {profileForm.upiId
+                            ? 'Used in Group Bill reminder emails so recipients know where to pay.'
+                            : 'Not configured — add your UPI ID so Group Bill recipients know where to pay.'}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex justify-end">
+                      <GlassButton variant="primary" onClick={saveProfile} loading={savingProfile}>
+                        <Save size={13} /> Save Preferences
+                      </GlassButton>
+                    </div>
+                  </div>
+                )}
+              </ProfileSection>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <GlassSelect label="Currency" value={profileForm.currency} onChange={(v) => setProfileForm((f) => ({ ...f, currency: v }))} options={CURRENCIES} />
-              <GlassSelect label="Timezone" value={profileForm.timezone} onChange={(v) => setProfileForm((f) => ({ ...f, timezone: v }))} options={TIMEZONES} />
-            </div>
-            {/* ── UPI ID ── */}
-            <div className="flex flex-col gap-1">
-              <GlassInput
-                label="UPI ID"
-                value={profileForm.upiId}
-                onChange={(e) => {
-                  setProfileForm((f) => ({ ...f, upiId: e.target.value }))
-                  if (upiError) setUpiError(null)
-                }}
-                placeholder="e.g. yourname@upi"
-                error={upiError ?? undefined}
-                leftIcon={<span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'ui-monospace,monospace', color: 'var(--text-faint)' }}>₹</span>}
-              />
-              {upiError ? null : (
-                <p className="text-[11px] px-1" style={{ color: 'var(--text-faint)' }}>
-                  {profileForm.upiId
-                    ? 'Used in Group Bill reminder emails so recipients know where to pay.'
-                    : 'Not configured — add your UPI ID so Group Bill recipients know where to pay.'}
-                </p>
+
+            <div className="lg:col-span-6">
+              {!loading && user && (
+                <AppearanceSection
+                  initialPrefs={user.appearancePreferences ?? DEFAULT_APPEARANCE}
+                  timezone={user.timezone ?? 'Asia/Kolkata'}
+                />
               )}
             </div>
-            <div className="flex justify-end">
-              <GlassButton variant="primary" onClick={saveProfile} loading={savingProfile}>
-                <Save size={13} /> Save Changes
-              </GlassButton>
-            </div>
-          </div>
+          </motion.div>
         )}
 
-        {/* ── Account status (lifecycle) — only when full data is loaded ── */}
-        {!loading && user && (
-          <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  Account status
-                </p>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <span
-                    className="inline-block w-1.5 h-1.5 rounded-full"
-                    style={{ background: (user.accountStatus ?? 'active') === 'active' ? '#10b981' : '#ef4444' }}
-                  />
-                  <span className="text-[12px] font-medium capitalize"
-                    style={{ color: (user.accountStatus ?? 'active') === 'active' ? '#059669' : '#dc2626' }}>
-                    {(user.accountStatus ?? 'active') === 'active' ? 'Active' : 'Scheduled for deletion'}
-                  </span>
-                </div>
-              </div>
-              <GlassButton
-                variant="danger"
-                size="sm"
-                onClick={() => { setDeleteConfirmText(''); setDeletePassword(''); setDeleteError(null); setDeleteModalOpen(true) }}
+        {activeTab === 'features' && (
+          <motion.div
+            key="tab-features"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+          >
+            <MyFeaturesSection
+              features={featureState.features}
+              loading={featureState.loading}
+              busyKey={featureState.busyKey}
+              onToggleFeature={featureState.toggleFeature}
+              onRestoreAll={featureState.restoreAllFeatures}
+            />
+          </motion.div>
+        )}
+
+        {activeTab === 'ai-permissions' && (
+          <motion.div
+            key="tab-ai-permissions"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+          >
+            <AiPermissionsSection
+              features={featureState.features}
+              auditLogs={featureState.auditLogs}
+              busyKey={featureState.busyKey}
+              onToggleAiPermission={featureState.toggleAiPermission}
+              onRevokeAllAi={featureState.revokeAllAi}
+            />
+          </motion.div>
+        )}
+
+        {activeTab === 'notifications' && (
+          <motion.div
+            key="tab-notifications"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+          >
+            <div className="lg:col-span-7 flex flex-col gap-4">
+              <DataSyncSection
+                isOpen={dataSyncOpen}
+                onToggle={toggleDataSyncSection}
+                timezone={profileForm.timezone}
+              />
+              <CollapsibleNotifications
+                isOpen={notifOpen}
+                onToggle={toggleNotifSection}
               >
-                <Trash2 size={12} /> Delete Account
-              </GlassButton>
-            </div>
-          </div>
-        )}
-      </ProfileSection>
-
-      {/* ── Data Sync ── */}
-      <DataSyncSection
-        isOpen={dataSyncOpen}
-        onToggle={toggleDataSyncSection}
-        timezone={profileForm.timezone}
-        variants={fadeUp}
-      />
-
-      {/* ── Notifications (collapsible) ── */}
-      <CollapsibleNotifications
-        isOpen={notifOpen}
-        onToggle={toggleNotifSection}
-        variants={fadeUp}
-      >
         {loading || !user ? (
           <div className="flex flex-col gap-3">
             <Skeleton className="h-4 w-24 rounded-lg" />
@@ -1082,100 +1268,146 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
         )}
       </CollapsibleNotifications>
 
-      {/* ── Notification History (collapsible) ── */}
-      <CollapsibleSection
-        title="Notification History"
-        icon={<History size={14} />}
-        isOpen={historyOpen}
-        onToggle={toggleHistorySection}
-        variants={fadeUp}
-      >
-        {!loading && user ? (
-          <NotificationHistorySection
-            userEmail={user.email}
-            timezone={user.timezone ?? 'Asia/Kolkata'}
-          />
-        ) : (
-          <div className="flex flex-col gap-2 py-1">
-            <Skeleton className="h-3.5 w-40 rounded-lg" />
-            <Skeleton className="h-3 w-56 rounded-lg" />
-          </div>
+            </div>
+
+            <div className="lg:col-span-5">
+              <CollapsibleSection
+                title="Notification History"
+                icon={<History size={14} />}
+                isOpen={historyOpen}
+                onToggle={toggleHistorySection}
+              >
+                {!loading && user ? (
+                  <NotificationHistorySection
+                    userEmail={user.email}
+                    timezone={user.timezone ?? 'Asia/Kolkata'}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-2 py-1">
+                    <Skeleton className="h-3.5 w-40 rounded-lg" />
+                    <Skeleton className="h-3 w-56 rounded-lg" />
+                  </div>
+                )}
+              </CollapsibleSection>
+            </div>
+          </motion.div>
         )}
-      </CollapsibleSection>
 
-      {/* ── Appearance & Experience ── */}
-      {!loading && user ? (
-        <AppearanceSection
-          initialPrefs={user.appearancePreferences ?? DEFAULT_APPEARANCE}
-          timezone={user.timezone ?? 'Asia/Kolkata'}
-          variants={fadeUp}
-        />
-      ) : (
-        <motion.div variants={fadeUp} className="glass-elevated rounded-2xl overflow-hidden" aria-hidden="true">
-          <div className="flex items-center gap-2 px-5 py-[18px]">
-            <Skeleton className="w-3.5 h-3.5 rounded" />
-            <Skeleton className="h-3.5 w-36 rounded-lg" />
-          </div>
-        </motion.div>
-      )}
+        {activeTab === 'security' && (
+          <motion.div
+            key="tab-security"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+          >
+            <ProfileSection title="Privacy & Security" icon={<Shield size={14} />}>
+              <div className="flex flex-col gap-3">
+                {!loading && user && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl glass-subtle text-xs">
+                    <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      Security Status
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                        style={{
+                          background: user.emailOtpEnabled ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
+                          color: user.emailOtpEnabled ? '#059669' : '#d97706',
+                        }}
+                      >
+                        {user.emailOtpEnabled ? '2FA Protected' : '2FA Recommended'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black/[0.05] dark:bg-white/[0.08]" style={{ color: 'var(--text-muted)' }}>
+                        Session Active
+                      </span>
+                    </div>
+                  </div>
+                )}
 
-      {/* ── Security ── */}
-      <ProfileSection title="Security" icon={<Shield size={14} />} variants={fadeUp}>
-        <div className="flex flex-col gap-3">
-          {/* Password row */}
-          <div className="flex items-center justify-between gap-4 py-1">
-            <div>
-              <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Password</p>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Change your account password</p>
-            </div>
-            <GlassButton variant="secondary" size="sm" onClick={() => setPwModalOpen(true)}>
-              <Lock size={12} /> Change
-            </GlassButton>
-          </div>
+                <div className="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Password</p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Change your account password</p>
+                  </div>
+                  <GlassButton variant="secondary" size="sm" onClick={() => setPwModalOpen(true)}>
+                    <Lock size={12} /> Change
+                  </GlassButton>
+                </div>
 
-          {/* Divider */}
-          <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
+                <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
 
-          {/* Two-Factor Authentication row */}
-          {!loading && user && (
-            <TwoFactorSection
-              emailOtpEnabled={user.emailOtpEnabled ?? false}
-              onStatusChange={(enabled) => setUser((u) => u ? { ...u, emailOtpEnabled: enabled } : u)}
-            />
-          )}
-          {loading && (
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div className="flex flex-col gap-1.5">
-                <Skeleton className="h-3.5 w-44 rounded-lg" />
-                <Skeleton className="h-3 w-56 rounded-lg" />
+                {!loading && user && (
+                  <TwoFactorSection
+                    emailOtpEnabled={user.emailOtpEnabled ?? false}
+                    onStatusChange={(enabled) => setUser((u) => u ? { ...u, emailOtpEnabled: enabled } : u)}
+                  />
+                )}
+                {loading && (
+                  <div className="flex items-center justify-between gap-4 py-1">
+                    <div className="flex flex-col gap-1.5">
+                      <Skeleton className="h-3.5 w-44 rounded-lg" />
+                      <Skeleton className="h-3 w-56 rounded-lg" />
+                    </div>
+                    <Skeleton className="h-7 w-20 rounded-xl" />
+                  </div>
+                )}
+
+                <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
+
+                <div className="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Sign out</p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>End your current session</p>
+                  </div>
+                  <GlassButton variant="secondary" size="sm" onClick={handleLogout}>
+                    <LogOut size={12} /> Sign Out
+                  </GlassButton>
+                </div>
+
+                {!loading && user && (
+                  <>
+                    <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
+                    <div className="flex items-center justify-between gap-4 py-1">
+                      <div>
+                        <p className="text-[13px] font-medium text-rose-600 dark:text-rose-400">Delete Account</p>
+                        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Deactivate account with 30-day recovery window</p>
+                      </div>
+                      <GlassButton
+                        variant="danger"
+                        size="sm"
+                        onClick={() => { setDeleteConfirmText(''); setDeletePassword(''); setDeleteError(null); setDeleteModalOpen(true) }}
+                      >
+                        <Trash2 size={12} /> Delete Account
+                      </GlassButton>
+                    </div>
+                  </>
+                )}
               </div>
-              <Skeleton className="h-7 w-20 rounded-xl" />
+            </ProfileSection>
+          </motion.div>
+        )}
+
+        {activeTab === 'support-desktop' && (
+          <motion.div
+            key="tab-support-desktop"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+          >
+            <div className="lg:col-span-6">
+              <SupportCenterSection />
             </div>
-          )}
-
-          {/* Divider */}
-          <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
-
-          {/* Sign out row */}
-          <div className="flex items-center justify-between gap-4 py-1">
-            <div>
-              <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Sign out</p>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>End your current session</p>
+            <div className="lg:col-span-6">
+              <WindowsDownloadSection variant="embedded" />
             </div>
-            <GlassButton variant="secondary" size="sm" onClick={handleLogout}>
-              <LogOut size={12} /> Logout
-            </GlassButton>
-          </div>
-        </div>
-      </ProfileSection>
-
-      {/* ── Support Center ── */}
-      <SupportCenterSection variants={fadeUp} />
-
-      {/* ── Windows Desktop App Download ── */}
-      <motion.div variants={fadeUp}>
-        <WindowsDownloadSection variant="embedded" />
-      </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Change password modal */}
       <Modal isOpen={pwModalOpen} onClose={() => setPwModalOpen(false)} title="Change Password" size="sm">

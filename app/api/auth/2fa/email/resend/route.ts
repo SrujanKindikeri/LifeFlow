@@ -1,45 +1,18 @@
-/**
- * POST /api/auth/2fa/email/resend
- *
- * Resend an Email OTP 2FA verification code for any active challenge.
- * Works for all three purposes: "2fa_enable", "2fa_disable", "2fa_login".
- *
- * For "2fa_enable" / "2fa_disable" — requires a fully-authenticated session.
- * For "2fa_login"                  — requires a twoFactorPending session
- *                                    (pendingUserId + twoFactorPending=true).
- *
- * SECURITY DESIGN
- * ───────────────
- * • A new OTP is generated with generateEmailOtp() — exactly one call.
- * • The new hash REPLACES the old hash atomically.  The old OTP is immediately
- *   invalidated.  There is never more than one valid OTP at a time.
- * • Attempt counter resets to 0 on every resend.
- * • 60-second server-side cooldown enforced via rate limiter (per user/IP).
- *   The cooldown bucket for login uses a separate key from enable/disable so
- *   a login resend doesn't drain the profile resend budget.
- * • purpose must be present and valid — prevents a malicious resend request
- *   from creating an OTP for a flow the user never initiated.
- * • Raw OTP NEVER logged.
- *
- * REQUEST BODY   { purpose: '2fa_enable' | '2fa_disable' | '2fa_login' }
- * RESPONSES
- *   200  { maskedEmail, otpExpiresAt }
- *   400  { error, code }
- *   401  { error }
- *   429  { error, code: 'OTP_COOLDOWN' }
- *   500  { error }
- */
-
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { getSession } from '@/lib/session'
 import User from '@/models/User'
-import { generateEmailOtp, EMAIL_OTP_VALID_MINUTES, EMAIL_OTP_MAX_ATTEMPTS } from '@/lib/auth/otp'
+import AdminUser from '@/models/AdminUser'
+import AuthOtpChallenge from '@/models/AuthOtpChallenge'
 import {
-  checkEmailOtpRequestLimit,
-  checkEmailOtpLoginSendLimit,
-  getClientIp,
-} from '@/lib/auth/rate-limit'
+  generateEmailOtp,
+  EMAIL_OTP_VALID_MINUTES,
+  EMAIL_OTP_MAX_ATTEMPTS,
+  EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
+  EMAIL_OTP_MAX_RESENDS_15M,
+  EMAIL_OTP_RESEND_WINDOW_MINUTES,
+} from '@/lib/auth/otp'
+import { checkEmailOtpRequestLimit, getClientIp } from '@/lib/auth/rate-limit'
 import { getNotificationService } from '@/lib/notifications'
 import {
   buildTwoFaEnableOtpEmail,
@@ -55,9 +28,10 @@ export async function POST(req: NextRequest) {
   const ip = getClientIp(req)
 
   try {
-    // ── Parse body ────────────────────────────────────────────────────────────
-    let body: { purpose?: string }
-    try { body = await req.json() } catch {
+    let body: { purpose?: string; challengeId?: string }
+    try {
+      body = await req.json()
+    } catch {
       return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 })
     }
 
@@ -69,33 +43,155 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // ── Session resolution ────────────────────────────────────────────────────
     const session = await getSession()
-    let userId: string
 
+    // ── Login OTP Challenge Resend ───────────────────────────────────────────
     if (purpose === '2fa_login') {
-      // Login resend: must have a pending 2FA session (not a full session)
       if (!session.twoFactorPending || !session.pendingUserId) {
         return NextResponse.json(
           { error: 'No active login challenge. Please log in again.' },
           { status: 401 }
         )
       }
-      userId = session.pendingUserId
-    } else {
-      // Enable / disable resend: must have a full authenticated session
-      if (!session.isLoggedIn || !session.userId) {
-        return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 })
+
+      const challengeId = session.challengeId || body.challengeId
+      if (!challengeId) {
+        return NextResponse.json(
+          { error: 'No active login challenge. Please log in again.' },
+          { status: 401 }
+        )
       }
-      userId = session.userId
+
+      await connectDB()
+      const challenge = await AuthOtpChallenge.findOne({
+        challengeId,
+        userId: session.pendingUserId,
+        purpose: 'login',
+        used: false,
+      })
+
+      if (!challenge) {
+        return NextResponse.json(
+          { error: 'Login challenge not found or expired. Please log in again.' },
+          { status: 401 }
+        )
+      }
+
+      const now = new Date()
+      const cooldownMs = EMAIL_OTP_RESEND_COOLDOWN_SECONDS * 1000
+      const msSinceLast = now.getTime() - challenge.lastSentAt.getTime()
+      if (msSinceLast < cooldownMs) {
+        const waitSeconds = Math.ceil((cooldownMs - msSinceLast) / 1000)
+        return NextResponse.json(
+          {
+            error: `Please wait ${waitSeconds}s before requesting another verification code.`,
+            code: 'OTP_COOLDOWN',
+            retryAfterSeconds: waitSeconds,
+          },
+          { status: 429 }
+        )
+      }
+
+      // Enforce max 3 resends within 15 minutes
+      const windowMs = EMAIL_OTP_RESEND_WINDOW_MINUTES * 60 * 1000
+      const inSameWindow = now.getTime() - challenge.resendWindowStart.getTime() < windowMs
+      const nextResendCount = inSameWindow ? challenge.resendCount + 1 : 1
+      const nextWindowStart = inSameWindow ? challenge.resendWindowStart : now
+
+      if (inSameWindow && challenge.resendCount >= EMAIL_OTP_MAX_RESENDS_15M) {
+        return NextResponse.json(
+          {
+            error: 'Maximum resend attempts reached. Please wait 15 minutes or log in again.',
+            code: 'OTP_RESEND_LIMIT',
+          },
+          { status: 429 }
+        )
+      }
+
+      let accountName = 'User'
+      let accountEmail = challenge.email
+      if (challenge.accountType === 'admin') {
+        const admin = await AdminUser.findById(challenge.userId).select('name email isActive').lean<{ name: string; email: string; isActive: boolean } | null>()
+        if (!admin || !admin.isActive) {
+          return NextResponse.json({ error: 'Account not found.' }, { status: 404 })
+        }
+        accountName = admin.name
+        accountEmail = admin.email
+      } else {
+        const user = await User.findById(challenge.userId).select('name email accountStatus').lean<{ name: string; email: string; accountStatus?: string } | null>()
+        if (!user || (user.accountStatus ?? 'active') !== 'active') {
+          return NextResponse.json({ error: 'Account not found.' }, { status: 404 })
+        }
+        accountName = user.name
+        accountEmail = user.email
+      }
+
+      const { otp, otpHash } = generateEmailOtp()
+      const otpExpiresAt = new Date(now.getTime() + EMAIL_OTP_VALID_MINUTES * 60 * 1000)
+
+      // Replace previous OTP hash atomically -> invalidates old code immediately
+      await AuthOtpChallenge.updateOne(
+        { _id: challenge._id },
+        {
+          $set: {
+            otpHash,
+            expiresAt: otpExpiresAt,
+            attemptCount: 0,
+            lastSentAt: now,
+            resendCount: nextResendCount,
+            resendWindowStart: nextWindowStart,
+          },
+        }
+      )
+
+      // Keep pending session TTL fresh with the new challenge window
+      session.twoFactorPendingAt = now.getTime()
+      await session.save()
+
+      try {
+        const notifier = await getNotificationService()
+        const { subject, html, text } = buildTwoFaLoginOtpEmail({
+          toName: accountName,
+          toEmail: accountEmail,
+          otp,
+          validMinutes: EMAIL_OTP_VALID_MINUTES,
+        })
+        const result = await notifier.send({ to: accountEmail, subject, html, text })
+        if (!result.ok) {
+          logger.error('[2FA resend] Email delivery failed', {
+            challengeId,
+            errorCategory: result.errorCategory,
+          })
+          return NextResponse.json(
+            { error: 'Unable to send verification code right now. Please try again.', code: 'EMAIL_DELIVERY_FAILED' },
+            { status: 503 }
+          )
+        }
+      } catch (emailErr) {
+        logger.error('[2FA resend] Email delivery error', {
+          challengeId,
+          errorMessage: emailErr instanceof Error ? emailErr.message : String(emailErr),
+        })
+        return NextResponse.json(
+          { error: 'Unable to send verification code right now. Please try again.', code: 'EMAIL_DELIVERY_FAILED' },
+          { status: 503 }
+        )
+      }
+
+      return NextResponse.json({
+        maskedEmail: maskEmail(accountEmail),
+        otpExpiresAt: otpExpiresAt.toISOString(),
+        resendCooldownSeconds: EMAIL_OTP_RESEND_COOLDOWN_SECONDS,
+        message: 'A new verification code has been sent to your email.',
+      })
     }
 
-    // ── Rate limit ────────────────────────────────────────────────────────────
-    const rateResult =
-      purpose === '2fa_login'
-        ? checkEmailOtpLoginSendLimit(ip, userId)
-        : checkEmailOtpRequestLimit(ip, userId)
+    // ── Profile 2FA Enable / Disable Resend ──────────────────────────────────
+    if (!session.isLoggedIn || !session.userId) {
+      return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 })
+    }
 
+    const rateResult = checkEmailOtpRequestLimit(ip, session.userId)
     if (!rateResult.allowed) {
       return NextResponse.json(
         { error: 'Please wait before requesting another verification code.', code: 'OTP_COOLDOWN' },
@@ -104,126 +200,59 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
-
-    const user = await User.findById(userId).select(
-      'email name emailOtpEnabled emailOtpPurpose accountStatus'
-    )
+    const user = await User.findById(session.userId).select('email name emailOtpEnabled accountStatus')
     if (!user || user.accountStatus !== 'active') {
       return NextResponse.json({ error: 'Account not found.' }, { status: 404 })
     }
 
-    // ── Validate state matches purpose ────────────────────────────────────────
     if (purpose === '2fa_enable' && user.emailOtpEnabled) {
-      return NextResponse.json(
-        { error: 'Email 2FA is already enabled.', code: 'ALREADY_ENABLED' },
-        { status: 409 }
-      )
+      return NextResponse.json({ error: 'Email 2FA is already enabled.', code: 'ALREADY_ENABLED' }, { status: 409 })
     }
     if (purpose === '2fa_disable' && !user.emailOtpEnabled) {
-      return NextResponse.json(
-        { error: 'Email 2FA is not currently enabled.', code: 'NOT_ENABLED' },
-        { status: 409 }
-      )
+      return NextResponse.json({ error: 'Email 2FA is not currently enabled.', code: 'NOT_ENABLED' }, { status: 409 })
     }
 
-    // ── Generate NEW OTP — exactly once ───────────────────────────────────────
-    // Old OTP is replaced atomically.  Previous code is immediately invalidated.
-    // Use findByIdAndUpdate with $set so all OTP fields are written regardless
-    // of what was selected on the user document — same fix as enable-request /
-    // disable-request (narrow .select() + save() silently drops unselected paths).
     const { otp, otpHash } = generateEmailOtp()
-    const now          = new Date()
+    const now = new Date()
     const otpExpiresAt = new Date(now.getTime() + EMAIL_OTP_VALID_MINUTES * 60 * 1000)
 
     await User.findByIdAndUpdate(user._id, {
       $set: {
-        emailOtpHash:        otpHash,
-        emailOtpExpiresAt:   otpExpiresAt,
-        emailOtpAttempts:    0,
+        emailOtpHash: otpHash,
+        emailOtpExpiresAt: otpExpiresAt,
+        emailOtpAttempts: 0,
         emailOtpMaxAttempts: EMAIL_OTP_MAX_ATTEMPTS,
-        emailOtpSentAt:      now,
-        emailOtpPurpose:     purpose,
+        emailOtpSentAt: now,
+        emailOtpPurpose: purpose,
       },
     })
 
-    logger.info('[2FA DEBUG] challenge created', {
-      userId:    user._id.toString(),
-      purpose,
-      expiresAt: otpExpiresAt.toISOString(),
-    })
-
-    // ── Send OTP email ────────────────────────────────────────────────────────
     const emailOpts = {
-      toName:       user.name,
-      toEmail:      user.email,
+      toName: user.name,
+      toEmail: user.email,
       otp,
       validMinutes: EMAIL_OTP_VALID_MINUTES,
     }
+    const { subject, html, text } =
+      purpose === '2fa_enable'
+        ? buildTwoFaEnableOtpEmail(emailOpts)
+        : buildTwoFaDisableOtpEmail(emailOpts)
 
-    const emailContent =
-      purpose === '2fa_enable'  ? buildTwoFaEnableOtpEmail(emailOpts)  :
-      purpose === '2fa_disable' ? buildTwoFaDisableOtpEmail(emailOpts) :
-                                  buildTwoFaLoginOtpEmail(emailOpts)
-
-    try {
-      const notifier = await getNotificationService()
-      const result   = await notifier.send({
-        to:      user.email,
-        subject: emailContent.subject,
-        html:    emailContent.html,
-        text:    emailContent.text,
-      })
-
-      if (!result.ok) {
-        // Roll back via atomic update
-        await User.findByIdAndUpdate(user._id, {
-          $set: {
-            emailOtpHash:      null,
-            emailOtpExpiresAt: null,
-            emailOtpSentAt:    null,
-            emailOtpPurpose:   null,
-          },
-        })
-        logger.error('[2FA] OTP email delivery failed', {
-          userId: user._id.toString(),
-          purpose,
-          emailError: result.error,
-        })
-        return NextResponse.json(
-          { error: 'Failed to send verification code. Please try again.' },
-          { status: 500 }
-        )
-      }
-
-      logger.info('[2FA DEBUG] email send completed', { userId: user._id.toString(), purpose })
-    } catch (emailErr) {
-      try {
-        await User.findByIdAndUpdate(user._id, {
-          $set: {
-            emailOtpHash:      null,
-            emailOtpExpiresAt: null,
-            emailOtpSentAt:    null,
-            emailOtpPurpose:   null,
-          },
-        })
-      } catch { /* non-fatal */ }
-
-      logger.error('[2FA] OTP email error', {
-        userId:       user._id.toString(),
-        errorMessage: emailErr instanceof Error ? emailErr.message : String(emailErr),
-      })
+    const notifier = await getNotificationService()
+    const result = await notifier.send({ to: user.email, subject, html, text })
+    if (!result.ok) {
       return NextResponse.json(
-        { error: 'Failed to send verification code. Please try again.' },
-        { status: 500 }
+        { error: 'Unable to send verification code. Please try again.', code: 'EMAIL_DELIVERY_FAILED' },
+        { status: 503 }
       )
     }
 
     return NextResponse.json({
-      maskedEmail:  maskEmail(user.email),
+      maskedEmail: maskEmail(user.email),
       otpExpiresAt: otpExpiresAt.toISOString(),
     })
   } catch (error) {
-    logger.error('[2FA resend] Unexpected error', {
+    logger.error('[2FA resend]', {
       errorMessage: error instanceof Error ? error.message : String(error),
     })
     return NextResponse.json(

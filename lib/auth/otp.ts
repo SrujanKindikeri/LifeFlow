@@ -17,14 +17,25 @@
 
 import crypto from 'crypto'
 
-/** OTP validity window in minutes (10). */
-export const EMAIL_OTP_VALID_MINUTES = 10
+/** OTP validity window in minutes (5). */
+export const EMAIL_OTP_VALID_MINUTES = 5
 
-/** Maximum incorrect attempts before an OTP is invalidated (5). */
+/** Maximum incorrect attempts before an OTP challenge is invalidated (5). */
 export const EMAIL_OTP_MAX_ATTEMPTS = 5
 
 /** Minimum seconds between resend requests (60). */
 export const EMAIL_OTP_RESEND_COOLDOWN_SECONDS = 60
+
+/** Maximum OTP resend requests within the 15-minute window (3). */
+export const EMAIL_OTP_MAX_RESENDS_15M = 3
+
+/** Resend cap window in minutes (15). */
+export const EMAIL_OTP_RESEND_WINDOW_MINUTES = 15
+
+/** Generate a cryptographically random challenge identifier. */
+export function generateChallengeId(): string {
+  return crypto.randomBytes(18).toString('hex')
+}
 
 /**
  * Generate a cryptographically secure 6-digit OTP and its SHA-256 hash.

@@ -28,6 +28,7 @@
 import { NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { getUserEnabledFeatures } from '@/lib/features/server'
 import Task from '@/models/Task'
 import Habit from '@/models/Habit'
 import HabitLog from '@/models/HabitLog'
@@ -37,10 +38,24 @@ import MoneyRecord from '@/models/MoneyRecord'
 import Goal from '@/models/Goal'
 import Project from '@/models/Project'
 
+export const dynamic = 'force-dynamic'
+
 export async function GET() {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+
+    const enabledFeatures = await getUserEnabledFeatures(userId)
+    const enabledSet = new Set(enabledFeatures)
+
+    const tasksEnabled = enabledSet.has('tasks')
+    const habitsEnabled = enabledSet.has('habits')
+    const expensesEnabled = enabledSet.has('expenses')
+    const budgetsEnabled = enabledSet.has('budgets')
+    const moneyRecordsEnabled = enabledSet.has('money_records')
+    const financeEnabled = expensesEnabled || budgetsEnabled || moneyRecordsEnabled
+    const projectsEnabled = enabledSet.has('projects')
+    const deadlinesEnabled = projectsEnabled || tasksEnabled
 
     const today = new Date().toISOString().split('T')[0]
     const now = new Date()
@@ -63,24 +78,15 @@ export async function GET() {
       goals,
       projects,
     ] = await Promise.all([
-      // Tasks due in last 14 days
-      Task.find({ userId, dueDate: { $gte: past14, $lte: today } }).lean(),
-      // Overdue tasks (not completed, past due date)
-      Task.find({ userId, completed: false, dueDate: { $lt: today } }).lean(),
-      // All habits
-      Habit.find({ userId }).lean(),
-      // Habit logs last 7 days
-      HabitLog.find({ userId, date: { $gte: past7, $lte: today }, completed: true }).lean(),
-      // This month's personal expenses
-      Expense.find({ userId, source: 'personal', date: { $gte: `${currentMonth}-01`, $lte: today } }).lean(),
-      // Budgets for current month
-      Budget.find({ userId, month: currentMonth, status: 'active' }).lean(),
-      // Money records with overdue status
-      MoneyRecord.find({ userId, status: { $in: ['pending', 'partially_paid', 'overdue'] } }).lean(),
-      // Goals
-      Goal.find({ userId, status: 'active' }).lean(),
-      // Projects
-      Project.find({ userId, status: { $in: ['active', 'completed'] } }).lean(),
+      tasksEnabled ? Task.find({ userId, dueDate: { $gte: past14, $lte: today } }).lean() : Promise.resolve([]),
+      tasksEnabled ? Task.find({ userId, completed: false, dueDate: { $lt: today } }).lean() : Promise.resolve([]),
+      habitsEnabled ? Habit.find({ userId }).lean() : Promise.resolve([]),
+      habitsEnabled ? HabitLog.find({ userId, date: { $gte: past7, $lte: today }, completed: true }).lean() : Promise.resolve([]),
+      expensesEnabled ? Expense.find({ userId, source: 'personal', date: { $gte: `${currentMonth}-01`, $lte: today } }).lean() : Promise.resolve([]),
+      budgetsEnabled ? Budget.find({ userId, month: currentMonth, status: 'active' }).lean() : Promise.resolve([]),
+      moneyRecordsEnabled ? MoneyRecord.find({ userId, status: { $in: ['pending', 'partially_paid', 'overdue'] } }).lean() : Promise.resolve([]),
+      deadlinesEnabled ? Goal.find({ userId, status: 'active' }).lean() : Promise.resolve([]),
+      projectsEnabled ? Project.find({ userId, status: { $in: ['active', 'completed'] } }).lean() : Promise.resolve([]),
     ])
 
     // ── TASKS (30 pts) ─────────────────────────────────────────────────────────
@@ -189,21 +195,75 @@ export async function GET() {
       overdueProjects,
     }
 
-    // ── TOTAL ──────────────────────────────────────────────────────────────────
+    // ── TOTAL (redistributed across enabled categories to 100) ──────────────────
+    const categories: Array<{
+      key: 'tasks' | 'habits' | 'finance' | 'deadlines'
+      enabled: boolean
+      points: number
+      maxPoints: number
+    }> = [
+      { key: 'tasks', enabled: tasksEnabled, points: taskScore, maxPoints: 30 },
+      { key: 'habits', enabled: habitsEnabled, points: habitScore, maxPoints: 30 },
+      { key: 'finance', enabled: financeEnabled, points: financeScore, maxPoints: 20 },
+      { key: 'deadlines', enabled: deadlinesEnabled, points: deadlineScore, maxPoints: 20 },
+    ]
 
-    const total = taskScore + habitScore + financeScore + deadlineScore
+    const enabledMaxSum = categories
+      .filter((c) => c.enabled)
+      .reduce((sum, c) => sum + c.maxPoints, 0)
+    const enabledRawSum = categories
+      .filter((c) => c.enabled)
+      .reduce((sum, c) => sum + c.points, 0)
+
+    const total =
+      enabledMaxSum > 0 ? Math.round((enabledRawSum / enabledMaxSum) * 100) : 0
+
+    // Deterministic, actionable suggestions from enabled categories only
+    const suggestions: string[] = []
+    if (tasksEnabled) {
+      if (overdueCount > 0) {
+        suggestions.push(
+          `Complete ${overdueCount} overdue task${overdueCount === 1 ? '' : 's'} to recover task points.`
+        )
+      } else if (totalTasks > 0 && taskDetail.rate < 80) {
+        suggestions.push(`Finish remaining tasks (${doneTasks}/${totalTasks} done) to boost your score.`)
+      }
+    }
+    if (habitsEnabled && habitCount > 0 && habitDetail.consistency < 80) {
+      suggestions.push(
+        `Log your daily habits consistently (7-day rate: ${habitDetail.consistency}%).`
+      )
+    }
+    if (financeEnabled) {
+      if (overdueMoneyCount > 0) {
+        suggestions.push(
+          `Settle ${overdueMoneyCount} overdue payment${overdueMoneyCount === 1 ? '' : 's'} in Money Tracker.`
+        )
+      } else if (budgetsEnabled && budgets.length > 0 && (financeDetail.budgetsOnTrack ?? 0) < budgets.length) {
+        suggestions.push('Keep monthly category spending within your active budgets.')
+      }
+    }
+    if (deadlinesEnabled) {
+      if (missedGoals > 0) {
+        suggestions.push(`Update or complete ${missedGoals} past-due goal${missedGoals === 1 ? '' : 's'}.`)
+      } else if (overdueProjects > 0) {
+        suggestions.push(`Review ${overdueProjects} overdue project deadline${overdueProjects === 1 ? '' : 's'}.`)
+      }
+    }
 
     return NextResponse.json({
       score: total,
       maxScore: 100,
+      enabledCategories: categories.filter((c) => c.enabled).map((c) => c.key),
       breakdown: {
-        tasks:     taskDetail,
-        habits:    habitDetail,
-        finance:   financeDetail,
-        deadlines: deadlineDetail,
+        tasks:     { ...taskDetail, enabled: tasksEnabled },
+        habits:    { ...habitDetail, enabled: habitsEnabled },
+        finance:   { ...financeDetail, enabled: financeEnabled },
+        deadlines: { ...deadlineDetail, enabled: deadlinesEnabled },
       },
+      suggestions: suggestions.slice(0, 3),
       calculatedAt: new Date().toISOString(),
-      note: 'Score is calculated from your real data over the past 7–30 days. No AI, no estimates.',
+      note: 'Score is calculated from your real enabled LifeFlow data over the past 7–30 days. No AI, no estimates.',
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

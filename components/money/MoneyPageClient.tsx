@@ -55,10 +55,11 @@ const SORT_OPTIONS: { value: SortValue; label: string }[] = [
 ]
 
 export function MoneyPageClient() {
-  const { error } = useToast()
+  const { error, success } = useToast()
 
   const [records, setRecords]         = useState<MoneyRecordData[]>([])
   const [loading, setLoading]         = useState(true)
+  const [sendingEmail, setSendingEmail] = useState(false)
   const [peopleList, setPeopleList]   = useState<MoneyPersonDirectoryItem[]>([])
   const [peopleLoading, setPeopleLoading] = useState(false)
   const [editingPerson, setEditingPerson] = useState<MoneyPersonDirectoryItem | null>(null)
@@ -142,6 +143,32 @@ export function MoneyPageClient() {
     )
   }
 
+  const handleSendSummaryEmail = async () => {
+    if (sendingEmail) return
+    setSendingEmail(true)
+    const idempotencyKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `money-summary-${Date.now()}`
+    try {
+      const res = await fetch('/api/money-records/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.sent === false) {
+        error(data.error || 'Failed to send Money Tracker report email')
+        return
+      }
+      success('Money Tracker report sent to your verified email')
+    } catch {
+      error('Network error while sending email')
+    } finally {
+      setSendingEmail(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* ── Header ── */}
@@ -155,6 +182,16 @@ export function MoneyPageClient() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <GlassButton
+            variant="secondary"
+            size="sm"
+            loading={sendingEmail}
+            disabled={sendingEmail}
+            onClick={() => void handleSendSummaryEmail()}
+          >
+            <Mail size={13} />
+            Send Email
+          </GlassButton>
           <GlassButton
             variant="ghost"
             size="sm"

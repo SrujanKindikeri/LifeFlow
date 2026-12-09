@@ -162,8 +162,7 @@ function LoginPageContent() {
           setEmailOtpCode('')
           setEmailOtpError(null)
           if (json.maskedEmail) {
-            // Start a 10-minute countdown (600 s) if expiresAt not provided
-            const fallbackExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+            const fallbackExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
             startEmailOtpCountdown(json.otpExpiresAt ?? fallbackExpiresAt)
           }
           startEmailResendCooldown()
@@ -227,7 +226,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign('/app/dashboard')
+      window.location.assign(json.redirectTo ?? '/app/dashboard')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -309,7 +308,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign('/app/dashboard')
+      window.location.assign(json.redirectTo ?? '/app/dashboard')
     } catch {
       setEmailOtpError('Something went wrong. Please try again.')
     } finally {
@@ -342,7 +341,7 @@ function LoginPageContent() {
       if (json.otpExpiresAt) {
         startEmailOtpCountdown(json.otpExpiresAt)
       } else {
-        const fallbackExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+        const fallbackExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
         startEmailOtpCountdown(fallbackExpiresAt)
       }
       startEmailResendCooldown()
@@ -798,10 +797,10 @@ function LoginPageContent() {
                 </motion.div>
                 <h1 className="text-[20px] font-bold tracking-tight text-center mb-1"
                   style={{ color: 'var(--text-primary)' }}>
-                  Verify your identity
+                  Verify your email
                 </h1>
                 <p className="text-[13px] text-center mb-1" style={{ color: 'var(--text-muted)' }}>
-                  Two-factor authentication is enabled for your LifeFlow account.
+                  Enter the 6-digit verification code to complete sign-in.
                 </p>
                 {emailMasked && (
                   <p className="text-[13px] text-center" style={{ color: 'var(--text-secondary)' }}>
@@ -868,14 +867,20 @@ function LoginPageContent() {
                   type="button"
                   className="w-full text-center text-[12px] transition-colors py-1"
                   style={{ color: 'var(--text-muted)' }}
-                  onClick={() => {
+                  onClick={async () => {
+                    try {
+                      await fetch('/api/auth/login/cancel', { method: 'POST' })
+                    } catch {
+                      // non-fatal
+                    }
                     setStep('credentials')
                     setEmailOtpCode('')
                     setEmailOtpError(null)
                     if (emailResendTimerRef.current) clearInterval(emailResendTimerRef.current)
+                    if (emailOtpTimerRef.current) clearInterval(emailOtpTimerRef.current)
                   }}
                 >
-                  ← Back to Sign In
+                  Change account
                 </button>
               </div>
             </motion.div>

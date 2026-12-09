@@ -37,7 +37,34 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
 
   const [paymentModalOpen, setPaymentModalOpen]   = useState(false)
   const [addAmountModalOpen, setAddAmountModalOpen] = useState(false)
+  const [sendingEmail, setSendingEmail]             = useState(false)
   const [editRecordOpen, setEditRecordOpen]       = useState(false)
+
+  const handleSendEmail = async () => {
+    if (sendingEmail) return
+    setSendingEmail(true)
+    const idempotencyKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `money-record-${record._id}-${Date.now()}`
+    try {
+      const res = await fetch(`/api/money-records/${record._id}/send-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.sent === false) {
+        error(data.error || 'Failed to send email')
+        return
+      }
+      success('Money Tracker report sent to your verified email')
+    } catch {
+      error('Network error while sending email')
+    } finally {
+      setSendingEmail(false)
+    }
+  }
   const [editPersonOpen, setEditPersonOpen]       = useState(false)
   const [editPersonId, setEditPersonId]           = useState<string>(initialRecord.personId ?? '')
   const [editReason, setEditReason]               = useState(initialRecord.reason)
@@ -440,6 +467,17 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
               Record Payment
             </GlassButton>
           )}
+
+          {/* Send Email — automatically send Money Tracker report to verified account email */}
+          <GlassButton
+            variant="secondary"
+            loading={sendingEmail}
+            disabled={sendingEmail}
+            onClick={() => void handleSendEmail()}
+          >
+            <Mail size={14} />
+            Send Email
+          </GlassButton>
         </div>
       </GlassCard>
 

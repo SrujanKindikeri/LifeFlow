@@ -23,6 +23,7 @@ import {
 } from '@/lib/vault/service'
 import { deleteEncryptedVaultBlob, writeEncryptedVaultBlob } from '@/lib/vault/storage'
 import { validateVaultUploadFile } from '@/lib/vault/validation'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,20 +31,35 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const auth = await requireAuth()
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId: auth.userId, lifeFlowId: auth.lifeFlowId, featureKey: 'vault', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = req.nextUrl
     const q = searchParams.get('q')?.trim() ?? ''
     const folderId = searchParams.get('folderId')?.trim() ?? ''
     const tag = searchParams.get('tag')?.trim().toLowerCase() ?? ''
     const ext = searchParams.get('extension')?.trim().toLowerCase() ?? ''
+    const view = searchParams.get('view')?.trim().toLowerCase() ?? ''
+    const deletedParam = searchParams.get('deleted') === 'true' || view === 'trash'
+    const favoriteParam = searchParams.get('favorite') === 'true' || view === 'favorites'
+    const sortBy = searchParams.get('sort')?.trim().toLowerCase() ?? 'date'
+    const sortOrder = searchParams.get('order')?.trim().toLowerCase() === 'asc' ? 1 : -1
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1)
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') ?? '100', 10) || 100))
+    const skip = (page - 1) * limit
 
     const uid = new mongoose.Types.ObjectId(auth.userId)
-    const filter: Record<string, unknown> = { userId: uid, deleted: false }
+    const filter: Record<string, unknown> = { userId: uid, deleted: deletedParam }
 
-    if (folderId === 'root') {
-      filter.folderId = null
-    } else if (folderId && mongoose.Types.ObjectId.isValid(folderId)) {
-      filter.folderId = new mongoose.Types.ObjectId(folderId)
+    if (!deletedParam) {
+      if (folderId === 'root') {
+        filter.folderId = null
+      } else if (folderId && mongoose.Types.ObjectId.isValid(folderId)) {
+        filter.folderId = new mongoose.Types.ObjectId(folderId)
+      }
+      if (favoriteParam) {
+        filter.isFavorite = true
+      }
     }
 
     if (tag) {
@@ -62,12 +78,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       ]
     }
 
-    const [docs, folders, usage] = await Promise.all([
+    const sortSpec: Record<string, 1 | -1> =
+      sortBy === 'name'
+        ? { title: sortOrder, updatedAt: -1 }
+        : sortBy === 'type'
+          ? { extension: sortOrder, title: 1 }
+          : sortBy === 'size'
+            ? { sizeBytes: sortOrder, updatedAt: -1 }
+            : deletedParam
+              ? { deletedAt: sortOrder, updatedAt: -1 }
+              : { updatedAt: sortOrder }
+
+    const [docs, totalCount, folders, usage] = await Promise.all([
       VaultDocument.find(filter)
         .select('+textPreview')
-        .sort({ updatedAt: -1 })
-        .limit(200)
+        .sort(sortSpec)
+        .skip(skip)
+        .limit(limit)
         .lean(),
+      VaultDocument.countDocuments(filter),
       VaultFolder.find({ userId: uid, deleted: false }).sort({ name: 1 }).lean(),
       getUserVaultUsage(auth.userId, auth.lifeFlowId),
     ])
@@ -94,6 +123,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         createdAt: f.createdAt instanceof Date ? f.createdAt.toISOString() : String(f.createdAt),
       })),
       usage,
+      pagination: {
+        page,
+        limit,
+        totalCount,
+        hasMore: skip + docs.length < totalCount,
+      },
     })
   } catch (err) {
     return handleApiAuthError(err)

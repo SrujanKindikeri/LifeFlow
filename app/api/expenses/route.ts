@@ -4,6 +4,7 @@ import { requireAuth } from '@/lib/session'
 import { expenseSchema } from '@/lib/validations'
 import Expense from '@/models/Expense'
 import logger from '@/lib/logger'
+import { enforceFeatureEnabled } from '@/lib/features/server'
 
 // ─── Serialiser ───────────────────────────────────────────────────────────────
 
@@ -91,8 +92,11 @@ function serializeExpense(e: {
 
 export async function GET(req: NextRequest) {
   try {
-    const { userId } = await requireAuth()
+    const auth = await requireAuth()
+    const { userId } = auth
     await connectDB()
+    const blocked = await enforceFeatureEnabled({ userId, lifeFlowId: auth.lifeFlowId, featureKey: 'expenses', headers: req.headers })
+    if (blocked) return blocked
 
     const { searchParams } = new URL(req.url)
     const date = searchParams.get('date')

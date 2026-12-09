@@ -74,6 +74,11 @@ export type AuditAction =
   | 'system_job_triggered'
   | 'admin_reauth_verified'
   | 'admin_reauth_failed'
+  | 'admin_analytics_users_view'
+  | 'admin_analytics_user_profile_view'
+  | 'admin_notification_retried'
+  | 'admin_issue_reviewed'
+  | 'admin_user_diagnostic_viewed'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -144,6 +149,11 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'system_job_triggered',
         'admin_reauth_verified',
         'admin_reauth_failed',
+        'admin_analytics_users_view',
+        'admin_analytics_user_profile_view',
+        'admin_notification_retried',
+        'admin_issue_reviewed',
+        'admin_user_diagnostic_viewed',
       ],
       required: true,
       index: true,

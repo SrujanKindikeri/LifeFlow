@@ -15,7 +15,8 @@ import { z }                                           from 'zod'
 export const dynamic = 'force-dynamic'
 
 const patchSchema = z.object({
-  role:     z.enum(['admin', 'support', 'auditor']).optional(),
+  name:     z.string().trim().min(1, 'Name is required.').max(100).optional(),
+  role:     z.enum(['super_admin', 'admin', 'placement_admin', 'support', 'auditor']).optional(),
   isActive: z.boolean().optional(),
 })
 
@@ -73,6 +74,7 @@ export async function PATCH(
     }
 
     const updates: Record<string, unknown> = {}
+    if (parsed.data.name     !== undefined) updates.name     = parsed.data.name
     if (parsed.data.role     !== undefined) updates.role     = parsed.data.role
     if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
 
@@ -81,7 +83,7 @@ export async function PATCH(
 
     await writeAuditLog({
       actor,
-      action: parsed.data.role ? 'admin_role_changed' : (parsed.data.isActive ? 'admin_activated' : 'admin_deactivated'),
+      action: parsed.data.role ? 'admin_role_changed' : (parsed.data.isActive === true ? 'admin_activated' : parsed.data.isActive === false ? 'admin_deactivated' : 'admin_role_changed'),
       result: 'success',
       target: { type: 'admin', id },
       metadata: updates,
@@ -97,12 +99,13 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
   try {
     const actor = await requireRole('super_admin')
     const { id } = await params
+    const permanent = new URL(req.url).searchParams.get('permanent') === 'true'
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Administrator not found.' } }, { status: 404 })
@@ -131,6 +134,18 @@ export async function DELETE(
           { status: 409 }
         )
       }
+    }
+
+    if (permanent) {
+      await AdminUser.findByIdAndDelete(id)
+      await writeAuditLog({
+        actor,
+        action: 'admin_deleted',
+        result: 'success',
+        target: { type: 'admin', id },
+        metadata: { email: admin.email, role: admin.role, permanent: true },
+      })
+      return NextResponse.json({ ok: true, message: 'Administrator permanently deleted.' })
     }
 
     admin.isActive = false

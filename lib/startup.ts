@@ -92,6 +92,12 @@ export async function runStartup(): Promise<void> {
         })
       }
 
+      // Start single-instance local desktop background workers when running in Desktop Local-First mode
+      if (process.env.LIFEFLOW_LOCAL_BACKEND === '1') {
+        const { startLocalDesktopWorkers } = await import('@/lib/desktop/local-workers')
+        startLocalDesktopWorkers()
+      }
+
       logger.info('[startup] Startup tasks complete')
     } catch (err) {
       logger.error('[startup] Startup task failed', {

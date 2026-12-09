@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, UserX } from 'lucide-react'
+import { Plus, Pencil, Trash2, X } from 'lucide-react'
 import { AdminCard, SectionHeader, ErrorState, LoadingSpinner, StatusBadge, EmptyState, ConfirmDialog } from '@/components/admin/AdminCard'
 import { formatRelativeTime } from '@/lib/utils'
 import type { AdminRole } from '@/models/AdminUser'
@@ -20,6 +20,9 @@ export function AdminManagementClient({ currentAdminId, adminRole }: { currentAd
   const [msg, setMsg]         = useState<string | null>(null)
   const [deactivateId, setDeactivateId] = useState<string | null>(null)
   const [deactivating, setDeactivating] = useState(false)
+  const [editingAdmin, setEditingAdmin] = useState<AdminRow | null>(null)
+  const [editForm, setEditForm] = useState({ name: '', role: 'admin' as AdminRole, isActive: true })
+  const [updating, setUpdating] = useState(false)
   const isSuperAdmin = adminRole === 'super_admin'
 
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'admin' as AdminRole })
@@ -57,12 +60,40 @@ export function AdminManagementClient({ currentAdminId, adminRole }: { currentAd
     if (!deactivateId) return
     setDeactivating(true)
     try {
-      const res  = await fetch(`/api/admin/admins/${deactivateId}`, { method: 'DELETE' })
+      const res  = await fetch(`/api/admin/admins/${deactivateId}?permanent=true`, { method: 'DELETE' })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed')
-      setMsg('Administrator deactivated.'); void load()
+      setMsg('Administrator deleted successfully.'); void load()
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed') }
     finally { setDeactivating(false); setDeactivateId(null) }
+  }
+
+  function openEditModal(adm: AdminRow) {
+    setEditingAdmin(adm)
+    setEditForm({ name: adm.name, role: adm.role, isActive: adm.isActive })
+  }
+
+  async function handleEditSave(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editingAdmin) return
+    setUpdating(true)
+    setMsg(null)
+    try {
+      const res = await fetch(`/api/admin/admins/${editingAdmin._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(editForm),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed to update administrator')
+      setMsg('Administrator updated successfully.')
+      setEditingAdmin(null)
+      void load()
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Failed to update administrator')
+    } finally {
+      setUpdating(false)
+    }
   }
 
   if (!isSuperAdmin) {
@@ -167,12 +198,27 @@ export function AdminManagementClient({ currentAdminId, adminRole }: { currentAd
                       {adm.lastLoginAt ? formatRelativeTime(adm.lastLoginAt) : '—'}
                     </td>
                     <td className="py-2.5 px-3">
-                      {adm.isActive && adm._id !== currentAdminId && (
-                        <button onClick={() => setDeactivateId(adm._id)}
-                          className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium"
-                          style={{ background: 'var(--danger-dim)', color: 'var(--danger-text)', border: '1px solid rgba(220,38,38,0.18)' }}>
-                          <UserX size={11} /> Deactivate
-                        </button>
+                      {adm._id !== currentAdminId ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(adm)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                            style={{ background: 'var(--glass-subtle-bg)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
+                          >
+                            <Pencil size={11} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeactivateId(adm._id)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                            style={{ background: 'var(--danger-dim)', color: 'var(--danger-text)', border: '1px solid rgba(220,38,38,0.18)' }}
+                          >
+                            <Trash2 size={11} /> Delete
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>—</span>
                       )}
                     </td>
                   </tr>
@@ -183,9 +229,102 @@ export function AdminManagementClient({ currentAdminId, adminRole }: { currentAd
         </AdminCard>
       )}
 
-      <ConfirmDialog open={!!deactivateId} title="Deactivate Administrator"
-        message="This will prevent this administrator from logging in. The final active super_admin cannot be deactivated."
-        confirmLabel="Deactivate" danger loading={deactivating}
+      {editingAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div
+            className="w-full max-w-md rounded-2xl p-5 border shadow-xl space-y-4"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  Edit Administrator
+                </h3>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {editingAdmin.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAdmin(null)}
+                className="p-1.5 rounded-lg border"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditSave} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Name
+                </label>
+                <input
+                  value={editForm.name}
+                  onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
+                  required
+                  maxLength={100}
+                  className="w-full px-3 py-2 text-[13px] rounded-xl outline-none"
+                  style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Role
+                </label>
+                <select
+                  value={editForm.role}
+                  onChange={(e) => setEditForm((f) => ({ ...f, role: e.target.value as AdminRole }))}
+                  className="w-full px-3 py-2 text-[13px] rounded-xl outline-none"
+                  style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="super_admin">Super Admin</option>
+                  <option value="admin">Admin</option>
+                  <option value="placement_admin">Placement Admin</option>
+                  <option value="support">Support</option>
+                  <option value="auditor">Auditor</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between py-1">
+                <label className="text-[12px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Account Active
+                </label>
+                <input
+                  type="checkbox"
+                  checked={editForm.isActive}
+                  onChange={(e) => setEditForm((f) => ({ ...f, isActive: e.target.checked }))}
+                  className="h-4 w-4"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingAdmin(null)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-medium border"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updating}
+                  className="px-4 py-1.5 rounded-xl text-xs font-semibold text-white disabled:opacity-50"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  {updating ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog open={!!deactivateId} title="Delete Administrator"
+        message="This will permanently delete this administrator account. The final active super_admin cannot be deleted."
+        confirmLabel="Delete" danger loading={deactivating}
         onConfirm={handleDeactivate} onCancel={() => setDeactivateId(null)} />
     </div>
   )

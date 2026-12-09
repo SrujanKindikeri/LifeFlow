@@ -9,7 +9,7 @@ export default async function NotesPage() {
     redirect((msg === 'UserNotFound' || msg === 'AccountDeleted' || msg === 'SessionExpired') ? '/api/auth/clear-session?reason=session_expired' : '/login')
   }
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-6xl mx-auto">
+    <div className="px-3 sm:px-6 py-4 max-w-[1440px] mx-auto">
       <Suspense>
         <NotesClient />
       </Suspense>

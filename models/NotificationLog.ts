@@ -68,6 +68,7 @@ export type ScheduledNotificationType =
   | 'MORNING_BRIEF'
   | 'SAVINGS_GOAL_ALERT'
   | 'SECURITY_ALERT'
+  | 'PASSWORD_RESET'
   /**
    * Daily reminder to the bill OWNER about outstanding Group Bill balances.
    * Sent at 10:00 AM local time when any person has an unsettled balance.
@@ -215,6 +216,20 @@ export interface INotificationLog extends Document {
   /** Error message if status === 'failed' or 'dead_letter'. Sanitised — never contains secrets. */
   errorMessage: string | null
   errorCategory?: NotificationErrorCategory | null
+  channel?: 'email' | 'web_push' | 'android_push'
+  providerResponse?: string | null
+  attemptHistory?: Array<{
+    attemptNumber: number
+    timestamp: Date
+    status: string
+    errorMessage?: string | null
+    providerResponse?: string | null
+  }>
+  retryHistory?: Array<{
+    retriedByAdminId: string
+    retriedAt: Date
+    reason?: string | null
+  }>
   attempts: number
   maxAttempts: number
   nextRetryAt: Date | null
@@ -250,6 +265,7 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'MORNING_BRIEF',
         'SAVINGS_GOAL_ALERT',
         'SECURITY_ALERT',
+        'PASSWORD_RESET',
         'GROUP_BILL_REMINDER',
         'GROUP_BILL_MANUAL_REMINDER',
         'NOTE_REMINDER',
@@ -307,6 +323,41 @@ const NotificationLogSchema = new Schema<INotificationLog>(
       type:    String,
       enum:    ['transient', 'permanent', 'auth', 'timeout', 'validation', null],
       default: null,
+    },
+    channel: {
+      type:    String,
+      enum:    ['email', 'web_push', 'android_push'],
+      default: 'email',
+      index:   true,
+    },
+    providerResponse: {
+      type:      String,
+      default:   null,
+      maxlength: 500,
+    },
+    attemptHistory: {
+      type: [
+        {
+          attemptNumber:    { type: Number, required: true },
+          timestamp:        { type: Date, required: true },
+          status:           { type: String, required: true },
+          errorMessage:     { type: String, default: null },
+          providerResponse: { type: String, default: null },
+        },
+      ],
+      default: [],
+      _id: false,
+    },
+    retryHistory: {
+      type: [
+        {
+          retriedByAdminId: { type: String, required: true },
+          retriedAt:        { type: Date, required: true },
+          reason:           { type: String, default: null },
+        },
+      ],
+      default: [],
+      _id: false,
     },
     contentPreview: {
       type:      String,

@@ -109,7 +109,12 @@ function AuthNavigator() {
 
 function MainTabsNavigator() {
   const { palette } = useAppTheme()
+  const { user } = useAuthSync()
   const insets = useSafeAreaInsets()
+  const enabledSet = Array.isArray(user?.enabledFeatures) ? new Set(user.enabledFeatures) : null
+  const showMoney = !enabledSet || enabledSet.has('money_records') || enabledSet.has('expenses')
+  const showNotes = !enabledSet || enabledSet.has('notes')
+  const showActivity = !enabledSet || enabledSet.has('activity')
 
   return (
     <MainTabs.Navigator
@@ -145,48 +150,54 @@ function MainTabsNavigator() {
           ),
         }}
       />
-      <MainTabs.Screen
-        name="Money"
-        component={MoneyScreen}
-        options={{
-          title: 'Money',
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons
-              name={focused ? 'wallet' : 'wallet-outline'}
-              size={22}
-              color={typeof color === 'string' ? color : palette.textMuted}
-            />
-          ),
-        }}
-      />
-      <MainTabs.Screen
-        name="Notes"
-        component={NotesScreen}
-        options={{
-          title: 'Notes',
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons
-              name={focused ? 'document-text' : 'document-text-outline'}
-              size={22}
-              color={typeof color === 'string' ? color : palette.textMuted}
-            />
-          ),
-        }}
-      />
-      <MainTabs.Screen
-        name="Activity"
-        component={ActivityScreen}
-        options={{
-          title: 'Activity',
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons
-              name={focused ? 'pulse' : 'pulse-outline'}
-              size={22}
-              color={typeof color === 'string' ? color : palette.textMuted}
-            />
-          ),
-        }}
-      />
+      {showMoney && (
+        <MainTabs.Screen
+          name="Money"
+          component={MoneyScreen}
+          options={{
+            title: 'Money',
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons
+                name={focused ? 'wallet' : 'wallet-outline'}
+                size={22}
+                color={typeof color === 'string' ? color : palette.textMuted}
+              />
+            ),
+          }}
+        />
+      )}
+      {showNotes && (
+        <MainTabs.Screen
+          name="Notes"
+          component={NotesScreen}
+          options={{
+            title: 'Notes',
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons
+                name={focused ? 'document-text' : 'document-text-outline'}
+                size={22}
+                color={typeof color === 'string' ? color : palette.textMuted}
+              />
+            ),
+          }}
+        />
+      )}
+      {showActivity && (
+        <MainTabs.Screen
+          name="Activity"
+          component={ActivityScreen}
+          options={{
+            title: 'Activity',
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons
+                name={focused ? 'pulse' : 'pulse-outline'}
+                size={22}
+                color={typeof color === 'string' ? color : palette.textMuted}
+              />
+            ),
+          }}
+        />
+      )}
       <MainTabs.Screen
         name="Profile"
         component={ProfileScreen}
