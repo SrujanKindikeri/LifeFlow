@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
+import type { VerificationStatus } from '@/lib/academic/verification-status'
 
 export type InstitutionType =
   | 'central_university'
@@ -82,6 +83,31 @@ export interface IAcademicProfile extends Document {
   // Student ID card (stored privately in Secure Document Vault)
   idCardFrontDocId?: mongoose.Types.ObjectId | null
   idCardBackDocId?: mongoose.Types.ObjectId | null
+
+  // ── Academic profile verification ─────────────────────────────────────────
+  /**
+   * Admin-managed verification lifecycle status.
+   * Defaults to 'not_submitted'.  Only changes via admin API.
+   * Uses the canonical set from lib/academic/verification-status.ts.
+   */
+  verificationStatus: VerificationStatus
+  /**
+   * UTC timestamp of the most recent status transition.
+   * Updated atomically with every verificationStatus write.
+   */
+  verificationStatusUpdatedAt: Date | null
+  /**
+   * AdminUser ObjectId string of the last admin who changed verificationStatus.
+   */
+  verificationReviewedBy: string | null
+  /**
+   * Optional admin note stored with the last status change.
+   */
+  verificationNote: string | null
+  /**
+   * UTC timestamp when the student submitted (or first transitioned from not_submitted).
+   */
+  submittedAt: Date | null
 
   // Historical preservation
   previousRecords: IPreviousAcademicRecord[]
@@ -182,6 +208,18 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
 
     idCardFrontDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
     idCardBackDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
+
+    // ── Academic profile verification ───────────────────────────────────────
+    verificationStatus: {
+      type: String,
+      enum: ['not_submitted', 'pending', 'under_review', 'changes_requested', 'resubmitted', 'verified', 'rejected'],
+      default: 'not_submitted',
+      index: true,
+    },
+    verificationStatusUpdatedAt: { type: Date, default: null },
+    verificationReviewedBy:      { type: String, default: null, maxlength: 64 },
+    verificationNote:            { type: String, default: null, maxlength: 500 },
+    submittedAt:                 { type: Date, default: null },
 
     previousRecords: { type: [PreviousAcademicRecordSchema], default: [] },
     institutionHistory: { type: [InstitutionHistoryEntrySchema], default: [] },

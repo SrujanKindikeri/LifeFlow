@@ -79,6 +79,10 @@ export type AuditAction =
   | 'admin_notification_retried'
   | 'admin_issue_reviewed'
   | 'admin_user_diagnostic_viewed'
+  // Academic verification
+  | 'academic_verification_status_changed'
+  | 'academic_correction_requested'
+  | 'academic_email_resent'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -154,6 +158,10 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'admin_notification_retried',
         'admin_issue_reviewed',
         'admin_user_diagnostic_viewed',
+        // Academic verification
+        'academic_verification_status_changed',
+        'academic_correction_requested',
+        'academic_email_resent',
       ],
       required: true,
       index: true,
