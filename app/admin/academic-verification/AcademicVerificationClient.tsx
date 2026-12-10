@@ -108,6 +108,15 @@ interface VerificationRequestRecord {
   expiredAt: string | null
 }
 
+interface SubmissionUpload {
+  documentType: string
+  mimeType: string
+  fileSize: number
+  versionNumber: number
+  uploadedAt: string
+  isLatest: boolean
+}
+
 // ── Verification request document labels ─────────────────────────────────────
 
 const DOCUMENT_LABELS: Record<string, string> = {
@@ -211,6 +220,9 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
   const [reviewNote, setReviewNote]                       = useState('')
   const [reviewSubmitting, setReviewSubmitting]           = useState(false)
   const [reviewResult, setReviewResult]                   = useState<{ ok: boolean; message: string } | null>(null)
+  const [reviewDocs, setReviewDocs]                       = useState<SubmissionUpload[] | null>(null)
+  const [reviewFieldValues, setReviewFieldValues]         = useState<Record<string, unknown> | null>(null)
+  const [reviewDocsLoading, setReviewDocsLoading]         = useState(false)
 
   // ── Load stats ─────────────────────────────────────────────────────────────
   const loadStats = useCallback(async () => {
@@ -280,6 +292,25 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
     }
   }, [])
 
+  // ── Load submission detail (uploaded documents + field values) ────────────
+  const loadReviewDocs = useCallback(async (profileId: string, requestId: string) => {
+    setReviewDocsLoading(true)
+    setReviewDocs(null)
+    setReviewFieldValues(null)
+    try {
+      const res  = await fetch(`/api/admin/academic-verification/${profileId}/verification-request/${requestId}/submission`)
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Failed')
+      setReviewDocs(json.uploads ?? [])
+      setReviewFieldValues(json.request?.currentFieldValues ?? {})
+    } catch {
+      setReviewDocs([])
+      setReviewFieldValues({})
+    } finally {
+      setReviewDocsLoading(false)
+    }
+  }, [])
+
   useEffect(() => { void loadStats() }, [loadStats])
   useEffect(() => { void loadStudents(page) }, [page, statusFilter]) // eslint-disable-line
 
@@ -307,6 +338,8 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
     setReviewAction('')
     setReviewNote('')
     setReviewResult(null)
+    setReviewDocs(null)
+    setReviewFieldValues(null)
     if (s.profileId) {
       void loadDeliveries(s.profileId)
       void loadVerRequests(s.profileId)
@@ -498,6 +531,8 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
       setReviewingRequestId(null)
       setReviewAction('')
       setReviewNote('')
+      setReviewDocs(null)
+      setReviewFieldValues(null)
       setReviewResult({ ok: true, message: `Review submitted: ${reviewAction}` })
     } catch (e) {
       setReviewResult({ ok: false, message: e instanceof Error ? e.message : 'Review failed' })
@@ -1061,7 +1096,15 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
                           {/* Review for submitted requests */}
                           {vr.status === 'submitted_pending_review' && reviewingRequestId !== vr._id && (
                             <button
-                              onClick={() => { setReviewingRequestId(vr._id); setReviewAction(''); setReviewNote(''); setReviewResult(null) }}
+                              onClick={() => {
+                                setReviewingRequestId(vr._id)
+                                setReviewAction('')
+                                setReviewNote('')
+                                setReviewResult(null)
+                                setReviewDocs(null)
+                                setReviewFieldValues(null)
+                                if (selected?.profileId) void loadReviewDocs(selected.profileId, vr._id)
+                              }}
                               className="flex items-center gap-1 px-3 py-1 text-xs rounded-lg bg-green-600 hover:bg-green-700 text-white"
                             >
                               <FileCheck className="w-3 h-3" /> Review Submission
@@ -1074,6 +1117,51 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
                       {reviewingRequestId === vr._id && (
                         <div className="mt-2 border border-green-200 dark:border-green-700 rounded-lg p-3 bg-green-50 dark:bg-green-900/10 space-y-3">
                           <h6 className="text-sm font-medium text-green-900 dark:text-green-200">Review Submission</h6>
+
+                          {/* Uploaded documents */}
+                          {reviewDocsLoading && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400">Loading uploaded documents…</p>
+                          )}
+                          {!reviewDocsLoading && reviewDocs !== null && (
+                            <div className="space-y-1">
+                              <p className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                                Uploaded Documents ({reviewDocs.length})
+                              </p>
+                              {reviewDocs.length === 0 && (
+                                <p className="text-xs text-gray-500 dark:text-gray-400">
+                                  No documents uploaded for this request.
+                                </p>
+                              )}
+                              {reviewDocs.filter((u) => u.isLatest).map((u) => (
+                                <div
+                                  key={`${u.documentType}-${u.versionNumber}`}
+                                  className="flex items-center justify-between gap-2 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2 py-1"
+                                >
+                                  <span className="text-xs text-gray-800 dark:text-gray-200">
+                                    {DOCUMENT_LABELS[u.documentType] ?? u.documentType}
+                                  </span>
+                                  <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                                    v{u.versionNumber} · {u.mimeType} · {(u.fileSize / 1024).toFixed(0)} KB
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Submitted field values */}
+                          {reviewFieldValues !== null && Object.keys(reviewFieldValues).length > 0 && (
+                            <div className="space-y-1">
+                              <p className="text-xs font-medium text-gray-700 dark:text-gray-300">Current Profile Values</p>
+                              {Object.entries(reviewFieldValues)
+                                .filter(([, v]) => v !== null && v !== '')
+                                .map(([field, value]) => (
+                                  <div key={field} className="text-xs text-gray-700 dark:text-gray-300">
+                                    <span className="font-medium">{field}:</span> {String(value)}
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+
                           <div className="flex gap-2 flex-wrap">
                             {(['approve', 'reject', 'request_corrections'] as const).map((a) => (
                               <button
@@ -1108,7 +1196,7 @@ export function AcademicVerificationClient({ adminRole }: { adminRole: AdminRole
                               {reviewSubmitting ? 'Submitting…' : 'Submit Review'}
                             </button>
                             <button
-                              onClick={() => { setReviewingRequestId(null); setReviewAction(''); setReviewNote('') }}
+                              onClick={() => { setReviewingRequestId(null); setReviewAction(''); setReviewNote(''); setReviewDocs(null); setReviewFieldValues(null) }}
                               className="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700"
                             >
                               Cancel
