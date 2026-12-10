@@ -24,6 +24,7 @@
 import { NextResponse }                         from 'next/server'
 import { requireAdmin, handleAdminAuthError }    from '@/lib/admin-auth'
 import { connectDB }                             from '@/lib/db'
+import mongoose                                  from 'mongoose'
 import User                                      from '@/models/User'
 import AcademicProfile                           from '@/models/AcademicProfile'
 
@@ -35,7 +36,7 @@ export async function GET(): Promise<NextResponse> {
     await connectDB()
 
     // All active user IDs
-    const activeUserIds: string[] = await User.distinct('_id', { accountStatus: 'active' })
+    const activeUserIds = await User.distinct('_id', { accountStatus: 'active' }) as mongoose.Types.ObjectId[]
 
     // Count profiles that exist and have verificationStatus set
     const statusAgg = await AcademicProfile.aggregate<{ _id: string; count: number }>([

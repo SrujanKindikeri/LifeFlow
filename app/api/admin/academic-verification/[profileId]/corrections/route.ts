@@ -117,7 +117,7 @@ export async function POST(
           suggestion: typeof i.suggestion === 'string' ? i.suggestion.trim().slice(0, 400) : undefined,
         }
       })
-      .filter((i) => i.field && i.issue)
+      .filter((ci: { field: string; issue: string; suggestion?: string }) => ci.field && ci.issue)
 
     if (cleanItems.length === 0) {
       return NextResponse.json(
