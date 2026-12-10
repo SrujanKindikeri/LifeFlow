@@ -36,6 +36,146 @@ export interface IInstitutionHistoryEntry {
   reason?: string
 }
 
+export type AcademicVerificationStatus =
+  | 'not_submitted'
+  | 'pending_verification'
+  | 'under_review'
+  | 'changes_requested'
+  | 'resubmitted'
+  | 'verified'
+  | 'rejected'
+
+export interface ICorrectionItem {
+  targetType?: 'field' | 'document'
+  field: string
+  label: string
+  reason: string
+  instruction: string
+  additionalNotes?: string
+  previousValue?: string
+  newValue?: string
+  resolved?: boolean
+  resolvedAt?: Date | null
+}
+
+export interface ILastCorrectionRequestSummary {
+  requestedAt: Date
+  requestedByAdminId: string
+  requestedByAdminName: string
+  itemCount: number
+  emailSent: boolean
+  emailStatus: 'sent' | 'failed' | 'pending'
+  emailError?: string
+  resubmittedAt?: Date | null
+}
+
+export interface IVerificationHistoryEntry {
+  status: AcademicVerificationStatus
+  previousStatus?: AcademicVerificationStatus
+  profileVersion?: number
+  actionByRole: 'student' | 'admin'
+  actorId: string
+  actorName?: string
+  reason?: string
+  correctionsRequired?: string
+  correctionItems?: ICorrectionItem[]
+  at: Date
+}
+
+export interface ICvVersionEntry {
+  vaultDocumentId: mongoose.Types.ObjectId
+  filename: string
+  uploadedAt: Date
+}
+
+export type AcademicDocType =
+  | 'resume'
+  | 'id_card_front'
+  | 'id_card_back'
+  | 'identity_document'
+  | 'marksheet_10th'
+  | 'marksheet_12th'
+  | 'marksheet_semester'
+  | 'diploma_certificate'
+  | 'degree_certificate'
+  | 'internship_certificate'
+  | 'course_certificate'
+  | 'other'
+
+export type DocumentReviewStatus =
+  | 'not_reviewed'
+  | 'verified'
+  | 'invalid'
+  | 'unreadable'
+  | 'missing'
+  | 'correction_required'
+
+export interface ISupportingAcademicDoc {
+  id: string
+  docType: AcademicDocType
+  label: string
+  vaultDocumentId: mongoose.Types.ObjectId
+  originalFilename: string
+  mimeType: string
+  sizeBytes: number
+  uploadedAt: Date
+  isMandatory: boolean
+  version: number
+  versionHistory: Array<{
+    vaultDocumentId: mongoose.Types.ObjectId
+    originalFilename: string
+    uploadedAt: Date
+    version: number
+  }>
+}
+
+export interface IDocumentReviewEntry {
+  docKey: string
+  docType: AcademicDocType
+  label: string
+  vaultDocumentId?: string | null
+  status: DocumentReviewStatus
+  reason?: string
+  reviewedByAdminId?: string | null
+  reviewedByAdminName?: string | null
+  reviewedAt?: Date | null
+}
+
+export interface IVerificationChecklist {
+  profileInfoReviewed: boolean
+  academicDetailsReviewed: boolean
+}
+
+export interface ISubmittedProfileSnapshot {
+  submissionVersion: number
+  submittedAt: Date
+  fullName: string
+  enrollmentNumber: string
+  universityName: string
+  collegeName?: string
+  campus?: string
+  country: string
+  state: string
+  city?: string
+  degree: string
+  department: string
+  branch?: string
+  specialization?: string
+  admissionYear: number
+  expectedGraduationYear: number
+  academicYear: string
+  currentSemester: string
+  sectionOrBatch?: string
+  studentStatus: StudentStatus
+  gradingSystem: GradingSystemType
+  maxGpaScale: number
+  cvVaultDocId?: mongoose.Types.ObjectId | null
+  idCardFrontDocId?: mongoose.Types.ObjectId | null
+  idCardBackDocId?: mongoose.Types.ObjectId | null
+  supportingDocuments: ISupportingAcademicDoc[]
+  previousRecords: IPreviousAcademicRecord[]
+}
+
 export interface IAcademicProfile extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -80,9 +220,36 @@ export interface IAcademicProfile extends Document {
   maxGpaScale: number
   attendanceTargetPercent: number
 
-  // Student ID card (stored privately in Secure Document Vault)
+  // Student ID card & CV (stored privately in Secure Document Vault — single source of truth)
   idCardFrontDocId?: mongoose.Types.ObjectId | null
   idCardBackDocId?: mongoose.Types.ObjectId | null
+  cvVaultDocId?: mongoose.Types.ObjectId | null
+  cvVersionHistory: ICvVersionEntry[]
+  supportingDocuments: ISupportingAcademicDoc[]
+  documentReviews: IDocumentReviewEntry[]
+  verificationChecklist: IVerificationChecklist
+  submittedSnapshot?: ISubmittedProfileSnapshot | null
+
+  // Manual Academic Verification workflow
+  verificationStatus: AcademicVerificationStatus
+  submissionVersion: number
+  verifiedVersion?: number | null
+  assignedReviewerId?: string | null
+  assignedReviewerName?: string | null
+  submittedAt?: Date | null
+  reviewedAt?: Date | null
+  reviewedByAdminId?: string | null
+  verificationReason?: string
+  correctionsRequired?: string
+  correctionItems: ICorrectionItem[]
+  lastCorrectionRequest?: ILastCorrectionRequestSummary | null
+  previousSubmittedSnapshot?: ISubmittedProfileSnapshot | null
+  internalAdminNotes?: string
+  verificationHistory: IVerificationHistoryEntry[]
+
+  // Transparent Study Analytics privacy controls
+  studyTrackingPaused: boolean
+  studyAnalyticsEnabled: boolean
 
   // ── Academic profile verification ─────────────────────────────────────────
   /**
@@ -208,6 +375,146 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
 
     idCardFrontDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
     idCardBackDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
+    cvVaultDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
+    cvVersionHistory: {
+      type: [
+        new Schema(
+          {
+            vaultDocumentId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', required: true },
+            filename: { type: String, required: true, trim: true, maxlength: 200 },
+            uploadedAt: { type: Date, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    supportingDocuments: {
+      type: [
+        new Schema(
+          {
+            id: { type: String, required: true, trim: true, maxlength: 80 },
+            docType: { type: String, required: true, trim: true, maxlength: 60 },
+            label: { type: String, required: true, trim: true, maxlength: 160 },
+            vaultDocumentId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', required: true },
+            originalFilename: { type: String, required: true, trim: true, maxlength: 240 },
+            mimeType: { type: String, required: true, trim: true, maxlength: 120 },
+            sizeBytes: { type: Number, required: true, min: 0 },
+            uploadedAt: { type: Date, default: Date.now },
+            isMandatory: { type: Boolean, default: false },
+            version: { type: Number, default: 1 },
+            versionHistory: { type: [Schema.Types.Mixed], default: [] },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    documentReviews: {
+      type: [
+        new Schema(
+          {
+            docKey: { type: String, required: true, trim: true, maxlength: 100 },
+            docType: { type: String, required: true, trim: true, maxlength: 60 },
+            label: { type: String, required: true, trim: true, maxlength: 160 },
+            vaultDocumentId: { type: String, default: null },
+            status: {
+              type: String,
+              enum: ['not_reviewed', 'verified', 'invalid', 'unreadable', 'missing', 'correction_required'],
+              default: 'not_reviewed',
+            },
+            reason: { type: String, trim: true, maxlength: 600 },
+            reviewedByAdminId: { type: String, default: null },
+            reviewedByAdminName: { type: String, default: null },
+            reviewedAt: { type: Date, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    verificationChecklist: {
+      type: new Schema(
+        {
+          profileInfoReviewed: { type: Boolean, default: false },
+          academicDetailsReviewed: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: () => ({ profileInfoReviewed: false, academicDetailsReviewed: false }),
+    },
+    submittedSnapshot: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+
+    verificationStatus: {
+      type: String,
+      enum: ['not_submitted', 'pending_verification', 'under_review', 'changes_requested', 'resubmitted', 'verified', 'rejected'],
+      default: 'not_submitted',
+      index: true,
+    },
+    submissionVersion: { type: Number, default: 0, min: 0 },
+    verifiedVersion: { type: Number, default: null },
+    assignedReviewerId: { type: String, default: null },
+    assignedReviewerName: { type: String, default: null },
+    submittedAt: { type: Date, default: null },
+    reviewedAt: { type: Date, default: null },
+    reviewedByAdminId: { type: String, default: null },
+    verificationReason: { type: String, trim: true, maxlength: 1000 },
+    correctionsRequired: { type: String, trim: true, maxlength: 1000 },
+    correctionItems: {
+      type: [
+        new Schema(
+          {
+            targetType: { type: String, enum: ['field', 'document'], default: 'field' },
+            field: { type: String, required: true, trim: true, maxlength: 80 },
+            label: { type: String, required: true, trim: true, maxlength: 120 },
+            reason: { type: String, required: true, trim: true, maxlength: 400 },
+            instruction: { type: String, required: true, trim: true, maxlength: 600 },
+            additionalNotes: { type: String, trim: true, maxlength: 400 },
+            previousValue: { type: String, trim: true, maxlength: 400 },
+            newValue: { type: String, trim: true, maxlength: 400 },
+            resolved: { type: Boolean, default: false },
+            resolvedAt: { type: Date, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    lastCorrectionRequest: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+    previousSubmittedSnapshot: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
+    internalAdminNotes: { type: String, trim: true, maxlength: 2000 },
+    verificationHistory: {
+      type: [
+        new Schema(
+          {
+            status: { type: String, required: true },
+            previousStatus: { type: String },
+            profileVersion: { type: Number },
+            actionByRole: { type: String, enum: ['student', 'admin'], required: true },
+            actorId: { type: String, required: true },
+            actorName: { type: String, trim: true, maxlength: 120 },
+            reason: { type: String, trim: true, maxlength: 1000 },
+            correctionsRequired: { type: String, trim: true, maxlength: 1000 },
+            correctionItems: { type: [Schema.Types.Mixed], default: [] },
+            at: { type: Date, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+
+    studyTrackingPaused: { type: Boolean, default: false },
+    studyAnalyticsEnabled: { type: Boolean, default: true },
 
     // ── Academic profile verification ───────────────────────────────────────
     verificationStatus: {

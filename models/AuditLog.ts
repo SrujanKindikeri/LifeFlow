@@ -24,10 +24,14 @@ import type { AdminRole } from './AdminUser'
 
 // ── Action categories ─────────────────────────────────────────────────────────
 export type AuditAction =
-  // Auth
+  // Auth & OTP
   | 'admin_login'
   | 'admin_logout'
   | 'admin_login_failed'
+  | 'admin_otp_requested'
+  | 'admin_otp_verified'
+  | 'admin_otp_failed'
+  | 'admin_session_expired'
   // User management
   | 'user_viewed'
   | 'user_suspended'
@@ -35,12 +39,30 @@ export type AuditAction =
   | 'user_deleted'
   | 'user_restored'
   | 'user_session_revoked'
-  // Admin management
+  // Admin & Staff management
   | 'admin_created'
   | 'admin_deactivated'
   | 'admin_activated'
   | 'admin_role_changed'
   | 'admin_deleted'
+  | 'staff_created'
+  | 'staff_activated'
+  | 'staff_activation_resent'
+  | 'staff_suspended'
+  | 'staff_revoked'
+  | 'staff_updated'
+  // Roles & Permissions
+  | 'role_created'
+  | 'role_updated'
+  | 'role_deleted'
+  | 'permission_changed'
+  | 'permission_denied'
+  // Placement
+  | 'placement_created'
+  | 'placement_edited'
+  | 'placement_published'
+  | 'placement_closed'
+  | 'placement_archived'
   // Notifications
   | 'notification_retry'
   | 'notification_test_sent'
@@ -83,6 +105,14 @@ export type AuditAction =
   | 'academic_verification_status_changed'
   | 'academic_correction_requested'
   | 'academic_email_resent'
+  | 'academic_profile_verified'
+  | 'academic_profile_rejected'
+  | 'academic_profile_changes_requested'
+  | 'academic_verification_revoked'
+  | 'academic_document_viewed'
+  | 'academic_document_downloaded'
+  | 'academic_document_reviewed'
+  | 'placement_opportunity_notified'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -96,6 +126,12 @@ export interface IAuditLog extends Document {
   actorRole: AdminRole
   /** The action performed */
   action: AuditAction
+  /** Module / section name (e.g. 'staff_management', 'placement', 'auth') */
+  module?: string
+  /** Optional sanitized IP address */
+  ipAddress?: string | null
+  /** Optional request correlation ID */
+  correlationId?: string | null
   /**
    * Type and ID of the entity affected, if applicable.
    * e.g. { type: 'user', id: 'LF-XXXXXXXX' }
@@ -118,17 +154,22 @@ const AuditLogSchema = new Schema<IAuditLog>(
     actorName: { type: String, required: true },
     actorRole: {
       type: String,
-      enum: ['super_admin', 'admin', 'support', 'auditor'],
       required: true,
+      index: true,
     },
     action: {
       type: String,
       enum: [
         'admin_login', 'admin_logout', 'admin_login_failed',
+        'admin_otp_requested', 'admin_otp_verified', 'admin_otp_failed', 'admin_session_expired',
         'user_viewed', 'user_suspended', 'user_activated', 'user_deleted',
         'user_restored', 'user_session_revoked',
         'admin_created', 'admin_deactivated', 'admin_activated',
         'admin_role_changed', 'admin_deleted',
+        'staff_created', 'staff_activated', 'staff_activation_resent',
+        'staff_suspended', 'staff_revoked', 'staff_updated',
+        'role_created', 'role_updated', 'role_deleted', 'permission_changed', 'permission_denied',
+        'placement_created', 'placement_edited', 'placement_published', 'placement_closed', 'placement_archived',
         'notification_retry', 'notification_test_sent',
         'announcement_created', 'announcement_updated',
         'announcement_deleted', 'announcement_published',
@@ -162,9 +203,33 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'academic_verification_status_changed',
         'academic_correction_requested',
         'academic_email_resent',
+        'academic_profile_verified',
+        'academic_profile_rejected',
+        'academic_profile_changes_requested',
+        'academic_verification_revoked',
+        'academic_document_viewed',
+        'academic_document_downloaded',
+        'academic_document_reviewed',
+        'placement_opportunity_notified',
       ],
       required: true,
       index: true,
+    },
+    module: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      index: true,
+    },
+    ipAddress: {
+      type: String,
+      default: null,
+      maxlength: 64,
+    },
+    correlationId: {
+      type: String,
+      default: null,
+      maxlength: 80,
     },
     target: {
       type: new mongoose.Schema({
@@ -193,7 +258,15 @@ const AuditLogSchema = new Schema<IAuditLog>(
 // Compound index for the most common admin queries
 AuditLogSchema.index({ actorId: 1, createdAt: -1 })
 AuditLogSchema.index({ action: 1, createdAt: -1 })
+AuditLogSchema.index({ module: 1, createdAt: -1 })
 AuditLogSchema.index({ 'target.id': 1, createdAt: -1 })
+
+// Append-only enforcement: block mutations/deletions via Mongoose query middleware
+for (const hook of ['updateOne', 'updateMany', 'findOneAndUpdate', 'deleteOne', 'deleteMany', 'findOneAndDelete'] as const) {
+  AuditLogSchema.pre(hook, function () {
+    throw new Error('AuditLog records are append-only and cannot be modified or deleted.')
+  })
+}
 
 const AuditLog: Model<IAuditLog> =
   mongoose.models.AuditLog ||
