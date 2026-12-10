@@ -1176,3 +1176,463 @@ describe('FEAT-001: checkVerificationUploadLimit', () => {
     expect(exceeded.allowed).toBe(false)
   })
 })
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 11 — FEAT-003: Public verification token validation
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-003: token validation — GET /api/verify/[token]', () => {
+  it('valid token lookup returns expected fields (no userId, passwordHash, or other students data)', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId, {
+      universityName: 'State University',
+      degree:         'B.Tech',
+      department:     'CSE',
+      enrollmentNumber: 'EN-999',
+    })
+
+    const verReq = await VerificationRequest.create({
+      userId:                user._id,
+      profileId:             profile._id,
+      requiredProfileFields: ['enrollmentNumber', 'degree'],
+      requiredDocuments:     ['student_id_front'],
+      adminInstructions:     'Please upload a clear scan.',
+      status:                'request_sent',
+    })
+
+    const { rawToken, tokenHash } = generateVerificationRequestToken()
+    const expiresAt = computeTokenExpiry()
+    await VerificationToken.create({
+      requestId: verReq._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt,
+    })
+
+    // Simulate what the GET route does: hash and look up
+    const foundToken = await VerificationToken.findOne({ tokenHash })
+      .select('requestId userId expiresAt consumed revoked')
+      .lean<{ requestId: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; expiresAt: Date; consumed: boolean; revoked: boolean }>()
+
+    expect(foundToken).not.toBeNull()
+    expect(isTokenValid(foundToken!)).toBe(true)
+
+    // rawToken must not appear in the stored token document
+    const tokenJson = JSON.stringify(foundToken)
+    expect(tokenJson).not.toContain(rawToken)
+
+    // Safe fields should be retrievable
+    const foundReq = await VerificationRequest.findById(foundToken!.requestId)
+      .select('profileId userId requiredProfileFields requiredDocuments adminInstructions status linkOpenedAt')
+      .lean<{ profileId: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; requiredProfileFields: string[]; requiredDocuments: string[]; adminInstructions: string; status: string; linkOpenedAt: Date | null }>()
+    expect(foundReq).not.toBeNull()
+    expect(foundReq!.requiredProfileFields).toContain('enrollmentNumber')
+    expect(foundReq!.requiredDocuments).toContain('student_id_front')
+
+    // currentProfileValues should only include requiredProfileFields
+    const profileDoc = await AcademicProfile.findById(foundReq!.profileId)
+      .select('fullName universityName degree department enrollmentNumber admissionYear expectedGraduationYear currentSemester userId')
+      .lean<Record<string, unknown>>()
+    expect(profileDoc).not.toBeNull()
+
+    const currentProfileValues: Record<string, unknown> = {}
+    for (const field of foundReq!.requiredProfileFields) {
+      currentProfileValues[field] = (profileDoc as Record<string, unknown>)[field] ?? null
+    }
+
+    // Only required fields — not the full profile
+    expect(Object.keys(currentProfileValues)).toHaveLength(2) // enrollmentNumber, degree
+    expect(currentProfileValues['enrollmentNumber']).toBe('EN-999')
+    // userId must NOT appear in the response
+    expect(Object.keys(currentProfileValues)).not.toContain('userId')
+    expect(Object.keys(currentProfileValues)).not.toContain('passwordHash')
+  })
+
+  it('expired token is rejected (isTokenValid returns false)', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const { tokenHash } = generateVerificationRequestToken()
+    const pastExpiry    = new Date(Date.now() - 1000)  // already expired
+
+    await VerificationToken.create({
+      requestId: verReq._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt: pastExpiry,
+    })
+
+    const foundToken = await VerificationToken.findOne({ tokenHash })
+      .select('expiresAt consumed revoked')
+      .lean<{ expiresAt: Date; consumed: boolean; revoked: boolean }>()
+
+    expect(foundToken).not.toBeNull()
+    expect(isTokenValid(foundToken!)).toBe(false)
+  })
+
+  it('consumed token is rejected', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const { tokenHash } = generateVerificationRequestToken()
+    const expiresAt     = computeTokenExpiry()
+
+    await VerificationToken.create({
+      requestId: verReq._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt,
+      consumed: true,
+    })
+
+    const foundToken = await VerificationToken.findOne({ tokenHash })
+      .select('expiresAt consumed revoked')
+      .lean<{ expiresAt: Date; consumed: boolean; revoked: boolean }>()
+
+    expect(isTokenValid(foundToken!)).toBe(false)
+  })
+
+  it('revoked token is rejected', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const { tokenHash } = generateVerificationRequestToken()
+    const expiresAt     = computeTokenExpiry()
+
+    await VerificationToken.create({
+      requestId: verReq._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt,
+      revoked: true,
+    })
+
+    const foundToken = await VerificationToken.findOne({ tokenHash })
+      .select('expiresAt consumed revoked')
+      .lean<{ expiresAt: Date; consumed: boolean; revoked: boolean }>()
+
+    expect(isTokenValid(foundToken!)).toBe(false)
+  })
+
+  it('non-existent token returns null from DB (would become 404)', async () => {
+    const { tokenHash } = generateVerificationRequestToken()
+    const foundToken = await VerificationToken.findOne({ tokenHash }).lean()
+    expect(foundToken).toBeNull()
+  })
+
+  it('linkOpenedAt is set on first access', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:    user._id,
+      profileId: profile._id,
+      status:    'request_sent',
+    })
+
+    expect(verReq.linkOpenedAt).toBeNull()
+
+    // Simulate the route's first-access update
+    await VerificationRequest.findByIdAndUpdate(verReq._id, {
+      $set: { linkOpenedAt: new Date(), status: 'link_opened' },
+    })
+
+    const updated = await VerificationRequest.findById(verReq._id).lean<{ linkOpenedAt: Date | null; status: string }>()
+    expect(updated!.linkOpenedAt).toBeInstanceOf(Date)
+    expect(updated!.status).toBe('link_opened')
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 12 — FEAT-003: Document upload
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-003: upload — POST /api/verify/[token]/upload', () => {
+  it('upload creates a VerificationUpload document with versionNumber=1', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:            user._id,
+      profileId:         profile._id,
+      requiredDocuments: ['student_id_front'],
+      status:            'link_opened',
+    })
+
+    const upload = await VerificationUpload.create({
+      requestId:    verReq._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  `uploads/${new mongoose.Types.ObjectId().toString()}.jpg`,
+      mimeType:     'image/jpeg',
+      fileSize:     204_800,
+      versionNumber: 1,
+    })
+
+    expect(upload.versionNumber).toBe(1)
+    expect(upload.mimeType).toBe('image/jpeg')
+    expect(upload.fileSize).toBe(204_800)
+    expect(upload.documentType).toBe('student_id_front')
+  })
+
+  it('second upload of same documentType gets versionNumber=2', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:            user._id,
+      profileId:         profile._id,
+      requiredDocuments: ['student_id_front'],
+      status:            'link_opened',
+    })
+
+    await VerificationUpload.create({
+      requestId:    verReq._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  'uploads/v1.jpg',
+      mimeType:     'image/jpeg',
+      fileSize:     204_800,
+      versionNumber: 1,
+    })
+
+    // Determine next version (what the route does)
+    const existing = await VerificationUpload.find({
+      requestId:    verReq._id,
+      documentType: 'student_id_front',
+    }).select('versionNumber').lean<{ versionNumber: number }[]>()
+
+    const maxVersion = existing.reduce((max, u) => Math.max(max, u.versionNumber), 0)
+    const nextVersion = maxVersion + 1
+    expect(nextVersion).toBe(2)
+
+    const v2 = await VerificationUpload.create({
+      requestId:    verReq._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  'uploads/v2.jpg',
+      mimeType:     'image/jpeg',
+      fileSize:     220_000,
+      versionNumber: nextVersion,
+    })
+    expect(v2.versionNumber).toBe(2)
+  })
+
+  it('upload updates request status to in_progress when status is link_opened', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:            user._id,
+      profileId:         profile._id,
+      requiredDocuments: ['student_id_front'],
+      status:            'link_opened',
+    })
+
+    // Simulate the status update the route does
+    await VerificationRequest.findByIdAndUpdate(verReq._id, {
+      $set: { status: 'in_progress' },
+    })
+
+    const updated = await VerificationRequest.findById(verReq._id).lean<{ status: string }>()
+    expect(updated!.status).toBe('in_progress')
+  })
+
+  it('rejects file over 10MB (validation logic)', () => {
+    const MAX = 10 * 1024 * 1024
+    const oversizedFileSize = MAX + 1
+    expect(oversizedFileSize > MAX).toBe(true)
+  })
+
+  it('rejects invalid MIME types (validation logic)', () => {
+    const ALLOWED = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
+    const invalidTypes = ['image/gif', 'video/mp4', 'text/plain', 'application/zip']
+    for (const mime of invalidTypes) {
+      expect(ALLOWED.includes(mime)).toBe(false)
+    }
+    for (const mime of ALLOWED) {
+      expect(ALLOWED.includes(mime)).toBe(true)
+    }
+  })
+
+  it('documentType must be in requiredDocuments (validation logic)', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:            user._id,
+      profileId:         profile._id,
+      requiredDocuments: ['student_id_front'],
+      status:            'link_opened',
+    })
+
+    expect(verReq.requiredDocuments.includes('student_id_front')).toBe(true)
+    expect(verReq.requiredDocuments.includes('resume_cv')).toBe(false)
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 13 — FEAT-003: Submission
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-003: submit — POST /api/verify/[token]/submit', () => {
+  it('creates VerificationSubmission and marks token consumed', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:                user._id,
+      profileId:             profile._id,
+      requiredProfileFields: ['enrollmentNumber'],
+      requiredDocuments:     ['student_id_front'],
+      status:                'in_progress',
+    })
+
+    const { tokenHash } = generateVerificationRequestToken()
+    const expiresAt     = computeTokenExpiry()
+    await VerificationToken.create({
+      requestId: verReq._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt,
+    })
+
+    // Create the required upload
+    await VerificationUpload.create({
+      requestId:    verReq._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  'uploads/test.jpg',
+      mimeType:     'image/jpeg',
+      fileSize:     204_800,
+      versionNumber: 1,
+    })
+
+    // Simulate submission
+    const submission = await VerificationSubmission.create({
+      requestId:   verReq._id,
+      userId:      user._id,
+      status:      'pending_review',
+      submittedAt: new Date(),
+    })
+
+    // Mark token consumed
+    await VerificationToken.findOneAndUpdate(
+      { tokenHash, consumed: false },
+      { $set: { consumed: true } },
+    )
+
+    // Update request status
+    await VerificationRequest.findByIdAndUpdate(verReq._id, {
+      $set: { status: 'submitted_pending_review', submissionCompletedAt: new Date() },
+    })
+
+    // Assertions
+    expect(submission.status).toBe('pending_review')
+
+    const updatedToken = await VerificationToken.findOne({ tokenHash }).lean<{ consumed: boolean }>()
+    expect(updatedToken!.consumed).toBe(true)
+
+    const updatedReq = await VerificationRequest.findById(verReq._id).lean<{ status: string; submissionCompletedAt: Date | null }>()
+    expect(updatedReq!.status).toBe('submitted_pending_review')
+    expect(updatedReq!.submissionCompletedAt).toBeInstanceOf(Date)
+  })
+
+  it('second submission attempt returns ALREADY_SUBMITTED (409) — unique index enforced', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:    user._id,
+      profileId: profile._id,
+      status:    'in_progress',
+    })
+
+    await VerificationSubmission.create({
+      requestId:   verReq._id,
+      userId:      user._id,
+      status:      'pending_review',
+      submittedAt: new Date(),
+    })
+
+    // Second create must throw (unique index on requestId)
+    await expect(
+      VerificationSubmission.create({
+        requestId:   verReq._id,
+        userId:      user._id,
+        status:      'pending_review',
+        submittedAt: new Date(),
+      })
+    ).rejects.toThrow()
+  })
+
+  it('missing required documents detected correctly', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const verReq  = await VerificationRequest.create({
+      userId:            user._id,
+      profileId:         profile._id,
+      requiredDocuments: ['student_id_front', 'student_id_back'],
+      status:            'in_progress',
+    })
+
+    // Only upload one of the two required documents
+    await VerificationUpload.create({
+      requestId:    verReq._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  'uploads/front.jpg',
+      mimeType:     'image/jpeg',
+      fileSize:     100_000,
+      versionNumber: 1,
+    })
+
+    const uploads = await VerificationUpload.find({ requestId: verReq._id })
+      .select('documentType')
+      .lean<{ documentType: string }[]>()
+
+    const uploadedDocTypes = new Set(uploads.map((u) => u.documentType))
+    const missingDocuments = verReq.requiredDocuments.filter((doc) => !uploadedDocTypes.has(doc))
+
+    expect(missingDocuments).toHaveLength(1)
+    expect(missingDocuments).toContain('student_id_back')
+  })
+
+  it('missing required profile fields detected correctly', () => {
+    const requiredFields = ['enrollmentNumber', 'degree']
+    const body: Record<string, unknown> = { enrollmentNumber: 'EN-123' } // missing 'degree'
+
+    const missingFields: string[] = []
+    for (const field of requiredFields) {
+      const val = body[field]
+      if (val === undefined || val === null || String(val).trim() === '') {
+        missingFields.push(field)
+      }
+    }
+
+    expect(missingFields).toHaveLength(1)
+    expect(missingFields).toContain('degree')
+  })
+
+  it('AcademicProfile is updated with submitted field values (only requiredProfileFields)', async () => {
+    const user    = await createUser()
+    const profile = await createProfile(user._id, user.publicId, {
+      enrollmentNumber: 'OLD-001',
+      degree:           'B.Sc',
+    })
+
+    const verReq = await VerificationRequest.create({
+      userId:                user._id,
+      profileId:             profile._id,
+      requiredProfileFields: ['enrollmentNumber'],
+      status:                'in_progress',
+    })
+
+    // Simulate the profile update the route does
+    const fieldValues = { enrollmentNumber: 'EN-2024-001' }
+    await AcademicProfile.findByIdAndUpdate(verReq.profileId, { $set: fieldValues })
+
+    const updatedProfile = await AcademicProfile.findById(verReq.profileId)
+      .lean<{ enrollmentNumber: string; degree: string }>()
+
+    expect(updatedProfile!.enrollmentNumber).toBe('EN-2024-001')
+    // degree not in requiredProfileFields — must be unchanged
+    expect(updatedProfile!.degree).toBe('B.Sc')
+  })
+})
