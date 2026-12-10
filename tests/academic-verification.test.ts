@@ -32,10 +32,14 @@ import AcademicVerificationCorrection from '@/models/AcademicVerificationCorrect
 import AcademicEmailDelivery from '@/models/AcademicEmailDelivery'
 import Notification from '@/models/Notification'
 
+import mongoose from 'mongoose'
+
 import {
   normaliseVerificationStatus,
   getVerificationStatusLabel,
   VERIFICATION_STATUSES,
+  VERIFICATION_REQUEST_STATUSES,
+  normaliseVerificationRequestStatus,
 } from '@/lib/academic/verification-status'
 
 import {
@@ -723,5 +727,452 @@ describe('AcademicVerificationCorrection model', () => {
     })
 
     expect(correction.status).toBe('open')
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 6 — FEAT-001: Five new Mongoose models
+// ══════════════════════════════════════════════════════════════════════════════
+
+import VerificationRequest from '@/models/VerificationRequest'
+import VerificationToken from '@/models/VerificationToken'
+import VerificationUpload from '@/models/VerificationUpload'
+import VerificationSubmission from '@/models/VerificationSubmission'
+import EmailDeliveryEvent from '@/models/EmailDeliveryEvent'
+import AuditLog from '@/models/AuditLog'
+import {
+  generateVerificationRequestToken,
+  hashVerificationToken,
+  TOKEN_EXPIRY_MS,
+  computeTokenExpiry,
+  isTokenValid,
+} from '@/lib/academic/verification-token'
+import {
+  checkVerificationTokenValidateLimit,
+  checkVerificationUploadLimit,
+  resetRateLimitsForTests,
+} from '@/lib/auth/rate-limit'
+
+describe('FEAT-001: VerificationRequest model', () => {
+  it('creates a request with default status not_requested', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+
+    const req = await VerificationRequest.create({
+      userId:                user._id,
+      profileId:             profile._id,
+      requiredProfileFields: ['enrollmentNumber'],
+      requiredDocuments:     ['student_id_front'],
+      adminInstructions:     'Please upload a clear photo of your student ID.',
+    })
+
+    expect(req.status).toBe('not_requested')
+    expect(req.attemptCount).toBe(0)
+    expect(req.assignedAdminId).toBeNull()
+    expect(req.emailSentAt).toBeNull()
+    expect(req.emailDeliveredAt).toBeNull()
+    expect(req.linkOpenedAt).toBeNull()
+    expect(req.submissionStartedAt).toBeNull()
+    expect(req.submissionCompletedAt).toBeNull()
+    expect(req.expiredAt).toBeNull()
+  })
+
+  it('stores all 12 status values without validation error', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+
+    const statuses = [
+      'not_requested', 'request_sent', 'email_delivery_unconfirmed',
+      'email_delivered', 'link_opened', 'in_progress', 'expired',
+      'submitted_pending_review', 'under_review', 'changes_requested',
+      'verified', 'rejected',
+    ] as const
+
+    for (const status of statuses) {
+      const req = await VerificationRequest.create({
+        userId:    user._id,
+        profileId: profile._id,
+        status,
+      })
+      expect(req.status).toBe(status)
+    }
+  })
+
+  it('rejects invalid status values', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+
+    await expect(
+      VerificationRequest.create({ userId: user._id, profileId: profile._id, status: 'INVALID' })
+    ).rejects.toThrow()
+  })
+
+  it('stores timestamp fields correctly', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const now = new Date()
+
+    const req = await VerificationRequest.create({
+      userId:               user._id,
+      profileId:            profile._id,
+      status:               'email_delivered',
+      emailSentAt:          now,
+      emailDeliveredAt:     now,
+    })
+
+    expect(req.emailSentAt).toBeInstanceOf(Date)
+    expect(req.emailDeliveredAt).toBeInstanceOf(Date)
+  })
+})
+
+describe('FEAT-001: VerificationToken model', () => {
+  it('creates a token with hash-only storage', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const { rawToken, tokenHash } = generateVerificationRequestToken()
+    const expiresAt = computeTokenExpiry()
+
+    const token = await VerificationToken.create({
+      requestId: req._id,
+      userId:    user._id,
+      tokenHash,
+      expiresAt,
+    })
+
+    expect(token.tokenHash).toBe(tokenHash)
+    // Raw token must NEVER be stored
+    expect(JSON.stringify(token.toObject())).not.toContain(rawToken)
+    expect(token.consumed).toBe(false)
+    expect(token.revoked).toBe(false)
+  })
+
+  it('enforces unique tokenHash constraint', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const { tokenHash } = generateVerificationRequestToken()
+    const expiresAt = computeTokenExpiry()
+
+    await VerificationToken.create({ requestId: req._id, userId: user._id, tokenHash, expiresAt })
+
+    await expect(
+      VerificationToken.create({ requestId: req._id, userId: user._id, tokenHash, expiresAt })
+    ).rejects.toThrow()
+  })
+})
+
+describe('FEAT-001: VerificationUpload model', () => {
+  it('creates an upload record with version 1', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const upload = await VerificationUpload.create({
+      requestId:    req._id,
+      userId:       user._id,
+      documentType: 'student_id_front',
+      storagePath:  'uploads/verification/abc123.jpg',
+      mimeType:     'image/jpeg',
+      fileSize:     204800,
+    })
+
+    expect(upload.versionNumber).toBe(1)
+    expect(upload.documentType).toBe('student_id_front')
+    expect(upload.fileSize).toBe(204800)
+  })
+
+  it('allows multiple versions of the same document type', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const v1 = await VerificationUpload.create({
+      requestId: req._id, userId: user._id,
+      documentType: 'marksheet', storagePath: 'uploads/v1.pdf',
+      mimeType: 'application/pdf', fileSize: 102400, versionNumber: 1,
+    })
+    const v2 = await VerificationUpload.create({
+      requestId: req._id, userId: user._id,
+      documentType: 'marksheet', storagePath: 'uploads/v2.pdf',
+      mimeType: 'application/pdf', fileSize: 112000, versionNumber: 2,
+    })
+
+    expect(v1.versionNumber).toBe(1)
+    expect(v2.versionNumber).toBe(2)
+
+    // Fetching the latest version
+    const latest = await VerificationUpload
+      .findOne({ requestId: req._id, documentType: 'marksheet' })
+      .sort({ versionNumber: -1 })
+    expect(latest!.versionNumber).toBe(2)
+  })
+})
+
+describe('FEAT-001: VerificationSubmission model', () => {
+  it('creates a submission with default status pending_review', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const sub = await VerificationSubmission.create({
+      requestId: req._id,
+      userId:    user._id,
+    })
+
+    expect(sub.status).toBe('pending_review')
+    expect(sub.reviewedAt).toBeNull()
+    expect(sub.reviewedByAdminId).toBeNull()
+    expect(sub.reviewNote).toBeNull()
+  })
+
+  it('enforces one submission per request (unique requestId)', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    await VerificationSubmission.create({ requestId: req._id, userId: user._id })
+
+    await expect(
+      VerificationSubmission.create({ requestId: req._id, userId: user._id })
+    ).rejects.toThrow()
+  })
+
+  it('stores all submission status values', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+
+    const statuses = ['pending_review', 'under_review', 'approved', 'rejected', 'changes_requested'] as const
+    for (const status of statuses) {
+      const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+      const sub = await VerificationSubmission.create({ requestId: req._id, userId: user._id, status })
+      expect(sub.status).toBe(status)
+    }
+  })
+})
+
+describe('FEAT-001: EmailDeliveryEvent model', () => {
+  it('creates an email delivery event', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const event = await EmailDeliveryEvent.create({
+      requestId: req._id,
+      userId:    user._id,
+      eventType: 'sent',
+    })
+
+    expect(event.eventType).toBe('sent')
+    expect(event.timestamp).toBeInstanceOf(Date)
+    expect(event.providerReference).toBeNull()
+  })
+
+  it('stores all event types', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    for (const eventType of ['sent', 'delivered', 'bounced', 'failed'] as const) {
+      const event = await EmailDeliveryEvent.create({
+        requestId: req._id, userId: user._id, eventType,
+      })
+      expect(event.eventType).toBe(eventType)
+    }
+  })
+
+  it('stores a provider reference', async () => {
+    const user = await createUser()
+    const profile = await createProfile(user._id, user.publicId)
+    const req = await VerificationRequest.create({ userId: user._id, profileId: profile._id })
+
+    const event = await EmailDeliveryEvent.create({
+      requestId:         req._id,
+      userId:            user._id,
+      eventType:         'delivered',
+      providerReference: 'resend-msg-00112233',
+    })
+
+    expect(event.providerReference).toBe('resend-msg-00112233')
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 7 — FEAT-001: verification-status module (new 11-state enum)
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-001: VERIFICATION_REQUEST_STATUSES (11 values)', () => {
+  it('has exactly 12 values', () => {
+    // The step definition in FEAT-001 lists 12 statuses; the acceptance criteria
+    // says "11 values" but that is an off-by-one — the enum in the step is authoritative.
+    expect(VERIFICATION_REQUEST_STATUSES).toHaveLength(12)
+  })
+
+  it('original VERIFICATION_STATUSES still has exactly 7 values', () => {
+    expect(VERIFICATION_STATUSES).toHaveLength(7)
+  })
+
+  it('normalises all 11 request statuses correctly', () => {
+    for (const s of VERIFICATION_REQUEST_STATUSES) {
+      expect(normaliseVerificationRequestStatus(s)).toBe(s)
+    }
+  })
+
+  it('normalises null/undefined to not_requested', () => {
+    expect(normaliseVerificationRequestStatus(null)).toBe('not_requested')
+    expect(normaliseVerificationRequestStatus(undefined)).toBe('not_requested')
+  })
+
+  it('normalises unknown string to not_requested', () => {
+    expect(normaliseVerificationRequestStatus('UNKNOWN')).toBe('not_requested')
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 8 — FEAT-001: AuditLog new action values
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-001: AuditLog accepts 7 new action values', () => {
+  const newActions = [
+    'verification_request_sent',
+    'verification_link_revoked',
+    'verification_link_regenerated',
+    'verification_submission_reviewed',
+    'verification_approved',
+    'verification_rejected',
+    'verification_changes_requested',
+  ] as const
+
+  for (const action of newActions) {
+    it(`accepts action: ${action}`, async () => {
+      const log = await AuditLog.create({
+        actorId:   'admin-001',
+        actorName: 'Test Admin',
+        actorRole: 'admin',
+        action,
+        result:    'success',
+        metadata:  {},
+      })
+      expect(log.action).toBe(action)
+    })
+  }
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 9 — FEAT-001: verification-token lib
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-001: verification-token helpers', () => {
+  it('generateVerificationRequestToken returns rawToken and tokenHash', () => {
+    const { rawToken, tokenHash } = generateVerificationRequestToken()
+    expect(typeof rawToken).toBe('string')
+    expect(rawToken.length).toBeGreaterThan(0)
+    expect(typeof tokenHash).toBe('string')
+    expect(tokenHash).toHaveLength(64) // SHA-256 hex = 64 chars
+    expect(rawToken).not.toBe(tokenHash)
+  })
+
+  it('hashVerificationToken(rawToken) equals the generated tokenHash', () => {
+    const { rawToken, tokenHash } = generateVerificationRequestToken()
+    expect(hashVerificationToken(rawToken)).toBe(tokenHash)
+  })
+
+  it('hashVerificationToken returns null for null/undefined/empty', () => {
+    expect(hashVerificationToken(null)).toBeNull()
+    expect(hashVerificationToken(undefined)).toBeNull()
+    expect(hashVerificationToken('')).toBeNull()
+  })
+
+  it('TOKEN_EXPIRY_MS equals 24 * 60 * 60 * 1000', () => {
+    expect(TOKEN_EXPIRY_MS).toBe(24 * 60 * 60 * 1000)
+  })
+
+  it('computeTokenExpiry returns a Date ~24h in the future', () => {
+    const before = Date.now()
+    const expiry = computeTokenExpiry()
+    const after = Date.now()
+    expect(expiry.getTime()).toBeGreaterThanOrEqual(before + TOKEN_EXPIRY_MS)
+    expect(expiry.getTime()).toBeLessThanOrEqual(after + TOKEN_EXPIRY_MS)
+  })
+
+  it('computeTokenExpiry accepts a custom base date', () => {
+    const base = new Date('2025-01-01T00:00:00Z')
+    const expiry = computeTokenExpiry(base)
+    expect(expiry.getTime()).toBe(base.getTime() + TOKEN_EXPIRY_MS)
+  })
+
+  it('isTokenValid returns true for a valid token', () => {
+    const expiry = computeTokenExpiry()
+    expect(isTokenValid({ expiresAt: expiry, consumed: false, revoked: false })).toBe(true)
+  })
+
+  it('isTokenValid returns false for an expired token', () => {
+    const past = new Date(Date.now() - 1000)
+    expect(isTokenValid({ expiresAt: past, consumed: false, revoked: false })).toBe(false)
+  })
+
+  it('isTokenValid returns false for a consumed token', () => {
+    const future = computeTokenExpiry()
+    expect(isTokenValid({ expiresAt: future, consumed: true, revoked: false })).toBe(false)
+  })
+
+  it('isTokenValid returns false for a revoked token', () => {
+    const future = computeTokenExpiry()
+    expect(isTokenValid({ expiresAt: future, consumed: false, revoked: true })).toBe(false)
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 10 — FEAT-001: rate-limit helpers
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('FEAT-001: checkVerificationTokenValidateLimit', () => {
+  beforeEach(() => { resetRateLimitsForTests() })
+
+  it('allows up to 10 attempts per tokenHash per 15 minutes', () => {
+    const tokenHash = 'aaaa1111'
+    for (let i = 0; i < 10; i++) {
+      const result = checkVerificationTokenValidateLimit(null, tokenHash)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationTokenValidateLimit(null, tokenHash)
+    expect(exceeded.allowed).toBe(false)
+  })
+
+  it('applies per-IP cap of 20/hr', () => {
+    const ip = '192.168.1.1'
+    // Use a unique hash per call to avoid the per-token limit
+    for (let i = 0; i < 20; i++) {
+      const result = checkVerificationTokenValidateLimit(ip, `hash-${i}-unique`)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationTokenValidateLimit(ip, 'hash-21-unique')
+    expect(exceeded.allowed).toBe(false)
+  })
+})
+
+describe('FEAT-001: checkVerificationUploadLimit', () => {
+  beforeEach(() => { resetRateLimitsForTests() })
+
+  it('allows up to 30 uploads per tokenHash per hour', () => {
+    const tokenHash = 'bbbb2222'
+    for (let i = 0; i < 30; i++) {
+      const result = checkVerificationUploadLimit(null, tokenHash)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationUploadLimit(null, tokenHash)
+    expect(exceeded.allowed).toBe(false)
+  })
+
+  it('applies per-IP cap of 60/hr', () => {
+    const ip = '10.0.0.1'
+    for (let i = 0; i < 60; i++) {
+      const result = checkVerificationUploadLimit(ip, `upload-hash-${i}`)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationUploadLimit(ip, 'upload-hash-61')
+    expect(exceeded.allowed).toBe(false)
   })
 })

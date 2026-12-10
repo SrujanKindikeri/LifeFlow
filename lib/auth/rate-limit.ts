@@ -882,6 +882,68 @@ export function checkAiAssistantLimit(ip: string | null, userId: string): RateLi
   return checkIpLimit(ip, 'ai-assistant:ip', 250, 60 * 60 * 1000, hourly)
 }
 
+// ─── Academic verification token limiters ─────────────────────────────────────
+
+/**
+ * Rate limit for validating a verification token (student clicking the email link).
+ *
+ * Guards applied in order — all must pass:
+ *   1. Per-tokenHash: 10 attempts per 15-minute window.
+ *      Prevents brute-force guessing even if someone intercepts a hash.
+ *   2. Per-IP: 20 attempts per hour across all tokens.
+ *      Secondary defence against distributed guessing.
+ *
+ * Keyed on the token hash (not a userId) because we may not have resolved
+ * the user yet when this check is performed.
+ *
+ * @param ip        — from getClientIp(); null means no IP header present (guard skipped)
+ * @param tokenHash — SHA-256 hex digest of the raw token from the URL
+ */
+export function checkVerificationTokenValidateLimit(
+  ip: string | null,
+  tokenHash: string,
+): RateLimitResult {
+  // ── 1. Per-token 15-minute attempt cap ────────────────────────────────────
+  const perToken = checkRateLimit({
+    key:      `verify-token:attempt:${tokenHash}`,
+    limit:    10,
+    windowMs: 15 * 60 * 1000,
+  })
+  if (!perToken.allowed) return perToken
+
+  // ── 2. Per-IP hourly cap ──────────────────────────────────────────────────
+  return checkIpLimit(ip, 'verify-token:ip', 20, 60 * 60 * 1000, perToken)
+}
+
+/**
+ * Rate limit for file uploads in the academic verification flow.
+ *
+ * Guards applied in order — all must pass:
+ *   1. Per-tokenHash: 30 uploads per hour.
+ *      Covers the typical student who uploads several document types.
+ *      Keyed on the token hash so a single link cannot spam the upload endpoint.
+ *   2. Per-IP: 60 uploads per hour across all tokens.
+ *      Secondary defence against scripted bulk upload attempts.
+ *
+ * @param ip        — from getClientIp(); null means no IP header present (guard skipped)
+ * @param tokenHash — SHA-256 hex digest of the active verification token
+ */
+export function checkVerificationUploadLimit(
+  ip: string | null,
+  tokenHash: string,
+): RateLimitResult {
+  // ── 1. Per-token hourly upload cap ────────────────────────────────────────
+  const perToken = checkRateLimit({
+    key:      `verify-upload:token:${tokenHash}`,
+    limit:    30,
+    windowMs: 60 * 60 * 1000,
+  })
+  if (!perToken.allowed) return perToken
+
+  // ── 2. Per-IP hourly cap ──────────────────────────────────────────────────
+  return checkIpLimit(ip, 'verify-upload:ip', 60, 60 * 60 * 1000, perToken)
+}
+
 /**
  * Reset in-memory rate-limit counters (intended exclusively for Vitest suites).
  */

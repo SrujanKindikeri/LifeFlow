@@ -113,6 +113,14 @@ export type AuditAction =
   | 'academic_document_downloaded'
   | 'academic_document_reviewed'
   | 'placement_opportunity_notified'
+  // Verification request flow
+  | 'verification_request_sent'
+  | 'verification_link_revoked'
+  | 'verification_link_regenerated'
+  | 'verification_submission_reviewed'
+  | 'verification_approved'
+  | 'verification_rejected'
+  | 'verification_changes_requested'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -211,6 +219,14 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'academic_document_downloaded',
         'academic_document_reviewed',
         'placement_opportunity_notified',
+        // Verification request flow
+        'verification_request_sent',
+        'verification_link_revoked',
+        'verification_link_regenerated',
+        'verification_submission_reviewed',
+        'verification_approved',
+        'verification_rejected',
+        'verification_changes_requested',
       ],
       required: true,
       index: true,
