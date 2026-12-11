@@ -36,14 +36,8 @@ export interface IInstitutionHistoryEntry {
   reason?: string
 }
 
-export type AcademicVerificationStatus =
-  | 'not_submitted'
-  | 'pending_verification'
-  | 'under_review'
-  | 'changes_requested'
-  | 'resubmitted'
-  | 'verified'
-  | 'rejected'
+// Canonical status set lives in lib/academic/verification-status.ts.
+export type AcademicVerificationStatus = VerificationStatus
 
 export interface ICorrectionItem {
   targetType?: 'field' | 'document'
@@ -231,12 +225,10 @@ export interface IAcademicProfile extends Document {
   submittedSnapshot?: ISubmittedProfileSnapshot | null
 
   // Manual Academic Verification workflow
-  verificationStatus: AcademicVerificationStatus
   submissionVersion: number
   verifiedVersion?: number | null
   assignedReviewerId?: string | null
   assignedReviewerName?: string | null
-  submittedAt?: Date | null
   reviewedAt?: Date | null
   reviewedByAdminId?: string | null
   verificationReason?: string
@@ -448,17 +440,10 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
       default: null,
     },
 
-    verificationStatus: {
-      type: String,
-      enum: ['not_submitted', 'pending_verification', 'under_review', 'changes_requested', 'resubmitted', 'verified', 'rejected'],
-      default: 'not_submitted',
-      index: true,
-    },
     submissionVersion: { type: Number, default: 0, min: 0 },
     verifiedVersion: { type: Number, default: null },
     assignedReviewerId: { type: String, default: null },
     assignedReviewerName: { type: String, default: null },
-    submittedAt: { type: Date, default: null },
     reviewedAt: { type: Date, default: null },
     reviewedByAdminId: { type: String, default: null },
     verificationReason: { type: String, trim: true, maxlength: 1000 },
