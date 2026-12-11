@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { serializeDoc } from '@/lib/academic/server'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
@@ -26,6 +27,8 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
     const semesterId = req.nextUrl.searchParams.get('semesterId')
     const filter: Record<string, unknown> = { userId: auth.userId }
     if (semesterId && isValidObjectId(semesterId)) {
@@ -63,6 +66,8 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth()
     const body = await req.json()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
 
     if (body?.replaceExisting && body?.semesterId && isValidObjectId(body.semesterId)) {
       await clearSemesterTimetable({ userId: auth.userId, semesterId: String(body.semesterId) })
@@ -105,6 +110,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
     const entry = await AcademicTimetableEntry.findOne({ _id: id, userId: auth.userId })
     if (!entry) {
       return NextResponse.json({ error: 'Timetable entry not found' }, { status: 404 })
@@ -167,6 +174,8 @@ export async function DELETE(req: NextRequest) {
     const semesterId = req.nextUrl.searchParams.get('semesterId')
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
     if (replaceAll) {
       const deletedCount = await clearSemesterTimetable({
         userId: auth.userId,

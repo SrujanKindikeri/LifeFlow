@@ -16,6 +16,8 @@ import User from '@/models/User'
 import UserSession from '@/models/UserSession'
 import VaultAccessLog from '@/models/VaultAccessLog'
 import VaultDocument from '@/models/VaultDocument'
+import AcademicProfile from '@/models/AcademicProfile'
+import PlacementOpportunity from '@/models/PlacementOpportunity'
 
 export const dynamic = 'force-dynamic'
 
@@ -300,6 +302,24 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         })),
       },
       auditLogs: recentAuditLogs,
+      academicVerification: {
+        pendingCount: await AcademicProfile.countDocuments({ verificationStatus: 'pending_verification' }),
+        underReviewCount: await AcademicProfile.countDocuments({ verificationStatus: 'under_review' }),
+        changesRequestedCount: await AcademicProfile.countDocuments({ verificationStatus: 'changes_requested' }),
+        verifiedCount: await AcademicProfile.countDocuments({ verificationStatus: 'verified' }),
+      },
+      placement: {
+        activeListings: await PlacementOpportunity.countDocuments({ status: 'published' }),
+        expiredListings: await PlacementOpportunity.countDocuments({ status: { $in: ['closed', 'archived'] } }),
+        notificationsSent: await NotificationLog.countDocuments({
+          type: { $in: ['PLACEMENT_NEW_OPPORTUNITY', 'PLACEMENT_FOLLOWUP'] },
+          status: 'sent_to_smtp',
+        }),
+        notificationsFailed: await NotificationLog.countDocuments({
+          type: { $in: ['PLACEMENT_NEW_OPPORTUNITY', 'PLACEMENT_FOLLOWUP'] },
+          status: { $in: ['failed', 'dead_letter'] },
+        }),
+      },
     })
   } catch (err) {
     return handleAdminAuthError(err)

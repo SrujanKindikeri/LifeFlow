@@ -1,10 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import {
+  Archive,
   Briefcase,
   Building2,
   CheckCircle2,
+  Eye,
   Megaphone,
   Plus,
   RefreshCw,
@@ -20,8 +23,11 @@ import { useToast } from '@/components/ui/Toast'
 interface OpportunityRow {
   _id: string
   companyName: string
+  companyLogoUrl?: string
   title: string
   description: string
+  responsibilities?: string[]
+  additionalInstructions?: string
   roleCategory: string
   location: string
   workMode: string
@@ -33,7 +39,9 @@ interface OpportunityRow {
   eligibleGraduationYears: number[]
   requiredSkills: string[]
   maxActiveBacklogs?: number | null
+  otherEligibilityConditions?: string
   selectionProcess: string[]
+  applicationUrl?: string
   applicationDeadline?: string | null
   driveDate?: string | null
   status: 'draft' | 'scheduled' | 'published' | 'closed' | 'archived'
@@ -95,8 +103,11 @@ export function PlacementAdminClient({
   const [saving, setSaving] = useState(false)
   const [oppForm, setOppForm] = useState({
     companyName: '',
+    companyLogoUrl: '',
     title: '',
     description: '',
+    responsibilities: '',
+    additionalInstructions: '',
     roleCategory: 'Software Engineering',
     location: 'Bengaluru / Hybrid',
     workMode: 'onsite',
@@ -108,7 +119,9 @@ export function PlacementAdminClient({
     eligibleGraduationYears: '2027',
     requiredSkills: '',
     maxActiveBacklogs: '0',
+    otherEligibilityConditions: '',
     selectionProcess: 'Online Assessment, Technical Interview, HR Interview',
+    applicationUrl: '',
     applicationDeadline: '',
     driveDate: '',
     status: 'draft',
@@ -154,8 +167,11 @@ export function PlacementAdminClient({
     setEditingOppId(null)
     setOppForm({
       companyName: '',
+      companyLogoUrl: '',
       title: '',
       description: '',
+      responsibilities: '',
+      additionalInstructions: '',
       roleCategory: 'Software Engineering',
       location: 'Bengaluru',
       workMode: 'onsite',
@@ -167,7 +183,9 @@ export function PlacementAdminClient({
       eligibleGraduationYears: '2027',
       requiredSkills: '',
       maxActiveBacklogs: '0',
+      otherEligibilityConditions: '',
       selectionProcess: 'Online Assessment, Technical Interview, HR Interview',
+      applicationUrl: '',
       applicationDeadline: '',
       driveDate: '',
       status: 'draft',
@@ -179,8 +197,11 @@ export function PlacementAdminClient({
     setEditingOppId(o._id)
     setOppForm({
       companyName: o.companyName,
+      companyLogoUrl: o.companyLogoUrl || '',
       title: o.title,
       description: o.description,
+      responsibilities: (o.responsibilities ?? []).join('\n'),
+      additionalInstructions: o.additionalInstructions || '',
       roleCategory: o.roleCategory,
       location: o.location,
       workMode: o.workMode,
@@ -192,7 +213,9 @@ export function PlacementAdminClient({
       eligibleGraduationYears: (o.eligibleGraduationYears ?? []).join(', '),
       requiredSkills: (o.requiredSkills ?? []).join(', '),
       maxActiveBacklogs: o.maxActiveBacklogs !== null && o.maxActiveBacklogs !== undefined ? String(o.maxActiveBacklogs) : '',
+      otherEligibilityConditions: o.otherEligibilityConditions || '',
       selectionProcess: (o.selectionProcess ?? []).join(', '),
+      applicationUrl: o.applicationUrl || '',
       applicationDeadline: o.applicationDeadline ? o.applicationDeadline.slice(0, 10) : '',
       driveDate: o.driveDate ? o.driveDate.slice(0, 10) : '',
       status: o.status,
@@ -239,9 +262,12 @@ export function PlacementAdminClient({
     }
   }
 
-  const deleteOpportunity = async (id: string) => {
+  const deleteOpportunity = async (o: OpportunityRow) => {
+    if (!window.confirm(`Delete "${o.companyName} — ${o.title}"? This action cannot be undone.`)) {
+      return
+    }
     try {
-      const res = await fetch(`/api/admin/placement/opportunities?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+      const res = await fetch(`/api/admin/placement/opportunities?id=${encodeURIComponent(o._id)}`, { method: 'DELETE' })
       const d = await res.json()
       if (!res.ok) throw new Error(d.error || 'Delete failed')
       success('Opportunity deleted')
@@ -384,7 +410,16 @@ export function PlacementAdminClient({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {o.status !== 'published' && (
+                  <Link
+                    href={`/career/opportunities/${o._id}?preview=1`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold glass-subtle hover:opacity-80"
+                    title="Preview student-facing page"
+                  >
+                    <Eye size={12} /> Preview
+                  </Link>
+                  {o.status !== 'published' && o.status !== 'archived' && (
                     <GlassButton size="sm" variant="primary" onClick={() => void updateOppStatus(o._id, 'published')}>
                       Publish
                     </GlassButton>
@@ -399,6 +434,11 @@ export function PlacementAdminClient({
                       </GlassButton>
                     </>
                   )}
+                  {(o.status === 'closed' || o.status === 'draft') && (
+                    <GlassButton size="sm" variant="secondary" icon={<Archive size={12} />} onClick={() => void updateOppStatus(o._id, 'archived')}>
+                      Archive
+                    </GlassButton>
+                  )}
                   <GlassButton size="sm" variant="secondary" icon={<Megaphone size={12} />} onClick={() => setAnnModalOpp(o)}>
                     Announce
                   </GlassButton>
@@ -407,7 +447,7 @@ export function PlacementAdminClient({
                   </GlassButton>
                   <button
                     type="button"
-                    onClick={() => void deleteOpportunity(o._id)}
+                    onClick={() => void deleteOpportunity(o)}
                     className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
                     title="Delete opportunity"
                   >
@@ -492,11 +532,13 @@ export function PlacementAdminClient({
       {/* Create / Edit Opportunity Modal */}
       <Modal isOpen={oppModal} onClose={() => setOppModal(false)} title={editingOppId ? 'Edit Placement Drive' : 'Create Placement Drive'} size="lg">
         <div className="flex flex-col gap-3 max-h-[70vh] overflow-y-auto pr-1">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <GlassInput label="Company Name" value={oppForm.companyName} onChange={(e) => setOppForm((p) => ({ ...p, companyName: e.target.value }))} />
-            <GlassInput label="Job Title" value={oppForm.title} onChange={(e) => setOppForm((p) => ({ ...p, title: e.target.value }))} />
+            <GlassInput label="Company Logo URL (optional)" value={oppForm.companyLogoUrl} onChange={(e) => setOppForm((p) => ({ ...p, companyLogoUrl: e.target.value }))} placeholder="https://..." />
+            <GlassInput label="Job / Internship Title" value={oppForm.title} onChange={(e) => setOppForm((p) => ({ ...p, title: e.target.value }))} />
           </div>
           <GlassTextarea label="Job Description" rows={3} value={oppForm.description} onChange={(e) => setOppForm((p) => ({ ...p, description: e.target.value }))} />
+          <GlassTextarea label="Responsibilities (one per line, optional)" rows={3} value={oppForm.responsibilities} onChange={(e) => setOppForm((p) => ({ ...p, responsibilities: e.target.value }))} placeholder="Build scalable APIs&#10;Collaborate with product teams" />
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <GlassInput label="Location" value={oppForm.location} onChange={(e) => setOppForm((p) => ({ ...p, location: e.target.value }))} />
             <GlassSelect
@@ -517,14 +559,17 @@ export function PlacementAdminClient({
                 { value: 'full_time', label: 'Full-Time' },
                 { value: 'internship', label: 'Internship' },
                 { value: 'intern_to_fte', label: 'Intern + FTE' },
+                { value: 'part_time', label: 'Part-Time' },
+                { value: 'contract', label: 'Contract' },
               ]}
             />
-            <GlassInput label="Package / CTC" value={oppForm.ctcDisplay} onChange={(e) => setOppForm((p) => ({ ...p, ctcDisplay: e.target.value }))} placeholder="12 LPA" />
+            <GlassInput label="Salary / Stipend" value={oppForm.ctcDisplay} onChange={(e) => setOppForm((p) => ({ ...p, ctcDisplay: e.target.value }))} placeholder="12 LPA or ₹40k/mo" />
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <GlassInput label="Min CGPA" type="number" step="0.1" value={oppForm.minCgpa} onChange={(e) => setOppForm((p) => ({ ...p, minCgpa: e.target.value }))} />
             <GlassInput label="Max Backlogs" type="number" value={oppForm.maxActiveBacklogs} onChange={(e) => setOppForm((p) => ({ ...p, maxActiveBacklogs: e.target.value }))} />
             <GlassInput label="Deadline" type="date" value={oppForm.applicationDeadline} onChange={(e) => setOppForm((p) => ({ ...p, applicationDeadline: e.target.value }))} />
+            <GlassInput label="Drive Date" type="date" value={oppForm.driveDate} onChange={(e) => setOppForm((p) => ({ ...p, driveDate: e.target.value }))} />
             <GlassSelect
               label="Status"
               value={oppForm.status}
@@ -534,6 +579,7 @@ export function PlacementAdminClient({
                 { value: 'scheduled', label: 'Scheduled' },
                 { value: 'published', label: 'Published' },
                 { value: 'closed', label: 'Closed' },
+                { value: 'archived', label: 'Archived' },
               ]}
             />
           </div>
@@ -542,7 +588,15 @@ export function PlacementAdminClient({
             <GlassInput label="Eligible Branches (comma)" value={oppForm.eligibleBranches} onChange={(e) => setOppForm((p) => ({ ...p, eligibleBranches: e.target.value }))} />
             <GlassInput label="Graduation Years (comma)" value={oppForm.eligibleGraduationYears} onChange={(e) => setOppForm((p) => ({ ...p, eligibleGraduationYears: e.target.value }))} />
           </div>
-          <GlassInput label="Required Skills (comma-separated)" value={oppForm.requiredSkills} onChange={(e) => setOppForm((p) => ({ ...p, requiredSkills: e.target.value }))} placeholder="TypeScript, React, DSA" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <GlassInput label="Required Skills (comma-separated)" value={oppForm.requiredSkills} onChange={(e) => setOppForm((p) => ({ ...p, requiredSkills: e.target.value }))} placeholder="TypeScript, React, DSA" />
+            <GlassInput label="Application URL (external)" value={oppForm.applicationUrl} onChange={(e) => setOppForm((p) => ({ ...p, applicationUrl: e.target.value }))} placeholder="https://careers.company.com/..." />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <GlassInput label="Selection Process (comma-separated)" value={oppForm.selectionProcess} onChange={(e) => setOppForm((p) => ({ ...p, selectionProcess: e.target.value }))} />
+            <GlassInput label="Other Eligibility Criteria (optional)" value={oppForm.otherEligibilityConditions} onChange={(e) => setOppForm((p) => ({ ...p, otherEligibilityConditions: e.target.value }))} />
+          </div>
+          <GlassTextarea label="Additional Instructions (optional)" rows={2} value={oppForm.additionalInstructions} onChange={(e) => setOppForm((p) => ({ ...p, additionalInstructions: e.target.value }))} />
           <div className="flex justify-end gap-2 pt-2">
             <GlassButton variant="secondary" onClick={() => setOppModal(false)}>Cancel</GlassButton>
             <GlassButton variant="primary" loading={saving} onClick={saveOpportunity}>

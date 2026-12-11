@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
-import { requirePlacementAdmin, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import { requirePlacementAdmin, requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { serializeDoc } from '@/lib/academic/server'
 import { notifyPlacementUsers, syncPlacementOpportunityLifecycle } from '@/lib/academic/placement-server'
 import PlacementApplication from '@/models/PlacementApplication'
 import PlacementOpportunity, { type PlacementOpportunityStatus } from '@/models/PlacementOpportunity'
 
 export const dynamic = 'force-dynamic'
+
+function parseLinesOrArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean)
+  if (typeof raw === 'string') return raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+  return []
+}
 
 function parseCsvOrArray(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean)
@@ -56,7 +62,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await requirePlacementAdmin()
+    const admin = await requirePermission('placement', 'create')
     const body = await req.json()
 
     const companyName = String(body?.companyName ?? '').trim()
@@ -77,6 +83,8 @@ export async function POST(req: NextRequest) {
       companyLogoUrl: body?.companyLogoUrl ? String(body.companyLogoUrl).trim() : undefined,
       title: title.slice(0, 180),
       description: description.slice(0, 8000),
+      responsibilities: parseLinesOrArray(body?.responsibilities),
+      additionalInstructions: body?.additionalInstructions ? String(body.additionalInstructions).trim().slice(0, 4000) : undefined,
       roleCategory: body?.roleCategory ? String(body.roleCategory).trim() : 'Software Engineering',
       location: body?.location ? String(body.location).trim() : 'India',
       workMode: ['onsite', 'hybrid', 'remote'].includes(body?.workMode) ? body.workMode : 'onsite',
@@ -119,7 +127,8 @@ export async function POST(req: NextRequest) {
 
     await writeAuditLog({
       actor: admin,
-      action: 'announcement_updated',
+      action: status === 'published' ? 'placement_published' : 'placement_created',
+      module: 'placement',
       target: { type: 'placement_opportunity', id: String(created._id) },
       metadata: { module: 'placement_opportunity', status, title: created.title, companyName: created.companyName, notifiedCount },
       result: 'success',
@@ -133,8 +142,14 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const admin = await requirePlacementAdmin()
     const body = await req.json()
+    const targetAction =
+      body?.status === 'published'
+        ? 'publish'
+        : body?.status === 'archived'
+          ? 'archive'
+          : 'edit'
+    const admin = await requirePermission('placement', targetAction)
     const id = String(body?.id ?? '')
     if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid opportunity ID' }, { status: 400 })
 
@@ -143,6 +158,7 @@ export async function PATCH(req: NextRequest) {
     if (!opp) return NextResponse.json({ error: 'Opportunity not found' }, { status: 404 })
 
     const prevStatus = opp.status
+    const prevDeadline = opp.applicationDeadline ? opp.applicationDeadline.toISOString() : null
 
     if (body?.announcement?.title && body?.announcement?.message) {
       opp.announcements.push({
@@ -172,7 +188,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ opportunity: serializeDoc(opp) })
     }
 
-    const strFields = ['companyName', 'companyLogoUrl', 'title', 'description', 'roleCategory', 'location', 'ctcDisplay', 'otherEligibilityConditions', 'applicationUrl', 'contactInfo'] as const
+    const strFields = ['companyName', 'companyLogoUrl', 'title', 'description', 'additionalInstructions', 'roleCategory', 'location', 'ctcDisplay', 'otherEligibilityConditions', 'applicationUrl', 'contactInfo'] as const
     for (const f of strFields) {
       if (body?.[f] !== undefined) {
         ;(opp as unknown as Record<string, unknown>)[f] = String(body[f]).trim() || undefined
@@ -186,6 +202,7 @@ export async function PATCH(req: NextRequest) {
     if (body?.eligibleDegrees !== undefined) opp.eligibleDegrees = parseCsvOrArray(body.eligibleDegrees)
     if (body?.eligibleBranches !== undefined) opp.eligibleBranches = parseCsvOrArray(body.eligibleBranches)
     if (body?.eligibleGraduationYears !== undefined) opp.eligibleGraduationYears = parseYearArray(body.eligibleGraduationYears)
+    if (body?.responsibilities !== undefined) opp.responsibilities = parseLinesOrArray(body.responsibilities)
     if (body?.requiredSkills !== undefined) opp.requiredSkills = parseCsvOrArray(body.requiredSkills)
     if (body?.selectionProcess !== undefined) opp.selectionProcess = parseCsvOrArray(body.selectionProcess)
     if (body?.applicationOpenAt !== undefined) opp.applicationOpenAt = body.applicationOpenAt ? new Date(body.applicationOpenAt) : null
@@ -204,12 +221,43 @@ export async function PATCH(req: NextRequest) {
         title: `New Placement Drive: ${opp.companyName}`,
         message: `${opp.title} is now open for applications.`,
         onlyEligible: true,
+        eventKey: 'published',
+      })
+    } else if (prevStatus === 'published' && opp.status === 'closed') {
+      await notifyPlacementUsers({
+        opportunity: opp,
+        title: `Applications Closed: ${opp.companyName}`,
+        message: `Applications for ${opp.title} are now closed.`,
+        onlyEligible: true,
+        eventKey: 'closed',
+      })
+    } else if (
+      opp.status === 'published' &&
+      prevDeadline !== (opp.applicationDeadline ? opp.applicationDeadline.toISOString() : null) &&
+      opp.applicationDeadline
+    ) {
+      await notifyPlacementUsers({
+        opportunity: opp,
+        title: `Deadline Updated: ${opp.companyName}`,
+        message: `Application deadline for ${opp.title} updated to ${opp.applicationDeadline.toISOString().slice(0, 10)}.`,
+        onlyEligible: true,
+        eventKey: `deadline_${opp.applicationDeadline.toISOString().slice(0, 10)}`,
       })
     }
 
+    const patchAuditAction =
+      prevStatus !== 'published' && opp.status === 'published'
+        ? 'placement_published'
+        : prevStatus !== 'closed' && opp.status === 'closed'
+          ? 'placement_closed'
+          : prevStatus !== 'archived' && opp.status === 'archived'
+            ? 'placement_archived'
+            : 'placement_edited'
+
     await writeAuditLog({
       actor: admin,
-      action: 'announcement_updated',
+      action: patchAuditAction,
+      module: 'placement',
       target: { type: 'placement_opportunity', id },
       metadata: { module: 'placement_opportunity', status: opp.status, prevStatus },
       result: 'success',
@@ -223,7 +271,7 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const admin = await requirePlacementAdmin()
+    const admin = await requirePermission('placement', 'delete')
     const id = req.nextUrl.searchParams.get('id')
     const force = req.nextUrl.searchParams.get('force') === 'true'
     if (!id || !isValidObjectId(id)) return NextResponse.json({ error: 'Invalid opportunity ID' }, { status: 400 })

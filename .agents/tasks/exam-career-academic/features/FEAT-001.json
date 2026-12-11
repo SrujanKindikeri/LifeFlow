@@ -1,0 +1,44 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Exam Preparation & Study Planner — dedicated UI pages and new notification types. The backend models (AcademicExam, StudySession) and APIs (app/api/academic/exams/route.ts, app/api/academic/study/route.ts) already exist. This FEAT adds: (a) the three new ScheduledNotificationType values in models/NotificationLog.ts; (b) scheduler functions in lib/notificationScheduler.ts; (c) the five UI pages under app/app/exams/ and app/app/study/; (d) the client components that drive those pages.",
+  "status": "pending",
+  "steps": [
+    "Step 1 — Extend ScheduledNotificationType union and enum array in models/NotificationLog.ts. Add three new string literals: 'EXAM_REMINDER' (3-day advance reminder), 'EXAM_DAY' (morning-of reminder), 'STUDY_PLAN_REMINDER' (daily study plan check). Add all three to the enum array inside NotificationLogSchema to keep the type consistent.",
+
+    "Step 2 — Add scheduler functions to lib/notificationScheduler.ts. Following the existing Section 5c pattern (Academic Assignment & Exam Reminders) which already fires 'ACADEMIC_REMINDER' for exams 1-day out, add: (a) `scheduleExamReminder(user, today, now)` — fires 'EXAM_REMINDER' at 09:00 local time 3 days before each upcoming AcademicExam using checkAndRecord/buildKey/markNotificationSent/markNotificationFailed/sendPushToUser/getNotificationService pattern already in the file; key format '<userId>:EXAM_REMINDER:<examDate>:<examId>'. (b) `scheduleExamDay(user, today, now)` — fires 'EXAM_DAY' at 07:00 local time on the morning of each AcademicExam; key format '<userId>:EXAM_DAY:<examDate>:<examId>'. (c) `scheduleStudyPlanReminder(user, today, now)` — fires 'STUDY_PLAN_REMINDER' at 08:00 local time when user has 0 StudySessions logged today and has upcoming exams within 7 days; key format '<userId>:STUDY_PLAN_REMINDER:<today>'. Register all three calls inside `runNotificationScheduler()` alongside the existing Section 5c block.",
+
+    "Step 3 — Create app/app/exams/page.tsx. Thin Server Component: calls requireAuth({ skipActivityUpdate: true }), handles redirect on auth error (same pattern as app/app/academic/page.tsx), renders <Suspense><ExamsClient /></Suspense> inside a div with class 'px-4 sm:px-6 py-6 max-w-6xl mx-auto'.",
+
+    "Step 4 — Create app/app/exams/new/page.tsx. Thin Server Component with the same auth pattern, renders <Suspense><ExamFormClient mode='new' /></Suspense>.",
+
+    "Step 5 — Create app/app/exams/[id]/page.tsx. Thin Server Component with auth pattern, reads params.id, renders <Suspense><ExamDetailClient examId={params.id} /></Suspense>.",
+
+    "Step 6 — Create app/app/study/page.tsx. Thin Server Component, renders <Suspense><StudyClient /></Suspense>.",
+
+    "Step 7 — Create app/app/study/analytics/page.tsx. Thin Server Component, renders <Suspense><StudyAnalyticsClient /></Suspense>.",
+
+    "Step 8 — Create components/exams/ExamsClient.tsx. 'use client'. Lists all AcademicExam records (fetched from GET /api/academic/exams), groups by semester, shows exam date, type, syllabus progress bar (completed topics / total), and practice test average score. Includes a 'New Exam' link and a 'Start Study Plan' button that calls POST /api/academic/ai/study-plan with horizon='exam_prep'. Uses GlassCard, GlassButton from components/ui/. All fetch calls include cache: 'no-store'.",
+
+    "Step 9 — Create components/exams/ExamFormClient.tsx. 'use client'. New/edit form for AcademicExam. Fields: examName, examType (select), semesterId (select loaded from GET /api/academic/foundation), date, startTime, durationMinutes, location, mode (online/offline), syncToCalendar (checkbox). On submit: POST /api/academic/exams for new, PATCH /api/academic/exams for edit with { id, data }. Uses GlassInput, GlassSelect, GlassButton.",
+
+    "Step 10 — Create components/exams/ExamDetailClient.tsx. 'use client'. Loads exam by id from GET /api/academic/exams?semesterId=... then filters client-side. Shows syllabus topics (checkboxes calling PATCH /api/academic/exams to toggle completed), practice test log (add score form), countdown to exam date, and a 'Generate Study Plan' button (calls POST /api/academic/ai/study-plan with horizon='exam_prep').",
+
+    "Step 11 — Create components/study/StudyClient.tsx. 'use client'. Loads GET /api/academic/study. Shows today's sessions list and a 'Log Study Session' form (fields: subjectId, date, startTime, endTime, durationMinutes, breakMinutes, mode, notes). Posts to POST /api/academic/study. Uses GlassCard, GlassButton, GlassInput.",
+
+    "Step 12 — Create components/study/StudyAnalyticsClient.tsx. 'use client'. Loads GET /api/academic/study and displays the analytics object returned (weeklyHours, subjectBreakdown, streakDays) using Recharts BarChart for subject breakdown and a streak ring. This component mirrors the StudyAnalyticsModule already in components/academic/ModulesSecondary.tsx — it is a standalone page version of that same view, not a duplication of logic."
+  ],
+  "acceptance_criteria": [
+    "models/NotificationLog.ts compiles with the three new type literals and enum values present",
+    "lib/notificationScheduler.ts contains scheduleExamReminder, scheduleExamDay, scheduleStudyPlanReminder and they are called inside runNotificationScheduler",
+    "app/app/exams/page.tsx, app/app/exams/new/page.tsx, app/app/exams/[id]/page.tsx, app/app/study/page.tsx, app/app/study/analytics/page.tsx all exist and import their respective client components",
+    "All five client components (ExamsClient, ExamFormClient, ExamDetailClient, StudyClient, StudyAnalyticsClient) exist under components/exams/ and components/study/",
+    "npm run typecheck exits 0 after FEAT-001 changes"
+  ],
+  "verification": [
+    "npm run typecheck — must exit 0 with no new type errors",
+    "npm run build — must complete without build errors for the new pages and components"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

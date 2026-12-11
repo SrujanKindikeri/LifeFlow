@@ -44,6 +44,7 @@ export interface AdminSessionData {
   isAdminLoggedIn: boolean
   loginAt:     number   // ms timestamp — absolute expiry
   lastActiveAt: number  // ms timestamp — idle expiry
+  sessionVersion?: number
 }
 
 // Resolved admin identity returned by requireAdmin()
@@ -52,6 +53,7 @@ export interface AdminUser {
   name:       string
   email:      string
   role:       AdminRole
+  permissions?: string[]
 }
 
 // ── Session options ───────────────────────────────────────────────────────────
@@ -147,6 +149,7 @@ export async function getAdminSession(): Promise<IronSession<AdminSessionData>> 
           isAdminLoggedIn: true,
           loginAt: unsealed.loginAt,
           lastActiveAt: unsealed.lastActiveAt,
+          sessionVersion: unsealed.sessionVersion,
           save: async () => {},
           destroy: () => {
             bearerSession.isAdminLoggedIn = false
@@ -238,21 +241,52 @@ export async function requireAdmin(options?: {
     }
   }
 
-  // DB lookup — verify account still exists and is active
+  // DB lookup — verify account still exists, is active, and sessionVersion matches
   const { default: AdminUserModel } = await import('@/models/AdminUser')
+  const { default: RoleDefinition, ensureDefaultRolesSeeded } = await import('@/models/RoleDefinition')
+  const { resolveEffectivePermissions } = await import('@/lib/admin/permissions')
   await connectDB()
 
   const admin = await AdminUserModel.findById(session.adminId)
-    .select('name email role isActive')
-    .lean<{ name: string; email: string; role: AdminRole; isActive: boolean } | null>()
+    .select('name email role status isActive sessionVersion permissionOverrides')
+    .lean<{
+      name: string
+      email: string
+      role: AdminRole
+      status?: string
+      isActive: boolean
+      sessionVersion?: number
+      permissionOverrides?: { allow?: string[]; deny?: string[] }
+    } | null>()
 
   if (!admin) {
     throw new Error('AdminNotFound')
   }
 
-  if (!admin.isActive) {
-    throw new Error('AdminNotFound')   // treat deactivated same as not found
+  if (!admin.isActive || (admin.status && admin.status !== 'active')) {
+    throw new Error('AdminNotFound')   // treat deactivated/suspended/pending same as not found
   }
+
+  if (
+    typeof session.sessionVersion === 'number' &&
+    typeof admin.sessionVersion === 'number' &&
+    session.sessionVersion !== admin.sessionVersion
+  ) {
+    throw new Error('AdminSessionExpired')
+  }
+
+  let rolePerms: string[] = []
+  if (admin.role !== 'super_admin') {
+    await ensureDefaultRolesSeeded()
+    const roleDoc = await RoleDefinition.findOne({ slug: admin.role }).select('permissions').lean()
+    rolePerms = roleDoc?.permissions ?? []
+  }
+  const effectiveSet = resolveEffectivePermissions({
+    roleSlug: String(admin.role),
+    rolePermissions: rolePerms,
+    allowOverrides: admin.permissionOverrides?.allow,
+    denyOverrides: admin.permissionOverrides?.deny,
+  })
 
   // Role check
   if (options?.requiredRole) {
@@ -274,28 +308,47 @@ export async function requireAdmin(options?: {
     name:    admin.name,
     email:   admin.email,
     role:    admin.role,
+    permissions: Array.from(effectiveSet),
   }
+}
+
+export async function requirePermission(
+  module: import('@/lib/admin/permissions').AdminModuleId,
+  action: import('@/lib/admin/permissions').PermissionAction,
+  options?: { skipActivityUpdate?: boolean },
+): Promise<AdminUser> {
+  const admin = await requireAdmin(options)
+  const { hasModulePermission } = await import('@/lib/admin/permissions')
+  const effective = new Set<string>(admin.permissions ?? [])
+  if (!hasModulePermission(effective, module, action)) {
+    await writeAuditLog({
+      actor: admin,
+      action: 'permission_denied',
+      module,
+      result: 'denied',
+      metadata: { requiredPermission: `${module}:${action}` },
+    })
+    throw new Error('AdminForbidden')
+  }
+  return admin
 }
 
 // ── Role hierarchy helpers ────────────────────────────────────────────────────
 
-const ROLE_LEVEL: Record<AdminRole, number> = {
-  auditor:         1,
-  support:         2,
-  placement_admin: 2,
-  admin:           3,
-  super_admin:     4,
+const ROLE_LEVEL: Record<string, number> = {
+  auditor:           1,
+  support:           2,
+  academic_reviewer: 2,
+  placement_admin:   2,
+  admin:             3,
+  super_admin:       4,
 }
 
 /**
- * Placement Management guard: allows placement_admin, admin, and super_admin.
- * Blocks support, auditor, and regular student sessions.
+ * Placement Management guard: uses RBAC permission `placement:view`.
  */
 export async function requirePlacementAdmin(options?: { skipActivityUpdate?: boolean }): Promise<AdminUser> {
-  return requireAdmin({
-    ...options,
-    requiredRole: ['placement_admin', 'admin', 'super_admin'],
-  })
+  return requirePermission('placement', 'view', options)
 }
 
 /**
@@ -303,7 +356,7 @@ export async function requirePlacementAdmin(options?: { skipActivityUpdate?: boo
  * super_admin > admin > support > auditor
  */
 export function hasRole(role: AdminRole, minimum: AdminRole): boolean {
-  return ROLE_LEVEL[role] >= ROLE_LEVEL[minimum]
+  return (ROLE_LEVEL[role] ?? 0) >= (ROLE_LEVEL[minimum] ?? 99)
 }
 
 /**
@@ -343,6 +396,9 @@ export async function writeAuditLog(params: {
   actor:    AdminUser
   action:   AuditAction
   result:   AuditResult
+  module?:  string
+  ipAddress?: string | null
+  correlationId?: string | null
   target?:  { type: string; id: string }
   metadata?: Record<string, unknown>
 }): Promise<void> {
@@ -354,6 +410,9 @@ export async function writeAuditLog(params: {
       actorName: params.actor.name,
       actorRole: params.actor.role,
       action:    params.action,
+      module:    params.module,
+      ipAddress: params.ipAddress ?? null,
+      correlationId: params.correlationId ?? null,
       result:    params.result,
       target:    params.target ?? null,
       metadata:  params.metadata ?? {},

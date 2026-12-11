@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useForm } from 'react-hook-form'
@@ -15,7 +15,7 @@ import { useToast } from '@/components/ui/Toast'
 
 type Step = 'email' | 'otp' | 'password' | 'done'
 
-export default function ForgotPasswordPage() {
+function ForgotPasswordContent() {
   const router = useRouter()
   const { success, error: toastError } = useToast()
 
@@ -283,5 +283,13 @@ export default function ForgotPasswordPage() {
         </div>
       </div>
     </motion.div>
+  )
+}
+
+export default function ForgotPasswordPage() {
+  return (
+    <Suspense>
+      <ForgotPasswordContent />
+    </Suspense>
   )
 }

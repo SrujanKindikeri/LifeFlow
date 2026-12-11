@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { academicGradeSchema } from '@/lib/academic/validations'
 import {
   DEFAULT_GRADE_SCALE_10,
@@ -18,6 +19,8 @@ export async function GET(req: NextRequest) {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const semesterId = req.nextUrl.searchParams.get('semesterId')
     const [allGrades, semesters, inst] = await Promise.all([
@@ -75,6 +78,8 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const [sem, inst] = await Promise.all([
       AcademicSemester.findOne({ _id: data.semesterId, userId }),
       AcademicInstitution.findOne({ userId, isCurrent: true }).lean(),
@@ -129,6 +134,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const updated = await AcademicGrade.findOneAndUpdate(
       { _id: id, userId },
       { $set: parsed.data, $inc: { serverRevision: 1 } },
@@ -150,6 +157,8 @@ export async function DELETE(req: NextRequest) {
     const id = req.nextUrl.searchParams.get('id') ?? ''
     if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const removed = await AcademicGrade.findOneAndDelete({ _id: id, userId })
     if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     return NextResponse.json({ message: 'Deleted' })

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Sparkles, Send, Wallet, BarChart2,
   Activity, StickyNote, FolderLock, TrendingUp, AlertTriangle, RefreshCw,
+  BookOpen, Paperclip, X,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -50,6 +51,17 @@ export function AssistantClient() {
   const [lastAnswer, setLastAnswer] = useState<QaResponse | null>(null)
   const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
+
+  // ── Study Guide Mode State ─────────────────────────────────────────────────
+  const [assistantMode, setAssistantMode] = useState<'personal' | 'study_guide'>('personal')
+  const [studyFile, setStudyFile] = useState<File | null>(null)
+  const [studyText, setStudyText] = useState('')
+  const [studySourceLabel, setStudySourceLabel] = useState('')
+  const [studyCachedSourceText, setStudyCachedSourceText] = useState('')
+  const [studyExamDate, setStudyExamDate] = useState('')
+  const [studyQuestion, setStudyQuestion] = useState('')
+  const [studyAsking, setStudyAsking] = useState(false)
+  const [studyMessages, setStudyMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
 
   const loadContext = useCallback(async (selectedPeriod: AssistantPeriod) => {
     setLoading(true)
@@ -141,6 +153,56 @@ export function AssistantClient() {
     }
   }
 
+  const handleStudyAsk = async (promptText?: string) => {
+    const q = (promptText ?? studyQuestion).trim()
+    if (!q) return
+    if (!studyFile && !studyCachedSourceText.trim() && !studyText.trim()) {
+      toastError('Attach a PDF/TXT file or paste study text first.')
+      return
+    }
+    setStudyAsking(true)
+    try {
+      let res: Response
+      if (studyFile && !studyCachedSourceText) {
+        const fd = new FormData()
+        fd.append('file', studyFile)
+        fd.append('question', q)
+        if (studyExamDate) fd.append('examDate', studyExamDate)
+        fd.append('history', JSON.stringify(studyMessages.slice(-8)))
+        res = await fetch('/api/ai-assistant/study-guide', { method: 'POST', body: fd })
+      } else {
+        res = await fetch('/api/ai-assistant/study-guide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: q,
+            sourceText: studyCachedSourceText || studyText,
+            sourceLabel: studySourceLabel || studyFile?.name || 'Pasted Study Notes',
+            examDate: studyExamDate || undefined,
+            history: studyMessages.slice(-8),
+          }),
+        })
+      }
+      const data = await res.json()
+      if (!res.ok) {
+        toastError(data.error ?? 'Failed to process study guide request.')
+        return
+      }
+      if (data.sourceText) setStudyCachedSourceText(data.sourceText)
+      if (data.sourceLabel) setStudySourceLabel(data.sourceLabel)
+      setStudyMessages((prev) => [
+        ...prev,
+        { role: 'user', content: q },
+        { role: 'assistant', content: data.answer },
+      ])
+      if (!promptText) setStudyQuestion('')
+    } catch {
+      toastError('Unable to reach LifeFlow AI Study Guide.')
+    } finally {
+      setStudyAsking(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -158,6 +220,30 @@ export function AssistantClient() {
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="flex rounded-xl p-0.5 border" style={{ borderColor: 'var(--border)' }}>
+            <button
+              type="button"
+              onClick={() => setAssistantMode('personal')}
+              className="px-3 py-1 rounded-lg text-xs font-semibold transition-colors"
+              style={{
+                background: assistantMode === 'personal' ? 'var(--accent)' : 'transparent',
+                color: assistantMode === 'personal' ? '#fff' : 'var(--text-secondary)',
+              }}
+            >
+              Personal AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssistantMode('study_guide')}
+              className="px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
+              style={{
+                background: assistantMode === 'study_guide' ? 'var(--accent)' : 'transparent',
+                color: assistantMode === 'study_guide' ? '#fff' : 'var(--text-secondary)',
+              }}
+            >
+              <BookOpen size={12} /> Study Guide
+            </button>
+          </div>
           <GlassButton variant="secondary" size="sm" icon={<RefreshCw size={14} />} onClick={() => void loadContext(period)}>
             Refresh
           </GlassButton>
@@ -181,7 +267,149 @@ export function AssistantClient() {
         </GlassCard>
       )}
 
+      {/* Study Guide Mode */}
+      {assistantMode === 'study_guide' && (
+        <GlassCard className="p-5 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="text-sm font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                <BookOpen size={15} className="text-blue-500" /> AI Study Guide
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Attach a PDF/TXT or paste notes to get grounded summaries, definitions, quizzes, flashcards &amp; study plans.
+              </p>
+            </div>
+            {(studyFile || studyCachedSourceText) && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                <Paperclip size={12} />
+                <span>{studySourceLabel || studyFile?.name || 'Study Source Attached'}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudyFile(null)
+                    setStudyText('')
+                    setStudyCachedSourceText('')
+                    setStudySourceLabel('')
+                    setStudyMessages([])
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!studyCachedSourceText && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Attach PDF / TXT / MD (max 10 MB)
+                </label>
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.md"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null
+                    setStudyFile(f)
+                    if (f) {
+                      setStudySourceLabel(f.name)
+                      setStudyCachedSourceText('')
+                    }
+                  }}
+                  className="block w-full text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Optional Target Exam Date
+                </label>
+                <input
+                  type="date"
+                  value={studyExamDate}
+                  onChange={(e) => setStudyExamDate(e.target.value)}
+                  className="glass-input w-full px-3 py-1.5 rounded-xl text-xs"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <textarea
+                  rows={4}
+                  value={studyText}
+                  onChange={(e) => setStudyText(e.target.value)}
+                  placeholder="Or paste lecture notes, syllabus topics, or chapter text here…"
+                  className="glass-input w-full px-3 py-2 rounded-xl text-xs"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <input
+              value={studyQuestion}
+              onChange={(e) => setStudyQuestion(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void handleStudyAsk() }}
+              placeholder="Ask Study Guide (e.g. Summarize key points, create a quiz, explain concept)…"
+              className="glass-input flex-1 px-3.5 py-2.5 rounded-xl text-sm"
+            />
+            <GlassButton
+              variant="primary"
+              icon={<Send size={14} />}
+              loading={studyAsking}
+              onClick={() => void handleStudyAsk()}
+            >
+              Ask
+            </GlassButton>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {[
+              'Summarize this material with key takeaways',
+              'Explain the hardest concepts step by step',
+              'Extract key definitions and terminology',
+              'Create a revision checklist & 5 practice quiz questions',
+              'Generate flashcards (Question / Answer)',
+              'Build a realistic study plan from this material',
+            ].map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => {
+                  setStudyQuestion(p)
+                  void handleStudyAsk(p)
+                }}
+                className="px-3 py-1 rounded-lg text-xs glass-subtle hover:opacity-80"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+
+          {studyMessages.length > 0 && (
+            <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+              {studyMessages.map((m, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-xl p-3 text-sm ${
+                    m.role === 'user' ? 'bg-blue-500/10 ml-6' : 'glass-subtle'
+                  }`}
+                >
+                  <p className="text-[10.5px] font-semibold uppercase mb-1" style={{ color: 'var(--text-muted)' }}>
+                    {m.role === 'user' ? 'You' : 'LifeFlow AI Study Guide'}
+                  </p>
+                  {m.role === 'assistant' ? (
+                    <AiMarkdownMessage content={m.content} />
+                  ) : (
+                    <p style={{ color: 'var(--text-primary)' }}>{m.content}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+      )}
+
       {/* Ask Personal Data Question */}
+      {assistantMode === 'personal' && (
       <GlassCard className="p-5 space-y-4">
         <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
           Ask About Your Own Data
@@ -274,6 +502,7 @@ export function AssistantClient() {
           </div>
         )}
       </GlassCard>
+      )}
 
       {/* Personal Data Intelligence Cards */}
       {loading || !context ? (

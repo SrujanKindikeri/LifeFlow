@@ -25,6 +25,8 @@ export interface IPlacementOpportunity extends Document {
   companyLogoUrl?: string
   title: string
   description: string
+  responsibilities: string[]
+  additionalInstructions?: string
   roleCategory: string
   location: string
   workMode: PlacementWorkMode
@@ -64,6 +66,8 @@ const PlacementOpportunitySchema = new Schema<IPlacementOpportunity>(
     companyLogoUrl: { type: String, trim: true, maxlength: 500 },
     title: { type: String, required: true, trim: true, maxlength: 180 },
     description: { type: String, required: true, trim: true, maxlength: 8000 },
+    responsibilities: { type: [String], default: [] },
+    additionalInstructions: { type: String, trim: true, maxlength: 4000 },
     roleCategory: { type: String, trim: true, maxlength: 100, default: 'Software Engineering' },
     location: { type: String, trim: true, maxlength: 160, default: 'India' },
     workMode: { type: String, enum: ['onsite', 'hybrid', 'remote'], default: 'onsite' },

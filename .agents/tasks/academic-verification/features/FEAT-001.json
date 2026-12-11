@@ -1,0 +1,39 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Add the five new Mongoose models, extend AuditLog with new actions, extend verification-status with the new 11-state enum, and add the token-generation and rate-limit helpers that all subsequent features depend on.",
+  "status": "completed",
+  "steps": [
+    "1. Create models/VerificationRequest.ts. Fields: userId (ObjectId→User), profileId (ObjectId→AcademicProfile), requiredProfileFields (string[]), requiredDocuments (string[]), adminInstructions (string, maxlength 2000), status (enum: not_requested|request_sent|email_delivery_unconfirmed|email_delivered|link_opened|in_progress|expired|submitted_pending_review|under_review|changes_requested|verified|rejected, default not_requested, indexed), assignedAdminId (string, nullable), attemptCount (Number, default 0), timestamps: createdAt, emailSentAt, emailDeliveredAt, linkOpenedAt, submissionStartedAt, submissionCompletedAt, expiredAt — all Date|null. Use Mongoose timestamps:true for createdAt/updatedAt. Follow the singleton guard pattern from models/AcademicEmailDelivery.ts.",
+
+    "2. Create models/VerificationToken.ts. Fields: requestId (ObjectId→VerificationRequest, required, indexed), userId (ObjectId→User, required, indexed), tokenHash (string, required, unique index — SHA-256 hex of the raw token; raw token NEVER stored), expiresAt (Date, required, indexed — exactly 24h from creation), consumed (Boolean, default false), revoked (Boolean, default false). Add compound index {requestId:1, revoked:1}. TTL index on expiresAt expireAfterSeconds: 7*24*3600 (removes 7 days after expiry, not at expiry). Follow GroupBillReminderToken.ts for the hash-only pattern.",
+
+    "3. Create models/VerificationUpload.ts. Fields: requestId (ObjectId→VerificationRequest, required, indexed), userId (ObjectId→User, required, indexed), documentType (string, required, maxlength 80, e.g. 'resume_cv'|'student_id_front'|'student_id_back'|'marksheet'|'other'), storagePath (string, required, maxlength 500 — opaque key returned by getStorageService()), mimeType (string, required, maxlength 100), fileSize (Number, required, min 0), uploadedAt (Date, default Date.now), versionNumber (Number, default 1, min 1). Compound index {requestId:1, documentType:1, versionNumber:-1} for fetching latest version per doc type. Do NOT delete old versions — increment versionNumber.",
+
+    "4. Create models/VerificationSubmission.ts. Fields: requestId (ObjectId→VerificationRequest, required, unique index — one submission per request), userId (ObjectId→User, required, indexed), submittedAt (Date, default Date.now), status (enum: pending_review|under_review|approved|rejected|changes_requested, default pending_review, indexed), reviewedAt (Date|null, default null), reviewedByAdminId (string|null, default null), reviewNote (string|null, maxlength 1000, default null). Compound index {userId:1, submittedAt:-1}.",
+
+    "5. Create models/EmailDeliveryEvent.ts. Fields: requestId (ObjectId→VerificationRequest, required, indexed), userId (ObjectId→User, required, indexed), eventType (enum: sent|delivered|bounced|failed, required, indexed), timestamp (Date, required, default Date.now), providerReference (string, maxlength 256, default null). Compound index {requestId:1, timestamp:-1}. This is a lightweight event log — separate from the more detailed AcademicEmailDelivery model which covers correction request emails.",
+
+    "6. Update lib/academic/verification-status.ts. Add the 11 new VerificationRequest statuses as a second exported constant VERIFICATION_REQUEST_STATUSES (keeping the existing VERIFICATION_STATUSES unchanged so AcademicProfile is not affected): ['not_requested','request_sent','email_delivery_unconfirmed','email_delivered','link_opened','in_progress','expired','submitted_pending_review','under_review','changes_requested','verified','rejected']. Add VERIFICATION_REQUEST_STATUS_LABELS and VERIFICATION_REQUEST_STATUS_COLORS records. Add normaliseVerificationRequestStatus() following the same pattern as normaliseVerificationStatus(). Keep all existing exports intact.",
+
+    "7. Update models/AuditLog.ts. Add new AuditAction values to the union type AND the enum array in the schema: 'verification_request_sent', 'verification_link_revoked', 'verification_link_regenerated', 'verification_submission_reviewed', 'verification_approved', 'verification_rejected', 'verification_changes_requested'. These are additive additions to the existing array — do not remove any existing values.",
+
+    "8. Create lib/academic/verification-token.ts (server-only). Export: generateVerificationRequestToken(): {rawToken: string, tokenHash: string} — calls generateVerificationToken() from lib/auth/crypto.ts. Export: hashVerificationToken(raw): string|null — calls hashToken() from lib/auth/crypto.ts. Export: TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000. Export: computeTokenExpiry(now?: Date): Date — returns new Date(Date.now() + TOKEN_EXPIRY_MS). Export: isTokenValid(token: {expiresAt: Date, consumed: boolean, revoked: boolean}): boolean — returns !token.consumed && !token.revoked && token.expiresAt > new Date().",
+
+    "9. Add rate-limit helpers to lib/auth/rate-limit.ts. Add: checkVerificationTokenValidateLimit(ip: string|null, tokenHash: string): RateLimitResult — 10 attempts per 15 minutes per tokenHash, plus per-IP 20/hr. Add: checkVerificationUploadLimit(ip: string|null, tokenHash: string): RateLimitResult — 30 uploads per hour per tokenHash, plus per-IP 60/hr. Follow the existing pattern exactly (checkRateLimit + checkIpLimit helper)."
+  ],
+  "acceptance_criteria": [
+    "npm run typecheck produces zero errors after FEAT-001 changes.",
+    "npm test passes all tests in tests/academic-verification.test.ts (existing tests still pass — no regressions).",
+    "All five new models can be imported without error and their Mongoose schemas validate correctly in the existing test harness (mongodb-memory-server).",
+    "VERIFICATION_REQUEST_STATUSES has exactly 11 values; VERIFICATION_STATUSES still has exactly 7 values.",
+    "AuditLog schema accepts all 7 new action values without throwing Mongoose validation error.",
+    "isTokenValid() returns false for expired, consumed, and revoked tokens."
+  ],
+  "verification": [
+    "npm run typecheck — zero errors",
+    "npm test -- --reporter=verbose 2>&1 | grep -E '(PASS|FAIL|✓|✗)' — all existing tests pass"
+  ],
+  "blocked_reason": null,
+  "findings": "1. SPEC DISCREPANCY: FEAT-001.json acceptance criteria says VERIFICATION_REQUEST_STATUSES has 'exactly 11 values' but step 1 enum lists 12 statuses (not_requested, request_sent, email_delivery_unconfirmed, email_delivered, link_opened, in_progress, expired, submitted_pending_review, under_review, changes_requested, verified, rejected). Implemented 12 per the step definition — this is authoritative. Later FEATs should use the 12-value enum. 2. Two pre-existing typecheck errors in app/api/admin/academic-verification/[profileId]/corrections/route.ts:120 and app/api/admin/academic-verification/stats/route.ts:38 — not introduced by FEAT-001. 3. VerificationRequest model uses all 12 status values as defined in step 1. 4. VerificationToken TTL index set to expireAfterSeconds: 7*24*3600 (removes 7 days AFTER expiresAt). 5. All new models follow singleton guard pattern. 6. lib/academic/verification-token.ts is server-only. 7. Rate limit keys: verify-token:attempt:<hash>, verify-token:ip:<ip>, verify-upload:token:<hash>, verify-upload:ip:<ip>."
+}

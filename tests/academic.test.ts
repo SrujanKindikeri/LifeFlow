@@ -198,6 +198,18 @@ describe('LifeFlow Complete Academic Section (All 8 Modules)', () => {
     const userA = await createUser({ email: 'acad-a@test.com', timezone: 'Asia/Kolkata' })
     const userB = await createUser({ email: 'acad-b@test.com', timezone: 'Asia/Kolkata' })
 
+    const AcademicProfile = (await import('@/models/AcademicProfile')).default
+    await AcademicProfile.create({
+      userId: userA._id,
+      lifeFlowId: userA.publicId,
+      fullName: 'User A',
+      enrollmentNumber: 'ENR-A-001',
+      universityName: 'NIT Test',
+      degree: 'B.Tech',
+      department: 'CSE',
+      verificationStatus: 'verified',
+    })
+
     await asUser(userA)
 
     // 1. Foundation: Institution -> Semester -> Subject (+ duplicate code rejection)

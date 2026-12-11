@@ -90,10 +90,16 @@ export async function POST(req: NextRequest) {
     // NOTE: OTP fields are NOT selected here to avoid dirty-tracking ambiguity.
     // The OTP write uses findByIdAndUpdate which bypasses dirty-tracking entirely.
     const user = await User.findById(authUser.userId).select(
-      'email name passwordHash emailOtpEnabled accountStatus'
+      'email name passwordHash emailOtpEnabled accountStatus emailVerified'
     )
     if (!user || user.accountStatus !== 'active') {
       return NextResponse.json({ error: 'Account not found.' }, { status: 404 })
+    }
+    if (user.emailVerified === false) {
+      return NextResponse.json(
+        { error: 'Please verify your email address before enabling Gmail OTP.', code: 'EMAIL_NOT_VERIFIED' },
+        { status: 403 }
+      )
     }
 
     // ── Already enabled? ──────────────────────────────────────────────────────

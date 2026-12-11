@@ -1,19 +1,17 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import {
   AlertTriangle,
   Bookmark,
   Briefcase,
-  Calendar,
   CheckCircle2,
   Clock,
   ExternalLink,
+  PlusCircle,
   Search,
-  Sparkles,
 } from 'lucide-react'
-import { GlassButton } from '@/components/ui/GlassButton'
-import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
 import type { EligibilityEvaluationResult } from '@/lib/academic/placement-eligibility'
 
@@ -60,21 +58,13 @@ export function PlacementPortalSection() {
   const [opportunities, setOpportunities] = useState<StudentPlacementOpp[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [eligibilityFilter, setEligibilityFilter] = useState('all')
+  const [eligibilityFilter, setEligibilityFilter] = useState('eligible')
+  const [employmentFilter, setEmploymentFilter] = useState('all')
   const [workModeFilter, setWorkModeFilter] = useState('all')
+  const [deadlineFilter, setDeadlineFilter] = useState('all')
   const [savedOnly, setSavedOnly] = useState(false)
   const [sortBy, setSortBy] = useState('deadline')
-
-  const [selectedOpp, setSelectedOpp] = useState<StudentPlacementOpp | null>(null)
-  const [coverNote, setCoverNote] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [aiPrepLoading, setAiPrepLoading] = useState(false)
-  const [aiPrepResult, setAiPrepResult] = useState<{
-    roleFitSummary?: string
-    skillGaps?: string[]
-    recommendedActions?: string[]
-    interviewTopics?: string[]
-  } | null>(null)
+  const [submittingId, setSubmittingId] = useState<string | null>(null)
 
   const loadOpportunities = useCallback(async () => {
     setLoading(true)
@@ -82,7 +72,9 @@ export function PlacementPortalSection() {
       const qs = new URLSearchParams({
         q: search,
         eligibility: eligibilityFilter,
+        employmentType: employmentFilter,
         workMode: workModeFilter,
+        deadline: deadlineFilter,
         saved: String(savedOnly),
         sort: sortBy,
       })
@@ -95,7 +87,7 @@ export function PlacementPortalSection() {
     } finally {
       setLoading(false)
     }
-  }, [search, eligibilityFilter, workModeFilter, savedOnly, sortBy])
+  }, [search, eligibilityFilter, employmentFilter, workModeFilter, deadlineFilter, savedOnly, sortBy])
 
   useEffect(() => {
     void loadOpportunities()
@@ -103,9 +95,9 @@ export function PlacementPortalSection() {
 
   const runAction = async (
     opportunityId: string,
-    action: 'save' | 'unsave' | 'apply' | 'withdraw' | 'interested' | 'calendar_reminder',
+    action: 'save' | 'unsave' | 'track',
   ) => {
-    setSubmitting(true)
+    setSubmittingId(opportunityId)
     try {
       const res = await fetch('/api/academic/placement', {
         method: 'POST',
@@ -113,52 +105,22 @@ export function PlacementPortalSection() {
         body: JSON.stringify({
           opportunityId,
           action,
-          ...(action === 'apply' && coverNote.trim() ? { coverNote: coverNote.trim() } : {}),
         }),
       })
       const d = await res.json()
       if (!res.ok) throw new Error(d.error || 'Action failed')
-      if (action === 'calendar_reminder') {
-        success('Deadline reminder added to LifeFlow Calendar')
-      } else {
-        success(
-          action === 'apply'
-            ? 'Application submitted!'
-            : action === 'withdraw'
-              ? 'Application withdrawn'
-              : action === 'save'
-                ? 'Saved opportunity'
-                : 'Updated',
-        )
-      }
-      setCoverNote('')
+      success(
+        action === 'save'
+          ? 'Saved opportunity'
+          : action === 'unsave'
+            ? 'Removed from saved'
+            : 'Added to My Placement Tracker',
+      )
       await loadOpportunities()
-      if (selectedOpp && selectedOpp._id === opportunityId) {
-        setSelectedOpp(null)
-      }
     } catch (e) {
       toastError(e instanceof Error ? e.message : 'Request failed')
     } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const runAiCareerPrep = async (opp: StudentPlacementOpp) => {
-    setAiPrepLoading(true)
-    setAiPrepResult(null)
-    try {
-      const res = await fetch('/api/academic/ai/career', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ opportunityId: opp._id }),
-      })
-      const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'AI preparation failed')
-      setAiPrepResult(d.guidance ?? null)
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'AI Career Prep failed')
-    } finally {
-      setAiPrepLoading(false)
+      setSubmittingId(null)
     }
   }
 
@@ -167,16 +129,16 @@ export function PlacementPortalSection() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-            <Briefcase size={15} className="text-indigo-500" /> Centralized Campus Placement Drives
+            <Briefcase size={15} className="text-indigo-500" /> Available Opportunities
           </h3>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Live opportunities published by Placement Administration with automatic Academic Profile eligibility matching.
+            Published placement drives and internships matched against your verified Academic Profile.
           </p>
         </div>
       </div>
 
       {/* Search, Filters & Sorting */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
         <div className="relative lg:col-span-2">
           <Search size={13} className="absolute left-3 top-2.5 opacity-50" />
           <input
@@ -187,34 +149,53 @@ export function PlacementPortalSection() {
           />
         </div>
         <select
+          value={employmentFilter}
+          onChange={(e) => setEmploymentFilter(e.target.value)}
+          className="glass-input px-2.5 py-1.5 rounded-xl text-xs"
+        >
+          <option value="all">All Types (Jobs &amp; Internships)</option>
+          <option value="full_time">Full-Time Jobs</option>
+          <option value="internship">Internships</option>
+          <option value="intern_to_fte">Intern + FTE</option>
+        </select>
+        <select
           value={eligibilityFilter}
           onChange={(e) => setEligibilityFilter(e.target.value)}
           className="glass-input px-2.5 py-1.5 rounded-xl text-xs"
         >
-          <option value="all">All Eligibility</option>
-          <option value="eligible">Eligible Only</option>
+          <option value="eligible">Eligible Only (Default)</option>
+          <option value="all">All Published</option>
           <option value="needs_verification">Needs Verification</option>
           <option value="not_eligible">Not Eligible</option>
         </select>
         <select
-          value={workModeFilter}
-          onChange={(e) => setWorkModeFilter(e.target.value)}
+          value={deadlineFilter}
+          onChange={(e) => setDeadlineFilter(e.target.value)}
           className="glass-input px-2.5 py-1.5 rounded-xl text-xs"
         >
-          <option value="all">All Work Modes</option>
-          <option value="onsite">On-site</option>
-          <option value="hybrid">Hybrid</option>
-          <option value="remote">Remote</option>
+          <option value="all">Any Deadline</option>
+          <option value="open">Open Drives</option>
+          <option value="upcoming_7d">Due in 7 Days</option>
         </select>
         <div className="flex items-center gap-1.5">
+          <select
+            value={workModeFilter}
+            onChange={(e) => setWorkModeFilter(e.target.value)}
+            className="glass-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
+          >
+            <option value="all">All Modes</option>
+            <option value="onsite">On-site</option>
+            <option value="hybrid">Hybrid</option>
+            <option value="remote">Remote</option>
+          </select>
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             className="glass-input flex-1 px-2.5 py-1.5 rounded-xl text-xs"
           >
-            <option value="deadline">Sort: Deadline</option>
-            <option value="ctc">Sort: Package</option>
-            <option value="newest">Sort: Newest</option>
+            <option value="deadline">Deadline</option>
+            <option value="ctc">Package</option>
+            <option value="newest">Newest</option>
           </select>
           <button
             type="button"
@@ -290,15 +271,32 @@ export function PlacementPortalSection() {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={submittingId === opp._id}
                       onClick={() => void runAction(opp._id, opp.application?.saved ? 'unsave' : 'save')}
                       className={`p-1.5 rounded-lg glass-subtle ${opp.application?.saved ? 'text-indigo-600' : ''}`}
-                      title={opp.application?.saved ? 'Unsave' : 'Save'}
+                      title={opp.application?.saved ? 'Unsave' : 'Save Opportunity'}
                     >
                       <Bookmark size={12} fill={opp.application?.saved ? 'currentColor' : 'none'} />
                     </button>
-                    <GlassButton size="sm" variant="secondary" onClick={() => { setSelectedOpp(opp); setAiPrepResult(null) }}>
-                      Details & Apply
-                    </GlassButton>
+                    {opp.eligibility.status !== 'not_eligible' && (
+                      <button
+                        type="button"
+                        disabled={submittingId === opp._id}
+                        onClick={() => void runAction(opp._id, 'track')}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg glass-subtle text-[11px] font-medium hover:opacity-80"
+                        title="Add to My Placement Tracker"
+                      >
+                        <PlusCircle size={12} /> Track
+                      </button>
+                    )}
+                    <Link
+                      href={`/career/opportunities/${opp._id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 transition-colors"
+                    >
+                      View Details <ExternalLink size={11} />
+                    </Link>
                   </div>
                 </div>
               </div>
@@ -306,144 +304,6 @@ export function PlacementPortalSection() {
           })}
         </div>
       )}
-
-      {/* Opportunity Details & Application Modal */}
-      <Modal
-        isOpen={Boolean(selectedOpp)}
-        onClose={() => setSelectedOpp(null)}
-        title={selectedOpp ? `${selectedOpp.companyName} — ${selectedOpp.title}` : ''}
-        size="lg"
-      >
-        {selectedOpp && (
-          <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`px-2 py-0.5 rounded-full font-bold ${ELIGIBILITY_BADGE[selectedOpp.eligibility.status].cls}`}>
-                {ELIGIBILITY_BADGE[selectedOpp.eligibility.status].label}
-              </span>
-              {selectedOpp.ctcDisplay && <span className="font-semibold text-emerald-600">{selectedOpp.ctcDisplay}</span>}
-              <span style={{ color: 'var(--text-muted)' }}>
-                {selectedOpp.location} ({selectedOpp.workMode})
-              </span>
-            </div>
-
-            <div className="p-3 rounded-xl glass-subtle space-y-1">
-              <p className="font-semibold">Eligibility Breakdown</p>
-              <p style={{ color: 'var(--text-secondary)' }}>{selectedOpp.eligibility.summary}</p>
-              {selectedOpp.eligibility.missingSkills.length > 0 && (
-                <p className="text-amber-600">
-                  Skill gaps to prepare: {selectedOpp.eligibility.missingSkills.join(', ')}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1">
-              <p className="font-semibold">Job Description</p>
-              <p className="whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                {selectedOpp.description}
-              </p>
-            </div>
-
-            {selectedOpp.selectionProcess.length > 0 && (
-              <div>
-                <p className="font-semibold mb-1">Selection Process</p>
-                <p style={{ color: 'var(--text-secondary)' }}>{selectedOpp.selectionProcess.join(' → ')}</p>
-              </div>
-            )}
-
-            {selectedOpp.announcements.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="font-semibold">Drive Announcements</p>
-                {selectedOpp.announcements.map((a) => (
-                  <div key={a.id} className="p-2.5 rounded-xl bg-indigo-500/[0.07] border border-indigo-500/20">
-                    <p className="font-semibold">{a.title}</p>
-                    <p style={{ color: 'var(--text-secondary)' }}>{a.message}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* AI Career Prep (Nemotron) */}
-            <div className="p-3 rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold flex items-center gap-1.5">
-                  <Sparkles size={13} className="text-indigo-500" /> AI Role & Interview Prep (Nemotron)
-                </span>
-                <GlassButton size="sm" variant="secondary" loading={aiPrepLoading} onClick={() => void runAiCareerPrep(selectedOpp)}>
-                  Analyze Fit & Prep
-                </GlassButton>
-              </div>
-              {aiPrepResult && (
-                <div className="space-y-1.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  {aiPrepResult.roleFitSummary && <p>{aiPrepResult.roleFitSummary}</p>}
-                  {aiPrepResult.interviewTopics && aiPrepResult.interviewTopics.length > 0 && (
-                    <p><strong>Interview Topics:</strong> {aiPrepResult.interviewTopics.join(', ')}</p>
-                  )}
-                  {aiPrepResult.recommendedActions && aiPrepResult.recommendedActions.length > 0 && (
-                    <p><strong>Next Steps:</strong> {aiPrepResult.recommendedActions.join(' · ')}</p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2 pt-2 border-t border-black/10">
-              <textarea
-                rows={2}
-                value={coverNote}
-                onChange={(e) => setCoverNote(e.target.value)}
-                placeholder="Optional note for placement application..."
-                className="glass-input w-full px-3 py-2 rounded-xl text-xs"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-2">
-                  {selectedOpp.applicationDeadline && (
-                    <GlassButton
-                      size="sm"
-                      variant="secondary"
-                      icon={<Calendar size={12} />}
-                      onClick={() => void runAction(selectedOpp._id, 'calendar_reminder')}
-                    >
-                      Add Deadline to Calendar
-                    </GlassButton>
-                  )}
-                  {selectedOpp.applicationUrl && (
-                    <a
-                      href={selectedOpp.applicationUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-xl glass-subtle font-semibold flex items-center gap-1"
-                    >
-                      External Link <ExternalLink size={11} />
-                    </a>
-                  )}
-                </div>
-
-                <div className="flex gap-2">
-                  {selectedOpp.application && !['not_applied', 'withdrawn'].includes(selectedOpp.application.status) ? (
-                    <GlassButton
-                      size="sm"
-                      variant="secondary"
-                      loading={submitting}
-                      onClick={() => void runAction(selectedOpp._id, 'withdraw')}
-                    >
-                      Withdraw Application
-                    </GlassButton>
-                  ) : (
-                    <GlassButton
-                      size="sm"
-                      variant="primary"
-                      loading={submitting}
-                      disabled={selectedOpp.status === 'closed'}
-                      onClick={() => void runAction(selectedOpp._id, 'apply')}
-                    >
-                      {selectedOpp.status === 'closed' ? 'Drive Closed' : 'Apply Now'}
-                    </GlassButton>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </Modal>
     </div>
   )
 }

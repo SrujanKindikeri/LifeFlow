@@ -1,0 +1,7 @@
+{
+  "task_id": "task-exam-career-academic",
+  "task_description": "Implement four major features on top of LifeFlow's existing academic infrastructure: (1) Exam Preparation & Study Planner — UI pages and notifications wired to existing AcademicExam/StudySession models and scheduler; (2) Career & Placement Tracker — admin notification broadcast and admin UI for the already-modelled PlacementOpportunity/Application system; (3) Academic Profile Verification System — admin verification workflow with status field, guard helper, and notifications; (4) LifeFlow AI Study Guide — Study Guide tab inside the existing AssistantClient with a PDF/text upload endpoint using Tesseract.js. Phase 6 integrates notifications, runs build, and fixes all TypeScript errors.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

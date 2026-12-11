@@ -1,0 +1,38 @@
+{
+  "id": "FEAT-004",
+  "type": "test",
+  "description": "Write comprehensive end-to-end tests in tests/academic-verification-flow.test.ts covering the full happy path and all 12 failure/edge cases specified in the feature requirements. Depends on FEAT-001, FEAT-002, FEAT-003 for the models and service functions under test.",
+  "status": "pending",
+  "steps": [
+    "1. Create tests/academic-verification-flow.test.ts. Set up the standard test harness: vi.mock('server-only'), vi.mock('@/lib/notifications', ...) with mockSend, startDb/stopDb/clearDb (from tests/helpers/db.ts). Import all new models: VerificationRequest, VerificationToken, VerificationUpload, VerificationSubmission, EmailDeliveryEvent. Import lib/academic/verification-token.ts helpers: generateVerificationRequestToken, hashVerificationToken, isTokenValid, TOKEN_EXPIRY_MS, computeTokenExpiry. Import lib/academic/verification-request-email.ts: sendVerificationRequestEmail. Import existing helpers: User (generatePublicId), AcademicProfile, AcademicEmailDelivery, Notification.",
+
+    "2. Write helper factories in the test file: createUser(overrides), createProfile(userId, lifeFlowId, overrides) — same patterns as tests/academic-verification.test.ts. Add: createVerificationRequest(userId, profileId, overrides): creates VerificationRequest. createVerificationToken(requestId, userId, overrides): creates VerificationToken with tokenHash from generateVerificationRequestToken().",
+
+    "3. Test suite: 'VerificationToken model'. Tests: (a) generates unique tokenHash per call; (b) isTokenValid returns true for a fresh token; (c) isTokenValid returns false for expired token (expiresAt in the past); (d) isTokenValid returns false for consumed token; (e) isTokenValid returns false for revoked token; (f) token cannot be found by raw value — only by hash (verify by asserting findOne({tokenHash: rawToken}) returns null while findOne({tokenHash: hashVerificationToken(rawToken)}) returns the doc).",
+
+    "4. Test suite: 'VerificationRequest model'. Tests: (a) creates with status not_requested; (b) status transitions are valid enum values; (c) VERIFICATION_REQUEST_STATUSES has 11 members; (d) requiredDocuments and requiredProfileFields store as arrays.",
+
+    "5. Test suite: 'VerificationUpload model'. Tests: (a) stores versionNumber=1 for first upload; (b) allows multiple uploads with same documentType (versionNumber increments); (c) rejects files with versionNumber < 1.",
+
+    "6. Test suite: 'sendVerificationRequestEmail'. Tests: (a) sends email and creates EmailDeliveryEvent with eventType 'sent' on success; (b) on SMTP failure does NOT create EmailDeliveryEvent with 'sent' — creates 'failed' event; (c) email body contains the required documents list; (d) email subject is exactly 'Action Required — Complete Your LifeFlow Academic Verification'; (e) rawToken never appears in any log or error message (mock logger and assert no calls contain the token string).",
+
+    "7. Test suite: 'Happy path — full verification flow'. One integrated test sequence: (a) Create user + profile. (b) Generate VerificationRequest + VerificationToken. (c) Call GET /api/verify/[token] equivalent (simulate the token lookup + linkOpened update directly on the models): assert linkOpenedAt set, status='link_opened'. (d) Create three VerificationUpload docs (resume_cv, student_id_front, student_id_back). (e) Simulate submit: create VerificationSubmission, consume token, update VerificationRequest.status='submitted_pending_review', verify token.consumed=true. (f) Simulate admin approve: update VerificationSubmission.status='approved', VerificationRequest.status='verified', AcademicProfile.verificationStatus='verified'. (g) Assert final state: VerificationRequest.status='verified', AcademicProfile.verificationStatus='verified', VerificationToken.consumed=true.",
+
+    "8. Test suite: 'Failure and edge cases'. One test per case — test the model/service layer directly (not HTTP): (a) Expired token: create token with expiresAt = new Date(Date.now() - 1000); assert isTokenValid returns false and a submission attempt on that token would be blocked. (b) Reused token: create token, mark consumed=true; assert isTokenValid returns false. (c) Revoked token: mark revoked=true; assert isTokenValid returns false. (d) Invalid token format: hashVerificationToken('garbage') returns null; assert no VerificationToken found. (e) Upload failure rollback: mock getStorageService().upload to throw; assert no VerificationUpload document was created. (f) Oversized file (conceptual): assert file size > 10*1024*1024 would be rejected — write a pure size check helper and test it. (g) Unauthorized cross-student access: create two users+requests; loading VerificationToken for user A with tokenHash belonging to user B's token returns null (tokens are user-scoped — assert VerificationToken.userId !== otherUser._id). (h) Duplicate submission: create VerificationSubmission; attempt to create another for same requestId — assert unique index violation. (i) Email delivery failure: mock getNotificationService().send to return {ok:false, error:'SMTP rejected', errorCategory:'permanent'}; assert EmailDeliveryEvent is created with eventType='failed', VerificationRequest is NOT rolled back. (j) Admin regenerates link: create token T1; revoke T1 ($set revoked:true); create new token T2 for same requestId; assert T1.revoked=true, T2.revoked=false, isTokenValid(T1)=false, isTokenValid(T2)=true. (k) Responsive layout check: this is a visual check not automatable in Vitest — write a TODO comment in the test file noting 'Responsive layout must be verified manually in a browser at ≤375px viewport'."
+  ],
+  "acceptance_criteria": [
+    "npm test -- tests/academic-verification-flow.test.ts passes all tests.",
+    "npm test (full suite) passes — no regressions in existing tests.",
+    "The happy path test sequence reaches VerificationRequest.status='verified' and AcademicProfile.verificationStatus='verified'.",
+    "All 12 failure/edge cases have a corresponding test that asserts the correct rejection/blocking behavior.",
+    "sendVerificationRequestEmail test asserts email subject is exactly 'Action Required — Complete Your LifeFlow Academic Verification'.",
+    "npm run typecheck — zero errors."
+  ],
+  "verification": [
+    "npm test -- --reporter=verbose 2>&1 — look for 'academic-verification-flow' test suite: all tests pass",
+    "npm test -- --reporter=verbose 2>&1 — full suite: zero failures",
+    "npm run typecheck — zero errors"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

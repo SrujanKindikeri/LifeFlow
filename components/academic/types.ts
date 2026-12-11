@@ -263,6 +263,48 @@ export interface AcademicProfileItem {
   studentStatus: 'active' | 'on_leave' | 'graduated' | 'dropped_out' | 'alumni'
   gradingSystem: 'cgpa_10' | 'cgpa_4' | 'percentage' | 'letter_grade' | 'custom'
   maxGpaScale: number
+  verificationStatus?: 'not_submitted' | 'pending_verification' | 'under_review' | 'changes_requested' | 'resubmitted' | 'verified' | 'rejected'
+  submissionVersion?: number
+  verifiedVersion?: number | null
+  verificationReason?: string | null
+  correctionsRequired?: string | null
+  correctionItems?: Array<{
+    field: string
+    label: string
+    reason: string
+    instruction: string
+    additionalNotes?: string
+    resolved?: boolean
+  }>
+  verificationHistory?: Array<{
+    status: string
+    previousStatus?: string
+    profileVersion?: number
+    actionByRole: 'student' | 'admin'
+    actorName?: string
+    reason?: string
+    correctionsRequired?: string
+    at: string
+  }>
+  cvVaultDocId?: string | null
+  cvVersionHistory?: Array<{ vaultDocumentId: string; filename: string; uploadedAt: string }>
+  supportingDocuments?: Array<{
+    id: string
+    docType: string
+    label: string
+    vaultDocumentId: string
+    originalFilename: string
+    mimeType: string
+    sizeBytes: number
+    uploadedAt: string
+    version?: number
+  }>
+  documentReviews?: Array<{
+    docKey: string
+    label: string
+    status: string
+    reason?: string
+  }>
   attendanceTargetPercent: number
   idCardFrontDocId?: string | null
   idCardBackDocId?: string | null

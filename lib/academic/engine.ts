@@ -348,9 +348,14 @@ export function computeNextSm2Schedule(
 export interface StudySessionLike {
   subjectId?: string | null
   subjectName?: string
+  topic?: string
   date: string // YYYY-MM-DD
+  startTime?: string
   durationMinutes: number
+  plannedMinutes?: number
   breakMinutes?: number
+  completed?: boolean
+  interruptions?: number
   mode?: 'focus' | 'manual' | 'revision'
 }
 
@@ -362,53 +367,129 @@ export function summarizeStudyAnalytics(
   const [y, m, d] = todayYmd.split('-').map(Number)
   const weekStartDt = new Date(Date.UTC(y, m - 1, d - 6))
   const weekStartYmd = `${weekStartDt.getUTCFullYear()}-${String(weekStartDt.getUTCMonth() + 1).padStart(2, '0')}-${String(weekStartDt.getUTCDate()).padStart(2, '0')}`
+  const twoWeeksStartDt = new Date(Date.UTC(y, m - 1, d - 13))
+  const twoWeeksStartYmd = `${twoWeeksStartDt.getUTCFullYear()}-${String(twoWeeksStartDt.getUTCMonth() + 1).padStart(2, '0')}-${String(twoWeeksStartDt.getUTCDate()).padStart(2, '0')}`
 
   let totalMinutes = 0
   let todayMinutes = 0
   let weekMinutes = 0
   let totalBreakMinutes = 0
-  const bySubject = new Map<string, { subjectId: string; name: string; minutes: number; sessions: number }>()
+  let plannedMinutesTotal = 0
+  let completedSessionsCount = 0
+  let totalInterruptions = 0
+
+  const bySubject = new Map<string, { subjectId: string; name: string; minutes: number; plannedMinutes: number; sessions: number }>()
   const byDate = new Map<string, number>()
+  const periodBuckets: Record<'morning' | 'afternoon' | 'evening' | 'night', number> = {
+    morning: 0,
+    afternoon: 0,
+    evening: 0,
+    night: 0,
+  }
+  const activeDaysLast14 = new Set<string>()
+  const topicsStudied = new Set<string>()
 
   for (const s of subjects) {
-    bySubject.set(s._id, { subjectId: s._id, name: s.name, minutes: 0, sessions: 0 })
+    bySubject.set(s._id, { subjectId: s._id, name: s.name, minutes: 0, plannedMinutes: 0, sessions: 0 })
   }
 
   for (const s of sessions) {
     const mins = Math.max(0, Number(s.durationMinutes) || 0)
+    const planned = Math.max(0, Number(s.plannedMinutes) || 0)
     const brk = Math.max(0, Number(s.breakMinutes) || 0)
     totalMinutes += mins
+    plannedMinutesTotal += planned
     totalBreakMinutes += brk
+    if (s.completed !== false) completedSessionsCount++
+    totalInterruptions += Math.max(0, Number(s.interruptions) || 0)
+    if (s.topic?.trim()) topicsStudied.add(s.topic.trim())
+
     if (s.date === todayYmd) todayMinutes += mins
     if (s.date >= weekStartYmd && s.date <= todayYmd) weekMinutes += mins
+    if (s.date >= twoWeeksStartYmd && s.date <= todayYmd && mins > 0) {
+      activeDaysLast14.add(s.date)
+    }
     byDate.set(s.date, (byDate.get(s.date) ?? 0) + mins)
+
+    if (s.startTime && /^\d{2}:\d{2}$/.test(s.startTime)) {
+      const hr = Number(s.startTime.slice(0, 2))
+      if (hr >= 5 && hr < 12) periodBuckets.morning += mins
+      else if (hr >= 12 && hr < 17) periodBuckets.afternoon += mins
+      else if (hr >= 17 && hr < 22) periodBuckets.evening += mins
+      else periodBuckets.night += mins
+    }
 
     const sid = s.subjectId || '__general__'
     const existing = bySubject.get(sid) ?? {
       subjectId: sid,
       name: s.subjectName || 'General Study',
       minutes: 0,
+      plannedMinutes: 0,
       sessions: 0,
     }
     existing.minutes += mins
+    existing.plannedMinutes += planned
     existing.sessions++
     bySubject.set(sid, existing)
   }
 
   const subjectDistribution = Array.from(bySubject.values()).sort((a, b) => b.minutes - a.minutes)
   const lowAttentionSubjects = subjects
-    .map((sub) => bySubject.get(sub._id) ?? { subjectId: sub._id, name: sub.name, minutes: 0, sessions: 0 })
+    .map((sub) => bySubject.get(sub._id) ?? { subjectId: sub._id, name: sub.name, minutes: 0, plannedMinutes: 0, sessions: 0 })
     .sort((a, b) => a.minutes - b.minutes)
     .slice(0, 3)
+
+  const focusConsistencyPercent = Math.round((activeDaysLast14.size / 14) * 100)
+  const productivePeriods = (
+    [
+      { period: 'Morning (05:00–12:00)', minutes: periodBuckets.morning },
+      { period: 'Afternoon (12:00–17:00)', minutes: periodBuckets.afternoon },
+      { period: 'Evening (17:00–22:00)', minutes: periodBuckets.evening },
+      { period: 'Night (22:00–05:00)', minutes: periodBuckets.night },
+    ] as const
+  )
+    .filter((p) => p.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes)
+
+  const behindAreas = subjectDistribution
+    .filter((s) => (s.plannedMinutes > 0 && s.minutes < s.plannedMinutes) || (s.sessions === 0 && subjects.length > 0))
+    .slice(0, 3)
+
+  const recommendations: string[] = []
+  if (sessions.length === 0) {
+    recommendations.push('Start a 25–50 minute focus session to begin building your personal study baseline.')
+  } else {
+    if (focusConsistencyPercent < 50) {
+      recommendations.push(`You studied on ${activeDaysLast14.size} of the last 14 days (${focusConsistencyPercent}%). Short 25-minute daily sessions can improve consistency.`)
+    }
+    if (productivePeriods.length > 0) {
+      recommendations.push(`Based on recorded sessions, your highest study volume is during ${productivePeriods[0].period}.`)
+    }
+    if (behindAreas.length > 0) {
+      recommendations.push(`Subjects needing catch-up: ${behindAreas.map((b) => b.name).join(', ')}.`)
+    }
+    if (plannedMinutesTotal > 0 && totalMinutes < plannedMinutesTotal) {
+      recommendations.push(`Completed ${totalMinutes}m of ${plannedMinutesTotal}m planned study time. Consider splitting remaining topics into smaller blocks.`)
+    }
+  }
 
   return {
     totalMinutes,
     todayMinutes,
     weekMinutes,
     totalBreakMinutes,
+    plannedMinutesTotal,
+    completedSessionsCount,
+    totalInterruptions,
+    topicsStudiedCount: topicsStudied.size,
+    focusConsistencyPercent,
+    activeDaysLast14: activeDaysLast14.size,
     sessionCount: sessions.length,
     subjectDistribution,
     lowAttentionSubjects,
+    productivePeriods,
+    behindAreas,
+    recommendations,
     dailyTotals: Array.from(byDate.entries())
       .map(([date, minutes]) => ({ date, minutes }))
       .sort((a, b) => a.date.localeCompare(b.date)),

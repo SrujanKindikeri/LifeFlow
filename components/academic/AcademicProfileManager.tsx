@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Award,
   Building2,
@@ -44,6 +44,49 @@ export function AcademicProfileManager({
   const { success, error: toastError } = useToast()
   const [saving, setSaving] = useState(false)
   const [uploadingSide, setUploadingSide] = useState<'front' | 'back' | null>(null)
+  const [uploadingCv, setUploadingCv] = useState(false)
+  const [submittingVerify, setSubmittingVerify] = useState(false)
+  const [uploadingDoc, setUploadingDoc] = useState(false)
+  const [newDocType, setNewDocType] = useState('marksheet_10th')
+  const [newDocLabel, setNewDocLabel] = useState('')
+  const [correctionDrafts, setCorrectionDrafts] = useState<Record<string, string>>({})
+  const [savingCorrections, setSavingCorrections] = useState(false)
+  const [correctionDirty, setCorrectionDirty] = useState(false)
+
+  useEffect(() => {
+    if (!correctionDirty) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [correctionDirty])
+
+  const saveCorrectionDraft = async () => {
+    if (Object.keys(correctionDrafts).length === 0) return
+    setSavingCorrections(true)
+    try {
+      const payload: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(correctionDrafts)) {
+        payload[k] = k === 'expectedGraduationYear' ? Number(v) : v
+      }
+      const res = await fetch('/api/academic/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update_details', data: payload }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Failed to save draft')
+      success('Correction draft saved')
+      setCorrectionDirty(false)
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Save failed')
+    } finally {
+      setSavingCorrections(false)
+    }
+  }
   const [changeInstModal, setChangeInstModal] = useState(false)
   const [prevSemModal, setPrevSemModal] = useState(false)
   const [prevRecModal, setPrevRecModal] = useState(false)
@@ -276,8 +319,329 @@ export function AcademicProfileManager({
     }
   }
 
+  async function handleCvUpload(file: File | undefined) {
+    if (!file) return
+    setUploadingCv(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await fetch('/api/academic/profile/cv', { method: 'POST', body: fd })
+      const d = await res.json()
+      if (!res.ok) throw new Error(d.error || 'CV upload failed')
+      success('CV saved in Document Vault and linked to your Academic Profile')
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'CV upload failed')
+    } finally {
+      setUploadingCv(false)
+    }
+  }
+
+  async function submitForVerification() {
+    setSubmittingVerify(true)
+    try {
+      const res = await fetch('/api/academic/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'submit_for_verification' }),
+      })
+      const d = await res.json()
+      if (!res.ok) throw new Error(d.error || 'Submission failed')
+      success(
+        verStatus === 'changes_requested' || verStatus === 'rejected'
+          ? 'Academic Profile resubmitted for verification'
+          : 'Academic Profile submitted for admin verification',
+      )
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Failed to submit profile')
+    } finally {
+      setSubmittingVerify(false)
+    }
+  }
+
+  const verStatus = profile.verificationStatus || 'not_submitted'
+  const correctionMap = new Map((profile.correctionItems ?? []).map((c) => [c.field, c]))
+
+  const handleSupportingDocUpload = async (file?: File, replaceId?: string, docTypeOverride?: string, labelOverride?: string) => {
+    if (!file) return
+    setUploadingDoc(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('docType', docTypeOverride || newDocType)
+      if (labelOverride || newDocLabel.trim()) fd.append('label', labelOverride || newDocLabel.trim())
+      if (replaceId) fd.append('replaceId', replaceId)
+      const res = await fetch('/api/academic/profile/documents', { method: 'POST', body: fd })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Document upload failed')
+      success(replaceId ? 'Replacement document uploaded (awaiting review)' : 'Supporting document uploaded')
+      setNewDocLabel('')
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Upload failed')
+    } finally {
+      setUploadingDoc(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
+      {/* Verification & CV Card */}
+      <div className="glass rounded-2xl p-5 space-y-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-sm font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <UserCheck size={15} /> Academic Profile Verification &amp; CV
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Status:{' '}
+              <strong className="capitalize">{verStatus.replace(/_/g, ' ')}</strong>
+              {profile.submissionVersion ? ` · Submission v${profile.submissionVersion}` : ''}
+              {verStatus !== 'verified' && ' — Verified status unlocks Exams, Study Analytics & Placement modules.'}
+            </p>
+            {profile.correctionsRequired && (
+              <p className="text-xs text-amber-600 mt-1">
+                Corrections requested: {profile.correctionsRequired}
+              </p>
+            )}
+            {verStatus === 'rejected' && profile.verificationReason && (
+              <p className="text-xs text-rose-600 mt-1">
+                Reason: {profile.verificationReason}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
+              <Upload size={12} />
+              {uploadingCv ? 'Uploading CV…' : profile.cvVaultDocId ? 'Update CV (PDF/DOCX)' : 'Upload CV (PDF/DOCX)'}
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx"
+                className="hidden"
+                disabled={uploadingCv}
+                onChange={(e) => void handleCvUpload(e.target.files?.[0])}
+              />
+            </label>
+            {profile.cvVaultDocId && (
+              <a
+                href="/api/academic/profile/cv?preview=1"
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold border"
+                style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+              >
+                View Current CV
+              </a>
+            )}
+            {verStatus !== 'verified' &&
+              verStatus !== 'pending_verification' &&
+              verStatus !== 'under_review' &&
+              verStatus !== 'resubmitted' && (
+              <GlassButton
+                size="sm"
+                variant="primary"
+                loading={submittingVerify}
+                onClick={() => void submitForVerification()}
+              >
+                {verStatus === 'changes_requested' || verStatus === 'rejected'
+                  ? 'Resubmit for Verification'
+                  : 'Submit for Verification'}
+              </GlassButton>
+            )}
+          </div>
+        </div>
+
+        {/* Highlighted Field-Level Correction Workspace */}
+        {verStatus === 'changes_requested' && profile.correctionItems && profile.correctionItems.length > 0 && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-amber-800 dark:text-amber-200">
+                  Action Required — Corrections Requested ({profile.correctionItems.length})
+                </p>
+                <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                  Update the requested fields or upload replacement documents below, save your draft, and click Resubmit for Verification.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {correctionDirty && (
+                  <GlassButton size="sm" variant="secondary" loading={savingCorrections} onClick={() => void saveCorrectionDraft()}>
+                    Save Draft
+                  </GlassButton>
+                )}
+                <GlassButton size="sm" variant="primary" loading={submittingVerify} onClick={() => void submitForVerification()}>
+                  Resubmit for Verification
+                </GlassButton>
+              </div>
+            </div>
+            <ul className="space-y-2.5">
+              {profile.correctionItems.map((c, idx) => {
+                const isDoc = ['resume', 'id_card_front', 'id_card_back'].includes(c.field) || c.field.startsWith('supporting:')
+                const currentFieldVal = correctionDrafts[c.field] ?? String((profile as unknown as Record<string, unknown>)[c.field] ?? '')
+                return (
+                  <li key={idx} className="rounded-lg bg-background/80 p-3 border border-amber-500/30 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-foreground">{c.label}</p>
+                        <p className="text-amber-700 dark:text-amber-300">Reason: {c.reason}</p>
+                        <p className="text-muted-foreground">Instructions: {c.instruction}</p>
+                      </div>
+                      {c.field === 'resume' && (
+                        <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-[11px] font-semibold shrink-0">
+                          <Upload size={11} /> Upload New CV
+                          <input type="file" accept=".pdf,.doc,.docx" className="hidden" onChange={(e) => void handleCvUpload(e.target.files?.[0])} />
+                        </label>
+                      )}
+                      {c.field.startsWith('supporting:') && (
+                        <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-[11px] font-semibold shrink-0">
+                          <Upload size={11} /> Replace Document
+                          <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                            className="hidden"
+                            onChange={(e) => {
+                              const sid = c.field.replace('supporting:', '')
+                              const existing = (profile.supportingDocuments ?? []).find((s) => s.id === sid)
+                              void handleSupportingDocUpload(e.target.files?.[0], sid, existing?.docType || 'other', existing?.label || c.label)
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                    {!isDoc && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={currentFieldVal}
+                          onChange={(e) => {
+                            setCorrectionDrafts((prev) => ({ ...prev, [c.field]: e.target.value }))
+                            setCorrectionDirty(true)
+                          }}
+                          placeholder={`Update ${c.label}`}
+                          className="glass-input flex-1 px-2.5 py-1.5 rounded-lg text-xs"
+                        />
+                        <GlassButton size="sm" variant="secondary" loading={savingCorrections} onClick={() => void saveCorrectionDraft()}>
+                          Save
+                        </GlassButton>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+
+        {/* Supporting Academic Documents (Marksheets, Identity, Certificates) */}
+        <div className="rounded-xl border border-black/[0.06] dark:border-white/[0.08] p-3.5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-bold" style={{ color: 'var(--text-primary)' }}>Supporting Academic Documents</p>
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Upload 10th/12th/Semester marksheets, identity proof, or certificates for admin verification.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={newDocType}
+                onChange={(e) => setNewDocType(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-lg text-xs"
+              >
+                <option value="marksheet_10th">10th Marksheet</option>
+                <option value="marksheet_12th">12th Marksheet</option>
+                <option value="marksheet_semester">Semester Marksheet</option>
+                <option value="identity_document">Identity Document</option>
+                <option value="diploma_certificate">Diploma Document</option>
+                <option value="degree_certificate">Degree Certificate</option>
+                <option value="internship_certificate">Internship Certificate</option>
+                <option value="course_certificate">Course Certificate</option>
+                <option value="other">Other Supporting Doc</option>
+              </select>
+              <input
+                value={newDocLabel}
+                onChange={(e) => setNewDocLabel(e.target.value)}
+                placeholder="Label (optional)"
+                className="glass-input px-2.5 py-1.5 rounded-lg text-xs w-32"
+              />
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
+                <Upload size={12} />
+                {uploadingDoc ? 'Uploading…' : 'Upload Doc'}
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                  className="hidden"
+                  disabled={uploadingDoc}
+                  onChange={(e) => void handleSupportingDocUpload(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+          </div>
+
+          {profile.supportingDocuments && profile.supportingDocuments.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {profile.supportingDocuments.map((sd) => {
+                const rev = (profile.documentReviews ?? []).find((r) => r.docKey === `supporting:${sd.id}`)
+                return (
+                  <div key={sd.id} className="rounded-lg bg-black/[0.02] dark:bg-white/[0.03] p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold truncate">{sd.label} (v{sd.version ?? 1})</p>
+                      <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {sd.originalFilename}
+                        {rev ? ` · ${rev.status.replace(/_/g, ' ')}` : ''}
+                      </p>
+                      {rev?.reason && <p className="text-[10px] text-amber-600 truncate">{rev.reason}</p>}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={`/api/academic/profile/documents?docId=${sd.vaultDocumentId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2 py-1 rounded-lg border text-[11px] font-semibold"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        View
+                      </a>
+                      <label className="cursor-pointer px-2 py-1 rounded-lg border text-[11px] font-semibold" style={{ borderColor: 'var(--border)' }}>
+                        Replace
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                          className="hidden"
+                          disabled={uploadingDoc}
+                          onChange={(e) => void handleSupportingDocUpload(e.target.files?.[0], sd.id, sd.docType, sd.label)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Verification & Submission History */}
+        {profile.verificationHistory && profile.verificationHistory.length > 0 && (
+          <details className="pt-1 text-xs">
+            <summary className="cursor-pointer font-semibold text-muted-foreground hover:text-foreground">
+              Verification &amp; Submission History ({profile.verificationHistory.length})
+            </summary>
+            <div className="mt-2 space-y-1.5 max-h-40 overflow-y-auto">
+              {[...profile.verificationHistory].reverse().map((h, idx) => (
+                <div key={idx} className="flex items-center justify-between rounded-lg bg-black/[0.02] dark:bg-white/[0.03] px-3 py-1.5">
+                  <span>
+                    <strong className="uppercase">{h.status.replace(/_/g, ' ')}</strong>
+                    {h.profileVersion ? ` (v${h.profileVersion})` : ''}
+                    {h.reason ? ` — ${h.reason}` : ''}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">{new Date(h.at).toLocaleDateString()}</span>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+        {void correctionMap}
+      </div>
       {/* Institution Summary & Actions */}
       <div className="glass rounded-2xl p-5 flex items-start justify-between gap-4 flex-wrap">
         <div>

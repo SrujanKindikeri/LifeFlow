@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
 import {
   getSession,
+  initializeAuthenticatedSession,
   isMobileClientRequest,
   sealSessionData,
   setPendingTwoFactorSession,
@@ -25,6 +26,7 @@ import logger from '@/lib/logger'
 import { resolveClientIp, isValidIp } from '@/lib/ip'
 import { parseUserAgent } from '@/lib/useragent'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
+import { writeAuditLog } from '@/lib/admin-auth'
 
 async function issueMandatoryLoginOtpChallenge(params: {
   userId: string
@@ -143,16 +145,29 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
 
-    const parsed = loginSchema.safeParse(body)
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0].message },
-        { status: 400 }
-      )
-    }
+    const rawIdentifier = typeof body?.email === 'string' ? body.email.trim() : ''
+    const isStaffLoginId = /^LF-[A-Z0-9-]+$/i.test(rawIdentifier)
 
-    const { email, password } = parsed.data
-    const normalizedEmail = email.toLowerCase()
+    let normalizedEmail = ''
+    let password = ''
+
+    if (isStaffLoginId) {
+      if (typeof body?.password !== 'string' || body.password.length < 1) {
+        return NextResponse.json({ error: 'Password is required' }, { status: 400 })
+      }
+      normalizedEmail = rawIdentifier.toLowerCase()
+      password = body.password
+    } else {
+      const parsed = loginSchema.safeParse(body)
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0].message },
+          { status: 400 }
+        )
+      }
+      normalizedEmail = parsed.data.email.toLowerCase()
+      password = parsed.data.password
+    }
 
     // ── Rate limiting by IP and account ──────────────────────────────────────
     const rateResult = checkLoginLimit(ip, normalizedEmail)
@@ -165,24 +180,105 @@ export async function POST(req: NextRequest) {
 
     await connectDB()
 
-    // ── Admin credential check (mandatory Email OTP before admin session) ────
+    // ── Admin & Staff credential check (mandatory Gmail OTP before admin session) ──
     try {
       const AdminUser = (await import('@/models/AdminUser')).default
-      const adminCandidate = await AdminUser.findOne({ email: normalizedEmail })
+      const adminQuery = isStaffLoginId
+        ? { loginId: rawIdentifier.toUpperCase() }
+        : { email: normalizedEmail }
+      const adminCandidate = await AdminUser.findOne(adminQuery)
         .select('+passwordHash')
-        .lean<{ _id: unknown; name: string; email: string; passwordHash: string; role: string; isActive: boolean } | null>()
+        .lean<{
+          _id: unknown
+          name: string
+          email: string
+          loginId?: string
+          passwordHash?: string
+          role: string
+          status?: string
+          isActive: boolean
+        } | null>()
 
       if (adminCandidate) {
-        const adminValid = await bcrypt.compare(password, adminCandidate.passwordHash)
-        if (adminValid && adminCandidate.isActive) {
-          return await issueMandatoryLoginOtpChallenge({
-            userId: String(adminCandidate._id),
-            accountType: 'admin',
-            name: adminCandidate.name,
-            email: adminCandidate.email,
-            req,
-          })
+        const actorSnap = {
+          adminId: String(adminCandidate._id),
+          name: adminCandidate.name,
+          email: adminCandidate.email,
+          role: adminCandidate.role,
         }
+
+        if (adminCandidate.status === 'pending_activation') {
+          await writeAuditLog({
+            actor: actorSnap,
+            action: 'admin_login_failed',
+            module: 'auth',
+            ipAddress: _securityIp,
+            result: 'failure',
+            metadata: { reason: 'pending_activation' },
+          })
+          return NextResponse.json(
+            {
+              error: 'Your staff account is pending activation. Please complete setup using your activation email.',
+              code: 'ACCOUNT_PENDING_ACTIVATION',
+            },
+            { status: 403 }
+          )
+        }
+
+        if (!adminCandidate.isActive || (adminCandidate.status && adminCandidate.status !== 'active')) {
+          await writeAuditLog({
+            actor: actorSnap,
+            action: 'admin_login_failed',
+            module: 'auth',
+            ipAddress: _securityIp,
+            result: 'failure',
+            metadata: { reason: `account_${adminCandidate.status ?? 'inactive'}` },
+          })
+          return NextResponse.json(
+            {
+              error: 'Your staff account has been suspended or revoked. Please contact Super Admin.',
+              code: 'ACCOUNT_SUSPENDED',
+            },
+            { status: 403 }
+          )
+        }
+
+        const adminValid = Boolean(adminCandidate.passwordHash) && (await bcrypt.compare(password, adminCandidate.passwordHash!))
+        if (!adminValid) {
+          void AdminUser.findByIdAndUpdate(adminCandidate._id, { lastFailedLoginAt: new Date() }).exec()
+          await writeAuditLog({
+            actor: actorSnap,
+            action: 'admin_login_failed',
+            module: 'auth',
+            ipAddress: _securityIp,
+            result: 'failure',
+            metadata: { reason: 'bad_password' },
+          })
+          return NextResponse.json(
+            { error: 'Invalid email or password' },
+            { status: 401 }
+          )
+        }
+
+        await writeAuditLog({
+          actor: actorSnap,
+          action: 'admin_otp_requested',
+          module: 'auth',
+          ipAddress: _securityIp,
+          result: 'success',
+          metadata: { role: adminCandidate.role },
+        })
+
+        return await issueMandatoryLoginOtpChallenge({
+          userId: String(adminCandidate._id),
+          accountType: 'admin',
+          name: adminCandidate.name,
+          email: adminCandidate.email,
+          req,
+        })
+      }
+      if (isStaffLoginId) {
+        return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
       }
     } catch (adminErr) {
       logger.warn('[login] Admin check skipped', {
@@ -282,13 +378,47 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // ── Mandatory Email OTP for all normal users ─────────────────────────────
-    return await issueMandatoryLoginOtpChallenge({
+    // ── Optional Email OTP for normal users ──────────────────────────────────
+    if (user.emailOtpEnabled || user.twoFactorEnabled) {
+      return await issueMandatoryLoginOtpChallenge({
+        userId: user._id.toString(),
+        accountType: 'user',
+        name: user.name,
+        email: user.email,
+        req,
+      })
+    }
+
+    const session = await getSession()
+    initializeAuthenticatedSession(session, {
       userId: user._id.toString(),
-      accountType: 'user',
       name: user.name,
       email: user.email,
-      req,
+      emailVerified: true,
+    })
+    await session.save()
+
+    void recordSecurityEvent({
+      userId: user._id.toString(),
+      publicId: user.publicId,
+      eventType: 'login_success',
+      outcome: 'success',
+      ip: _securityIp,
+      ipSource: _securityIpSource,
+      deviceCategory: _parsedUa.deviceCategory,
+      browser: _parsedUa.browser,
+      metadata: { method: 'password' },
+    })
+
+    const sessionToken = isMobileClientRequest(req.headers)
+      ? await sealSessionData(session, req.headers)
+      : undefined
+
+    return NextResponse.json({
+      twoFactorRequired: false,
+      redirectTo: '/app/dashboard',
+      user: { name: user.name, email: user.email },
+      ...(sessionToken ? { sessionToken } : {}),
     })
   } catch (error) {
     logger.error('[login]', {

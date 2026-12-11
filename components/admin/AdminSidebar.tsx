@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, Bell, RefreshCw, Activity,
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
   UserCog, Settings, LogOut, Layers, Wallet, GraduationCap,
-  UserCircle, Terminal, UserSearch,
+  UserCircle, Terminal, UserSearch, Briefcase, KeyRound,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -43,7 +43,9 @@ const NAV_GROUPS = [
   {
     label: 'Operations',
     items: [
-      { href: '/admin/notifications', icon: Bell,         label: 'Notifications',  roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/academic-verification', icon: Shield,   label: 'Academic Verification', roles: ['super_admin', 'admin', 'academic_reviewer'] },
+      { href: '/admin/placement',             icon: Briefcase, label: 'Placement Management', roles: ['super_admin', 'admin', 'placement_admin'] },
+      { href: '/admin/notifications', icon: Bell,           label: 'Notifications',        roles: ['super_admin', 'admin', 'support'] },
       { href: '/admin/sync',          icon: RefreshCw,    label: 'Data Sync',      roles: ['super_admin', 'admin'] },
       { href: '/admin/announcements', icon: Megaphone,    label: 'Announcements',  roles: ['super_admin', 'admin'] },
       { href: '/admin/support',       icon: HeadphonesIcon, label: 'Support',      roles: ['super_admin', 'admin', 'support'] },
@@ -55,7 +57,8 @@ const NAV_GROUPS = [
       { href: '/admin/security',         icon: Shield,      label: 'Security',       roles: ['super_admin', 'admin'] },
       { href: '/admin/audit-logs',       icon: FileText,    label: 'Audit Logs',     roles: ['super_admin', 'admin', 'auditor'] },
       { href: '/admin/health',           icon: Server,      label: 'System Health',  roles: ['super_admin', 'admin', 'auditor'] },
-      { href: '/admin/admin-management', icon: UserCog,     label: 'Admin Mgmt',     roles: ['super_admin'] },
+      { href: '/admin/admin-management', icon: UserCog,     label: 'Staff Management', roles: ['super_admin'] },
+      { href: '/admin/roles',            icon: KeyRound,    label: 'Roles & Perms',    roles: ['super_admin'] },
       { href: '/admin/settings',         icon: Settings,    label: 'Settings',       roles: ['super_admin'] },
       { href: '/admin/analytics',        icon: Activity,    label: 'Analytics',      roles: ['super_admin', 'admin'] },
     ],
@@ -68,20 +71,22 @@ const NAV_GROUPS = [
   },
 ]
 
-const ROLE_LABELS: Record<AdminRole, string> = {
-  super_admin:     'Super Admin',
-  admin:           'Admin',
-  placement_admin: 'Placement Admin',
-  support:         'Support',
-  auditor:         'Auditor',
+const ROLE_LABELS: Record<string, string> = {
+  super_admin:       'Super Admin',
+  admin:             'Admin',
+  placement_admin:   'Placement Admin',
+  academic_reviewer: 'Academic Reviewer',
+  support:           'Support',
+  auditor:           'Auditor',
 }
 
-const ROLE_COLORS: Record<AdminRole, string> = {
-  super_admin:     '#dc2626',
-  admin:           '#2563eb',
-  placement_admin: '#7c3aed',
-  support:         '#16a34a',
-  auditor:         '#d97706',
+const ROLE_COLORS: Record<string, string> = {
+  super_admin:       '#dc2626',
+  admin:             '#2563eb',
+  placement_admin:   '#7c3aed',
+  academic_reviewer: '#0891b2',
+  support:           '#16a34a',
+  auditor:           '#d97706',
 }
 
 export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {

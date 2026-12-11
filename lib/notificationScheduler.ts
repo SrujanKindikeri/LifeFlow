@@ -4508,6 +4508,17 @@ export async function runNotificationScheduler(
     }
   }
 
+  try {
+    const { processAcademicAndPlacementNotifications } = await import('@/lib/academic/notifications')
+    const acadRes = await processAcademicAndPlacementNotifications(new Date())
+    result.totalSent += acadRes.sent
+    result.errors.push(...acadRes.errors)
+  } catch (err: unknown) {
+    result.errors.push(
+      `Academic/Placement notifications: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+
   result.durationMs = Date.now() - t0
 
   logger.info('[notifScheduler] Run complete', {

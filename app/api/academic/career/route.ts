@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { careerItemSchema } from '@/lib/academic/validations'
 import { serializeDoc, syncAcademicCalendarEvent, verifyOwnedVaultDocs } from '@/lib/academic/server'
 import CareerItem from '@/models/CareerItem'
@@ -11,6 +12,8 @@ export async function GET(req: NextRequest) {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const kind = req.nextUrl.searchParams.get('kind')
     const query: Record<string, unknown> = { userId }
@@ -50,6 +53,8 @@ export async function POST(req: NextRequest) {
 
     const { syncInterviewToCalendar, vaultDocumentId, ...rest } = parsed.data
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     let verifiedVaultId: string | null = null
     if (vaultDocumentId) {
@@ -102,6 +107,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const existing = await CareerItem.findOne({ _id: id, userId })
     if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -148,6 +155,8 @@ export async function DELETE(req: NextRequest) {
     const id = req.nextUrl.searchParams.get('id') ?? ''
     if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const removed = await CareerItem.findOneAndDelete({ _id: id, userId })
     if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (removed.linkedCalendarEventId && isValidObjectId(removed.linkedCalendarEventId)) {

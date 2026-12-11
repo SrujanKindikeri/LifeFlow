@@ -5,6 +5,10 @@ import { requireAuth } from '@/lib/session'
 import { DEFAULT_GRADE_SCALE_4, DEFAULT_GRADE_SCALE_10 } from '@/lib/academic/engine'
 import { serializeDoc } from '@/lib/academic/server'
 import {
+  dispatchVerificationEmailAndInApp,
+  notifyAcademicReviewersOfSubmission,
+} from '@/lib/academic/verification-notifications'
+import {
   academicProfileCompleteSchema,
   academicProfileDraftSchema,
   academicSemesterSchema,
@@ -136,6 +140,37 @@ async function syncFoundationForProfile(
   return { institution: inst, semester: sem }
 }
 
+function sanitizeStudentProfileView(serialized: Record<string, unknown> | null) {
+  if (!serialized) return null
+  const copy = { ...serialized }
+  delete copy.internalAdminNotes
+  return copy
+}
+
+const VERIFICATION_SENSITIVE_FIELDS = [
+  'fullName',
+  'enrollmentNumber',
+  'universityName',
+  'degree',
+  'department',
+  'branch',
+  'idCardFrontDocId',
+  'cvVaultDocId',
+] as const
+
+function hasVerificationSensitiveChanges(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): boolean {
+  for (const field of VERIFICATION_SENSITIVE_FIELDS) {
+    if (incoming[field] === undefined) continue
+    const prevVal = existing[field] ? String(existing[field]).trim() : ''
+    const nextVal = incoming[field] ? String(incoming[field]).trim() : ''
+    if (prevVal !== nextVal) return true
+  }
+  return false
+}
+
 export async function GET() {
   try {
     const { userId } = await requireAuth({ skipActivityUpdate: true })
@@ -147,7 +182,7 @@ export async function GET() {
       AcademicSemester.findOne({ userId, isActive: true }).lean(),
     ])
 
-    const serializedProfile = profileDoc ? serializeDoc(profileDoc) : null
+    const serializedProfile = profileDoc ? sanitizeStudentProfileView(serializeDoc(profileDoc)) : null
     const idCards = await resolveIdCardMeta(userId, serializedProfile)
 
     return NextResponse.json({
@@ -220,6 +255,38 @@ export async function PUT(req: NextRequest) {
       onboardingCompleted: finalize ? true : Boolean(existing?.onboardingCompleted),
       completedAt: finalize ? (existing?.completedAt ?? now) : existing?.completedAt ?? null,
     }
+    delete updateFields.verificationStatus
+    delete updateFields.submissionVersion
+    delete updateFields.verifiedVersion
+    delete updateFields.reviewedAt
+    delete updateFields.reviewedByAdminId
+    delete updateFields.verificationHistory
+    delete updateFields.internalAdminNotes
+    delete updateFields.correctionItems
+    delete updateFields.assignedReviewerId
+    delete updateFields.assignedReviewerName
+
+    if (
+      existing &&
+      existing.verificationStatus === 'verified' &&
+      hasVerificationSensitiveChanges(existing.toObject() as unknown as Record<string, unknown>, updateFields)
+    ) {
+      updateFields.verificationStatus = 'pending_verification'
+      updateFields.verifiedVersion = null
+      updateFields.verificationHistory = [
+        ...(existing.verificationHistory ?? []),
+        {
+          status: 'pending_verification',
+          previousStatus: 'verified',
+          profileVersion: existing.submissionVersion ?? 1,
+          actionByRole: 'student',
+          actorId: userId,
+          actorName: String(updateFields.fullName ?? existing.fullName),
+          reason: 'Verification-sensitive profile details were updated',
+          at: now,
+        },
+      ]
+    }
 
     const profile = await AcademicProfile.findOneAndUpdate(
       { userId },
@@ -235,7 +302,7 @@ export async function PUT(req: NextRequest) {
       foundation = await syncFoundationForProfile(userId, lifeFlowId, profile)
     }
 
-    const serializedProfile = serializeDoc(profile)
+    const serializedProfile = sanitizeStudentProfileView(serializeDoc(profile))
     const idCards = await resolveIdCardMeta(userId, serializedProfile)
 
     return NextResponse.json({
@@ -265,16 +332,270 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Academic profile not found' }, { status: 404 })
     }
 
+    if (action === 'submit_for_verification' || action === 'resubmit') {
+      if (['pending_verification', 'under_review', 'resubmitted'].includes(profile.verificationStatus)) {
+        return NextResponse.json(
+          { error: 'Your Academic Profile is already submitted and awaiting review.' },
+          { status: 409 },
+        )
+      }
+
+      const missingFields: string[] = []
+      if (!profile.fullName?.trim()) missingFields.push('Full Name')
+      if (!profile.enrollmentNumber?.trim()) missingFields.push('Enrollment Number')
+      if (!profile.universityName?.trim()) missingFields.push('University Name')
+      if (!profile.degree?.trim()) missingFields.push('Degree / Course')
+      if (!profile.department?.trim()) missingFields.push('Department / Branch')
+      if (!profile.idCardFrontDocId && !profile.cvVaultDocId) {
+        missingFields.push('Supporting Document (Student ID Card or CV)')
+      }
+
+      if (missingFields.length > 0) {
+        return NextResponse.json(
+          {
+            error: `Please complete required information before submitting: ${missingFields.join(', ')}.`,
+            missingFields,
+          },
+          { status: 400 },
+        )
+      }
+
+      const prevStatus = profile.verificationStatus
+      const isResubmission = prevStatus === 'changes_requested' || prevStatus === 'rejected'
+      const nextStatus = isResubmission ? 'resubmitted' : 'pending_verification'
+      const nextVersion = (profile.submissionVersion ?? 0) + 1
+      const now = new Date()
+
+      // Validate that requested correction items have been addressed on resubmission
+      if (prevStatus === 'changes_requested' && profile.correctionItems && profile.correctionItems.length > 0) {
+        const unaddressed: string[] = []
+        for (const item of profile.correctionItems) {
+          if (item.field === 'resume') {
+            if (!profile.cvVaultDocId || (item.previousValue && String(profile.cvVaultDocId) === item.previousValue)) {
+              unaddressed.push(`${item.label} (upload a replacement CV)`)
+            }
+          } else if (item.field === 'id_card_front') {
+            if (!profile.idCardFrontDocId || (item.previousValue && String(profile.idCardFrontDocId) === item.previousValue)) {
+              unaddressed.push(`${item.label} (upload a replacement image)`)
+            }
+          } else if (item.field === 'id_card_back') {
+            if (!profile.idCardBackDocId || (item.previousValue && String(profile.idCardBackDocId) === item.previousValue)) {
+              unaddressed.push(`${item.label} (upload a replacement image)`)
+            }
+          } else if (item.field.startsWith('supporting:')) {
+            const sid = item.field.replace('supporting:', '')
+            const sd = (profile.supportingDocuments ?? []).find((x) => x.id === sid)
+            const curVal = sd ? `${sd.originalFilename} (v${sd.version ?? 1})` : ''
+            if (!sd || (item.previousValue && curVal === item.previousValue)) {
+              unaddressed.push(`${item.label} (upload an updated document)`)
+            }
+          } else {
+            const val = (profile as unknown as Record<string, unknown>)[item.field]
+            if (val === undefined || val === null || String(val).trim() === '') {
+              unaddressed.push(item.label)
+            }
+          }
+        }
+        if (unaddressed.length > 0) {
+          return NextResponse.json(
+            {
+              error: `Please address all requested corrections before resubmitting: ${unaddressed.join(', ')}.`,
+              unaddressedItems: unaddressed,
+            },
+            { status: 400 },
+          )
+        }
+      }
+
+      profile.verificationStatus = nextStatus
+      profile.submissionVersion = nextVersion
+      profile.submittedAt = now
+      profile.correctionsRequired = undefined
+      if (profile.correctionItems && profile.correctionItems.length > 0) {
+        for (const item of profile.correctionItems) {
+          item.resolved = true
+          item.resolvedAt = now
+          if (item.field === 'resume') item.newValue = String(profile.cvVaultDocId ?? '')
+          else if (item.field === 'id_card_front') item.newValue = String(profile.idCardFrontDocId ?? '')
+          else if (item.field === 'id_card_back') item.newValue = String(profile.idCardBackDocId ?? '')
+          else if (item.field.startsWith('supporting:')) {
+            const sid = item.field.replace('supporting:', '')
+            const sd = (profile.supportingDocuments ?? []).find((x) => x.id === sid)
+            item.newValue = sd ? `${sd.originalFilename} (v${sd.version ?? 1})` : ''
+          } else {
+            const val = (profile as unknown as Record<string, unknown>)[item.field]
+            item.newValue = val !== undefined && val !== null ? String(val).slice(0, 400) : ''
+          }
+        }
+      }
+      if (profile.lastCorrectionRequest) {
+        profile.lastCorrectionRequest = {
+          ...profile.lastCorrectionRequest,
+          resubmittedAt: now,
+        }
+      }
+      if (profile.submittedSnapshot) {
+        profile.previousSubmittedSnapshot = profile.submittedSnapshot
+      }
+
+      // Sync documentReviews with submitted documents; reset status to not_reviewed if file changed
+      const existingReviews = new Map((profile.documentReviews ?? []).map((r) => [r.docKey, r]))
+      const syncedReviews: NonNullable<IAcademicProfile['documentReviews']> = []
+      const syncDocReview = (
+        docKey: string,
+        docType: 'resume' | 'id_card_front' | 'id_card_back' | IAcademicProfile['supportingDocuments'][number]['docType'],
+        label: string,
+        vaultId?: string | null,
+      ) => {
+        if (!vaultId) return
+        const prev = existingReviews.get(docKey)
+        if (prev && prev.vaultDocumentId === vaultId && prev.status !== 'correction_required') {
+          syncedReviews.push(prev)
+        } else {
+          syncedReviews.push({
+            docKey,
+            docType,
+            label,
+            vaultDocumentId: vaultId,
+            status: 'not_reviewed',
+          })
+        }
+      }
+
+      if (profile.cvVaultDocId) syncDocReview('resume', 'resume', 'Resume / CV', String(profile.cvVaultDocId))
+      if (profile.idCardFrontDocId) syncDocReview('id_card_front', 'id_card_front', 'Student ID Card (Front)', String(profile.idCardFrontDocId))
+      if (profile.idCardBackDocId) syncDocReview('id_card_back', 'id_card_back', 'Student ID Card (Back)', String(profile.idCardBackDocId))
+      for (const sd of profile.supportingDocuments ?? []) {
+        syncDocReview(`supporting:${sd.id}`, sd.docType, sd.label, String(sd.vaultDocumentId))
+      }
+      profile.documentReviews = syncedReviews
+      profile.verificationChecklist = {
+        profileInfoReviewed: false,
+        academicDetailsReviewed: false,
+      }
+      profile.submittedSnapshot = {
+        submissionVersion: nextVersion,
+        submittedAt: now,
+        fullName: profile.fullName,
+        enrollmentNumber: profile.enrollmentNumber,
+        universityName: profile.universityName,
+        collegeName: profile.collegeName,
+        campus: profile.campus,
+        country: profile.country,
+        state: profile.state,
+        city: profile.city,
+        degree: profile.degree,
+        department: profile.department,
+        branch: profile.branch,
+        specialization: profile.specialization,
+        admissionYear: profile.admissionYear,
+        expectedGraduationYear: profile.expectedGraduationYear,
+        academicYear: profile.academicYear,
+        currentSemester: profile.currentSemester,
+        sectionOrBatch: profile.sectionOrBatch,
+        studentStatus: profile.studentStatus,
+        gradingSystem: profile.gradingSystem,
+        maxGpaScale: profile.maxGpaScale,
+        cvVaultDocId: profile.cvVaultDocId ?? null,
+        idCardFrontDocId: profile.idCardFrontDocId ?? null,
+        idCardBackDocId: profile.idCardBackDocId ?? null,
+        supportingDocuments: profile.supportingDocuments ?? [],
+        previousRecords: profile.previousRecords ?? [],
+      }
+
+      profile.verificationHistory = [
+        ...(profile.verificationHistory ?? []),
+        {
+          status: nextStatus,
+          previousStatus: prevStatus,
+          profileVersion: nextVersion,
+          actionByRole: 'student',
+          actorId: userId,
+          actorName: profile.fullName,
+          at: now,
+        },
+      ]
+      profile.serverRevision += 1
+      await profile.save()
+
+      const ackTitle = isResubmission ? 'Academic Profile Resubmitted' : 'Academic Profile Submitted for Verification'
+      const ackMsg = isResubmission
+        ? `Your updated Academic Profile (v${nextVersion}) has been resubmitted for verification.`
+        : `Your Academic Profile (v${nextVersion}) has been submitted and is pending verification.`
+
+      await Promise.all([
+        dispatchVerificationEmailAndInApp({
+          userId,
+          lifeFlowId,
+          logType: isResubmission ? 'ACADEMIC_VERIFICATION_RESUBMITTED' : 'ACADEMIC_VERIFICATION_SUBMITTED',
+          eventKey: `v${nextVersion}`,
+          title: ackTitle,
+          message: ackMsg,
+          emailText: `Hello ${profile.fullName},\n\n${ackMsg}\n\nYou will receive an email once an academic reviewer updates your verification status.`,
+          emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>${ackTitle}</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${ackMsg}</p></div>`,
+        }),
+        notifyAcademicReviewersOfSubmission({
+          studentLifeFlowId: lifeFlowId,
+          studentName: profile.fullName,
+          version: nextVersion,
+          isResubmission,
+          assignedReviewerId: profile.assignedReviewerId ?? null,
+        }),
+      ])
+
+      return NextResponse.json({
+        profile: sanitizeStudentProfileView(serializeDoc(profile)),
+      })
+    }
+
     if (action === 'update_details') {
       const parsed = academicProfileDraftSchema.partial().safeParse(body.data)
       if (!parsed.success) {
         return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
       }
-      Object.assign(profile, parsed.data)
+      const rawKeys = new Set(Object.keys((body.data ?? {}) as Record<string, unknown>))
+      const safeData: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(parsed.data as Record<string, unknown>)) {
+        if (rawKeys.has(k)) safeData[k] = v
+      }
+      delete safeData.verificationStatus
+      delete safeData.submissionVersion
+      delete safeData.verifiedVersion
+      delete safeData.reviewedAt
+      delete safeData.reviewedByAdminId
+      delete safeData.verificationHistory
+      delete safeData.internalAdminNotes
+      delete safeData.correctionItems
+      delete safeData.assignedReviewerId
+      delete safeData.assignedReviewerName
+
+      const sensitiveChanged =
+        profile.verificationStatus === 'verified' &&
+        hasVerificationSensitiveChanges(profile.toObject() as unknown as Record<string, unknown>, safeData)
+
+      Object.assign(profile, safeData)
+      if (sensitiveChanged) {
+        const now = new Date()
+        profile.verificationStatus = 'pending_verification'
+        profile.verifiedVersion = null
+        profile.verificationHistory = [
+          ...(profile.verificationHistory ?? []),
+          {
+            status: 'pending_verification',
+            previousStatus: 'verified',
+            profileVersion: profile.submissionVersion ?? 1,
+            actionByRole: 'student',
+            actorId: userId,
+            actorName: profile.fullName,
+            reason: 'Verification-sensitive profile details updated; re-verification required',
+            at: now,
+          },
+        ]
+      }
       profile.serverRevision += 1
       await profile.save()
       await syncFoundationForProfile(userId, lifeFlowId, profile)
-      const serializedProfile = serializeDoc(profile)
+      const serializedProfile = sanitizeStudentProfileView(serializeDoc(profile))
       return NextResponse.json({
         profile: serializedProfile,
         idCards: await resolveIdCardMeta(userId, serializedProfile),
@@ -392,6 +713,7 @@ export async function PATCH(req: NextRequest) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    console.error('[academic profile PATCH]', error)
     return NextResponse.json({ error: 'Failed to update academic profile' }, { status: 500 })
   }
 }

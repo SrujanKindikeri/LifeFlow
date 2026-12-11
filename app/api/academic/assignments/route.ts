@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { academicAssignmentSchema } from '@/lib/academic/validations'
 import {
   getTodayYmd,
@@ -20,6 +21,8 @@ export async function GET(req: NextRequest) {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const user = await User.findById(userId).select('timezone').lean()
     const todayYmd = getTodayYmd(user?.timezone || 'Asia/Kolkata')
@@ -66,6 +69,8 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const sem = await AcademicSemester.findOne({ _id: rest.semesterId, userId })
     if (!sem) {
       return NextResponse.json({ error: 'Semester not found' }, { status: 404 })
@@ -138,6 +143,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const existing = await AcademicAssignment.findOne({ _id: id, userId })
     if (!existing) {
       return NextResponse.json({ error: 'Record not found' }, { status: 404 })
@@ -205,6 +212,8 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     }
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const removed = await AcademicAssignment.findOneAndDelete({ _id: id, userId })
     if (!removed) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })

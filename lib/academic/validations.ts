@@ -107,13 +107,38 @@ export const academicAssignmentSchema = z.object({
 export const academicExamSchema = z.object({
   semesterId: z.string().min(1, 'semesterId is required'),
   subjectId: z.string().optional().nullable(),
+  subjectName: z.string().max(140).optional(),
   examName: z.string().min(1, 'Exam name is required').max(160),
-  examType: z.enum(['midterm', 'final', 'quiz', 'practical', 'viva', 'entrance', 'other']).optional().default('midterm'),
+  examType: z
+    .enum([
+      'internal',
+      'semester',
+      'competitive',
+      'certification',
+      'midterm',
+      'final',
+      'quiz',
+      'practical',
+      'viva',
+      'entrance',
+      'other',
+    ])
+    .optional()
+    .default('semester'),
   date: ymdSchema,
   startTime: hmSchema.optional().or(z.literal('')),
   durationMinutes: z.number().int().min(5).max(720).optional().default(120),
   location: z.string().max(160).optional(),
   mode: z.enum(['offline', 'online']).optional().default('offline'),
+  priority: z.enum(['low', 'medium', 'high']).optional().default('medium'),
+  preparationStatus: z
+    .enum(['not_started', 'in_progress', 'revision', 'ready', 'cancelled'])
+    .optional()
+    .default('not_started'),
+  notes: z.string().max(2000).optional(),
+  reminderEnabled: z.boolean().optional().default(true),
+  advanceReminderDays: z.number().int().min(1).max(30).optional().default(3),
+  dailyAvailableStudyMinutes: z.number().int().min(15).max(480).optional().default(90),
   syllabusTopics: z
     .array(
       z.object({
@@ -124,6 +149,21 @@ export const academicExamSchema = z.object({
       }),
     )
     .max(100)
+    .optional()
+    .default([]),
+  studyPlanSessions: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        topicId: z.string().max(64).optional(),
+        topicTitle: z.string().min(1).max(200),
+        date: ymdSchema,
+        startTime: hmSchema.optional().or(z.literal('')),
+        durationMinutes: z.number().int().min(10).max(480).default(45),
+        completed: z.boolean().default(false),
+      }),
+    )
+    .max(200)
     .optional()
     .default([]),
   practiceTests: z
@@ -161,11 +201,17 @@ export const studySessionSchema = z.object({
   semesterId: z.string().optional().nullable(),
   subjectId: z.string().optional().nullable(),
   subjectName: z.string().max(140).optional(),
+  examId: z.string().optional().nullable(),
+  topic: z.string().max(180).optional(),
   date: ymdSchema,
   startTime: hmSchema.optional().or(z.literal('')),
   endTime: hmSchema.optional().or(z.literal('')),
   durationMinutes: z.number().int().min(1).max(1440),
+  plannedMinutes: z.number().int().min(0).max(1440).optional().default(0),
   breakMinutes: z.number().int().min(0).max(480).optional().default(0),
+  completed: z.boolean().optional().default(true),
+  interruptions: z.number().int().min(0).max(200).optional().default(0),
+  interruptionNotes: z.array(z.string().max(200)).max(20).optional().default([]),
   mode: z.enum(['focus', 'manual', 'revision']).optional().default('manual'),
   notes: z.string().max(500).optional(),
 })

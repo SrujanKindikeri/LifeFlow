@@ -136,6 +136,21 @@ export async function POST(req: NextRequest) {
     )
 
     if (!consumed) {
+      if (existing.accountType === 'admin') {
+        const adm = await AdminUser.findById(existing.userId)
+          .select('name email role')
+          .lean<{ _id: unknown; name: string; email: string; role: string } | null>()
+        if (adm) {
+          await writeAuditLog({
+            actor: { adminId: String(adm._id), name: adm.name, email: adm.email, role: adm.role },
+            action: 'admin_otp_failed',
+            module: 'auth',
+            ipAddress: _securityIp,
+            result: 'failure',
+            metadata: { challengeId },
+          })
+        }
+      }
       const incremented = await AuthOtpChallenge.findOneAndUpdate(
         {
           challengeId,
@@ -182,9 +197,17 @@ export async function POST(req: NextRequest) {
     if (consumed.accountType === 'admin') {
       const admin = await AdminUser.findById(consumed.userId)
         .select('-passwordHash')
-        .lean<{ _id: unknown; name: string; email: string; role: string; isActive: boolean } | null>()
+        .lean<{
+          _id: unknown
+          name: string
+          email: string
+          role: string
+          status?: string
+          isActive: boolean
+          sessionVersion?: number
+        } | null>()
 
-      if (!admin || !admin.isActive) {
+      if (!admin || !admin.isActive || (admin.status && admin.status !== 'active')) {
         session.destroy()
         return NextResponse.json({ error: 'Account unavailable.' }, { status: 401 })
       }
@@ -197,6 +220,7 @@ export async function POST(req: NextRequest) {
       adminSession.isAdminLoggedIn = true
       adminSession.loginAt = Date.now()
       adminSession.lastActiveAt = Date.now()
+      adminSession.sessionVersion = admin.sessionVersion ?? 1
       await adminSession.save()
 
       // Clear pending user session cookie
@@ -212,7 +236,17 @@ export async function POST(req: NextRequest) {
       }
       await writeAuditLog({
         actor,
+        action: 'admin_otp_verified',
+        module: 'auth',
+        ipAddress: _securityIp,
+        result: 'success',
+        metadata: { challengeId },
+      })
+      await writeAuditLog({
+        actor,
         action: 'admin_login',
+        module: 'auth',
+        ipAddress: _securityIp,
         result: 'success',
         metadata: {
           ip,

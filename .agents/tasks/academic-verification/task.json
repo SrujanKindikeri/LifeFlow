@@ -1,0 +1,7 @@
+{
+  "task_id": "task-academic-verification",
+  "task_description": "Implement the full academic profile verification feature: new Mongoose models (VerificationRequest, VerificationToken, VerificationUpload, VerificationSubmission), secure 24-hour passwordless token flow, public /verify/[token] page (no login), admin Send Verification Request dialog with document checklist, public API routes under /api/verify/, extended admin review UI with approve/reject/request-corrections actions, in-app + email notifications, audit logging, and comprehensive end-to-end tests covering the happy path and 12 failure/edge cases.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

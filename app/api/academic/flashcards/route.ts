@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { flashcardDeckSchema } from '@/lib/academic/validations'
 import { computeNextSm2Schedule } from '@/lib/academic/engine'
 import { getTodayYmd, serializeDoc } from '@/lib/academic/server'
@@ -12,6 +13,8 @@ export async function GET() {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const user = await User.findById(userId).select('timezone').lean()
     const todayYmd = getTodayYmd(user?.timezone || 'Asia/Kolkata')
@@ -58,6 +61,8 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const created = await FlashcardDeck.create({
       ...parsed.data,
       semesterId:
@@ -88,6 +93,8 @@ export async function PATCH(req: NextRequest) {
     if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const deck = await FlashcardDeck.findOne({ _id: id, userId })
     if (!deck) return NextResponse.json({ error: 'Deck not found' }, { status: 404 })
 
@@ -150,6 +157,8 @@ export async function DELETE(req: NextRequest) {
     const id = req.nextUrl.searchParams.get('id') ?? ''
     if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const removed = await FlashcardDeck.findOneAndDelete({ _id: id, userId })
     if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     const { recordTombstone } = await import('@/lib/sync/tombstones')

@@ -47,20 +47,22 @@ function getInitials(name: string): string {
   return name.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 }
 
-const ROLE_LABELS: Record<AdminRole, string> = {
-  super_admin:     'Super Admin',
-  admin:           'Admin',
-  placement_admin: 'Placement Admin',
-  support:         'Support',
-  auditor:         'Auditor',
+const ROLE_LABELS: Record<string, string> = {
+  super_admin:       'Super Admin',
+  admin:             'Admin',
+  placement_admin:   'Placement Admin',
+  academic_reviewer: 'Academic Reviewer',
+  support:           'Support',
+  auditor:           'Auditor',
 }
 
-const ROLE_COLORS: Record<AdminRole, string> = {
-  super_admin:     '#dc2626',
-  admin:           '#2563eb',
-  placement_admin: '#7c3aed',
-  support:         '#16a34a',
-  auditor:         '#d97706',
+const ROLE_COLORS: Record<string, string> = {
+  super_admin:       '#dc2626',
+  admin:             '#2563eb',
+  placement_admin:   '#7c3aed',
+  academic_reviewer: '#0891b2',
+  support:           '#16a34a',
+  auditor:           '#d97706',
 }
 
 // ── Feedback banner ───────────────────────────────────────────────────────────

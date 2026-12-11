@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   UserCog,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react'
 import { SkeletonCard } from '@/components/ui/Loading'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -74,6 +75,14 @@ export function AcademicClient() {
   const [userName, setUserName] = useState('')
   const [today, setToday] = useState(() => formatYmdInTimezone(new Date(), 'Asia/Kolkata'))
   const [activeModule, setActiveModule] = useState<AcademicModuleKey>('overview')
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tab = new URLSearchParams(window.location.search).get('tab') as AcademicModuleKey | null
+    if (tab && ['overview', 'manager', 'attendance', 'assignments', 'exams', 'gpa', 'study', 'career', 'flashcards', 'profile'].includes(tab)) {
+      setActiveModule(tab)
+    }
+  }, [])
   const [selectedSemesterId, setSelectedSemesterId] = useState('')
   const [loading, setLoading] = useState(true)
   const [offlineMode, setOfflineMode] = useState(false)
@@ -532,6 +541,44 @@ export function AcademicClient() {
             />
           )}
 
+          {['attendance', 'assignments', 'exams', 'gpa', 'study', 'career', 'flashcards'].includes(activeModule) &&
+          profile?.verificationStatus !== 'verified' ? (
+            <div className="glass rounded-2xl p-6 border border-amber-500/30 bg-amber-500/[0.04] space-y-3">
+              <div className="flex items-start gap-3">
+                <ShieldCheck size={20} className="text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    Academic Feature Locked — Verification Required
+                  </h3>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Current Status:{' '}
+                    <strong className="uppercase">
+                      {(profile?.verificationStatus ?? 'not_submitted').replace(/_/g, ' ')}
+                    </strong>
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {profile?.verificationStatus === 'changes_requested'
+                      ? 'An administrator requested corrections on your Academic Profile. Update the highlighted fields and resubmit to unlock protected academic modules.'
+                      : profile?.verificationStatus === 'rejected'
+                        ? `Verification was rejected${profile.verificationReason ? `: ${profile.verificationReason}` : '.'} Update your profile and resubmit for review.`
+                        : profile?.verificationStatus === 'pending_verification' ||
+                            profile?.verificationStatus === 'under_review' ||
+                            profile?.verificationStatus === 'resubmitted'
+                          ? 'Your Academic Profile is currently in the admin verification queue. Protected modules unlock automatically once verified.'
+                          : 'Complete and submit your Academic Profile with a supporting document (Student ID or CV) to unlock protected Academic and Placement modules.'}
+                  </p>
+                  <div className="pt-1">
+                    <GlassButton size="sm" variant="primary" onClick={() => setActiveModule('profile')}>
+                      {profile?.verificationStatus === 'changes_requested'
+                        ? 'Fix Requested Corrections'
+                        : 'Open Academic Profile'}
+                    </GlassButton>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {activeModule === 'attendance' && (
             <AttendanceModule
               subjects={subjects}
@@ -623,6 +670,8 @@ export function AcademicClient() {
               }}
               onRefresh={loadAll}
             />
+          )}
+            </>
           )}
 
           {activeModule === 'profile' && profile && (

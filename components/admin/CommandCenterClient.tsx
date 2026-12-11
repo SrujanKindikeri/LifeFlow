@@ -1,11 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import {
   Activity, Users, MonitorSmartphone, ShieldAlert, HardDrive,
   Settings2, ScrollText, RefreshCw, AlertTriangle, CheckCircle2, Lock,
+  GraduationCap, Briefcase,
 } from 'lucide-react'
 import { AdminCard } from '@/components/admin/AdminCard'
+import { AcademicVerificationPanel } from '@/components/admin/AcademicVerificationPanel'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
@@ -19,6 +22,7 @@ type ModuleKey =
   | 'storage'
   | 'operations'
   | 'audit'
+  | 'academic_verification'
 
 interface CommandCenterPayload {
   generatedAt: string
@@ -121,6 +125,18 @@ interface CommandCenterPayload {
     target?: { type: string; id: string } | null
     createdAt: string
   }>
+  academicVerification?: {
+    pendingCount: number
+    underReviewCount: number
+    changesRequestedCount: number
+    verifiedCount: number
+  }
+  placement?: {
+    activeListings: number
+    expiredListings: number
+    notificationsSent: number
+    notificationsFailed: number
+  }
 }
 
 interface AdminUserRow {
@@ -245,6 +261,7 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
     { key: 'storage', label: 'E · Storage', icon: <HardDrive size={14} /> },
     { key: 'operations', label: 'F · Operations', icon: <Settings2 size={14} /> },
     { key: 'audit', label: 'G · Audit Logs', icon: <ScrollText size={14} /> },
+    { key: 'academic_verification', label: 'H · Academic Verification', icon: <GraduationCap size={14} /> },
   ]
 
   return (
@@ -277,6 +294,13 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
             <span>{t.label}</span>
           </button>
         ))}
+        <Link
+          href="/admin/placement"
+          className="px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 glass-subtle hover:opacity-80"
+        >
+          <Briefcase size={14} />
+          <span>I · Placement Management</span>
+        </Link>
       </div>
 
       {loading || !data ? (
@@ -284,6 +308,10 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
       ) : (
         <>
           {/* MODULE A — OVERVIEW */}
+          {activeTab === 'academic_verification' && (
+            <AcademicVerificationPanel />
+          )}
+
           {activeTab === 'overview' && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -324,6 +352,24 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
                     {data.overview.backgroundJobs.pendingNotifications} queued • {data.overview.backgroundJobs.failedNotifications24h} failed (24h)
                   </p>
                 </AdminCard>
+                {data.academicVerification && (
+                  <AdminCard className="p-4">
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Academic Verifications</p>
+                    <p className="text-2xl font-bold mt-1">{data.academicVerification.pendingCount} pending</p>
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                      {data.academicVerification.changesRequestedCount} corrections • {data.academicVerification.verifiedCount} verified
+                    </p>
+                  </AdminCard>
+                )}
+                {data.placement && (
+                  <AdminCard className="p-4">
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Placement &amp; Internships</p>
+                    <p className="text-2xl font-bold mt-1">{data.placement.activeListings} active</p>
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                      {data.placement.expiredListings} expired • {data.placement.notificationsSent} notifs sent
+                    </p>
+                  </AdminCard>
+                )}
               </div>
 
               <AdminCard className="p-4">

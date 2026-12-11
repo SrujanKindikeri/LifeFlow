@@ -4,10 +4,12 @@ import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { serializeDoc, syncAcademicCalendarEvent, verifyOwnedVaultDocs } from '@/lib/academic/server'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { evaluatePlacementEligibility } from '@/lib/academic/placement-eligibility'
 import { buildStudentEligibilityProfile, syncPlacementOpportunityLifecycle } from '@/lib/academic/placement-server'
 import PlacementApplication, { type PlacementApplicationStatus } from '@/models/PlacementApplication'
 import PlacementOpportunity from '@/models/PlacementOpportunity'
+import PersonalPlacementDrive from '@/models/PersonalPlacementDrive'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,12 +17,21 @@ export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
     await syncPlacementOpportunityLifecycle()
 
     const search = (req.nextUrl.searchParams.get('q') ?? '').trim().toLowerCase()
-    const eligibilityFilter = req.nextUrl.searchParams.get('eligibility') ?? 'all'
+    const eligibilityFilter = req.nextUrl.searchParams.get('eligibility') ?? 'eligible'
     const workModeFilter = req.nextUrl.searchParams.get('workMode') ?? 'all'
     const employmentFilter = req.nextUrl.searchParams.get('employmentType') ?? 'all'
+    const companyFilter = (req.nextUrl.searchParams.get('company') ?? '').trim().toLowerCase()
+    const locationFilter = (req.nextUrl.searchParams.get('location') ?? '').trim().toLowerCase()
+    const degreeFilter = (req.nextUrl.searchParams.get('degree') ?? '').trim().toLowerCase()
+    const branchFilter = (req.nextUrl.searchParams.get('branch') ?? '').trim().toLowerCase()
+    const gradYearParam = req.nextUrl.searchParams.get('graduationYear')
+    const gradYearFilter = gradYearParam ? Number(gradYearParam) : null
+    const deadlineFilter = req.nextUrl.searchParams.get('deadline') ?? 'all'
     const savedOnly = req.nextUrl.searchParams.get('saved') === 'true'
     const sortBy = req.nextUrl.searchParams.get('sort') ?? 'deadline'
 
@@ -46,8 +57,15 @@ export async function GET(req: NextRequest) {
         otherEligibilityConditions: opp.otherEligibilityConditions,
       })
       const app = appMap.get(String(opp._id))
+      const isRestricted = eligibility.status === 'not_eligible'
+      const base = serializeDoc(opp)
       return {
-        ...serializeDoc(opp),
+        ...base,
+        applicationUrl: isRestricted ? undefined : opp.applicationUrl,
+        supportingDocuments: isRestricted ? [] : opp.supportingDocuments,
+        contactInfo: isRestricted ? undefined : opp.contactInfo,
+        announcements: isRestricted ? [] : opp.announcements,
+        restricted: isRestricted,
         companyName: opp.companyName,
         title: opp.title,
         location: opp.location,
@@ -55,6 +73,10 @@ export async function GET(req: NextRequest) {
         requiredSkills: opp.requiredSkills ?? [],
         workMode: opp.workMode,
         employmentType: opp.employmentType,
+        status: opp.status,
+        eligibleDegrees: opp.eligibleDegrees ?? [],
+        eligibleBranches: opp.eligibleBranches ?? [],
+        eligibleGraduationYears: opp.eligibleGraduationYears ?? [],
         applicationDeadline: opp.applicationDeadline ? new Date(opp.applicationDeadline).toISOString() : null,
         ctcMinLpa: opp.ctcMinLpa ?? null,
         ctcMaxLpa: opp.ctcMaxLpa ?? null,
@@ -78,6 +100,34 @@ export async function GET(req: NextRequest) {
     }
     if (employmentFilter !== 'all') {
       enriched = enriched.filter((o) => o.employmentType === employmentFilter)
+    }
+    if (companyFilter) {
+      enriched = enriched.filter((o) => o.companyName.toLowerCase().includes(companyFilter))
+    }
+    if (locationFilter) {
+      enriched = enriched.filter((o) => (o.location ?? '').toLowerCase().includes(locationFilter))
+    }
+    if (degreeFilter) {
+      enriched = enriched.filter(
+        (o) => (o.eligibleDegrees ?? []).length === 0 || (o.eligibleDegrees ?? []).some((d) => d.toLowerCase().includes(degreeFilter)),
+      )
+    }
+    if (branchFilter) {
+      enriched = enriched.filter(
+        (o) => (o.eligibleBranches ?? []).length === 0 || (o.eligibleBranches ?? []).some((b) => b.toLowerCase().includes(branchFilter)),
+      )
+    }
+    if (gradYearFilter && Number.isInteger(gradYearFilter)) {
+      enriched = enriched.filter(
+        (o) => (o.eligibleGraduationYears ?? []).length === 0 || (o.eligibleGraduationYears ?? []).includes(gradYearFilter),
+      )
+    }
+    if (deadlineFilter === 'upcoming_7d') {
+      const now = Date.now()
+      const weekEnd = now + 7 * 24 * 60 * 60 * 1000
+      enriched = enriched.filter((o) => o.applicationDeadline && new Date(o.applicationDeadline).getTime() >= now && new Date(o.applicationDeadline).getTime() <= weekEnd)
+    } else if (deadlineFilter === 'open') {
+      enriched = enriched.filter((o) => o.status === 'published')
     }
     if (savedOnly) {
       enriched = enriched.filter((o) => Boolean(o.application?.saved))
@@ -107,13 +157,15 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth()
     const body = await req.json()
     const opportunityId = String(body?.opportunityId ?? '')
-    const action = String(body?.action ?? 'apply') as 'save' | 'unsave' | 'apply' | 'withdraw' | 'interested' | 'calendar_reminder'
+    const action = String(body?.action ?? 'apply') as 'save' | 'unsave' | 'apply' | 'withdraw' | 'interested' | 'calendar_reminder' | 'track'
 
     if (!isValidObjectId(opportunityId)) {
       return NextResponse.json({ error: 'Invalid opportunityId' }, { status: 400 })
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(auth.userId)
+    if (unverified) return unverified
     const opp = await PlacementOpportunity.findById(opportunityId)
     if (!opp || !['published', 'closed'].includes(opp.status)) {
       return NextResponse.json({ error: 'Placement opportunity not found' }, { status: 404 })
@@ -171,8 +223,71 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ application: serializeDoc(app) })
     }
 
+    if (action === 'track') {
+      const studentProfile = await buildStudentEligibilityProfile(auth.userId)
+      const eligibility = evaluatePlacementEligibility(studentProfile, {
+        minCgpa: opp.minCgpa,
+        maxCgpa: opp.maxCgpa,
+        eligibleDegrees: opp.eligibleDegrees,
+        eligibleBranches: opp.eligibleBranches,
+        eligibleGraduationYears: opp.eligibleGraduationYears,
+        requiredSkills: opp.requiredSkills,
+        maxActiveBacklogs: opp.maxActiveBacklogs,
+        otherEligibilityConditions: opp.otherEligibilityConditions,
+      })
+      if (eligibility.status === 'not_eligible') {
+        return NextResponse.json({ error: 'You do not meet the eligibility criteria for this opportunity.' }, { status: 403 })
+      }
+
+      const existingDrive = await PersonalPlacementDrive.findOne({
+        userId: auth.userId,
+        sourceOpportunityId: opp._id,
+      })
+      let drive
+      if (existingDrive) {
+        drive = existingDrive
+      } else {
+        const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+        drive = await PersonalPlacementDrive.create({
+          userId: auth.userId,
+          lifeFlowId: auth.lifeFlowId,
+          companyName: opp.companyName,
+          roleTitle: opp.title,
+          jobDescription: opp.description?.slice(0, 6000),
+          applicationLink: opp.applicationUrl,
+          applicationDeadline: opp.applicationDeadline ? new Date(opp.applicationDeadline).toISOString().slice(0, 10) : undefined,
+          driveDate: opp.driveDate ? new Date(opp.driveDate).toISOString().slice(0, 10) : undefined,
+          salaryOrStipend: opp.ctcDisplay,
+          eligibilityCriteria: opp.otherEligibilityConditions,
+          status: app && !['not_applied', 'withdrawn'].includes(app.status) ? 'applied' : 'interested',
+          sourceOpportunityId: opp._id,
+          followUpNextMorningDate: tomorrow,
+          followUpStopped: false,
+          lastUpdatedByUserAt: new Date(),
+        })
+      }
+      return NextResponse.json({ personalDrive: serializeDoc(drive) }, { status: 201 })
+    }
+
     if (opp.status === 'closed' || (opp.applicationDeadline && new Date(opp.applicationDeadline) < new Date())) {
       return NextResponse.json({ error: 'Applications for this placement drive are closed.' }, { status: 400 })
+    }
+
+    if (action === 'apply') {
+      const studentProfile = await buildStudentEligibilityProfile(auth.userId)
+      const eligibility = evaluatePlacementEligibility(studentProfile, {
+        minCgpa: opp.minCgpa,
+        maxCgpa: opp.maxCgpa,
+        eligibleDegrees: opp.eligibleDegrees,
+        eligibleBranches: opp.eligibleBranches,
+        eligibleGraduationYears: opp.eligibleGraduationYears,
+        requiredSkills: opp.requiredSkills,
+        maxActiveBacklogs: opp.maxActiveBacklogs,
+        otherEligibilityConditions: opp.otherEligibilityConditions,
+      })
+      if (eligibility.status === 'not_eligible') {
+        return NextResponse.json({ error: 'You do not meet the eligibility criteria for this opportunity.' }, { status: 403 })
+      }
     }
 
     if (action === 'apply' && app && !['not_applied', 'interested', 'withdrawn'].includes(app.status)) {
@@ -224,7 +339,40 @@ export async function POST(req: NextRequest) {
       await app.save()
     }
 
-    return NextResponse.json({ application: serializeDoc(app) }, { status: 201 })
+    let personalDrive = null
+    if (nextStatus === 'applied') {
+      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      personalDrive = await PersonalPlacementDrive.findOneAndUpdate(
+        { userId: auth.userId, sourceOpportunityId: opp._id },
+        {
+          $set: {
+            companyName: opp.companyName,
+            roleTitle: opp.title,
+            jobDescription: opp.description?.slice(0, 6000),
+            applicationLink: opp.applicationUrl,
+            applicationDeadline: opp.applicationDeadline ? new Date(opp.applicationDeadline).toISOString().slice(0, 10) : undefined,
+            driveDate: opp.driveDate ? new Date(opp.driveDate).toISOString().slice(0, 10) : undefined,
+            salaryOrStipend: opp.ctcDisplay,
+            eligibilityCriteria: opp.otherEligibilityConditions,
+            status: 'applied',
+            followUpNextMorningDate: tomorrow,
+            followUpStopped: false,
+            lastUpdatedByUserAt: new Date(),
+          },
+          $setOnInsert: {
+            userId: auth.userId,
+            lifeFlowId: auth.lifeFlowId,
+            sourceOpportunityId: opp._id,
+          },
+        },
+        { upsert: true, new: true },
+      )
+    }
+
+    return NextResponse.json({
+      application: serializeDoc(app),
+      personalDrive: personalDrive ? serializeDoc(personalDrive) : null,
+    }, { status: 201 })
   } catch (err) {
     return handleApiAuthError(err)
   }

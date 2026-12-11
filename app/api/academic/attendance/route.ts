@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
+import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { attendanceRecordSchema } from '@/lib/academic/validations'
 import { calculateAttendanceSummary, type AttendanceRecordLike } from '@/lib/academic/engine'
 import { serializeDoc } from '@/lib/academic/server'
@@ -13,6 +14,8 @@ export async function GET(req: NextRequest) {
   try {
     const { userId } = await requireAuth()
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const semesterId = req.nextUrl.searchParams.get('semesterId')
     const subjectId = req.nextUrl.searchParams.get('subjectId')
@@ -64,6 +67,8 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const subject = await AcademicSubject.findOne({ _id: subjectId, userId })
     if (!subject) {
       return NextResponse.json({ error: 'Subject not found' }, { status: 404 })
@@ -111,6 +116,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
     }
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
 
     const existing = await AttendanceSession.findOne({ _id: id, userId })
     if (!existing) {
@@ -145,6 +152,8 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     }
     await connectDB()
+    const unverified = await requireVerifiedAcademicProfile(userId)
+    if (unverified) return unverified
     const removed = await AttendanceSession.findOneAndDelete({ _id: id, userId })
     if (!removed) {
       return NextResponse.json({ error: 'Attendance record not found' }, { status: 404 })

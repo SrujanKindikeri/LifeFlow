@@ -22,17 +22,35 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
 // placement_admin — placement portal management only (companies, drives, applications)
 // support         — read access to user data, can view tickets and audit logs
 // auditor         — read-only access to audit logs and system health
-export type AdminRole = 'super_admin' | 'admin' | 'placement_admin' | 'support' | 'auditor'
+export type AdminRole = 'super_admin' | 'admin' | 'placement_admin' | 'support' | 'auditor' | 'academic_reviewer' | (string & {})
+export type AdminAccountStatus = 'pending_activation' | 'active' | 'suspended' | 'revoked'
 
 export interface IAdminUser extends Document {
   _id: mongoose.Types.ObjectId
   name: string
   email: string
-  /** bcryptjs hash — NEVER expose to clients */
+  /** Unique staff login ID (e.g. LF-STF-XXXXXX) */
+  loginId?: string
+  /** Department or team */
+  department?: string
+  /** bcryptjs hash — NEVER expose to clients; empty while pending_activation */
   passwordHash: string
   role: AdminRole
-  /** false = account is deactivated; cannot log in */
+  /** Lifecycle status */
+  status: AdminAccountStatus
+  /** false = account is deactivated/suspended/pending; cannot log in */
   isActive: boolean
+  /** Mandatory Gmail OTP flag (always enforced true for admin/support/staff) */
+  otpMandatory: boolean
+  /** Individual permission overrides on top of role permissions */
+  permissionOverrides: {
+    allow: string[]
+    deny: string[]
+  }
+  /** Incremented on suspend/revoke/role-change to immediately invalidate existing sessions */
+  sessionVersion: number
+  /** UTC timestamp when staff completed activation */
+  activatedAt?: Date | null
   /** UTC timestamp of last successful login */
   lastLoginAt: Date | null
   /** UTC timestamp of last failed login attempt (for display only, no lockout here) */
@@ -61,21 +79,63 @@ const AdminUserSchema = new Schema<IAdminUser>(
       trim: true,
       maxlength: 255,
     },
+    loginId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      uppercase: true,
+      trim: true,
+      maxlength: 40,
+    },
+    department: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
     passwordHash: {
       type: String,
-      required: true,
+      default: '',
       // NEVER expose this field — always project it away with .select('-passwordHash')
     },
     role: {
       type: String,
-      enum: ['super_admin', 'admin', 'placement_admin', 'support', 'auditor'],
       default: 'admin',
+      lowercase: true,
+      trim: true,
+      index: true,
+    },
+    status: {
+      type: String,
+      enum: ['pending_activation', 'active', 'suspended', 'revoked'],
+      default: 'active',
       index: true,
     },
     isActive: {
       type: Boolean,
       default: true,
       index: true,
+    },
+    otpMandatory: {
+      type: Boolean,
+      default: true,
+    },
+    permissionOverrides: {
+      type: new Schema(
+        {
+          allow: { type: [String], default: [] },
+          deny: { type: [String], default: [] },
+        },
+        { _id: false },
+      ),
+      default: () => ({ allow: [], deny: [] }),
+    },
+    sessionVersion: {
+      type: Number,
+      default: 1,
+    },
+    activatedAt: {
+      type: Date,
+      default: null,
     },
     lastLoginAt: {
       type: Date,
