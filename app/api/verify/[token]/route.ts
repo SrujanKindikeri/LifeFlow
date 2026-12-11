@@ -28,31 +28,13 @@ import {
   checkVerificationTokenValidateLimit,
   getClientIp,
 }                                    from '@/lib/auth/rate-limit'
+import {
+  isSafeProfileField,
+}                                    from '@/lib/academic/verification-profile-fields'
 import logger                        from '@/lib/logger'
 import type mongoose                 from 'mongoose'
 
 export const dynamic = 'force-dynamic'
-
-// Fields from AcademicProfile the route may return as currentProfileValues
-const SAFE_PROFILE_FIELDS: (keyof {
-  enrollmentNumber: string
-  universityName: string
-  degree: string
-  department: string
-  admissionYear: number
-  expectedGraduationYear: number
-  currentSemester: string
-  fullName: string
-})[] = [
-  'enrollmentNumber',
-  'universityName',
-  'degree',
-  'department',
-  'admissionYear',
-  'expectedGraduationYear',
-  'currentSemester',
-  'fullName',
-]
 
 export async function GET(
   req: NextRequest,
@@ -155,12 +137,11 @@ export async function GET(
       }
     }
 
-    // Build currentProfileValues — only the fields listed in requiredProfileFields
+    // Build currentProfileValues — only allow-listed fields named by the request
+    const safeRequiredFields = verRequest.requiredProfileFields.filter(isSafeProfileField)
     const currentProfileValues: Record<string, unknown> = {}
-    for (const field of verRequest.requiredProfileFields) {
-      if (SAFE_PROFILE_FIELDS.includes(field as never)) {
-        currentProfileValues[field] = (profile as Record<string, unknown>)[field] ?? null
-      }
+    for (const field of safeRequiredFields) {
+      currentProfileValues[field] = (profile as Record<string, unknown>)[field] ?? null
     }
 
     logger.info('[verify/GET] Token validated', {
@@ -174,7 +155,7 @@ export async function GET(
       universityName:       profile.universityName,
       degree:               profile.degree,
       department:           profile.department,
-      requiredProfileFields: verRequest.requiredProfileFields,
+      requiredProfileFields: safeRequiredFields,
       requiredDocuments:    verRequest.requiredDocuments,
       adminInstructions:    verRequest.adminInstructions,
       currentProfileValues,

@@ -28,16 +28,15 @@ import {
   checkVerificationUploadLimit,
   getClientIp,
 }                                    from '@/lib/auth/rate-limit'
+import {
+  VERIFICATION_ALLOWED_MIME_TYPES,
+  matchesDeclaredVerificationMimeType,
+}                                    from '@/lib/academic/verification-file-sniff'
 import logger                        from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
 
-const ALLOWED_MIME_TYPES = [
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-] as const
+const ALLOWED_MIME_TYPES = VERIFICATION_ALLOWED_MIME_TYPES
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10 MB
 
@@ -159,6 +158,19 @@ export async function POST(
     // Read file bytes
     const buffer = Buffer.from(await file.arrayBuffer())
 
+    // Content sniffing — the client-declared MIME type is not trusted.  The
+    // buffered bytes must carry the magic signature of the declared format;
+    // a renamed payload of any other content is rejected before storage.
+    if (!matchesDeclaredVerificationMimeType(mimeType, buffer)) {
+      return NextResponse.json(
+        {
+          code:    'UNSUPPORTED_MEDIA_TYPE',
+          message: `File content does not match its declared type '${mimeType}'. Allowed content: ${ALLOWED_MIME_TYPES.join(', ')}.`,
+        },
+        { status: 415 },
+      )
+    }
+
     // Determine version number: find existing uploads for this requestId+documentType
     const existingUploads = await VerificationUpload.find({
       requestId:    verRequest._id,
@@ -198,8 +210,14 @@ export async function POST(
       versionNumber,
     })
 
-    // Update VerificationRequest.status to 'in_progress' if currently link_opened or email_delivered
-    const inProgressStatuses = ['link_opened', 'email_delivered']
+    // Update VerificationRequest.status to 'in_progress' once the student
+    // starts uploading — reachable from every pre-submission status.
+    const inProgressStatuses = [
+      'request_sent',
+      'email_delivery_unconfirmed',
+      'email_delivered',
+      'link_opened',
+    ]
     if (inProgressStatuses.includes(verRequest.status)) {
       try {
         await VerificationRequest.findByIdAndUpdate(verRequest._id, {

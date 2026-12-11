@@ -9,7 +9,9 @@
  * - Token re-validated on every request.
  * - Raw token is NEVER logged.
  * - Only requiredProfileFields values are written to AcademicProfile — never
- *   the full request body.
+ *   the full request body — and only after intersecting the stored field list
+ *   with the SAFE_PROFILE_FIELDS allow-list.
+ * - Rate-limited: 10 submissions per token-hash per 15 min + 20/hr per IP.
  * - Token is atomically marked consumed=true after successful submission.
  * - Duplicate submissions return 409 — the unique index on VerificationSubmission
  *   is the ultimate guard.
@@ -30,7 +32,11 @@ import {
   hashVerificationToken,
   isTokenValid,
 }                                      from '@/lib/academic/verification-token'
-import { getClientIp }                 from '@/lib/auth/rate-limit'
+import {
+  checkVerificationSubmitLimit,
+  getClientIp,
+}                                      from '@/lib/auth/rate-limit'
+import { isSafeProfileField }           from '@/lib/academic/verification-profile-fields'
 import logger                          from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -49,9 +55,14 @@ export async function POST(
     return NextResponse.json({ code: 'TOKEN_INVALID' }, { status: 403 })
   }
 
-  // Extract IP for rate limiting (not rate-limiting here per spec, but keep for logs)
+  // Rate limiting — the submit endpoint writes profile fields, consumes the
+  // token, and fires emails and notifications, so it needs the same flood
+  // guard as the validate and upload endpoints.
   const ip = getClientIp(req)
-  void ip // used in future rate-limit guard if added
+  const rateLimitResult = checkVerificationSubmitLimit(ip, tokenHash)
+  if (!rateLimitResult.allowed) {
+    return NextResponse.json({ code: 'RATE_LIMITED' }, { status: 429 })
+  }
 
   try {
     await connectDB()
@@ -111,11 +122,17 @@ export async function POST(
     )
 
     // ── Validate requiredProfileFields present in body ───────────────────────
+    // Only allow-listed field names are ever considered — a crafted request
+    // whose requiredProfileFields names verificationStatus or any other
+    // profile field outside SAFE_PROFILE_FIELDS can neither block submission
+    // nor reach the AcademicProfile $set below.
+
+    const safeRequiredFields = verRequest.requiredProfileFields.filter(isSafeProfileField)
 
     const missingFields: string[] = []
     const fieldValues: Record<string, string> = {}
 
-    for (const field of verRequest.requiredProfileFields) {
+    for (const field of safeRequiredFields) {
       const rawValue = body[field]
       if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
         missingFields.push(field)

@@ -5,6 +5,11 @@
  *
  * Body: { action: 'approve' | 'reject' | 'request_corrections', note?: string }
  *
+ * approve and reject require a VerificationSubmission on file for the request
+ * (409 SUBMISSION_REQUIRED otherwise).  Every review of an existing submission
+ * additionally records the verification_submission_reviewed audit action;
+ * requesting corrections remains valid without a submission.
+ *
  * approve:
  *   - VerificationSubmission.status   → 'approved'
  *   - VerificationRequest.status      → 'verified'
@@ -45,6 +50,9 @@ import User                                                 from '@/models/User'
 import { generateVerificationRequestToken,
          computeTokenExpiry }                               from '@/lib/academic/verification-token'
 import { sendVerificationRequestEmail }                     from '@/lib/academic/verification-request-email'
+import {
+  syncVerificationRequestEmailStatus,
+}                                                          from '@/lib/academic/verification-request-status'
 import { createNotificationForUser }                        from '@/lib/createNotification'
 import type { AuditAction }                                 from '@/models/AuditLog'
 import type { VerificationStatus }                          from '@/lib/academic/verification-status'
@@ -123,7 +131,39 @@ export async function POST(
       requestId: verRequest._id,
     }).lean<{ _id: mongoose.Types.ObjectId } | null>()
 
-    // Submission may not exist yet (admin may review directly in some flows)
+    // A verdict requires a submission on file — an admin must never be able to
+    // mark a profile verified or rejected with no documents ever uploaded.
+    // Requesting corrections stays valid without a submission so an admin can
+    // bounce a request back to the student at any point.
+    if ((action === 'approve' || action === 'reject') && !submission) {
+      return NextResponse.json(
+        {
+          error: {
+            code:    'SUBMISSION_REQUIRED',
+            message: 'This request has no verification submission on file; it cannot be approved or rejected.',
+          },
+        },
+        { status: 409 },
+      )
+    }
+
+    // Record that the submission was reviewed — the outcome-specific audit
+    // entries are written by each action branch below.
+    if (submission) {
+      await writeAuditLog({
+        actor:    admin,
+        action:   'verification_submission_reviewed' as AuditAction,
+        result:   'success',
+        target:   { type: 'academic_profile', id: profileId },
+        metadata: {
+          requestId:   requestId,
+          reviewAction: action,
+          submissionId: String(submission._id),
+          userId:      String(userId),
+          note:        note ?? undefined,
+        },
+      })
+    }
 
     const now = new Date()
 
@@ -324,6 +364,7 @@ export async function POST(
         { $set: { emailSentAt: new Date() } },
       )
     }
+    await syncVerificationRequestEmailStatus(verRequest._id)
 
     // In-app notification
     try {

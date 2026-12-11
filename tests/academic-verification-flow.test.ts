@@ -250,18 +250,33 @@ function extractTokenFromLastEmail(): string {
   return match[1]
 }
 
-function makeUploadRequest(rawToken: string, documentType: string, sizeBytes = 204_800) {
+function makeUploadRequest(
+  rawToken: string,
+  documentType: string,
+  sizeBytes = 204_800,
+  opts: {
+    declaredType?: string
+    filename?: string
+    content?: Uint8Array
+  } = {},
+) {
+  const content      = opts.content ?? pdfBytes(sizeBytes)
+  const declaredType = opts.declaredType ?? 'application/pdf'
+  const filename     = opts.filename ?? `${documentType}.pdf`
   const formData = new FormData()
-  formData.append('file', new File(
-    [new Uint8Array(sizeBytes)],
-    `${documentType}.pdf`,
-    { type: 'application/pdf' },
-  ))
+  formData.append('file', new File([content], filename, { type: declaredType }))
   formData.append('documentType', documentType)
   return new NextRequest(`http://localhost/api/verify/${rawToken}/upload`, {
     method: 'POST',
     body:    formData,
   })
+}
+
+/** Bytes carrying a real PDF magic header followed by padding */
+function pdfBytes(sizeBytes: number): Uint8Array {
+  const bytes = new Uint8Array(Math.max(sizeBytes, 8))
+  bytes.set(Buffer.from('%PDF-1.4\n', 'ascii'), 0)
+  return bytes
 }
 
 function makeSubmitRequest(rawToken: string, body: Record<string, unknown>) {
@@ -446,7 +461,14 @@ describe('Happy path — full verification lifecycle', () => {
     }
     expect(subBody.uploads).toHaveLength(4)
     expect(subBody.request.requiredDocuments).toEqual([...REQUIRED_DOCUMENTS])
+    expect(subBody.request.requiredProfileFields).toEqual([...REQUIRED_PROFILE_FIELDS])
     expect(subBody.request.currentFieldValues.enrollmentNumber).toBe('ENR-4242')
+
+    // Opening the submission moved the request into under_review
+    expect(subBody.request.status).toBe('under_review')
+    const underReview = await VerificationRequest.findById(verRequest!._id)
+      .lean<{ status: string }>()
+    expect(underReview!.status).toBe('under_review')
 
     // ── 8. Admin approves ─────────────────────────────────────────────────
     const reviewRes = await reviewSubmission(
@@ -489,6 +511,13 @@ describe('Happy path — full verification lifecycle', () => {
       action: 'verification_approved',
     })
     expect(approveAudit).not.toBeNull()
+
+    // The submission-reviewed audit action is recorded for the review itself
+    const reviewedAudit = await AuditLog.findOne({
+      action: 'verification_submission_reviewed',
+    })
+    expect(reviewedAudit).not.toBeNull()
+    expect(reviewedAudit!.metadata?.reviewAction).toBe('approve')
   })
 })
 
@@ -798,10 +827,10 @@ describe('Failure and edge cases', () => {
     const createBody = await createRes.json()
     expect(createBody.emailStatus).toBe('failed')
 
-    // Request NOT rolled back
+    // Request NOT rolled back — it parks at email_delivery_unconfirmed
     const verRequest = await VerificationRequest.findById(createBody.requestId)
     expect(verRequest).not.toBeNull()
-    expect(verRequest!.status).toBe('request_sent')
+    expect(verRequest!.status).toBe('email_delivery_unconfirmed')
 
     // Failed delivery event recorded
     const failedEvent = await EmailDeliveryEvent.findOne({
@@ -1009,5 +1038,382 @@ describe('Failure and edge cases', () => {
 
     expect(lastStatus).toBe(429)
     expect(lastCode).toBe('RATE_LIMITED')
+  })
+
+  // ── Review-finding regression tests ────────────────────────────────────────
+
+  it('public submit cannot write a non-allow-listed profile field', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+    const originalProfile = await AcademicProfile.findById(profile._id).lean<{
+      userId:           mongoose.Types.ObjectId
+      lifeFlowId:       string
+      verificationStatus: string
+    }>()
+
+    // ── Attack at request creation: requiredProfileFields names forbidden fields
+    const createRes = await createVerificationRequest(
+      new NextRequest(
+        `http://localhost/api/admin/academic-verification/${profile._id}/verification-request`,
+        {
+          method:  'POST',
+          headers: { 'content-type': 'application/json' },
+          body:    JSON.stringify({
+            requiredDocuments:     [...REQUIRED_DOCUMENTS],
+            requiredProfileFields: ['enrollmentNumber', 'verificationStatus', 'userId', 'lifeFlowId'],
+            adminInstructions:    'Attempts to smuggle unsafe profile fields.',
+          }),
+        },
+      ),
+      { params: Promise.resolve({ profileId: String(profile._id) }) },
+    )
+    expect(createRes.status).toBe(201)
+    const createBody = await createRes.json()
+
+    const verRequest = await VerificationRequest.findById(createBody.requestId)
+      .lean<{ requiredProfileFields: string[] }>()
+    expect(verRequest!.requiredProfileFields).toEqual(['enrollmentNumber'])
+
+    const rawToken = extractTokenFromLastEmail()
+
+    // The public GET never surfaces the smuggled field names
+    const getRes = await verifyGet(makeVerifyGet(rawToken), {
+      params: Promise.resolve({ token: rawToken }),
+    })
+    expect(getRes.status).toBe(200)
+    const getBody = await getRes.json()
+    expect(getBody.requiredProfileFields).toEqual(['enrollmentNumber'])
+    expect(JSON.stringify(getBody)).not.toContain('verificationStatus')
+
+    for (const documentType of REQUIRED_DOCUMENTS) {
+      const uploadRes = await verifyUpload(
+        makeUploadRequest(rawToken, documentType),
+        { params: Promise.resolve({ token: rawToken }) },
+      )
+      expect(uploadRes.status).toBe(201)
+    }
+
+    // ── Attack at submit: body carries values for forbidden fields
+    const submitRes = await verifySubmit(
+      makeSubmitRequest(rawToken, {
+        enrollmentNumber:   'ENR-SAFE',
+        verificationStatus: 'verified',
+        userId:             'attacker-user-id',
+        lifeFlowId:         'LF-ATTACK',
+      }),
+      { params: Promise.resolve({ token: rawToken }) },
+    )
+    expect(submitRes.status).toBe(200)
+
+    const updatedProfile = await AcademicProfile.findById(profile._id).lean<{
+      enrollmentNumber:   string
+      verificationStatus: string
+      userId:             mongoose.Types.ObjectId
+      lifeFlowId:         string
+    }>()
+    expect(updatedProfile!.enrollmentNumber).toBe('ENR-SAFE')
+    expect(updatedProfile!.verificationStatus).toBe('pending') // NOT self-verified
+    expect(String(updatedProfile!.userId)).toBe(String(originalProfile!.userId))
+    expect(updatedProfile!.lifeFlowId).toBe(originalProfile!.lifeFlowId)
+
+    // ── Attack via a request whose STORED field list was seeded unsafely
+    const smuggled = await seedRequestWithToken(
+      student._id, profile._id,
+      {},
+      {
+        status:                'in_progress',
+        requiredProfileFields: ['verificationStatus', 'enrollmentNumber'],
+      },
+    )
+    for (const documentType of REQUIRED_DOCUMENTS) {
+      const uploadRes = await verifyUpload(
+        makeUploadRequest(smuggled.rawToken, documentType),
+        { params: Promise.resolve({ token: smuggled.rawToken }) },
+      )
+      expect(uploadRes.status).toBe(201)
+    }
+    const smuggledSubmit = await verifySubmit(
+      makeSubmitRequest(smuggled.rawToken, {
+        verificationStatus: 'verified',
+        enrollmentNumber:   'ENR-ALSO-SAFE',
+      }),
+      { params: Promise.resolve({ token: smuggled.rawToken }) },
+    )
+    expect(smuggledSubmit.status).toBe(200)
+
+    const afterSmuggle = await AcademicProfile.findById(profile._id).lean<{
+      enrollmentNumber:   string
+      verificationStatus: string
+    }>()
+    expect(afterSmuggle!.verificationStatus).toBe('pending')
+    expect(afterSmuggle!.enrollmentNumber).toBe('ENR-ALSO-SAFE')
+  })
+
+  it('regenerate and revoke are rejected for terminal-state requests', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+    const verified   = await seedRequestWithToken(student._id, profile._id, {}, { status: 'verified' })
+    const rejected   = await seedRequestWithToken(student._id, profile._id, {}, { status: 'rejected' })
+
+    const regenerateVerified = await regenerateLink(
+      new NextRequest(
+        `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${verified.verRequest._id}/regenerate`,
+        { method: 'POST' },
+      ),
+      { params: Promise.resolve({ profileId: String(profile._id), requestId: String(verified.verRequest._id) }) },
+    )
+    expect(regenerateVerified.status).toBe(409)
+    expect((await regenerateVerified.json()).error.code).toBe('REQUEST_TERMINAL')
+
+    const revokeVerified = await revokeLink(
+      new NextRequest(
+        `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${verified.verRequest._id}/revoke`,
+        { method: 'POST' },
+      ),
+      { params: Promise.resolve({ profileId: String(profile._id), requestId: String(verified.verRequest._id) }) },
+    )
+    expect(revokeVerified.status).toBe(409)
+    expect((await revokeVerified.json()).error.code).toBe('REQUEST_TERMINAL')
+
+    for (const seeded of [rejected]) {
+      const regenRes = await regenerateLink(
+        new NextRequest(
+          `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${seeded.verRequest._id}/regenerate`,
+          { method: 'POST' },
+        ),
+        { params: Promise.resolve({ profileId: String(profile._id), requestId: String(seeded.verRequest._id) }) },
+      )
+      expect(regenRes.status).toBe(409)
+
+      const revokeRes = await revokeLink(
+        new NextRequest(
+          `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${seeded.verRequest._id}/revoke`,
+          { method: 'POST' },
+        ),
+        { params: Promise.resolve({ profileId: String(profile._id), requestId: String(seeded.verRequest._id) }) },
+      )
+      expect(revokeRes.status).toBe(409)
+    }
+
+    // Nothing was mutated: the verified request keeps its status and count
+    const verifiedDoc = await VerificationRequest.findById(verified.verRequest._id)
+      .lean<{ status: string; attemptCount: number }>()
+    expect(verifiedDoc!.status).toBe('verified')
+    expect(verifiedDoc!.attemptCount).toBe(1)
+
+    const rejectedDoc = await VerificationRequest.findById(rejected.verRequest._id)
+      .lean<{ status: string }>()
+    expect(rejectedDoc!.status).toBe('rejected')
+
+    // Its token was never revoked either
+    const getRes = await verifyGet(makeVerifyGet(verified.rawToken), {
+      params: Promise.resolve({ token: verified.rawToken }),
+    })
+    expect(getRes.status).toBe(200)
+  })
+
+  it('regenerate remains available for expired and changes-requested requests', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+    const expired = await seedRequestWithToken(
+      student._id, profile._id, {}, { status: 'expired', expiredAt: new Date(Date.now() - 60_000) },
+    )
+    const changes = await seedRequestWithToken(
+      student._id, profile._id, {}, { status: 'changes_requested' },
+    )
+
+    for (const seeded of [expired, changes]) {
+      const regenRes = await regenerateLink(
+        new NextRequest(
+          `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${seeded.verRequest._id}/regenerate`,
+          { method: 'POST' },
+        ),
+        { params: Promise.resolve({ profileId: String(profile._id), requestId: String(seeded.verRequest._id) }) },
+      )
+      expect(regenRes.status).toBe(200)
+
+      const newRawToken = extractTokenFromLastEmail()
+
+      const updated = await VerificationRequest.findById(seeded.verRequest._id)
+        .lean<{ status: string }>()
+      expect(updated!.status).toBe('request_sent')
+
+      // The freshly issued link validates
+      const getRes = await verifyGet(makeVerifyGet(newRawToken), {
+        params: Promise.resolve({ token: newRawToken }),
+      })
+      expect(getRes.status).toBe(200)
+    }
+  })
+
+  it('approve and reject are rejected without a submission; corrections stay valid', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+    const { verRequest } = await seedRequestWithToken(
+      student._id, profile._id, {}, { status: 'submitted_pending_review' },
+    )
+
+    const reviewCall = (action: string) => reviewSubmission(
+      new NextRequest(
+        `http://localhost/api/admin/academic-verification/${profile._id}/verification-request/${verRequest._id}/review`,
+        {
+          method:  'POST',
+          headers: { 'content-type': 'application/json' },
+          body:    JSON.stringify({ action, note: 'No documents on file.' }),
+        },
+      ),
+      { params: Promise.resolve({ profileId: String(profile._id), requestId: String(verRequest._id) }) },
+    )
+
+    const approveRes = await reviewCall('approve')
+    expect(approveRes.status).toBe(409)
+    expect((await approveRes.json()).error.code).toBe('SUBMISSION_REQUIRED')
+
+    const rejectRes = await reviewCall('reject')
+    expect(rejectRes.status).toBe(409)
+    expect((await rejectRes.json()).error.code).toBe('SUBMISSION_REQUIRED')
+
+    // Neither verdict nor audit was recorded
+    const requestDoc = await VerificationRequest.findById(verRequest._id)
+      .lean<{ status: string }>()
+    expect(requestDoc!.status).toBe('submitted_pending_review')
+    const profileDoc = await AcademicProfile.findById(profile._id)
+      .lean<{ verificationStatus: string }>()
+    expect(profileDoc!.verificationStatus).toBe('not_submitted')
+    const verdictAudit = await AuditLog.findOne({
+      action: { $in: ['verification_approved', 'verification_rejected', 'verification_submission_reviewed'] },
+    })
+    expect(verdictAudit).toBeNull()
+
+    // Requesting corrections without a submission remains a valid action
+    const correctionsRes = await reviewCall('request_corrections')
+    expect(correctionsRes.status).toBe(200)
+    const afterCorrections = await VerificationRequest.findById(verRequest._id)
+      .lean<{ status: string }>()
+    expect(afterCorrections!.status).toBe('changes_requested')
+  })
+
+  it('rate limiting on submit returns 429 after the per-token cap', async () => {
+    const garbage = 'submit-rate-limit-probe-token'
+    let lastStatus = 0
+    let lastCode = ''
+
+    // Per-token cap is 10 submission attempts / 15 minutes
+    for (let i = 1; i <= 11; i++) {
+      const res = await verifySubmit(
+        makeSubmitRequest(garbage, { enrollmentNumber: 'X' }),
+        { params: Promise.resolve({ token: garbage }) },
+      )
+      lastStatus = res.status
+      lastCode = (await res.json()).code
+      if (i <= 10) {
+        expect(lastStatus).toBe(403) // unknown token, but not rate-limited yet
+        expect(lastCode).toBe('TOKEN_INVALID')
+      }
+    }
+
+    expect(lastStatus).toBe(429)
+    expect(lastCode).toBe('RATE_LIMITED')
+  })
+
+  it('request status reflects EmailDeliveryEvent outcomes — never claiming unconfirmed delivery', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+
+    const listRequests = async () => listVerificationRequests(
+      new NextRequest(
+        `http://localhost/api/admin/academic-verification/${profile._id}/verification-request`,
+      ),
+      { params: Promise.resolve({ profileId: String(profile._id) }) },
+    )
+
+    // A request whose only event is 'sent' stays at request_sent — delivery
+    // is unconfirmed and must not be claimed as email_delivered.
+    const sentOnly = await seedRequestWithToken(student._id, profile._id)
+    await EmailDeliveryEvent.create({
+      requestId: sentOnly.verRequest._id,
+      userId:    student._id,
+      eventType: 'sent',
+      timestamp: new Date(),
+      providerReference: 'evt-sent-001',
+    })
+
+    const listResSent = await listRequests()
+    expect(listResSent.status).toBe(200)
+    const sentBody = await listResSent.json()
+    const sentEntry = sentBody.requests.find(
+      (r: { _id: string }) => String(r._id) === String(sentOnly.verRequest._id),
+    )
+    expect(sentEntry.status).toBe('request_sent')
+    const sentDoc = await VerificationRequest.findById(sentOnly.verRequest._id)
+      .lean<{ status: string; emailDeliveredAt: Date | null }>()
+    expect(sentDoc!.status).toBe('request_sent')
+    expect(sentDoc!.emailDeliveredAt).toBeNull()
+
+    // A provider-recorded 'delivered' event is what moves the status forward.
+    await EmailDeliveryEvent.create({
+      requestId: sentOnly.verRequest._id,
+      userId:    student._id,
+      eventType: 'delivered',
+      timestamp: new Date(),
+      providerReference: 'evt-delivered-001',
+    })
+
+    const listResDelivered = await listRequests()
+    expect(listResDelivered.status).toBe(200)
+    const deliveredBody = await listResDelivered.json()
+    const deliveredEntry = deliveredBody.requests.find(
+      (r: { _id: string }) => String(r._id) === String(sentOnly.verRequest._id),
+    )
+    expect(deliveredEntry.status).toBe('email_delivered')
+
+    const deliveredDoc = await VerificationRequest.findById(sentOnly.verRequest._id)
+      .lean<{ status: string; emailDeliveredAt: Date | null }>()
+    expect(deliveredDoc!.status).toBe('email_delivered')
+    expect(deliveredDoc!.emailDeliveredAt).toBeInstanceOf(Date)
+  })
+
+  it('upload rejects content that does not match its declared MIME type', async () => {
+    const student = await createUser()
+    const profile = await createProfile(student._id, student.publicId)
+    const { verRequest, rawToken } = await seedRequestWithToken(
+      student._id, profile._id, {}, { status: 'link_opened', linkOpenedAt: new Date() },
+    )
+
+    // PDF bytes labelled as PNG — signature mismatch
+    const mislabeledRes = await verifyUpload(
+      makeUploadRequest(rawToken, 'resume_cv', 204_800, {
+        declaredType: 'image/png',
+        filename:     'resume_cv.png',
+      }),
+      { params: Promise.resolve({ token: rawToken }) },
+    )
+    expect(mislabeledRes.status).toBe(415)
+    expect((await mislabeledRes.json()).code).toBe('UNSUPPORTED_MEDIA_TYPE')
+
+    // Arbitrary text bytes labelled as PDF — no known signature at all
+    const textBytes = new TextEncoder().encode('definitely not a real pdf document')
+    const forgedRes = await verifyUpload(
+      makeUploadRequest(rawToken, 'resume_cv', textBytes.length, {
+        content: textBytes,
+        declaredType: 'application/pdf',
+        filename: 'resume_cv.pdf',
+      }),
+      { params: Promise.resolve({ token: rawToken }) },
+    )
+    expect(forgedRes.status).toBe(415)
+    expect((await forgedRes.json()).code).toBe('UNSUPPORTED_MEDIA_TYPE')
+
+    // Nothing reached storage and no upload record exists
+    expect(mockStorageUpload).not.toHaveBeenCalled()
+    const count = await VerificationUpload.countDocuments({ requestId: verRequest._id })
+    expect(count).toBe(0)
+
+    // A genuinely matching upload still succeeds
+    const goodRes = await verifyUpload(
+      makeUploadRequest(rawToken, 'resume_cv'),
+      { params: Promise.resolve({ token: rawToken }) },
+    )
+    expect(goodRes.status).toBe(201)
   })
 })

@@ -35,6 +35,7 @@ import {
   hashVerificationToken,
   isTokenValid,
 }                                from '@/lib/academic/verification-token'
+import { isSafeProfileField }    from '@/lib/academic/verification-profile-fields'
 import VerificationForm          from './VerificationForm'
 import type mongoose             from 'mongoose'
 
@@ -189,22 +190,11 @@ async function loadVerificationData(
     }
   }
 
-  // Build currentProfileValues — only the required fields
-  const safeFieldNames = [
-    'enrollmentNumber',
-    'universityName',
-    'degree',
-    'department',
-    'admissionYear',
-    'expectedGraduationYear',
-    'currentSemester',
-    'fullName',
-  ]
+  // Build currentProfileValues — only allow-listed fields named by the request
+  const safeFieldNames = verRequest.requiredProfileFields.filter(isSafeProfileField)
   const currentProfileValues: Record<string, unknown> = {}
-  for (const field of verRequest.requiredProfileFields) {
-    if (safeFieldNames.includes(field)) {
-      currentProfileValues[field] = (profile as Record<string, unknown>)[field] ?? null
-    }
+  for (const field of safeFieldNames) {
+    currentProfileValues[field] = (profile as Record<string, unknown>)[field] ?? null
   }
 
   return {
@@ -214,7 +204,7 @@ async function loadVerificationData(
     universityName:       profile.universityName,
     degree:               profile.degree,
     department:           profile.department,
-    requiredProfileFields: verRequest.requiredProfileFields,
+    requiredProfileFields: safeFieldNames,
     requiredDocuments:    verRequest.requiredDocuments,
     adminInstructions:    verRequest.adminInstructions,
     currentProfileValues,

@@ -22,6 +22,8 @@ import AcademicProfile                                    from '@/models/Academi
 import VerificationRequest                                from '@/models/VerificationRequest'
 import VerificationSubmission                             from '@/models/VerificationSubmission'
 import VerificationUpload                                 from '@/models/VerificationUpload'
+import { SAFE_PROFILE_FIELDS, isSafeProfileField }         from '@/lib/academic/verification-profile-fields'
+import { markVerificationRequestUnderReview }             from '@/lib/academic/verification-request-status'
 
 export const dynamic = 'force-dynamic'
 
@@ -113,6 +115,12 @@ export async function GET(
       }
     }
 
+    // ── e) Opening the submission starts the review ────────────────────────
+    // A submitted request moves to under_review the first time an admin opens
+    // it for review; earlier states are left untouched.
+    const requestStatus =
+      (await markVerificationRequestUnderReview(verRequest._id)) ?? verRequest.status
+
     // ── d) Current field values from the AcademicProfile ──────────────────
     const profile = await AcademicProfile.findById(verRequest.profileId)
       .select('fullName universityName degree department enrollmentNumber admissionYear expectedGraduationYear currentSemester verificationStatus')
@@ -127,17 +135,6 @@ export async function GET(
         currentSemester:       string
         verificationStatus:    string
       } | null>()
-
-    const SAFE_PROFILE_FIELDS = [
-      'fullName',
-      'universityName',
-      'degree',
-      'department',
-      'enrollmentNumber',
-      'admissionYear',
-      'expectedGraduationYear',
-      'currentSemester',
-    ] as const
 
     const currentFieldValues: Record<string, unknown> = {}
     if (profile) {
@@ -172,9 +169,9 @@ export async function GET(
       })),
       request: {
         id:                    String(verRequest._id),
-        status:                verRequest.status,
+        status:                requestStatus,
         requiredDocuments:     verRequest.requiredDocuments,
-        requiredProfileFields: verRequest.requiredProfileFields,
+        requiredProfileFields: verRequest.requiredProfileFields.filter(isSafeProfileField),
         adminInstructions:     verRequest.adminInstructions,
         assignedAdminId:       verRequest.assignedAdminId,
         attemptCount:          verRequest.attemptCount,

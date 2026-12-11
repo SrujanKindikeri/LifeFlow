@@ -36,6 +36,8 @@ import { generateVerificationRequestToken,
          computeTokenExpiry }                      from '@/lib/academic/verification-token'
 import { sendVerificationRequestEmail }            from '@/lib/academic/verification-request-email'
 import { createNotificationForUser }               from '@/lib/createNotification'
+import { filterSafeProfileFields }                 from '@/lib/academic/verification-profile-fields'
+import { syncVerificationRequestEmailStatus }      from '@/lib/academic/verification-request-status'
 import logger                                      from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -70,6 +72,14 @@ export async function GET(
     }
 
     await connectDB()
+
+    // ── a) Sync request statuses with recorded email delivery outcomes ─────
+    // Requests parked at request_sent / email_delivery_unconfirmed move to
+    // email_delivered only when a provider-recorded 'delivered' event exists.
+    const staleIds = await VerificationRequest.find({ profileId })
+      .select('_id')
+      .lean<{ _id: mongoose.Types.ObjectId }[]>()
+    await Promise.all(staleIds.map((r) => syncVerificationRequestEmailStatus(r._id)))
 
     const requests = await VerificationRequest.find({ profileId })
       .sort({ createdAt: -1 })
@@ -151,8 +161,10 @@ export async function POST(
     }
 
     // ── c) Create VerificationRequest ─────────────────────────────────────
-    const cleanDocs   = requiredDocuments.slice(0, 20).map(String)
-    const cleanFields = requiredProfileFields.slice(0, 20).map(String)
+    // requiredProfileFields is replayed onto AcademicProfile by the PUBLIC
+    // submit route — only allow-listed field names may ever be stored here.
+    const cleanDocs    = requiredDocuments.slice(0, 20).map(String)
+    const cleanFields  = filterSafeProfileFields(requiredProfileFields)
 
     const verRequest = await VerificationRequest.create({
       userId:               profile.userId,
@@ -210,13 +222,17 @@ export async function POST(
       })
     }
 
-    // ── f) Update emailSentAt timestamp ───────────────────────────────────
+    // ── f) Update emailSentAt timestamp + reflect the delivery outcome ────
+    // The request stays at request_sent while delivery is only provider-
+    // acknowledged; a recorded 'failed' event parks it at
+    // email_delivery_unconfirmed so admins can see the unconfirmed send.
     if (emailResult.ok) {
       await VerificationRequest.updateOne(
         { _id: verRequest._id },
         { $set: { emailSentAt: new Date() } },
       )
     }
+    await syncVerificationRequestEmailStatus(verRequest._id)
 
     // ── g) Update AcademicProfile.verificationStatus → 'pending' ─────────
     await AcademicProfile.findByIdAndUpdate(profileId, {

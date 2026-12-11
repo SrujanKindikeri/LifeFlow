@@ -2,7 +2,8 @@
  * POST /api/admin/academic-verification/[profileId]/verification-request/[requestId]/revoke
  *
  * Revoke all active VerificationToken records for a request and mark the
- * VerificationRequest as 'expired'.
+ * VerificationRequest as 'expired'.  Rejected with 409 once the request is
+ * terminal (verified / rejected).
  *
  * Returns 200 { ok: true }
  *
@@ -16,6 +17,9 @@ import { requireAdmin, handleAdminAuthError,
 import { connectDB }                                 from '@/lib/db'
 import VerificationRequest                           from '@/models/VerificationRequest'
 import VerificationToken                             from '@/models/VerificationToken'
+import {
+  isTerminalVerificationRequestStatus,
+}                                                    from '@/lib/academic/verification-request-status'
 import logger                                        from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -55,12 +59,31 @@ export async function POST(
     const verRequest = await VerificationRequest.findOne({
       _id:       new mongoose.Types.ObjectId(requestId),
       profileId: new mongoose.Types.ObjectId(profileId),
-    }).select('_id userId').lean<{ _id: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId } | null>()
+    }).select('_id userId status').lean<{
+      _id:     mongoose.Types.ObjectId
+      userId:  mongoose.Types.ObjectId
+      status:  string
+    } | null>()
 
     if (!verRequest) {
       return NextResponse.json(
         { error: { code: 'NOT_FOUND', message: 'Verification request not found.' } },
         { status: 404 },
+      )
+    }
+
+    // ── Terminal-state guard ───────────────────────────────────────────────
+    // Revoking a verified or rejected request would stamp expired on a request
+    // whose profile already carries the verdict, corrupting the history.
+    if (isTerminalVerificationRequestStatus(verRequest.status)) {
+      return NextResponse.json(
+        {
+          error: {
+            code:    'REQUEST_TERMINAL',
+            message: `This verification request is already ${verRequest.status}; its link cannot be revoked.`,
+          },
+        },
+        { status: 409 },
       )
     }
 

@@ -5,6 +5,10 @@
  * resend the verification email.  Used when the previous link expired or the
  * student reports not receiving it.
  *
+ * Regenerate is allowed while the request is still live — expired,
+ * changes-requested, and any pending state — but rejected once the request is
+ * terminal (verified / rejected).
+ *
  * Returns 200 { requestId, tokenExpiresAt, emailStatus }
  *
  * Access: admin, super_admin only.
@@ -22,6 +26,10 @@ import User                                                 from '@/models/User'
 import { generateVerificationRequestToken,
          computeTokenExpiry }                               from '@/lib/academic/verification-token'
 import { sendVerificationRequestEmail }                     from '@/lib/academic/verification-request-email'
+import {
+  isTerminalVerificationRequestStatus,
+  syncVerificationRequestEmailStatus,
+}                                                          from '@/lib/academic/verification-request-status'
 import logger                                               from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -69,12 +77,28 @@ export async function POST(
       requiredProfileFields: string[]
       adminInstructions:    string
       attemptCount:         number
+      status:              string
     } | null>()
 
     if (!verRequest) {
       return NextResponse.json(
         { error: { code: 'NOT_FOUND', message: 'Verification request not found.' } },
         { status: 404 },
+      )
+    }
+
+    // ── a2) Terminal-state guard ───────────────────────────────────────────
+    // A verified or rejected request is closed: regenerating its link would
+    // reset the request to request_sent while the profile keeps its verdict.
+    if (isTerminalVerificationRequestStatus(verRequest.status)) {
+      return NextResponse.json(
+        {
+          error: {
+            code:    'REQUEST_TERMINAL',
+            message: `This verification request is already ${verRequest.status}; its link cannot be regenerated. Create a new request instead.`,
+          },
+        },
+        { status: 409 },
       )
     }
 
@@ -146,13 +170,14 @@ export async function POST(
       })
     }
 
-    // Update emailSentAt if send succeeded
+    // Update emailSentAt if send succeeded, then reflect the delivery outcome
     if (emailResult.ok) {
       await VerificationRequest.updateOne(
         { _id: verRequest._id },
         { $set: { emailSentAt: new Date() } },
       )
     }
+    await syncVerificationRequestEmailStatus(verRequest._id)
 
     // ── g) Audit log ───────────────────────────────────────────────────────
     await writeAuditLog({

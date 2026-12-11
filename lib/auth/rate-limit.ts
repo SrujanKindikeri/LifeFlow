@@ -945,6 +945,35 @@ export function checkVerificationUploadLimit(
 }
 
 /**
+ * Rate limit for final submissions in the academic verification flow.
+ *
+ * Guards applied in order — all must pass:
+ *   1. Per-tokenHash: 10 submission attempts per 15-minute window.
+ *      Submit writes profile fields, consumes the token, and fires emails and
+ *      notifications, so it needs the same brute-force guard as validation.
+ *   2. Per-IP: 20 submission attempts per hour across all tokens.
+ *      Secondary defence against scripted bulk submissions.
+ *
+ * @param ip        — from getClientIp(); null means no IP header present (guard skipped)
+ * @param tokenHash — SHA-256 hex digest of the active verification token
+ */
+export function checkVerificationSubmitLimit(
+  ip: string | null,
+  tokenHash: string,
+): RateLimitResult {
+  // ── 1. Per-token 15-minute attempt cap ────────────────────────────────────
+  const perToken = checkRateLimit({
+    key:      `verify-submit:token:${tokenHash}`,
+    limit:    10,
+    windowMs: 15 * 60 * 1000,
+  })
+  if (!perToken.allowed) return perToken
+
+  // ── 2. Per-IP hourly cap ──────────────────────────────────────────────────
+  return checkIpLimit(ip, 'verify-submit:ip', 20, 60 * 60 * 1000, perToken)
+}
+
+/**
  * Reset in-memory rate-limit counters (intended exclusively for Vitest suites).
  */
 export function resetRateLimitsForTests(): void {

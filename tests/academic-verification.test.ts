@@ -750,8 +750,21 @@ import {
 import {
   checkVerificationTokenValidateLimit,
   checkVerificationUploadLimit,
+  checkVerificationSubmitLimit,
   resetRateLimitsForTests,
 } from '@/lib/auth/rate-limit'
+import {
+  SAFE_PROFILE_FIELDS,
+  filterSafeProfileFields,
+  isSafeProfileField,
+} from '@/lib/academic/verification-profile-fields'
+import {
+  sniffVerificationMimeType,
+  matchesDeclaredVerificationMimeType,
+} from '@/lib/academic/verification-file-sniff'
+import {
+  isTerminalVerificationRequestStatus,
+} from '@/lib/academic/verification-request-status'
 
 describe('FEAT-001: VerificationRequest model', () => {
   it('creates a request with default status not_requested', async () => {
@@ -1634,5 +1647,119 @@ describe('FEAT-003: submit — POST /api/verify/[token]/submit', () => {
     expect(updatedProfile!.enrollmentNumber).toBe('EN-2024-001')
     // degree not in requiredProfileFields — must be unchanged
     expect(updatedProfile!.degree).toBe('B.Sc')
+  })
+})
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Part 12 — Review fixes: profile-field allow-list, content sniffing,
+//          terminal-state guard, and the submit rate-limit bucket
+// ══════════════════════════════════════════════════════════════════════════════
+
+describe('SAFE_PROFILE_FIELDS allow-list', () => {
+  it('contains exactly the student-editable profile fields', () => {
+    expect([...SAFE_PROFILE_FIELDS].sort()).toEqual([
+      'admissionYear',
+      'currentSemester',
+      'degree',
+      'department',
+      'enrollmentNumber',
+      'expectedGraduationYear',
+      'fullName',
+      'universityName',
+    ])
+  })
+
+  it('never includes protected AcademicProfile fields', () => {
+    for (const forbidden of [
+      'verificationStatus', 'verificationReviewedBy', 'verificationNote',
+      'verificationStatusUpdatedAt', 'userId', 'lifeFlowId', '__v', '_id',
+    ]) {
+      expect(SAFE_PROFILE_FIELDS).not.toContain(forbidden)
+      expect(isSafeProfileField(forbidden)).toBe(false)
+    }
+  })
+
+  it('filterSafeProfileFields drops unknown names, keeps safe ones, and dedupes', () => {
+    expect(filterSafeProfileFields([
+      'enrollmentNumber', 'verificationStatus', 'userId', ' degree ', 'enrollmentNumber', 42, null,
+    ])).toEqual(['enrollmentNumber', 'degree'])
+  })
+
+  it('filterSafeProfileFields caps the result at 20 fields', () => {
+    const many = Array.from({ length: 60 }, () => 'degree')
+    expect(filterSafeProfileFields(many)).toHaveLength(1) // deduped
+    const varied = Array.from({ length: 60 }, (_, i) =>
+      (i % 2 === 0 ? 'degree' : 'enrollmentNumber'),
+    )
+    expect(filterSafeProfileFields(varied)).toHaveLength(2)
+  })
+})
+
+describe('verification upload content sniffing', () => {
+  it('detects PDF, JPEG, PNG, and WEBP magic numbers', () => {
+    expect(sniffVerificationMimeType(Buffer.from('%PDF-1.4 binary junk', 'ascii'))).toBe('application/pdf')
+    expect(sniffVerificationMimeType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]))).toBe('image/jpeg')
+    expect(sniffVerificationMimeType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe('image/png')
+    const webp = Buffer.alloc(16)
+    webp.write('RIFF', 0, 'ascii')
+    webp.write('WEBP', 8, 'ascii')
+    expect(sniffVerificationMimeType(webp)).toBe('image/webp')
+  })
+
+  it('returns null for unknown or too-short content', () => {
+    expect(sniffVerificationMimeType(Buffer.from('plain text payload', 'ascii'))).toBeNull()
+    expect(sniffVerificationMimeType(Buffer.from([0x00, 0x01]))).toBeNull()
+    expect(sniffVerificationMimeType(Buffer.alloc(0))).toBeNull()
+  })
+
+  it('matches declared MIME only when the sniffed signature agrees', () => {
+    const pdfBuffer = Buffer.from('%PDF-1.7 rest of document', 'ascii')
+    expect(matchesDeclaredVerificationMimeType('application/pdf', pdfBuffer)).toBe(true)
+    expect(matchesDeclaredVerificationMimeType('image/png', pdfBuffer)).toBe(false)
+    expect(matchesDeclaredVerificationMimeType('application/pdf', Buffer.from('not a pdf', 'ascii'))).toBe(false)
+    expect(matchesDeclaredVerificationMimeType('application/x-msdownload', pdfBuffer)).toBe(false)
+  })
+})
+
+describe('terminal verification request status guard', () => {
+  it('treats verified and rejected as terminal', () => {
+    expect(isTerminalVerificationRequestStatus('verified')).toBe(true)
+    expect(isTerminalVerificationRequestStatus('rejected')).toBe(true)
+  })
+
+  it('treats every non-terminal lifecycle status as regenerable/revocable', () => {
+    for (const status of [
+      'not_requested', 'request_sent', 'email_delivery_unconfirmed', 'email_delivered',
+      'link_opened', 'in_progress', 'expired', 'submitted_pending_review',
+      'under_review', 'changes_requested',
+    ]) {
+      expect(isTerminalVerificationRequestStatus(status)).toBe(false)
+    }
+    expect(isTerminalVerificationRequestStatus(null)).toBe(false)
+    expect(isTerminalVerificationRequestStatus(undefined)).toBe(false)
+  })
+})
+
+describe('checkVerificationSubmitLimit', () => {
+  beforeEach(() => { resetRateLimitsForTests() })
+
+  it('allows up to 10 submission attempts per tokenHash per 15 minutes', () => {
+    const tokenHash = 'cccc3333'
+    for (let i = 0; i < 10; i++) {
+      const result = checkVerificationSubmitLimit(null, tokenHash)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationSubmitLimit(null, tokenHash)
+    expect(exceeded.allowed).toBe(false)
+  })
+
+  it('applies per-IP cap of 20/hr', () => {
+    const ip = '172.16.0.1'
+    for (let i = 0; i < 20; i++) {
+      const result = checkVerificationSubmitLimit(ip, `submit-hash-${i}`)
+      expect(result.allowed).toBe(true)
+    }
+    const exceeded = checkVerificationSubmitLimit(ip, 'submit-hash-21')
+    expect(exceeded.allowed).toBe(false)
   })
 })
