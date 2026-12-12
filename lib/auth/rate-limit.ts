@@ -1001,3 +1001,28 @@ export function checkActivationLimit(ip: string | null): RateLimitResult {
     windowMs: 60 * 60 * 1000,
   })
 }
+
+// ─── Admin self-deletion limiter ─────────────────────────────────────────────
+
+/**
+ * Rate limit for POST /api/admin/profile/delete-account.
+ *
+ * Uses the same in-memory LRU pattern as checkAccountDeletionLimit.
+ * Key: `admin-delete:${ip}:${adminId}` — 3 attempts per 1-hour window.
+ *
+ * When ip is null, falls back to a per-adminId-only key so the guard still
+ * applies within a single process even without proxy headers.
+ *
+ * @param ip      — from getClientIp(); null means no IP header present
+ * @param adminId — authenticated admin's MongoDB _id string
+ */
+export function checkAdminDeletionLimit(ip: string | null, adminId: string): RateLimitResult {
+  const key = ip !== null
+    ? `admin-delete:${ip}:${adminId}`
+    : `admin-delete:nip:${adminId}`
+  return checkRateLimit({
+    key,
+    limit:    3,
+    windowMs: 60 * 60 * 1000,
+  })
+}

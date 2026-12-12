@@ -75,6 +75,7 @@ export type AuditAction =
   // Admin self-service
   | 'admin_profile_updated'
   | 'admin_password_changed'
+  | 'staff_self_deleted'
   // Settings
   | 'setting_updated'
   // Exports
@@ -187,6 +188,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'security_event_viewed',
         'admin_profile_updated',
         'admin_password_changed',
+        'staff_self_deleted',
         // Support ticket actions
         'ticket_assigned',
         'ticket_resolved',
