@@ -178,20 +178,22 @@ export function StatusBadge({ status }: { status: string | undefined | null }) {
 }
 
 interface ConfirmDialogProps {
-  open:       boolean
-  title:      string
-  message:    string
+  open:         boolean
+  title:        string
+  message:      string
   confirmLabel?: string
-  danger?:    boolean
-  loading?:   boolean
-  onConfirm:  () => void
-  onCancel:   () => void
+  danger?:      boolean
+  destructive?: boolean
+  loading?:     boolean
+  onConfirm:    () => void
+  onCancel:     () => void
 }
 
 export function ConfirmDialog({
   open, title, message, confirmLabel = 'Confirm',
-  danger = false, loading = false, onConfirm, onCancel,
+  danger = false, destructive = false, loading = false, onConfirm, onCancel,
 }: ConfirmDialogProps) {
+  const isDestructive = danger || destructive
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -215,7 +217,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
             disabled={loading}
             className="px-4 py-2 rounded-xl text-[13px] font-semibold text-white transition-all disabled:opacity-50"
-            style={{ background: danger ? 'var(--danger)' : 'var(--accent)' }}
+            style={{ background: isDestructive ? 'var(--danger)' : 'var(--accent)' }}
           >
             {loading ? 'Working…' : confirmLabel}
           </button>

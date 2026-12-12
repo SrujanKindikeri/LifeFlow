@@ -9,6 +9,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserX,
 } from 'lucide-react'
@@ -17,6 +18,13 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
+import { ConfirmDialog } from '@/components/admin/AdminCard'
+
+interface EmailDeliveryInfo {
+  status: string
+  lastAttemptAt?: string | null
+  errorCategory?: string | null
+}
 
 interface StaffMember {
   _id: string
@@ -31,6 +39,7 @@ interface StaffMember {
   lastLoginAt?: string | null
   createdAt?: string
   permissionOverrides?: { allow: string[]; deny: string[] }
+  emailDelivery?: EmailDeliveryInfo | null
 }
 
 interface RoleItem {
@@ -58,6 +67,57 @@ const STATUS_STYLE: Record<string, string> = {
   pending_activation: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
   suspended: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
   revoked: 'bg-slate-500/20 text-slate-600 dark:text-slate-300',
+}
+
+function EmailDeliveryBadge({
+  delivery,
+  staffId,
+  onResend,
+}: {
+  delivery: EmailDeliveryInfo | null | undefined
+  staffId: string
+  onResend: (id: string) => void
+}) {
+  if (!delivery) {
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-500/10 text-slate-500 dark:text-slate-400">
+        Unknown
+      </span>
+    )
+  }
+
+  const { status } = delivery
+  const isFailed = status === 'failed' || status === 'dead_letter'
+
+  let badgeClass = 'bg-slate-500/10 text-slate-500 dark:text-slate-400'
+  let label = 'Unknown'
+
+  if (status === 'sent') {
+    badgeClass = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+    label = 'Sent'
+  } else if (status === 'sending' || status === 'queued') {
+    badgeClass = 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+    label = 'Pending'
+  } else if (isFailed) {
+    badgeClass = 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+    label = 'Failed'
+  }
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badgeClass}`}>
+        {label}
+      </span>
+      {isFailed && (
+        <button
+          className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+          onClick={() => onResend(staffId)}
+        >
+          <Mail size={10} /> Resend
+        </button>
+      )}
+    </div>
+  )
 }
 
 export function StaffManagementClient({
@@ -91,6 +151,14 @@ export function StaffManagementClient({
     allowOverrides: '',
     denyOverrides: '',
   })
+
+  // ConfirmDialog state for revoke
+  const [revokeTarget, setRevokeTarget] = useState<StaffMember | null>(null)
+  const [revokeLoading, setRevokeLoading] = useState(false)
+
+  // ConfirmDialog state for permanent delete
+  const [deleteTarget, setDeleteTarget] = useState<StaffMember | null>(null)
+  const [deleteLoading, setDeleteLoading] = useState(false)
 
   const loadAll = useCallback(async () => {
     setLoading(true)
@@ -196,6 +264,34 @@ export function StaffManagementClient({
     }
   }
 
+  async function handleConfirmRevoke() {
+    if (!revokeTarget) return
+    setRevokeLoading(true)
+    try {
+      await runStaffAction(revokeTarget._id, { action: 'revoke' }, 'Access revoked')
+    } finally {
+      setRevokeLoading(false)
+      setRevokeTarget(null)
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return
+    setDeleteLoading(true)
+    try {
+      const res = await fetch(`/api/admin/staff/${deleteTarget._id}`, { method: 'DELETE' })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d?.error?.message || 'Delete failed')
+      success(`Staff account for ${deleteTarget.name} permanently deleted.`)
+      await loadAll()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Delete failed')
+    } finally {
+      setDeleteLoading(false)
+      setDeleteTarget(null)
+    }
+  }
+
   const filteredStaff = staff.filter((s) =>
     `${s.name} ${s.email} ${s.loginId ?? ''} ${s.role} ${s.department ?? ''}`
       .toLowerCase()
@@ -280,6 +376,7 @@ export function StaffManagementClient({
                 <th className="py-3 px-4 font-semibold">Login ID</th>
                 <th className="py-3 px-4 font-semibold">Role &amp; Dept</th>
                 <th className="py-3 px-4 font-semibold">Status</th>
+                <th className="py-3 px-4 font-semibold">Email Delivery</th>
                 <th className="py-3 px-4 font-semibold">Gmail OTP</th>
                 <th className="py-3 px-4 font-semibold">Last Login</th>
                 <th className="py-3 px-4 font-semibold text-right">Actions</th>
@@ -312,6 +409,13 @@ export function StaffManagementClient({
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${STATUS_STYLE[effStatus] || ''}`}>
                         {effStatus.replace(/_/g, ' ')}
                       </span>
+                    </td>
+                    <td className="py-3 px-4">
+                      <EmailDeliveryBadge
+                        delivery={s.emailDelivery}
+                        staffId={s._id}
+                        onResend={(id) => void runStaffAction(id, { action: 'resend_activation' }, 'Activation email resent')}
+                      />
                     </td>
                     <td className="py-3 px-4">
                       <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
@@ -374,15 +478,19 @@ export function StaffManagementClient({
                               size="sm"
                               variant="secondary"
                               icon={<ShieldAlert size={12} />}
-                              onClick={() => {
-                                if (window.confirm(`Revoke access for ${s.name}?`)) {
-                                  void runStaffAction(s._id, { action: 'revoke' }, 'Access revoked')
-                                }
-                              }}
+                              onClick={() => setRevokeTarget(s)}
                             >
                               Revoke
                             </GlassButton>
                           )}
+                          <GlassButton
+                            size="sm"
+                            variant="secondary"
+                            icon={<Trash2 size={12} />}
+                            onClick={() => setDeleteTarget(s)}
+                          >
+                            Delete
+                          </GlassButton>
                         </div>
                       )}
                     </td>
@@ -466,6 +574,30 @@ export function StaffManagementClient({
           </div>
         )}
       </Modal>
+
+      {/* Revoke Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title="Revoke Access"
+        message={`Revoke access for ${revokeTarget?.name ?? 'this staff member'}? They will no longer be able to log in.`}
+        confirmLabel="Revoke"
+        danger
+        loading={revokeLoading}
+        onConfirm={() => void handleConfirmRevoke()}
+        onCancel={() => setRevokeTarget(null)}
+      />
+
+      {/* Delete Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Account Permanently"
+        message={`This will permanently delete ${deleteTarget?.name ?? 'this staff account'}'s account and all associated activation tokens. This action cannot be undone.`}
+        confirmLabel="Delete Permanently"
+        destructive
+        loading={deleteLoading}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   )
 }

@@ -50,6 +50,7 @@ export type AuditAction =
   | 'staff_activation_resent'
   | 'staff_suspended'
   | 'staff_revoked'
+  | 'staff_deleted'
   | 'staff_updated'
   // Roles & Permissions
   | 'role_created'

@@ -7,6 +7,7 @@ import { createAndSendStaffActivation } from '@/lib/admin/staff-activation'
 import { resolveClientIp, isValidIp } from '@/lib/ip'
 import AdminUser from '@/models/AdminUser'
 import RoleDefinition, { ensureDefaultRolesSeeded } from '@/models/RoleDefinition'
+import StaffActivationToken from '@/models/StaffActivationToken'
 
 export const dynamic = 'force-dynamic'
 
@@ -225,7 +226,7 @@ export async function DELETE(
     }
     if (id === actor.adminId) {
       return NextResponse.json(
-        { error: { code: 'FORBIDDEN', message: 'You cannot revoke your own account.' } },
+        { error: { code: 'FORBIDDEN', message: 'You cannot delete your own account.' } },
         { status: 403 },
       )
     }
@@ -239,21 +240,19 @@ export async function DELETE(
       const activeSupers = await AdminUser.countDocuments({ role: 'super_admin', isActive: true })
       if (activeSupers <= 1) {
         return NextResponse.json(
-          { error: { code: 'CONFLICT', message: 'Cannot revoke the last active Super Admin.' } },
+          { error: { code: 'CONFLICT', message: 'Cannot delete the last active Super Admin.' } },
           { status: 409 },
         )
       }
     }
 
-    target.status = 'revoked'
-    target.isActive = false
-    target.sessionVersion = (target.sessionVersion ?? 1) + 1
-    await target.save()
+    await AdminUser.findByIdAndDelete(id)
+    await StaffActivationToken.deleteMany({ adminId: id })
 
     const ipRes = resolveClientIp(req)
     await writeAuditLog({
       actor,
-      action: 'staff_revoked',
+      action: 'staff_deleted',
       module: 'staff_management',
       ipAddress: isValidIp(ipRes.ip) ? ipRes.ip : null,
       result: 'success',
