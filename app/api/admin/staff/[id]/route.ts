@@ -141,7 +141,7 @@ export async function PATCH(
 
     // Safeguard last active Super Admin
     if (target.role === 'super_admin') {
-      const activeSupers = await AdminUser.countDocuments({ role: 'super_admin', isActive: true })
+      const activeSupers = await AdminUser.countDocuments({ role: 'super_admin', isActive: true, status: { $ne: 'revoked' } })
       const wouldDowngrade = nextRole !== undefined && nextRole !== 'super_admin'
       const wouldDisable = nextStatus !== undefined && nextStatus !== 'active'
       if ((wouldDowngrade || wouldDisable) && activeSupers <= 1) {
