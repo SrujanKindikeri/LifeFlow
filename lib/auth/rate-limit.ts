@@ -979,3 +979,25 @@ export function checkVerificationSubmitLimit(
 export function resetRateLimitsForTests(): void {
   store.clear()
 }
+
+// ─── Staff activation limiter ─────────────────────────────────────────────────
+
+/**
+ * Rate limit for POST /api/admin/auth/activate.
+ *
+ * Per-IP: max 10 activation attempts per 1-hour window.
+ * When ip is null (no proxy header), the guard is skipped and the call is
+ * allowed — callers must never fall back to a shared key.
+ *
+ * @param ip — from resolveClientIp(); null means no usable IP is available
+ */
+export function checkActivationLimit(ip: string | null): RateLimitResult {
+  if (ip === null) {
+    return { allowed: true, remaining: 10, resetAt: Date.now() + 60 * 60 * 1000 }
+  }
+  return checkRateLimit({
+    key:      `activation:ip:${ip}`,
+    limit:    10,
+    windowMs: 60 * 60 * 1000,
+  })
+}

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { CheckCircle2, KeyRound, ShieldCheck, AlertTriangle } from 'lucide-react'
+import { CheckCircle2, Circle, KeyRound, ShieldCheck, AlertTriangle } from 'lucide-react'
 
 export function StaffActivateClient({ token }: { token: string }) {
   const [loading, setLoading] = useState(true)
@@ -148,6 +148,26 @@ export function StaffActivateClient({ token }: { token: string }) {
                 placeholder="Min 12 chars, upper, lower, number, symbol"
                 className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"
               />
+              <ul className="mt-1.5 space-y-1">
+                {[
+                  { label: 'At least 12 characters', met: password.length >= 12 },
+                  { label: 'At least one uppercase letter', met: /[A-Z]/.test(password) },
+                  { label: 'At least one lowercase letter', met: /[a-z]/.test(password) },
+                  { label: 'At least one number', met: /[0-9]/.test(password) },
+                  { label: 'At least one special character', met: /[^A-Za-z0-9]/.test(password) },
+                ].map(({ label, met }) => (
+                  <li key={label} className="flex items-center gap-1.5 text-xs">
+                    {met ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className={met ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}>
+                      {label}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
 
             <div className="space-y-1.5">

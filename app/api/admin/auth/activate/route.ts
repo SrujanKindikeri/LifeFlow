@@ -5,19 +5,12 @@ import { maskEmail } from '@/lib/auth/email-templates'
 import { hashActivationToken } from '@/lib/admin/staff-activation'
 import { writeAuditLog } from '@/lib/admin-auth'
 import { resolveClientIp, isValidIp } from '@/lib/ip'
+import { validateStrongPassword } from '@/lib/auth/password'
+import { checkActivationLimit } from '@/lib/auth/rate-limit'
 import AdminUser from '@/models/AdminUser'
 import StaffActivationToken from '@/models/StaffActivationToken'
 
 export const dynamic = 'force-dynamic'
-
-function validateStrongPassword(pw: string): string | null {
-  if (pw.length < 12) return 'Password must be at least 12 characters.'
-  if (!/[A-Z]/.test(pw)) return 'Password must include at least one uppercase letter.'
-  if (!/[a-z]/.test(pw)) return 'Password must include at least one lowercase letter.'
-  if (!/[0-9]/.test(pw)) return 'Password must include at least one number.'
-  if (!/[^A-Za-z0-9]/.test(pw)) return 'Password must include at least one special character.'
-  return null
-}
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
@@ -63,6 +56,19 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
+    const ipRes = resolveClientIp(req)
+    const clientIp = isValidIp(ipRes.ip) ? ipRes.ip : null
+    const rateLimit = checkActivationLimit(clientIp)
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many activation attempts. Please try again later.' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(Math.ceil((rateLimit.resetAt - Date.now()) / 1000)) },
+        },
+      )
+    }
+
     const body = await req.json().catch(() => ({}))
     const rawToken = typeof body?.token === 'string' ? body.token.trim() : ''
     const password = typeof body?.password === 'string' ? body.password : ''
@@ -119,9 +125,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     admin.sessionVersion = (admin.sessionVersion ?? 1) + 1
     await admin.save()
 
-    const ipRes = resolveClientIp(req)
-    const ipAddress = isValidIp(ipRes.ip) ? ipRes.ip : null
-
     await writeAuditLog({
       actor: {
         adminId: String(admin._id),
@@ -131,7 +134,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
       action: 'staff_activated',
       module: 'staff_management',
-      ipAddress,
+      ipAddress: clientIp,
       result: 'success',
       target: { type: 'admin', id: String(admin._id) },
       metadata: { loginId: admin.loginId, role: admin.role },
