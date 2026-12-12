@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import {
   Mail, Key,
   LogOut, Save, Eye, EyeOff, CheckCircle, AlertCircle,
-  Edit3, X,
+  Edit3, X, AlertTriangle, Trash2,
 } from 'lucide-react'
 import { AdminCard, SectionHeader, LoadingSpinner, StatusBadge } from '@/components/admin/AdminCard'
 import type { AdminRole } from '@/models/AdminUser'
@@ -131,6 +131,13 @@ export function AdminProfileClient({
   // Logout
   const [loggingOut, setLoggingOut] = useState(false)
 
+  // Delete account
+  const [showDeleteModal, setShowDeleteModal]   = useState(false)
+  const [deletePassword, setDeletePassword]     = useState('')
+  const [deletePhrase, setDeletePhrase]         = useState('')
+  const [deleteError, setDeleteError]           = useState<string | null>(null)
+  const [deleteLoading, setDeleteLoading]       = useState(false)
+
   // ── Load profile ────────────────────────────────────────────────────────────
 
   useEffect(() => {
@@ -213,6 +220,46 @@ export function AdminProfileClient({
     setLoggingOut(true)
     await fetch('/api/admin/auth/logout', { method: 'POST' })
     router.push('/admin/login')
+  }
+
+  async function handleDeleteAccount(e: React.FormEvent) {
+    e.preventDefault()
+    setDeleteError(null)
+    setDeleteLoading(true)
+    try {
+      const res = await fetch('/api/admin/profile/delete-account', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ password: deletePassword, confirmPhrase: deletePhrase }),
+      })
+      const json = await res.json() as {
+        ok?: boolean
+        message?: string
+        code?: string
+        error?: string
+      }
+      if (res.status === 200) {
+        router.push('/admin/login?deleted=1')
+        return
+      }
+      if (res.status === 409 && json.code === 'LAST_SUPER_ADMIN') {
+        setDeleteError(json.message ?? 'You are the last active Super Admin. Transfer the role before deleting your account.')
+        return
+      }
+      if (res.status === 403) {
+        setDeleteError('Incorrect password. Please try again.')
+        return
+      }
+      if (res.status === 429) {
+        setDeleteError('Too many attempts. Please try again later.')
+        return
+      }
+      setDeleteError(json.error ?? 'Account deletion failed. Please try again.')
+    } catch {
+      setDeleteError('An unexpected error occurred. Please try again.')
+    } finally {
+      setDeleteLoading(false)
+    }
   }
 
   // ── Render ──────────────────────────────────────────────────────────────────
@@ -611,7 +658,262 @@ export function AdminProfileClient({
           </button>
         </AdminCard>
 
+        {/* ── Danger Zone ──────────────────────────────────────────── */}
+        <AdminCard padding="md">
+          <SectionHeader
+            title="Danger Zone"
+            subtitle="Permanent and irreversible actions."
+          />
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '1rem',
+              padding: '0.875rem 1rem',
+              background: 'rgba(220,38,38,0.05)',
+              border: '1px solid rgba(220,38,38,0.18)',
+              borderRadius: '0.75rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.625rem' }}>
+              <AlertTriangle size={16} style={{ color: 'var(--danger-text)', marginTop: '0.125rem', flexShrink: 0 }} aria-hidden="true" />
+              <div>
+                <p style={{ color: 'var(--text-primary)', fontSize: '0.875rem', fontWeight: 600 }}>
+                  Delete Account
+                </p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: '0.1875rem' }}>
+                  This action is permanent and cannot be undone.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => { setShowDeleteModal(true); setDeleteError(null); setDeletePassword(''); setDeletePhrase('') }}
+              className="flex items-center gap-1.5 rounded-xl font-semibold transition-all shrink-0"
+              style={{
+                padding: '0.5rem 0.875rem',
+                background: 'var(--danger)',
+                color: '#fff',
+                fontSize: '0.8125rem',
+                boxShadow: '0 2px 8px rgba(220,38,38,0.22)',
+                minHeight: '40px',
+              }}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              Delete My Account
+            </button>
+          </div>
+        </AdminCard>
+
       </div>
+
+      {/* ── Delete account modal ─────────────────────────────────── */}
+      <AnimatePresence>
+        {showDeleteModal && (
+          <>
+            {/* Backdrop */}
+            <motion.div
+              key="delete-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => { if (!deleteLoading) setShowDeleteModal(false) }}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.55)',
+                zIndex: 50,
+                backdropFilter: 'blur(2px)',
+              }}
+              aria-hidden="true"
+            />
+
+            {/* Dialog */}
+            <motion.div
+              key="delete-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-modal-title"
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1,    y: 0  }}
+              exit={{   opacity: 0, scale: 0.95, y: 12  }}
+              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+              style={{
+                position: 'fixed',
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                zIndex: 51,
+                width: '100%',
+                maxWidth: 460,
+                padding: '0 1rem',
+              }}
+            >
+              <div
+                className="rounded-2xl"
+                style={{
+                  background: 'var(--card-bg)',
+                  border: '1px solid var(--border)',
+                  boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+                  padding: '1.5rem',
+                }}
+              >
+                {/* Header */}
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '1rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                    <div
+                      className="flex items-center justify-center rounded-xl"
+                      style={{
+                        width: 36, height: 36,
+                        background: 'rgba(220,38,38,0.1)',
+                        border: '1px solid rgba(220,38,38,0.2)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Trash2 size={16} style={{ color: 'var(--danger-text)' }} aria-hidden="true" />
+                    </div>
+                    <h2
+                      id="delete-modal-title"
+                      style={{ color: 'var(--text-primary)', fontSize: '1rem', fontWeight: 700 }}
+                    >
+                      Delete Account
+                    </h2>
+                  </div>
+                  <button
+                    onClick={() => { if (!deleteLoading) setShowDeleteModal(false) }}
+                    disabled={deleteLoading}
+                    aria-label="Close"
+                    className="flex items-center justify-center rounded-lg transition-colors disabled:opacity-40"
+                    style={{
+                      width: 32, height: 32,
+                      color: 'var(--text-muted)',
+                      background: 'var(--glass-subtle-bg)',
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                {/* Body */}
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.8125rem', lineHeight: 1.5, marginBottom: '1rem' }}>
+                  Deleting your account is <strong style={{ color: 'var(--danger-text)' }}>permanent and cannot be undone</strong>.
+                  Your session will be revoked, your push subscriptions removed, and you will no longer be able to log in.
+                </p>
+
+                {deleteError && (
+                  <div style={{ marginBottom: '1rem' }}>
+                    <Feedback type="error" message={deleteError} onDismiss={() => setDeleteError(null)} />
+                  </div>
+                )}
+
+                <form onSubmit={handleDeleteAccount} style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
+                  {/* Password field */}
+                  <div>
+                    <label
+                      htmlFor="del-password"
+                      className="block font-semibold"
+                      style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', marginBottom: '0.4rem' }}
+                    >
+                      Current Password
+                    </label>
+                    <input
+                      id="del-password"
+                      type="password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      required
+                      disabled={deleteLoading}
+                      autoComplete="current-password"
+                      className="w-full rounded-xl outline-none transition-all disabled:opacity-60"
+                      style={{
+                        padding: '0.5625rem 0.75rem',
+                        fontSize: '0.875rem',
+                        background: 'var(--glass-subtle-bg)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                        minHeight: '44px',
+                      }}
+                      onFocus={(e) => (e.currentTarget.style.borderColor = 'var(--border-focus)')}
+                      onBlur={(e)  => (e.currentTarget.style.borderColor = 'var(--border)')}
+                    />
+                  </div>
+
+                  {/* Confirm phrase field */}
+                  <div>
+                    <label
+                      htmlFor="del-phrase"
+                      className="block font-semibold"
+                      style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', marginBottom: '0.4rem' }}
+                    >
+                      Type <code style={{ background: 'rgba(220,38,38,0.1)', color: 'var(--danger-text)', padding: '0.1rem 0.3rem', borderRadius: '0.3rem', fontSize: '0.75rem' }}>Delete my LifeFlow account</code> to confirm
+                    </label>
+                    <input
+                      id="del-phrase"
+                      type="text"
+                      value={deletePhrase}
+                      onChange={(e) => setDeletePhrase(e.target.value)}
+                      required
+                      disabled={deleteLoading}
+                      autoComplete="off"
+                      placeholder="Delete my LifeFlow account"
+                      className="w-full rounded-xl outline-none transition-all disabled:opacity-60"
+                      style={{
+                        padding: '0.5625rem 0.75rem',
+                        fontSize: '0.875rem',
+                        background: 'var(--glass-subtle-bg)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                        minHeight: '44px',
+                      }}
+                      onFocus={(e) => (e.currentTarget.style.borderColor = 'var(--border-focus)')}
+                      onBlur={(e)  => (e.currentTarget.style.borderColor = 'var(--border)')}
+                    />
+                  </div>
+
+                  {/* Actions */}
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', paddingTop: '0.25rem' }}>
+                    <button
+                      type="submit"
+                      disabled={deleteLoading || !deletePassword || deletePhrase !== 'Delete my LifeFlow account'}
+                      className="flex items-center gap-1.5 rounded-xl font-semibold transition-all disabled:opacity-50"
+                      style={{
+                        flex: 1,
+                        padding: '0.625rem 1rem',
+                        background: 'var(--danger)',
+                        color: '#fff',
+                        fontSize: '0.875rem',
+                        boxShadow: '0 2px 8px rgba(220,38,38,0.25)',
+                        justifyContent: 'center',
+                        minHeight: '44px',
+                      }}
+                    >
+                      {deleteLoading ? <LoadingSpinner size="sm" /> : <Trash2 size={14} />}
+                      {deleteLoading ? 'Deleting…' : 'Permanently Delete Account'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDeleteModal(false)}
+                      disabled={deleteLoading}
+                      className="flex items-center gap-1.5 rounded-xl font-medium transition-all disabled:opacity-50"
+                      style={{
+                        padding: '0.625rem 1rem',
+                        background: 'var(--glass-subtle-bg)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-muted)',
+                        fontSize: '0.875rem',
+                        minHeight: '44px',
+                      }}
+                    >
+                      <X size={13} /> Cancel
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
