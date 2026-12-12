@@ -6,6 +6,7 @@ import { createAndSendStaffActivation, generateStaffLoginId } from '@/lib/admin/
 import { resolveClientIp, isValidIp } from '@/lib/ip'
 import AdminUser from '@/models/AdminUser'
 import RoleDefinition, { ensureDefaultRolesSeeded } from '@/models/RoleDefinition'
+import StaffEmailDelivery from '@/models/StaffEmailDelivery'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,7 +38,36 @@ export async function GET(): Promise<NextResponse> {
       RoleDefinition.find().sort({ isSystem: -1, name: 1 }).lean(),
     ])
 
-    return NextResponse.json({ staff, roles })
+    // Fetch the most recent StaffEmailDelivery per adminId
+    const staffIds = staff.map((s) => s._id)
+    const latestDeliveries = await StaffEmailDelivery.aggregate([
+      { $match: { adminId: { $in: staffIds } } },
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: '$adminId',
+          status: { $first: '$status' },
+          lastAttemptAt: { $first: '$lastAttemptAt' },
+          errorCategory: { $first: '$errorCategory' },
+        },
+      },
+    ])
+
+    const deliveryMap = new Map<string, { status: string; lastAttemptAt: Date | null; errorCategory: string | null }>()
+    for (const d of latestDeliveries) {
+      deliveryMap.set(String(d._id), {
+        status: d.status,
+        lastAttemptAt: d.lastAttemptAt,
+        errorCategory: d.errorCategory,
+      })
+    }
+
+    const staffWithDelivery = staff.map((s) => ({
+      ...s,
+      emailDelivery: deliveryMap.get(String(s._id)) ?? null,
+    }))
+
+    return NextResponse.json({ staff: staffWithDelivery, roles })
   } catch (err) {
     return handleAdminAuthError(err)
   }
@@ -124,6 +154,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       origin,
     })
 
+    // Gate staff creation on email delivery: if email failed, delete the created account
+    if (!emailDelivery.ok) {
+      await AdminUser.findByIdAndDelete(created._id)
+
+      return NextResponse.json(
+        {
+          error: {
+            code: 'EMAIL_DELIVERY_FAILED',
+            message:
+              'Staff account could not be created because the activation email failed to send. Please verify SMTP configuration and try again.',
+            deliveryError: emailDelivery.error,
+          },
+        },
+        { status: 503 },
+      )
+    }
+
     const ipRes = resolveClientIp(req)
     const ipAddress = isValidIp(ipRes.ip) ? ipRes.ip : null
 
@@ -140,6 +187,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         role,
         department: department || null,
         emailDelivered: emailDelivery.ok,
+        deliveryId: emailDelivery.deliveryId,
       },
     })
 
@@ -161,6 +209,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           ok: emailDelivery.ok,
           error: emailDelivery.error,
           expiresAt: emailDelivery.expiresAt.toISOString(),
+          deliveryId: emailDelivery.deliveryId,
         },
       },
       { status: 201 },

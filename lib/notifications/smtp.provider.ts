@@ -233,7 +233,8 @@ export class SmtpProvider implements NotificationProvider {
     }
 
     const cfg = getSmtpConfig()
-    const maxAttempts = 2
+    const maxAttempts = 3
+    const RETRY_DELAYS_MS = [0, 400, 1200]
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -264,7 +265,10 @@ export class SmtpProvider implements NotificationProvider {
 
         const isRetryable = classified.category === 'transient' || classified.category === 'timeout'
         if (isRetryable && attempt < maxAttempts) {
-          await new Promise((resolve) => setTimeout(resolve, 400))
+          const delayMs = RETRY_DELAYS_MS[attempt] ?? 1200
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs))
+          }
           continue
         }
 

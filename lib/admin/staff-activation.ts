@@ -2,6 +2,8 @@ import crypto from 'crypto'
 import { getNotificationService } from '@/lib/notifications'
 import logger from '@/lib/logger'
 import StaffActivationToken from '@/models/StaffActivationToken'
+import StaffEmailDelivery from '@/models/StaffEmailDelivery'
+import type { StaffNotificationType } from '@/models/StaffEmailDelivery'
 
 export const STAFF_ACTIVATION_TTL_HOURS = 24
 
@@ -14,6 +16,14 @@ export function hashActivationToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex')
 }
 
+function buildIdempotencyKey(adminId: string, notificationType: string): string {
+  const dayBucket = Math.floor(Date.now() / 86_400_000)
+  return crypto
+    .createHash('sha256')
+    .update(`${adminId}:${notificationType}:${dayBucket}`)
+    .digest('hex')
+}
+
 export async function createAndSendStaffActivation(params: {
   adminId: string
   name: string
@@ -22,7 +32,9 @@ export async function createAndSendStaffActivation(params: {
   role: string
   createdByAdminId: string
   origin?: string
-}): Promise<{ ok: boolean; error?: string; expiresAt: Date }> {
+  notificationType?: StaffNotificationType
+}): Promise<{ ok: boolean; error?: string; expiresAt: Date; deliveryId?: string }> {
+  const notificationType: StaffNotificationType = params.notificationType ?? 'activation'
   const now = new Date()
   const expiresAt = new Date(now.getTime() + STAFF_ACTIVATION_TTL_HOURS * 60 * 60 * 1000)
 
@@ -44,6 +56,30 @@ export async function createAndSendStaffActivation(params: {
     used: false,
     createdByAdminId: params.createdByAdminId,
   })
+
+  // Build idempotency key: sha256(adminId + ":" + notificationType + ":" + floor(Date.now()/86400000))
+  const idempotencyKey = buildIdempotencyKey(params.adminId, notificationType)
+
+  // Upsert a StaffEmailDelivery document with status 'sending'
+  let deliveryDoc = await StaffEmailDelivery.findOneAndUpdate(
+    { idempotencyKey },
+    {
+      $setOnInsert: {
+        adminId: params.adminId,
+        email: params.email.toLowerCase(),
+        notificationType,
+        idempotencyKey,
+      },
+      $set: {
+        status: 'sending',
+        lastAttemptAt: now,
+      },
+      $inc: { attemptCount: 1 },
+    },
+    { upsert: true, returnDocument: 'after' },
+  )
+
+  const deliveryId = String(deliveryDoc._id)
 
   const baseUrl =
     params.origin ||
@@ -94,20 +130,57 @@ export async function createAndSendStaffActivation(params: {
       text,
       html,
     })
+
     if (!res.ok) {
+      const errorCategory = res.errorCategory ?? 'transient'
+      const isDeadLetter = errorCategory === 'auth' || errorCategory === 'permanent'
+
+      await StaffEmailDelivery.findByIdAndUpdate(deliveryDoc._id, {
+        $set: {
+          status: isDeadLetter ? 'dead_letter' : 'failed',
+          errorCategory,
+          errorMessage: res.error ?? 'Email delivery failed',
+          nextRetryAt: isDeadLetter ? null : new Date(Date.now() + 5 * 60 * 1000),
+        },
+      })
+
       logger.warn('[staff-activation] Email delivery failed', {
         adminId: params.adminId,
-        errorCategory: res.errorCategory,
+        deliveryId,
+        errorCategory,
       })
-      return { ok: false, error: res.error || 'Email delivery failed', expiresAt }
+
+      return { ok: false, error: res.error || 'Email delivery failed', expiresAt, deliveryId }
     }
-    return { ok: true, expiresAt }
+
+    await StaffEmailDelivery.findByIdAndUpdate(deliveryDoc._id, {
+      $set: {
+        status: 'sent',
+        errorCategory: null,
+        errorMessage: null,
+        nextRetryAt: null,
+      },
+    })
+
+    return { ok: true, expiresAt, deliveryId }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Email delivery error'
+
+    await StaffEmailDelivery.findByIdAndUpdate(deliveryDoc._id, {
+      $set: {
+        status: 'failed',
+        errorCategory: 'transient',
+        errorMessage: msg.slice(0, 500),
+        nextRetryAt: new Date(Date.now() + 5 * 60 * 1000),
+      },
+    })
+
     logger.warn('[staff-activation] Email delivery exception', {
       adminId: params.adminId,
-      errorMessage: msg,
+      deliveryId,
+      errorCategory: 'transient',
     })
-    return { ok: false, error: msg, expiresAt }
+
+    return { ok: false, error: msg, expiresAt, deliveryId }
   }
 }
