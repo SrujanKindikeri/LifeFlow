@@ -177,7 +177,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'admin_created', 'admin_deactivated', 'admin_activated',
         'admin_role_changed', 'admin_deleted',
         'staff_created', 'staff_activated', 'staff_activation_resent',
-        'staff_suspended', 'staff_revoked', 'staff_updated',
+        'staff_suspended', 'staff_revoked', 'staff_deleted', 'staff_updated',
         'role_created', 'role_updated', 'role_deleted', 'permission_changed', 'permission_denied',
         'placement_created', 'placement_edited', 'placement_published', 'placement_closed', 'placement_archived',
         'notification_retry', 'notification_test_sent',

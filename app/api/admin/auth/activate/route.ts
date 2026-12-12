@@ -58,7 +58,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const ipRes = resolveClientIp(req)
     const clientIp = isValidIp(ipRes.ip) ? ipRes.ip : null
-    const rateLimit = checkActivationLimit(clientIp)
+
+    const body = await req.json().catch(() => ({}))
+    const rawToken = typeof body?.token === 'string' ? body.token.trim() : ''
+    const password = typeof body?.password === 'string' ? body.password : ''
+
+    if (!rawToken || rawToken.length < 32) {
+      return NextResponse.json({ error: 'Invalid activation token.' }, { status: 400 })
+    }
+
+    const tokenHash = hashActivationToken(rawToken)
+    // Rate-limit: per-IP when available, per-token-hash as fallback.
+    const rateLimit = checkActivationLimit(clientIp, tokenHash)
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many activation attempts. Please try again later.' },
@@ -69,21 +80,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       )
     }
 
-    const body = await req.json().catch(() => ({}))
-    const rawToken = typeof body?.token === 'string' ? body.token.trim() : ''
-    const password = typeof body?.password === 'string' ? body.password : ''
-
-    if (!rawToken || rawToken.length < 32) {
-      return NextResponse.json({ error: 'Invalid activation token.' }, { status: 400 })
-    }
-
     const pwErr = validateStrongPassword(password)
     if (pwErr) {
       return NextResponse.json({ error: pwErr }, { status: 400 })
     }
 
     await connectDB()
-    const tokenHash = hashActivationToken(rawToken)
     const now = new Date()
 
     const consumed = await StaffActivationToken.findOneAndUpdate(

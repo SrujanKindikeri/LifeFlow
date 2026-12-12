@@ -905,3 +905,77 @@ describe('Rate limiting — activation endpoint (FEAT-005)', () => {
     expect(last429).toBe(true)
   })
 })
+
+describe('Rate limiting — delete-account endpoint (FEAT-005)', () => {
+  it('returns 429 after 3 deletion attempts from the same admin account', async () => {
+    // Import resetRateLimitsForTests to ensure a clean slate
+    const { resetRateLimitsForTests } = await import('@/lib/auth/rate-limit')
+    resetRateLimitsForTests()
+
+    const password = 'DeleteRateLimit123!@#'
+    const pwHash = await bcrypt.hash(password, 10)
+
+    // Create a deletable admin plus a second super_admin so last-super-admin guard doesn't fire
+    const admin = await AdminUser.create({
+      name: 'Rate Limit Delete',
+      email: 'ratelimitdelete@lifeflow.app',
+      loginId: 'LF-STF-RLD001',
+      passwordHash: pwHash,
+      role: 'admin',
+      status: 'active',
+      isActive: true,
+      otpMandatory: false,
+      createdBy: 'bootstrap',
+      sessionVersion: 1,
+    })
+    await AdminUser.create({
+      name: 'Guard Super',
+      email: 'guardsuper@lifeflow.app',
+      loginId: 'LF-STF-GRD001',
+      passwordHash: 'hash',
+      role: 'super_admin',
+      status: 'active',
+      isActive: true,
+      otpMandatory: false,
+      createdBy: 'bootstrap',
+    })
+    mockAdminSession = {
+      adminId: String(admin._id),
+      adminName: admin.name,
+      adminEmail: admin.email,
+      adminRole: admin.role,
+      isAdminLoggedIn: true,
+      loginAt: Date.now(),
+      lastActiveAt: Date.now(),
+      sessionVersion: 1,
+    }
+
+    const { POST } = await import('@/app/api/admin/profile/delete-account/route')
+
+    let got429 = false
+    for (let i = 0; i < 4; i++) {
+      // Restore session each loop (destroyed on success)
+      mockAdminSession = {
+        adminId: String(admin._id),
+        adminName: admin.name,
+        adminEmail: admin.email,
+        adminRole: admin.role,
+        isAdminLoggedIn: true,
+        loginAt: Date.now(),
+        lastActiveAt: Date.now(),
+        sessionVersion: 1,
+      }
+      const req = new NextRequest('http://localhost/api/admin/profile/delete-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'WrongPassword999!', confirmPhrase: 'Delete my LifeFlow account' }),
+      })
+      const res = await POST(req)
+      if (res.status === 429) {
+        got429 = true
+        break
+      }
+    }
+    expect(got429).toBe(true)
+  })
+})

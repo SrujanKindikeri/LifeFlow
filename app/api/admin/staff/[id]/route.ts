@@ -237,7 +237,7 @@ export async function DELETE(
       return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Staff account not found.' } }, { status: 404 })
     }
     if (target.role === 'super_admin') {
-      const activeSupers = await AdminUser.countDocuments({ role: 'super_admin', isActive: true })
+      const activeSupers = await AdminUser.countDocuments({ role: 'super_admin', isActive: true, status: { $ne: 'revoked' } })
       if (activeSupers <= 1) {
         return NextResponse.json(
           { error: { code: 'CONFLICT', message: 'Cannot delete the last active Super Admin.' } },
