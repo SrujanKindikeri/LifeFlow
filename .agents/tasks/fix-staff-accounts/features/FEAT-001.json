@@ -1,0 +1,28 @@
+{
+  "id": "FEAT-001",
+  "type": "fix",
+  "description": "Activation email reliability: add StaffEmailDelivery model for persistent tracking, upgrade SmtpProvider to 3 retries with exponential back-off (0/400/1200 ms), rewrite createAndSendStaffActivation to record delivery state, and gate staff creation on email delivery so SMTP failure returns 503 and leaves no unusable AdminUser document. Also add email delivery status to GET /api/admin/staff response and a new GET /api/admin/staff/[id]/email-delivery route.",
+  "status": "completed",
+  "steps": [
+    "Create models/StaffEmailDelivery.ts following the AcademicEmailDelivery pattern. Fields: adminId (ObjectId ref AdminUser), email (String), notificationType ('activation'|'resend_activation'|'reset_activation'), status ('queued'|'sending'|'sent'|'failed'|'dead_letter'), attemptCount (Number default 0), lastAttemptAt (Date), nextRetryAt (Date nullable), errorCategory (String nullable), errorMessage (String nullable), idempotencyKey (String, sparse unique). Use mongoose.models.StaffEmailDelivery singleton guard. Collection name: staffemaildeliveries.",
+    "In lib/notifications/smtp.provider.ts: change `const maxAttempts = 2` to `const maxAttempts = 3`. Replace the flat 400 ms delay with an exponential schedule: `const RETRY_DELAYS_MS = [0, 400, 1200]` and use `RETRY_DELAYS_MS[attempt - 1] ?? 1200` for the await. Auth ('auth') and permanent ('permanent') errors must still short-circuit on first failure without retry.",
+    "Rewrite lib/admin/staff-activation.ts createAndSendStaffActivation: (1) before calling the notifier, upsert a StaffEmailDelivery document with status 'sending' and an idempotencyKey of sha256(adminId + notificationType + floor(Date.now()/86400000)). (2) On notifier success, update status to 'sent'. (3) On failure: 'auth'|'permanent' errorCategory → status 'dead_letter', nextRetryAt null; 'transient'|'timeout' → status 'failed', nextRetryAt = now + 5 min. Return { ok, error, expiresAt, deliveryId: String(doc._id) }. Never log raw tokens — log only adminId, deliveryId, errorCategory.",
+    "In app/api/admin/staff/route.ts POST handler: after createAndSendStaffActivation, if emailDelivery.ok === false, call AdminUser.findByIdAndDelete(created._id) and return NextResponse.json({ error: { code: 'EMAIL_DELIVERY_FAILED', message: 'Staff account could not be created because the activation email failed to send. Please verify SMTP configuration and try again.', deliveryError: emailDelivery.error } }, { status: 503 }). If ok, return 201 as before but include emailDelivery.deliveryId in the response.",
+    "In app/api/admin/staff/route.ts GET handler: after fetching staff array, fetch the most recent StaffEmailDelivery per adminId using an aggregation or Promise.all lookup. Add emailDelivery: { status, lastAttemptAt, errorCategory } | null to each staff row in the response.",
+    "Create app/api/admin/staff/[id]/email-delivery/route.ts: GET handler, requirePermission('staff_management', 'view'), fetch StaffEmailDelivery.find({ adminId: id }).sort({ createdAt: -1 }).limit(20).lean(), return { deliveries: [...] }."
+  ],
+  "acceptance_criteria": [
+    "POST /api/admin/staff with a mocked SMTP failure returns 503 and no AdminUser document exists in DB afterward",
+    "POST /api/admin/staff with successful email returns 201 and StaffEmailDelivery document has status 'sent'",
+    "SmtpProvider retries transient errors up to 3 times with 400 ms then 1200 ms delays; auth errors abort after 1 attempt",
+    "GET /api/admin/staff response includes emailDelivery field per staff row",
+    "GET /api/admin/staff/[id]/email-delivery returns array of delivery records"
+  ],
+  "verification": [
+    "npx vitest run tests/staff-accounts.test.ts",
+    "npx vitest run tests/smtp-auth-delivery.test.ts tests/smtp-auth-fix.test.ts",
+    "npx tsc --noEmit"
+  ],
+  "blocked_reason": null,
+  "findings": "StaffEmailDelivery model created at models/StaffEmailDelivery.ts (collection: staffemaildeliveries). Fields: adminId, email, notificationType (activation|resend_activation|reset_activation), status (queued|sending|sent|failed|dead_letter), attemptCount, lastAttemptAt, nextRetryAt, errorCategory, errorMessage, idempotencyKey (sparse unique via field-level unique:true — do NOT add a redundant schema.index() or Mongoose will silently skip the unique constraint). SmtpProvider now has maxAttempts=3 with RETRY_DELAYS_MS=[0,400,1200]. createAndSendStaffActivation returns {ok, error?, expiresAt, deliveryId?}. POST /api/admin/staff returns 503 on email failure and deletes the created AdminUser. GET /api/admin/staff now includes emailDelivery per row. New route: GET /api/admin/staff/[id]/email-delivery. Two pre-existing test failures exist in smtp-auth-delivery.test.ts and smtp-auth-fix.test.ts (forgot-password NotificationLog tests) — these fail on baseline before FEAT-001 and are unrelated to this feature."
+}
