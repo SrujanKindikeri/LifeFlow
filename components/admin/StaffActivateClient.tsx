@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { CheckCircle2, Circle, KeyRound, ShieldCheck, AlertTriangle } from 'lucide-react'
+import { CheckCircle2, Circle, Eye, EyeOff, KeyRound, ShieldCheck, AlertTriangle } from 'lucide-react'
 
 export function StaffActivateClient({ token }: { token: string }) {
   const [loading, setLoading] = useState(true)
@@ -16,6 +16,8 @@ export function StaffActivateClient({ token }: { token: string }) {
 
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [activated, setActivated] = useState(false)
 
@@ -139,15 +141,25 @@ export function StaffActivateClient({ token }: { token: string }) {
 
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground">Create Password</label>
-              <input
-                type="password"
-                required
-                minLength={12}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Min 12 chars, upper, lower, number, symbol"
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={12}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Min 12 chars, upper, lower, number, symbol"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 pr-9 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
               <ul className="mt-1.5 space-y-1">
                 {[
                   { label: 'At least 12 characters', met: password.length >= 12 },
@@ -172,15 +184,25 @@ export function StaffActivateClient({ token }: { token: string }) {
 
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground">Confirm Password</label>
-              <input
-                type="password"
-                required
-                minLength={12}
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-                placeholder="Re-enter your password"
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"
-              />
+              <div className="relative">
+                <input
+                  type={showConfirm ? 'text' : 'password'}
+                  required
+                  minLength={12}
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 pr-9 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirm((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
+                >
+                  {showConfirm ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
 
             <button

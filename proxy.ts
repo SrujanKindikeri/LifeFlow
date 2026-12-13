@@ -73,6 +73,7 @@ const MAINTENANCE_EXEMPT_PREFIXES = [
   '/login',           // unified user & admin login page (admins must be able to sign in)
   '/forgot-password', // password recovery page
   '/reset-password',  // password reset page
+  '/admin/activate',  // staff activation page — must be reachable before the staff member has credentials
   '/admin',           // entire admin area — admins must be able to manage settings
   '/api/admin',       // admin API routes
   '/api/health',      // load-balancer / Docker health checks
@@ -347,6 +348,12 @@ export async function proxy(req: NextRequest) {
   }
 
   if (pathname.startsWith('/admin') && !pathname.startsWith('/admin/login')) {
+    // The activate page must be reachable by unauthenticated staff — it IS the
+    // password-setup step before they have any credentials to log in with.
+    if (pathname === '/admin/activate' || pathname.startsWith('/admin/activate/')) {
+      return response
+    }
+
     try {
       const opts = getAdminSessionOptions(req, response)
 

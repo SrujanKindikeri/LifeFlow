@@ -72,10 +72,12 @@ const STATUS_STYLE: Record<string, string> = {
 function EmailDeliveryBadge({
   delivery,
   staffId,
+  isPending,
   onResend,
 }: {
   delivery: EmailDeliveryInfo | null | undefined
   staffId: string
+  isPending: boolean
   onResend: (id: string) => void
 }) {
   if (!delivery) {
@@ -88,6 +90,7 @@ function EmailDeliveryBadge({
 
   const { status } = delivery
   const isFailed = status === 'failed' || status === 'dead_letter'
+  const showResend = isFailed || (isPending && status === 'sent')
 
   let badgeClass = 'bg-slate-500/10 text-slate-500 dark:text-slate-400'
   let label = 'Unknown'
@@ -108,7 +111,7 @@ function EmailDeliveryBadge({
       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badgeClass}`}>
         {label}
       </span>
-      {isFailed && (
+      {showResend && (
         <button
           className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
           onClick={() => onResend(staffId)}
@@ -414,6 +417,7 @@ export function StaffManagementClient({
                       <EmailDeliveryBadge
                         delivery={s.emailDelivery}
                         staffId={s._id}
+                        isPending={effStatus === 'pending_activation'}
                         onResend={(id) => void runStaffAction(id, { action: 'resend_activation' }, 'Activation email resent')}
                       />
                     </td>
