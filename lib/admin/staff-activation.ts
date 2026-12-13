@@ -61,7 +61,7 @@ export async function createAndSendStaffActivation(params: {
   const idempotencyKey = buildIdempotencyKey(params.adminId, notificationType)
 
   // Upsert a StaffEmailDelivery document with status 'sending'
-  let deliveryDoc = await StaffEmailDelivery.findOneAndUpdate(
+  const deliveryDoc = await StaffEmailDelivery.findOneAndUpdate(
     { idempotencyKey },
     {
       $setOnInsert: {

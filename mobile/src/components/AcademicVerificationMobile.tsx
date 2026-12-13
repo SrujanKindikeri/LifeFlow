@@ -672,7 +672,7 @@ export function AdminAcademicVerificationSection() {
       )}
 
       <Modal visible={Boolean(reviewDetail) || reviewLoading} animationType="slide">
-        <View style={[styles.reviewModalRoot, { backgroundColor: palette.surface }]}>
+        <View style={[styles.reviewModalRoot, { backgroundColor: palette.background }]}>
           <View style={[styles.reviewHeader, { borderBottomColor: palette.border }]}>
             <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
               {detailStudent ? String(detailStudent.fullName ?? 'Student Review') : 'Loading Review...'}

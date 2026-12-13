@@ -118,41 +118,6 @@ export default function VerificationForm({ data }: { data: VerificationPageData 
 
   const canSubmit = allFieldsFilled && allDocumentsUploaded && submitStatus === 'idle'
 
-  // ── File selection handler ────────────────────────────────────────────────
-  const handleFileSelect = useCallback(
-    (documentType: string, file: File) => {
-      // Revoke previous preview URL to avoid memory leak
-      const prev = fileStates[documentType]
-      if (prev?.previewUrl) {
-        URL.revokeObjectURL(prev.previewUrl)
-      }
-
-      // Create a preview URL for images
-      let previewUrl: string | null = null
-      if (file.type.startsWith('image/')) {
-        previewUrl = URL.createObjectURL(file)
-      }
-
-      // Set file as pending (not yet uploaded)
-      setFileStates((prev) => ({
-        ...prev,
-        [documentType]: {
-          file,
-          uploadId:     null,
-          progress:     0,
-          status:       'pending',
-          errorMessage: null,
-          previewUrl,
-        },
-      }))
-
-      // Auto-upload immediately after selection
-      uploadFile(documentType, file)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fileStates, rawToken],
-  )
-
   // ── File upload via XMLHttpRequest for progress tracking ─────────────────
   const uploadFile = useCallback(
     (documentType: string, file: File) => {
@@ -232,6 +197,40 @@ export default function VerificationForm({ data }: { data: VerificationPageData 
       xhr.send(formData)
     },
     [rawToken],
+  )
+
+  // ── File selection handler ────────────────────────────────────────────────
+  const handleFileSelect = useCallback(
+    (documentType: string, file: File) => {
+      // Revoke previous preview URL to avoid memory leak
+      const prev = fileStates[documentType]
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl)
+      }
+
+      // Create a preview URL for images
+      let previewUrl: string | null = null
+      if (file.type.startsWith('image/')) {
+        previewUrl = URL.createObjectURL(file)
+      }
+
+      // Set file as pending (not yet uploaded)
+      setFileStates((prev) => ({
+        ...prev,
+        [documentType]: {
+          file,
+          uploadId:     null,
+          progress:     0,
+          status:       'pending',
+          errorMessage: null,
+          previewUrl,
+        },
+      }))
+
+      // Auto-upload immediately after selection
+      uploadFile(documentType, file)
+    },
+    [fileStates, uploadFile],
   )
 
   // ── Submit handler ────────────────────────────────────────────────────────
