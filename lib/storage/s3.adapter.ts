@@ -19,6 +19,12 @@
 import type { StorageAdapter, UploadResult, DownloadResult } from './index'
 import logger from '@/lib/logger'
 
+// Module names are stored in variables so Turbopack / Webpack skip static
+// resolution at build time.  These packages are optional — they are only
+// required at runtime when STORAGE_PROVIDER=s3 is set.
+const S3_PKG        = '@aws-sdk/client-s3'
+const PRESIGNER_PKG = '@aws-sdk/s3-request-presigner'
+
 export class S3StorageAdapter implements StorageAdapter {
   private bucket: string
   private region: string
@@ -42,7 +48,7 @@ export class S3StorageAdapter implements StorageAdapter {
     // Dynamic import — only loads when S3 provider is selected.
     // If @aws-sdk/client-s3 is not installed, this throws at runtime with a
     // clear "Cannot find module" message rather than at build time.
-    const { S3Client } = await import('@aws-sdk/client-s3' as any)
+    const { S3Client } = await import(/* webpackIgnore: true */ S3_PKG as any)
 
     const accessKeyId     = process.env.STORAGE_ACCESS_KEY_ID
     const secretAccessKey = process.env.STORAGE_SECRET_ACCESS_KEY
@@ -71,7 +77,7 @@ export class S3StorageAdapter implements StorageAdapter {
     mimeType: string,
     filename: string,
   ): Promise<UploadResult> {
-    const { PutObjectCommand } = await import('@aws-sdk/client-s3' as any)
+    const { PutObjectCommand } = await import(/* webpackIgnore: true */ S3_PKG as any)
     const client = await this.getClient()
     const key    = this.objectKey(fileId, filename)
 
@@ -94,7 +100,7 @@ export class S3StorageAdapter implements StorageAdapter {
   }
 
   async download(fileId: string): Promise<DownloadResult> {
-    const { GetObjectCommand } = await import('@aws-sdk/client-s3' as any)
+    const { GetObjectCommand } = await import(/* webpackIgnore: true */ S3_PKG as any)
     const client  = await this.getClient()
     const key     = await this.findKey(fileId)
     if (!key) throw new Error(`[S3Storage] File not found: ${fileId}`)
@@ -115,7 +121,7 @@ export class S3StorageAdapter implements StorageAdapter {
   }
 
   async delete(fileId: string): Promise<void> {
-    const { DeleteObjectCommand } = await import('@aws-sdk/client-s3' as any)
+    const { DeleteObjectCommand } = await import(/* webpackIgnore: true */ S3_PKG as any)
     const client = await this.getClient()
     const key    = await this.findKey(fileId)
 
@@ -129,8 +135,8 @@ export class S3StorageAdapter implements StorageAdapter {
   }
 
   async getSignedUrl(fileId: string, expiresInMs = 15 * 60 * 1000): Promise<string> {
-    const { GetObjectCommand }  = await import('@aws-sdk/client-s3' as any)
-    const { getSignedUrl }      = await import('@aws-sdk/s3-request-presigner' as any)
+    const { GetObjectCommand } = await import(/* webpackIgnore: true */ S3_PKG as any)
+    const { getSignedUrl }     = await import(/* webpackIgnore: true */ PRESIGNER_PKG as any)
     const client = await this.getClient()
     const key    = await this.findKey(fileId)
     if (!key) return ''
@@ -143,7 +149,7 @@ export class S3StorageAdapter implements StorageAdapter {
   }
 
   private async findKey(fileId: string): Promise<string | null> {
-    const { ListObjectsV2Command } = await import('@aws-sdk/client-s3' as any)
+    const { ListObjectsV2Command } = await import(/* webpackIgnore: true */ S3_PKG as any)
     const client  = await this.getClient()
     const result  = await client.send(
       new ListObjectsV2Command({

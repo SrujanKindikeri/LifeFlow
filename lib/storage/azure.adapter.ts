@@ -18,6 +18,12 @@
 import type { StorageAdapter, UploadResult, DownloadResult } from './index'
 import logger from '@/lib/logger'
 
+// Module names are stored in variables so Turbopack / Webpack skip static
+// resolution at build time.  These packages are optional — they are only
+// required at runtime when STORAGE_PROVIDER=azure is set.
+const BLOB_PKG     = '@azure/storage-blob'
+const IDENTITY_PKG = '@azure/identity'
+
 export class AzureBlobStorageAdapter implements StorageAdapter {
   private accountName: string
   private containerName: string
@@ -37,13 +43,13 @@ export class AzureBlobStorageAdapter implements StorageAdapter {
   }
 
   private async getContainerClient(): Promise<any> {
-    const { BlobServiceClient } = await import('@azure/storage-blob' as any)
+    const { BlobServiceClient } = await import(/* webpackIgnore: true */ BLOB_PKG as any)
     const accountKey = process.env.AZURE_STORAGE_ACCOUNT_KEY
 
     let serviceClient: any
 
     if (accountKey) {
-      const { StorageSharedKeyCredential } = await import('@azure/storage-blob' as any)
+      const { StorageSharedKeyCredential } = await import(/* webpackIgnore: true */ BLOB_PKG as any)
       const credential = new StorageSharedKeyCredential(this.accountName, accountKey)
       serviceClient    = new BlobServiceClient(
         `https://${this.accountName}.blob.core.windows.net`,
@@ -51,7 +57,7 @@ export class AzureBlobStorageAdapter implements StorageAdapter {
       )
     } else {
       // Managed Identity — requires @azure/identity
-      const { DefaultAzureCredential } = await import('@azure/identity' as any)
+      const { DefaultAzureCredential } = await import(/* webpackIgnore: true */ IDENTITY_PKG as any)
       serviceClient = new BlobServiceClient(
         `https://${this.accountName}.blob.core.windows.net`,
         new DefaultAzureCredential(),
@@ -121,7 +127,7 @@ export class AzureBlobStorageAdapter implements StorageAdapter {
       generateBlobSASQueryParameters,
       BlobSASPermissions,
       StorageSharedKeyCredential,
-    } = await import('@azure/storage-blob' as any)
+    } = await import(/* webpackIgnore: true */ BLOB_PKG as any)
 
     const accountKey = process.env.AZURE_STORAGE_ACCOUNT_KEY
     if (!accountKey) {

@@ -3,8 +3,12 @@ import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { calculateWeightedGpa } from '@/lib/academic/engine'
+import { buildSignedDocumentUrl } from '@/lib/academic/document-links'
+import { createEmailReplyToken, recordOutboundVerificationMessage } from '@/lib/academic/verification-messages'
+import { syncLatestSubmissionOnAdminReview } from '@/lib/academic/submission-records'
 import { decryptVaultBuffer, unwrapDocumentDek } from '@/lib/vault/crypto'
 import { readEncryptedVaultBlob } from '@/lib/vault/storage'
+import AcademicVerificationMessage from '@/models/AcademicVerificationMessage'
 import {
   buildChangesRequestedEmail,
   buildSecureCorrectionLoginLink,
@@ -19,13 +23,18 @@ import AcademicProfile, {
   type ICorrectionItem,
   type ISupportingAcademicDoc,
 } from '@/models/AcademicProfile'
+import AcademicSubmissionRecord from '@/models/AcademicSubmissionRecord'
+import AdminUser from '@/models/AdminUser'
 import CareerItem from '@/models/CareerItem'
+import VerificationRequest from '@/models/VerificationRequest'
+import VerificationSubmission from '@/models/VerificationSubmission'
+import VerificationUpload from '@/models/VerificationUpload'
 import VaultDocument from '@/models/VaultDocument'
 import User from '@/models/User'
 
 export const dynamic = 'force-dynamic'
 
-const MANDATORY_DOC_KEYS = new Set(['resume', 'id_card_front', 'id_card_back'])
+const MANDATORY_DOC_KEYS = new Set(['profile_photo', 'resume', 'id_card_front', 'id_card_back'])
 const BLOCKING_DOC_STATUSES = new Set<DocumentReviewStatus>([
   'invalid',
   'unreadable',
@@ -49,7 +58,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         return NextResponse.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid IDs.' } }, { status: 400 })
       }
       const profile = await AcademicProfile.findById(profileId)
-        .select('userId lifeFlowId cvVaultDocId idCardFrontDocId idCardBackDocId cvVersionHistory supportingDocuments submittedSnapshot')
+        .select('userId lifeFlowId profilePhotoDocId profilePhotoVersionHistory cvVaultDocId idCardFrontDocId idCardBackDocId cvVersionHistory supportingDocuments submittedSnapshot')
         .lean()
       if (!profile) {
         return NextResponse.json({ error: { code: 'NOT_FOUND', message: 'Profile not found.' } }, { status: 404 })
@@ -60,15 +69,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       const addId = (val: unknown) => {
         if (val) allowedIds.add(String(val))
       }
+      addId(profile.profilePhotoDocId)
       addId(profile.cvVaultDocId)
       addId(profile.idCardFrontDocId)
       addId(profile.idCardBackDocId)
+      for (const v of profile.profilePhotoVersionHistory ?? []) addId(v.vaultDocumentId)
       for (const v of profile.cvVersionHistory ?? []) addId(v.vaultDocumentId)
       for (const sd of profile.supportingDocuments ?? []) {
         addId(sd.vaultDocumentId)
         for (const hv of sd.versionHistory ?? []) addId(hv.vaultDocumentId)
       }
       if (snap) {
+        addId(snap.profilePhotoDocId)
         addId(snap.cvVaultDocId)
         addId(snap.idCardFrontDocId)
         addId(snap.idCardBackDocId)
@@ -76,6 +88,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           addId(sd.vaultDocumentId)
           for (const hv of sd.versionHistory ?? []) addId(hv.vaultDocumentId)
         }
+      }
+      if (!allowedIds.has(previewDocId)) {
+        const msgMatch = await AcademicVerificationMessage.findOne({
+          profileId: profile._id,
+          'attachments.vaultDocumentId': new mongoose.Types.ObjectId(previewDocId),
+        })
+          .select('_id')
+          .lean()
+        if (msgMatch) allowedIds.add(previewDocId)
       }
 
       if (!allowedIds.has(previewDocId)) {
@@ -125,26 +146,82 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const statusParam = searchParams.get('status') || 'all'
     const q = (searchParams.get('q') || '').trim()
+    const dateFromRaw = (searchParams.get('dateFrom') || '').trim()
+    const dateToRaw = (searchParams.get('dateTo') || '').trim()
     const sortParam = searchParams.get('sort') || 'submittedAt'
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1)
     const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20))
     const skip = (page - 1) * limit
 
-    const filter: Record<string, unknown> = {}
+    const SUBMITTED_STATUSES = [
+      'pending',
+      'under_review',
+      'changes_requested',
+      'resubmitted',
+      'verified',
+      'rejected',
+    ]
+
+    const [subRecordProfileIds, verReqProfileIds] = await Promise.all([
+      AcademicSubmissionRecord.distinct('profileId'),
+      VerificationRequest.distinct('profileId', { status: { $ne: 'not_requested' } }),
+    ])
+    const submittedProfileIds = Array.from(
+      new Set([...subRecordProfileIds.map(String), ...verReqProfileIds.map(String)]),
+    ).map((id) => new mongoose.Types.ObjectId(id))
+
+    const andConditions: Record<string, unknown>[] = [
+      {
+        $or: [
+          { verificationStatus: { $in: SUBMITTED_STATUSES } },
+          ...(submittedProfileIds.length > 0 ? [{ _id: { $in: submittedProfileIds } }] : []),
+        ],
+      },
+    ]
+
     if (statusParam !== 'all') {
-      filter.verificationStatus = statusParam
+      andConditions.push({ verificationStatus: statusParam })
     }
+
+    if (dateFromRaw || dateToRaw) {
+      const dateCond: Record<string, Date> = {}
+      if (dateFromRaw) {
+        const dFrom = new Date(dateFromRaw)
+        if (!Number.isNaN(dFrom.getTime())) dateCond.$gte = dFrom
+      }
+      if (dateToRaw) {
+        const dTo = new Date(dateToRaw)
+        if (!Number.isNaN(dTo.getTime())) {
+          dTo.setHours(23, 59, 59, 999)
+          dateCond.$lte = dTo
+        }
+      }
+      if (Object.keys(dateCond).length > 0) {
+        andConditions.push({ submittedAt: dateCond })
+      }
+    }
+
     if (q) {
       const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
-      filter.$or = [
-        { lifeFlowId: rx },
-        { fullName: rx },
-        { enrollmentNumber: rx },
-        { universityName: rx },
-        { department: rx },
-        { degree: rx },
-      ]
+      const emailUsers = await User.find({ $or: [{ email: rx }, { publicId: rx }, { name: rx }] })
+        .select('_id')
+        .lean()
+      const matchedUserIds = emailUsers.map((u) => u._id)
+      andConditions.push({
+        $or: [
+          { lifeFlowId: rx },
+          { fullName: rx },
+          { enrollmentNumber: rx },
+          { universityName: rx },
+          { department: rx },
+          { degree: rx },
+          ...(matchedUserIds.length > 0 ? [{ userId: { $in: matchedUserIds } }] : []),
+        ],
+      })
     }
+
+    const filter: Record<string, unknown> =
+      andConditions.length === 1 ? andConditions[0] : { $and: andConditions }
 
     const sortSpec: Record<string, 1 | -1> =
       sortParam === 'updatedAt'
@@ -154,7 +231,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           : { submittedAt: -1, updatedAt: -1 }
 
     const [
-      rows,
+      rawRows,
       total,
       notSubmittedCount,
       pendingCount,
@@ -167,7 +244,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       AcademicProfile.find(filter).sort(sortSpec).skip(skip).limit(limit).lean(),
       AcademicProfile.countDocuments(filter),
       AcademicProfile.countDocuments({ verificationStatus: 'not_submitted' }),
-      AcademicProfile.countDocuments({ verificationStatus: 'pending_verification' }),
+      AcademicProfile.countDocuments({ verificationStatus: 'pending' }),
       AcademicProfile.countDocuments({ verificationStatus: 'under_review' }),
       AcademicProfile.countDocuments({ verificationStatus: 'changes_requested' }),
       AcademicProfile.countDocuments({ verificationStatus: 'resubmitted' }),
@@ -175,14 +252,80 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       AcademicProfile.countDocuments({ verificationStatus: 'rejected' }),
     ])
 
+    // Prioritize pending/resubmitted/under_review/changes_requested when viewing All Submissions
+    const STATUS_PRIORITY: Record<string, number> = {
+      pending: 0,
+      resubmitted: 1,
+      under_review: 2,
+      changes_requested: 3,
+      verified: 4,
+      rejected: 5,
+      not_submitted: 6,
+    }
+    const rows =
+      statusParam === 'all' && sortParam === 'submittedAt'
+        ? [...rawRows].sort((a, b) => {
+            const pa = STATUS_PRIORITY[a.verificationStatus ?? 'not_submitted'] ?? 9
+            const pb = STATUS_PRIORITY[b.verificationStatus ?? 'not_submitted'] ?? 9
+            if (pa !== pb) return pa - pb
+            const ta = a.submittedAt ? new Date(a.submittedAt).getTime() : 0
+            const tb = b.submittedAt ? new Date(b.submittedAt).getTime() : 0
+            return tb - ta
+          })
+        : rawRows
+
     const userIds = rows.map((r) => r.userId)
-    const [users, allGrades, allCareerItems] = await Promise.all([
+    const profileIds = rows.map((r) => r._id)
+    const reviewerIds = Array.from(
+      new Set(
+        rows
+          .map((r) => r.reviewedByAdminId)
+          .filter((id): id is string => Boolean(id && mongoose.Types.ObjectId.isValid(id))),
+      ),
+    )
+    const [users, allGrades, allCareerItems, allSubmissions, reviewerAdmins, allVerSubmissions, allVerUploads] = await Promise.all([
       User.find({ _id: { $in: userIds } }).select('_id email phone publicId name').lean(),
       AcademicGrade.find({ userId: { $in: userIds } }).lean(),
       CareerItem.find({ userId: { $in: userIds }, kind: { $in: ['skill', 'certification'] } })
         .select('userId kind title status')
         .lean(),
+      AcademicSubmissionRecord.find({ profileId: { $in: profileIds } })
+        .sort({ submissionVersion: -1, submittedAt: -1 })
+        .lean(),
+      reviewerIds.length > 0
+        ? AdminUser.find({ _id: { $in: reviewerIds } }).select('_id name').lean()
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? VerificationSubmission.find({ userId: { $in: userIds } }).sort({ submittedAt: -1 }).lean()
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? VerificationUpload.find({ userId: { $in: userIds } }).sort({ uploadedAt: 1, versionNumber: 1 }).lean()
+        : Promise.resolve([]),
     ])
+
+    const verSubsByUser = new Map<string, typeof allVerSubmissions>()
+    for (const vs of allVerSubmissions) {
+      const uid = String(vs.userId)
+      const list = verSubsByUser.get(uid) ?? []
+      list.push(vs)
+      verSubsByUser.set(uid, list)
+    }
+    const verUploadsByUser = new Map<string, typeof allVerUploads>()
+    for (const vu of allVerUploads) {
+      const uid = String(vu.userId)
+      const list = verUploadsByUser.get(uid) ?? []
+      list.push(vu)
+      verUploadsByUser.set(uid, list)
+    }
+
+    const adminNameMap = new Map(reviewerAdmins.map((a) => [String(a._id), a.name]))
+    const submissionsByProfile = new Map<string, typeof allSubmissions>()
+    for (const sub of allSubmissions) {
+      const pid = String(sub.profileId)
+      const list = submissionsByProfile.get(pid) ?? []
+      list.push(sub)
+      submissionsByProfile.set(pid, list)
+    }
 
     const userMap = new Map(users.map((u) => [String(u._id), u]))
 
@@ -206,11 +349,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const docIds = rows
       .flatMap((r) => {
         const snap = r.submittedSnapshot
+        const photoId = snap ? snap.profilePhotoDocId : r.profilePhotoDocId
         const cvId = snap ? snap.cvVaultDocId : r.cvVaultDocId
         const frontId = snap ? snap.idCardFrontDocId : r.idCardFrontDocId
         const backId = snap ? snap.idCardBackDocId : r.idCardBackDocId
-        const supIds = (snap ? snap.supportingDocuments : r.supportingDocuments ?? []).map((sd) => sd.vaultDocumentId)
-        return [cvId, frontId, backId, ...supIds]
+        const supList = snap ? snap.supportingDocuments : r.supportingDocuments ?? []
+        const supIds = supList.flatMap((sd) => [
+          sd.vaultDocumentId,
+          ...(sd.versionHistory ?? []).map((hv) => hv.vaultDocumentId),
+        ])
+        const photoHistIds = (r.profilePhotoVersionHistory ?? []).map((v) => v.vaultDocumentId)
+        const cvHistIds = (r.cvVersionHistory ?? []).map((v) => v.vaultDocumentId)
+        return [photoId, cvId, frontId, backId, ...supIds, ...photoHistIds, ...cvHistIds]
       })
       .filter((id): id is mongoose.Types.ObjectId => Boolean(id))
 
@@ -276,14 +426,63 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         reviewReason: string | null
         reviewedByAdminName: string | null
         reviewedAt: Date | string | null
+        signedPreviewUrl: string
+        signedDownloadUrl: string
+        versionHistory?: Array<{
+          vaultDocumentId: string
+          originalFilename: string
+          mimeType: string
+          uploadedAt: Date | string
+          version: number
+          signedPreviewUrl: string
+          signedDownloadUrl: string
+        }>
       }> = []
 
-      const pushCoreDoc = (docKey: string, docType: AcademicDocType, label: string, idObj: unknown, version = 1) => {
+      const signAdminLinks = (docIdStr: string) => ({
+        signedPreviewUrl: buildSignedDocumentUrl({
+          docId: docIdStr,
+          profileId: String(r._id),
+          viewerRole: 'admin',
+          viewerId: admin.adminId,
+          mode: 'preview',
+        }),
+        signedDownloadUrl: buildSignedDocumentUrl({
+          docId: docIdStr,
+          profileId: String(r._id),
+          viewerRole: 'admin',
+          viewerId: admin.adminId,
+          mode: 'download',
+        }),
+      })
+
+      const pushCoreDoc = (
+        docKey: string,
+        docType: AcademicDocType,
+        label: string,
+        idObj: unknown,
+        version = 1,
+        rawHistory: Array<{ vaultDocumentId: unknown; filename: string; uploadedAt: Date | string }> = [],
+      ) => {
         if (!idObj) return
         const idStr = String(idObj)
         const meta = docMap.get(idStr)
         if (!meta) return
         const rev = reviewMap.get(docKey)
+        const versionHistory = rawHistory
+          .filter((hv) => String(hv.vaultDocumentId) !== idStr)
+          .map((hv, idx) => {
+            const hid = String(hv.vaultDocumentId)
+            const hMeta = docMap.get(hid)
+            return {
+              vaultDocumentId: hid,
+              originalFilename: hMeta?.originalFilename ?? hv.filename,
+              mimeType: hMeta?.mimeType ?? meta.mimeType,
+              uploadedAt: hv.uploadedAt,
+              version: idx + 1,
+              ...signAdminLinks(hid),
+            }
+          })
         documents.push({
           docKey,
           docType,
@@ -299,10 +498,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           reviewReason: rev?.reason ?? null,
           reviewedByAdminName: rev?.reviewedByAdminName ?? null,
           reviewedAt: rev?.reviewedAt ?? null,
+          ...signAdminLinks(idStr),
+          versionHistory,
         })
       }
 
-      pushCoreDoc('resume', 'resume', 'Resume / CV', source.cvVaultDocId, (r.cvVersionHistory ?? []).length || 1)
+      pushCoreDoc(
+        'profile_photo',
+        'profile_photo',
+        'Profile Photograph',
+        source.profilePhotoDocId,
+        (r.profilePhotoVersionHistory ?? []).length || 1,
+        r.profilePhotoVersionHistory ?? [],
+      )
+      pushCoreDoc(
+        'resume',
+        'resume',
+        'Resume / CV',
+        source.cvVaultDocId,
+        (r.cvVersionHistory ?? []).length || 1,
+        r.cvVersionHistory ?? [],
+      )
       pushCoreDoc('id_card_front', 'id_card_front', 'Student ID Card (Front)', source.idCardFrontDocId, 1)
       pushCoreDoc('id_card_back', 'id_card_back', 'Student ID Card (Back)', source.idCardBackDocId, 1)
 
@@ -326,8 +542,106 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           reviewReason: rev?.reason ?? null,
           reviewedByAdminName: rev?.reviewedByAdminName ?? null,
           reviewedAt: rev?.reviewedAt ?? null,
+          ...signAdminLinks(idStr),
+          versionHistory: (sd.versionHistory ?? []).map((hv) => {
+            const hid = String(hv.vaultDocumentId)
+            const hMeta = docMap.get(hid)
+            return {
+              vaultDocumentId: hid,
+              originalFilename: hMeta?.originalFilename ?? hv.originalFilename,
+              mimeType: hMeta?.mimeType ?? sd.mimeType,
+              uploadedAt: hv.uploadedAt,
+              version: hv.version ?? 1,
+              ...signAdminLinks(hid),
+            }
+          }),
         })
       }
+
+      const uVerUploads = verUploadsByUser.get(uid) ?? []
+      if (uVerUploads.length > 0) {
+        const byType = new Map<string, typeof uVerUploads>()
+        for (const up of uVerUploads) {
+          const arr = byType.get(up.documentType) ?? []
+          arr.push(up)
+          byType.set(up.documentType, arr)
+        }
+        for (const [docType, list] of byType.entries()) {
+          const sorted = [...list].sort((a, b) => (b.versionNumber ?? 1) - (a.versionNumber ?? 1))
+          const latest = sorted[0]
+          if (!latest) continue
+          const docKey = `verification_upload:${docType}`
+          const rev = reviewMap.get(docKey)
+          const lid = String(latest._id)
+          const ext = latest.mimeType?.split('/')?.[1]?.replace(/[^a-z0-9]/gi, '') || 'bin'
+          documents.push({
+            docKey,
+            docType: docType as AcademicDocType,
+            label: docType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+            vaultDocumentId: lid,
+            originalFilename: `${docType}-v${latest.versionNumber ?? 1}.${ext}`,
+            mimeType: latest.mimeType || 'application/octet-stream',
+            sizeBytes: latest.fileSize ?? 0,
+            uploadedAt: latest.uploadedAt,
+            version: latest.versionNumber ?? 1,
+            isMandatory: false,
+            reviewStatus: rev?.status ?? 'not_reviewed',
+            reviewReason: rev?.reason ?? null,
+            reviewedByAdminName: rev?.reviewedByAdminName ?? null,
+            reviewedAt: rev?.reviewedAt ?? null,
+            signedPreviewUrl: buildSignedDocumentUrl({
+              docId: lid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'preview',
+              source: 'verification_upload',
+            }),
+            signedDownloadUrl: buildSignedDocumentUrl({
+              docId: lid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'download',
+              source: 'verification_upload',
+            }),
+            versionHistory: sorted.slice(1).map((prev) => {
+              const pid = String(prev._id)
+              const pExt = prev.mimeType?.split('/')?.[1]?.replace(/[^a-z0-9]/gi, '') || 'bin'
+              return {
+                vaultDocumentId: pid,
+                originalFilename: `${docType}-v${prev.versionNumber ?? 1}.${pExt}`,
+                mimeType: prev.mimeType || 'application/octet-stream',
+                uploadedAt: prev.uploadedAt,
+                version: prev.versionNumber ?? 1,
+                signedPreviewUrl: buildSignedDocumentUrl({
+                  docId: pid,
+                  profileId: String(r._id),
+                  viewerRole: 'admin',
+                  viewerId: admin.adminId,
+                  mode: 'preview',
+                  source: 'verification_upload',
+                }),
+                signedDownloadUrl: buildSignedDocumentUrl({
+                  docId: pid,
+                  profileId: String(r._id),
+                  viewerRole: 'admin',
+                  viewerId: admin.adminId,
+                  mode: 'download',
+                  source: 'verification_upload',
+                }),
+              }
+            }),
+          })
+        }
+      }
+
+      const uVerSubs = verSubsByUser.get(uid) ?? []
+      const effectiveSubVersion =
+        (r.submissionVersion ?? 0) > 0
+          ? r.submissionVersion
+          : (submissionsByProfile.get(String(r._id))?.length ?? 0) + uVerSubs.length
+      const effectiveSubmittedAt = r.submittedAt ?? uVerSubs[0]?.submittedAt ?? null
 
       const reviewedCount = documents.filter((d) => d.reviewStatus === 'verified').length
       const correctionRequiredDocs = documents.filter((d) => BLOCKING_DOC_STATUSES.has(d.reviewStatus)).length
@@ -366,13 +680,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         achievements: career.achievements,
         previousRecords: source.previousRecords ?? [],
         verificationStatus: r.verificationStatus || 'not_submitted',
-        submissionVersion: r.submissionVersion ?? 0,
+        submissionVersion: effectiveSubVersion,
         verifiedVersion: r.verifiedVersion ?? null,
         assignedReviewerId: r.assignedReviewerId ?? null,
         assignedReviewerName: r.assignedReviewerName ?? null,
-        submittedAt: r.submittedAt ?? null,
+        submittedAt: effectiveSubmittedAt,
         reviewedAt: r.reviewedAt ?? null,
         reviewedByAdminId: r.reviewedByAdminId ?? null,
+        reviewedByAdminName:
+          (r.reviewedByAdminId ? adminNameMap.get(r.reviewedByAdminId) : null) ??
+          r.assignedReviewerName ??
+          null,
         verificationReason: r.verificationReason ?? null,
         correctionsRequired: r.correctionsRequired ?? null,
         correctionItems: r.correctionItems ?? [],
@@ -407,10 +725,93 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           correctionRequired: correctionRequiredDocs,
         },
         verificationHistory: r.verificationHistory ?? [],
-        cvVersionHistory: (r.cvVersionHistory ?? []).map((v) => ({
-          vaultDocumentId: String(v.vaultDocumentId),
-          filename: v.filename,
-          uploadedAt: v.uploadedAt,
+        profilePhotoVersionHistory: (r.profilePhotoVersionHistory ?? []).map((v) => {
+          const vid = String(v.vaultDocumentId)
+          return {
+            vaultDocumentId: vid,
+            filename: v.filename,
+            uploadedAt: v.uploadedAt,
+            signedPreviewUrl: buildSignedDocumentUrl({
+              docId: vid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'preview',
+            }),
+            signedDownloadUrl: buildSignedDocumentUrl({
+              docId: vid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'download',
+            }),
+          }
+        }),
+        cvVersionHistory: (r.cvVersionHistory ?? []).map((v) => {
+          const vid = String(v.vaultDocumentId)
+          return {
+            vaultDocumentId: vid,
+            filename: v.filename,
+            uploadedAt: v.uploadedAt,
+            signedPreviewUrl: buildSignedDocumentUrl({
+              docId: vid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'preview',
+            }),
+            signedDownloadUrl: buildSignedDocumentUrl({
+              docId: vid,
+              profileId: String(r._id),
+              viewerRole: 'admin',
+              viewerId: admin.adminId,
+              mode: 'download',
+            }),
+          }
+        }),
+        latestSubmissionId: (submissionsByProfile.get(String(r._id)) ?? [])[0]?.submissionId ?? null,
+        submissions: (submissionsByProfile.get(String(r._id)) ?? []).map((sub) => ({
+          _id: String(sub._id),
+          submissionId: sub.submissionId,
+          submissionVersion: sub.submissionVersion,
+          submittedAt: sub.submittedAt,
+          statusAtSubmission: sub.statusAtSubmission,
+          currentStatus: sub.currentStatus,
+          adminRemarks: sub.adminRemarks ?? null,
+          correctionsRequired: sub.correctionsRequired ?? null,
+          reviewedAt: sub.reviewedAt ?? null,
+          reviewedByAdminName: sub.reviewedByAdminName ?? null,
+          reviewTimeline: sub.reviewTimeline ?? [],
+          documents: (sub.documents ?? []).map((d) => {
+            const did = String(d.vaultDocumentId)
+            return {
+              docKey: d.docKey,
+              docType: d.docType,
+              label: d.label,
+              vaultDocumentId: did,
+              originalFilename: d.originalFilename,
+              mimeType: d.mimeType,
+              sizeBytes: d.sizeBytes,
+              uploadedAt: d.uploadedAt,
+              version: d.version ?? 1,
+              reviewStatus: d.reviewStatus ?? 'not_reviewed',
+              reviewReason: d.reviewReason ?? null,
+              signedPreviewUrl: buildSignedDocumentUrl({
+                docId: did,
+                profileId: String(r._id),
+                viewerRole: 'admin',
+                viewerId: admin.adminId,
+                mode: 'preview',
+              }),
+              signedDownloadUrl: buildSignedDocumentUrl({
+                docId: did,
+                profileId: String(r._id),
+                viewerRole: 'admin',
+                viewerId: admin.adminId,
+                mode: 'download',
+              }),
+            }
+          }),
         })),
         cvDoc: source.cvVaultDocId ? (docMap.get(String(source.cvVaultDocId)) ?? null) : null,
         idCardFrontDoc: source.idCardFrontDocId ? (docMap.get(String(source.idCardFrontDocId)) ?? null) : null,
@@ -421,6 +822,13 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({
       counts: {
+        totalSubmitted:
+          pendingCount +
+          underReviewCount +
+          changesRequestedCount +
+          resubmittedCount +
+          verifiedCount +
+          rejectedCount,
         notSubmittedCount,
         pendingCount,
         underReviewCount,
@@ -454,16 +862,22 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     const action = String(body?.action ?? '') as
       | 'mark_under_review'
       | 'review_document'
+      | 'revoke_document'
       | 'update_checklist'
       | 'approve'
       | 'reject'
       | 'request_changes'
       | 'revoke'
+      | 'request_reverification'
 
     const requiredAction =
       action === 'approve'
         ? 'approve'
-        : action === 'reject' || action === 'request_changes' || action === 'revoke'
+        : action === 'reject' ||
+            action === 'request_changes' ||
+            action === 'revoke' ||
+            action === 'request_reverification' ||
+            action === 'revoke_document'
           ? 'reject'
           : 'view'
 
@@ -542,6 +956,12 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       profile.assignedReviewerName = admin.name
       profile.serverRevision += 1
       await profile.save()
+      await syncLatestSubmissionOnAdminReview({
+        profile,
+        adminId: admin.adminId,
+        adminName: admin.name,
+        now,
+      })
 
       await writeAuditLog({
         actor: admin,
@@ -555,6 +975,144 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({
         ok: true,
         documentReviews: profile.documentReviews,
+      })
+    }
+
+    // ── Revoke / remove an uploaded document (preserves audit + version history) ──
+    if (action === 'revoke_document') {
+      const docKey = String(body?.docKey ?? '').trim()
+      const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 600) : ''
+      const confirmRevoke = Boolean(body?.confirmRevoke)
+      if (!docKey || !confirmRevoke || !isMeaningfulText(reason)) {
+        return NextResponse.json(
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Explicit confirmation, docKey, and a clear reason (at least 3 alphanumeric characters) are required to revoke a document.',
+            },
+          },
+          { status: 400 },
+        )
+      }
+
+      const prevStatus = profile.verificationStatus
+      const reviews = profile.documentReviews ?? []
+      const docLabel = String(body?.label || docKey)
+      const idx = reviews.findIndex((r) => r.docKey === docKey)
+      if (idx >= 0) {
+        reviews[idx].status = 'invalid'
+        reviews[idx].reason = reason
+        reviews[idx].reviewedByAdminId = admin.adminId
+        reviews[idx].reviewedByAdminName = admin.name
+        reviews[idx].reviewedAt = now
+      } else {
+        reviews.push({
+          docKey,
+          docType: (body?.docType as AcademicDocType) || 'other',
+          label: docLabel,
+          vaultDocumentId: body?.vaultDocumentId ? String(body.vaultDocumentId) : null,
+          status: 'invalid',
+          reason,
+          reviewedByAdminId: admin.adminId,
+          reviewedByAdminName: admin.name,
+          reviewedAt: now,
+        })
+      }
+      profile.documentReviews = reviews
+
+      const existingItems = profile.correctionItems ?? []
+      const filteredItems = existingItems.filter((ci) => ci.field !== docKey)
+      filteredItems.push({
+        targetType: 'document',
+        field: docKey,
+        label: docLabel,
+        reason,
+        instruction: `Document revoked by administration: ${reason}. Please upload a valid replacement document.`,
+        resolved: false,
+      })
+      profile.correctionItems = filteredItems
+      profile.correctionsRequired = `${docLabel}: ${reason}`
+
+      if (prevStatus === 'verified' || body?.requireReplacement !== false) {
+        profile.verificationStatus = 'changes_requested'
+        profile.verifiedVersion = null
+      }
+      profile.reviewedAt = now
+      profile.reviewedByAdminId = admin.adminId
+      profile.assignedReviewerId = admin.adminId
+      profile.assignedReviewerName = admin.name
+      profile.verificationHistory = [
+        ...(profile.verificationHistory ?? []),
+        {
+          status: profile.verificationStatus,
+          previousStatus: prevStatus,
+          profileVersion: profile.submissionVersion || 1,
+          actionByRole: 'admin',
+          actorId: admin.adminId,
+          actorName: admin.name,
+          reason: `Revoked document "${docLabel}": ${reason}`,
+          correctionsRequired: profile.correctionsRequired,
+          at: now,
+        },
+      ]
+      profile.serverRevision += 1
+      await profile.save()
+
+      await syncLatestSubmissionOnAdminReview({
+        profile,
+        adminId: admin.adminId,
+        adminName: admin.name,
+        previousStatus: prevStatus,
+        newStatus: profile.verificationStatus,
+        remarks: `Document "${docLabel}" revoked: ${reason}`,
+        correctionsRequired: profile.correctionsRequired,
+        now,
+      })
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'academic_document_revoked',
+        module: 'academic_verification',
+        result: 'success',
+        target: { type: 'academic_profile', id: String(profile._id) },
+        metadata: {
+          lifeFlowId: profile.lifeFlowId,
+          docKey,
+          docLabel,
+          previousStatus: prevStatus,
+          newStatus: profile.verificationStatus,
+          reason,
+        },
+      })
+
+      const correctionUrl = await createCorrectionAccessToken({
+        userId: String(profile.userId),
+        profileId: String(profile._id),
+        submissionVersion: profile.submissionVersion || 1,
+      })
+      const emailContent = buildChangesRequestedEmail({
+        studentName: profile.fullName || studentUser?.name || 'Student',
+        correctionItems: profile.correctionItems,
+        correctionUrl,
+        summaryNote: `Document "${docLabel}" was revoked and requires a replacement: ${reason}`,
+      })
+      const emailDelivery = await dispatchVerificationEmailAndInApp({
+        userId: String(profile.userId),
+        lifeFlowId: profile.lifeFlowId,
+        logType: 'ACADEMIC_VERIFICATION_CHANGES_REQUESTED',
+        eventKey: `doc-revoke:${docKey}:${now.getTime()}`,
+        title: emailContent.subject,
+        message: `Document "${docLabel}" was revoked (${reason}). Please upload a replacement in your Academic Profile.`,
+        emailText: emailContent.text,
+        emailHtml: emailContent.html,
+      })
+
+      return NextResponse.json({
+        ok: true,
+        verificationStatus: profile.verificationStatus,
+        documentReviews: profile.documentReviews,
+        correctionItems: profile.correctionItems,
+        emailDelivery,
       })
     }
 
@@ -687,16 +1245,35 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const statusMap: Record<'mark_under_review' | 'approve' | 'reject' | 'request_changes' | 'revoke', AcademicVerificationStatus> = {
+    const statusMap: Record<
+      'mark_under_review' | 'approve' | 'reject' | 'request_changes' | 'revoke' | 'request_reverification',
+      AcademicVerificationStatus
+    > = {
       mark_under_review: 'under_review',
       approve: 'verified',
       reject: 'rejected',
       request_changes: 'changes_requested',
       revoke: 'rejected',
+      request_reverification: 'under_review',
     }
     const nextStatus = statusMap[action]
     if (!nextStatus) {
       return NextResponse.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid action.' } }, { status: 400 })
+    }
+
+    if (action === 'request_reverification') {
+      if (profile.verificationStatus !== 'verified') {
+        return NextResponse.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'Re-verification can only be initiated on a verified profile.' } },
+          { status: 400 },
+        )
+      }
+      if (!isMeaningfulText(reason)) {
+        return NextResponse.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'Provide a clear reason for initiating re-verification.' } },
+          { status: 400 },
+        )
+      }
     }
 
     const prevStatus = profile.verificationStatus
@@ -733,7 +1310,8 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       const snap = profile.submittedSnapshot
       const enrichedItems: ICorrectionItem[] = correctionItems.map((ci) => {
         let prevVal = ''
-        if (ci.field === 'resume') prevVal = String((snap ? snap.cvVaultDocId : profile.cvVaultDocId) ?? '')
+        if (ci.field === 'profile_photo') prevVal = String((snap ? snap.profilePhotoDocId : profile.profilePhotoDocId) ?? '')
+        else if (ci.field === 'resume') prevVal = String((snap ? snap.cvVaultDocId : profile.cvVaultDocId) ?? '')
         else if (ci.field === 'id_card_front') prevVal = String((snap ? snap.idCardFrontDocId : profile.idCardFrontDocId) ?? '')
         else if (ci.field === 'id_card_back') prevVal = String((snap ? snap.idCardBackDocId : profile.idCardBackDocId) ?? '')
         else if (ci.field.startsWith('supporting:')) {
@@ -789,7 +1367,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
         emailStatus: 'pending',
         resubmittedAt: null,
       }
-    } else if (action === 'reject' || action === 'revoke') {
+    } else if (action === 'reject' || action === 'revoke' || action === 'request_reverification') {
       profile.verifiedVersion = null
       profile.verificationReason = reason
     }
@@ -811,6 +1389,16 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     ]
     profile.serverRevision += 1
     await profile.save()
+    await syncLatestSubmissionOnAdminReview({
+      profile,
+      adminId: admin.adminId,
+      adminName: admin.name,
+      previousStatus: prevStatus,
+      newStatus: nextStatus,
+      remarks: reason || null,
+      correctionsRequired: action === 'request_changes' ? correctionsRequired || null : null,
+      now,
+    })
 
     const auditActionMap = {
       mark_under_review: 'academic_profile_verified',
@@ -818,6 +1406,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       reject: 'academic_profile_rejected',
       request_changes: 'academic_profile_changes_requested',
       revoke: 'academic_verification_revoked',
+      request_reverification: 'academic_verification_status_changed',
     } as const
 
     let emailDelivery: { inAppSent: boolean; emailSent: boolean; emailError?: string } | null = null
@@ -871,6 +1460,24 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
             },
           },
         )
+        const replyToken = createEmailReplyToken({
+          userId: String(profile.userId),
+          profileId: String(profile._id),
+        })
+        await recordOutboundVerificationMessage({
+          userId: String(profile.userId),
+          profileId: String(profile._id),
+          lifeFlowId: profile.lifeFlowId,
+          adminId: admin.adminId,
+          adminName: admin.name,
+          studentEmail: studentUser?.email ?? null,
+          subject: emailContent.subject,
+          bodyText: emailContent.text,
+          bodyHtml: emailContent.html,
+          deliveryStatus: emailDelivery.emailSent ? 'sent' : 'failed',
+          replyToken,
+          channel: 'email',
+        }).catch(() => {})
       } else if (action === 'approve') {
         const msg = 'Your Academic Profile has been verified. Protected Academic and Placement features are now unlocked.'
         emailDelivery = await dispatchVerificationEmailAndInApp({
@@ -882,6 +1489,19 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
           message: msg,
           emailText: `Hello ${profile.fullName},\n\n${msg}\n\nSign in to LifeFlow: ${loginLink}`,
           emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>Academic Profile Verified</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${msg}</p><p><a href="${loginLink}">Open LifeFlow Academic</a></p></div>`,
+        })
+      } else if (action === 'request_reverification') {
+        const title = 'Academic Profile Re-Verification Initiated'
+        const msg = `An administrator placed your Academic Profile under re-verification: ${reason}`
+        emailDelivery = await dispatchVerificationEmailAndInApp({
+          userId: String(profile.userId),
+          lifeFlowId: profile.lifeFlowId,
+          logType: 'ACADEMIC_VERIFICATION_CHANGES_REQUESTED',
+          eventKey: `reverify:v${version}:${now.getTime()}`,
+          title,
+          message: msg,
+          emailText: `Hello ${profile.fullName},\n\n${msg}\n\nSign in to LifeFlow: ${loginLink}`,
+          emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>${title}</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${msg}</p></div>`,
         })
       } else {
         const title = action === 'revoke' ? 'Academic Verification Revoked' : 'Academic Profile Verification Rejected'

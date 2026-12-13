@@ -15,6 +15,7 @@ import {
 } from '@/lib/vault/crypto'
 import { detectVaultPlatform, recordVaultAccess } from '@/lib/vault/service'
 import { readEncryptedVaultBlob, writeEncryptedVaultBlob } from '@/lib/vault/storage'
+import { sniffVerificationMimeType } from '@/lib/academic/verification-file-sniff'
 import AcademicProfile, { type AcademicDocType } from '@/models/AcademicProfile'
 import VaultDocument from '@/models/VaultDocument'
 import VaultFolder from '@/models/VaultFolder'
@@ -96,13 +97,24 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       })
       const dek = unwrapDocumentDek(doc.wrappedDek)
       const plaintext = decryptVaultBuffer(envelope, dek)
-      const mode = req.nextUrl.searchParams.get('download') === '1' ? 'attachment' : 'inline'
+      const isDownload = req.nextUrl.searchParams.get('download') === '1'
+      const mode = isDownload ? 'attachment' : 'inline'
+      void recordVaultAccess({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        action: isDownload ? 'download' : 'preview',
+        outcome: 'success',
+        platform: detectVaultPlatform(req.headers),
+        documentId: String(doc._id),
+        sizeBytes: plaintext.length,
+      })
       return new NextResponse(new Uint8Array(plaintext), {
         status: 200,
         headers: {
           'Content-Type': doc.mimeType,
           'Content-Disposition': `${mode}; filename="${encodeURIComponent(doc.originalFilename)}"`,
-          'Cache-Control': 'no-store',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
         },
       })
     }
@@ -156,6 +168,26 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const buffer = Buffer.from(await file.arrayBuffer())
+    let verifiedMimeType = file.type || (ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`)
+    if (ext === 'pdf' || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'webp') {
+      const sniffed = sniffVerificationMimeType(buffer)
+      if (!sniffed) {
+        return NextResponse.json(
+          { error: 'File content does not match a valid PDF, JPG, PNG, or WEBP document.' },
+          { status: 400 },
+        )
+      }
+      if (ext === 'pdf' && sniffed !== 'application/pdf') {
+        return NextResponse.json({ error: 'PDF file signature mismatch.' }, { status: 400 })
+      }
+      if ((ext === 'jpg' || ext === 'jpeg') && sniffed !== 'image/jpeg') {
+        return NextResponse.json({ error: 'JPEG file signature mismatch.' }, { status: 400 })
+      }
+      if (ext === 'png' && sniffed !== 'image/png') {
+        return NextResponse.json({ error: 'PNG file signature mismatch.' }, { status: 400 })
+      }
+      verifiedMimeType = sniffed
+    }
     const dek = generateDocumentDek()
     const encryptedEnvelope = encryptVaultBuffer(buffer, dek)
     const wrappedDek = wrapDocumentDek(dek)
@@ -170,7 +202,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     })
 
     const label = customLabel || DEFAULT_LABELS[docTypeRaw] || 'Academic Document'
-    const mimeType = file.type || (ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`)
+    const mimeType = verifiedMimeType
 
     const vaultDoc = await VaultDocument.create({
       userId: new mongoose.Types.ObjectId(auth.userId),
@@ -272,9 +304,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     profile.serverRevision += 1
     await profile.save()
 
+    const savedEntry = existingList.find((d) => `supporting:${d.id}` === docKey)
     return NextResponse.json(
       {
         document: {
+          id: savedEntry?.id ?? docKey.replace('supporting:', ''),
           docKey,
           docType: docTypeRaw,
           label,
@@ -283,6 +317,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           mimeType: vaultDoc.mimeType,
           sizeBytes: vaultDoc.sizeBytes,
           uploadedAt: now.toISOString(),
+          version: savedEntry?.version ?? 1,
+          versionHistory: savedEntry?.versionHistory ?? [],
         },
       },
       { status: 201 },

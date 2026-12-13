@@ -189,18 +189,18 @@ export async function POST(
       },
     })
 
-    // ── Update AcademicProfile with submitted field values ────────────────────
-    // Only the requiredProfileFields — never touch fields not in the list
-
-    if (Object.keys(fieldValues).length > 0) {
-      const profileUpdateSet: Record<string, string> = {}
-      for (const [field, value] of Object.entries(fieldValues)) {
-        profileUpdateSet[field] = value
-      }
-      await AcademicProfile.findByIdAndUpdate(verRequest.profileId, {
-        $set: profileUpdateSet,
-      })
+    // ── Update AcademicProfile with submitted field values & submission metadata ──
+    const profileUpdateSet: Record<string, unknown> = {
+      verificationStatus: 'pending',
+      submittedAt: now,
     }
+    for (const [field, value] of Object.entries(fieldValues)) {
+      profileUpdateSet[field] = value
+    }
+    await AcademicProfile.findByIdAndUpdate(verRequest.profileId, {
+      $set: profileUpdateSet,
+      $inc: { submissionVersion: 1 },
+    })
 
     // ── In-app notification for assigned admin (non-fatal) ────────────────────
 

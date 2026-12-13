@@ -4,11 +4,17 @@ import { useEffect, useState } from 'react'
 import {
   Award,
   Building2,
+  Camera,
   CheckCircle2,
+  Eye,
   History,
   Lock,
+  Mail,
+  MessageSquare,
+  Paperclip,
   Plus,
   RefreshCw,
+  Send,
   Trash2,
   Upload,
   UserCheck,
@@ -44,9 +50,34 @@ export function AcademicProfileManager({
   const { success, error: toastError } = useToast()
   const [saving, setSaving] = useState(false)
   const [uploadingSide, setUploadingSide] = useState<'front' | 'back' | null>(null)
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [uploadingCv, setUploadingCv] = useState(false)
   const [submittingVerify, setSubmittingVerify] = useState(false)
   const [uploadingDoc, setUploadingDoc] = useState(false)
+  const [previewItem, setPreviewItem] = useState<{ title: string; url: string; mimeType: string } | null>(null)
+  const [messages, setMessages] = useState<Array<{
+    _id: string
+    direction: 'outbound' | 'inbound'
+    channel: 'email' | 'in_app'
+    senderRole: 'admin' | 'student'
+    senderName: string
+    subject: string
+    bodyText: string
+    deliveryStatus?: string | null
+    createdAt: string
+    attachments: Array<{
+      vaultDocumentId: string
+      originalFilename: string
+      mimeType: string
+      sizeBytes: number
+      signedPreviewUrl: string
+      signedDownloadUrl: string
+    }>
+  }>>([])
+  const [inboundEmailConfigured, setInboundEmailConfigured] = useState(false)
+  const [replyText, setReplyText] = useState('')
+  const [replyFiles, setReplyFiles] = useState<File[]>([])
+  const [sendingReply, setSendingReply] = useState(false)
   const [newDocType, setNewDocType] = useState('marksheet_10th')
   const [newDocLabel, setNewDocLabel] = useState('')
   const [correctionDrafts, setCorrectionDrafts] = useState<Record<string, string>>({})
@@ -319,6 +350,67 @@ export function AcademicProfileManager({
     }
   }
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/academic/profile/messages', { cache: 'no-store' })
+        if (res.ok) {
+          const data = await res.json()
+          setMessages(data.messages ?? [])
+          setInboundEmailConfigured(Boolean(data.inboundEmailConfigured))
+        }
+      } catch {
+        // best-effort
+      }
+    })()
+  }, [profile._id, profile.verificationStatus])
+
+  async function handlePhotoUpload(file: File | undefined) {
+    if (!file) return
+    setUploadingPhoto(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await fetch('/api/academic/profile/photo', { method: 'POST', body: fd })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Photo upload failed')
+      success('Profile photograph saved securely')
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Photo upload failed')
+    } finally {
+      setUploadingPhoto(false)
+    }
+  }
+
+  async function handleSendReply() {
+    if (!replyText.trim() && replyFiles.length === 0) return
+    setSendingReply(true)
+    try {
+      const fd = new FormData()
+      fd.append('bodyText', replyText.trim())
+      for (const f of replyFiles) {
+        fd.append('files', f)
+      }
+      const res = await fetch('/api/academic/profile/messages', { method: 'POST', body: fd })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Failed to send reply')
+      success('Reply sent to Academic Verification team')
+      setReplyText('')
+      setReplyFiles([])
+      const mRes = await fetch('/api/academic/profile/messages', { cache: 'no-store' })
+      if (mRes.ok) {
+        const mData = await mRes.json()
+        setMessages(mData.messages ?? [])
+      }
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Reply failed')
+    } finally {
+      setSendingReply(false)
+    }
+  }
+
   async function handleCvUpload(file: File | undefined) {
     if (!file) return
     setUploadingCv(true)
@@ -414,6 +506,33 @@ export function AcademicProfileManager({
 
           <div className="flex flex-wrap items-center gap-2">
             <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
+              <Camera size={12} />
+              {uploadingPhoto ? 'Uploading Photo…' : profile.profilePhotoDocId ? 'Update Photo' : 'Upload Photo (JPG/PNG)'}
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png"
+                className="hidden"
+                disabled={uploadingPhoto}
+                onChange={(e) => void handlePhotoUpload(e.target.files?.[0])}
+              />
+            </label>
+            {profile.profilePhotoDocId && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPreviewItem({
+                    title: 'Profile Photograph',
+                    url: `/api/academic/profile/photo?preview=1&t=${Date.now()}`,
+                    mimeType: 'image/jpeg',
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
+                style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+              >
+                <Eye size={12} /> Preview Photo
+              </button>
+            )}
+            <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
               <Upload size={12} />
               {uploadingCv ? 'Uploading CV…' : profile.cvVaultDocId ? 'Update CV (PDF/DOCX)' : 'Upload CV (PDF/DOCX)'}
               <input
@@ -425,17 +544,30 @@ export function AcademicProfileManager({
               />
             </label>
             {profile.cvVaultDocId && (
-              <a
-                href="/api/academic/profile/cv?preview=1"
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold border"
+              <button
+                type="button"
+                onClick={() =>
+                  setPreviewItem({
+                    title: 'Resume / CV',
+                    url: `/api/academic/profile/cv?preview=1&t=${Date.now()}`,
+                    mimeType: 'application/pdf',
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
                 style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
               >
-                View Current CV
-              </a>
+                <Eye size={12} /> Preview CV
+              </button>
             )}
+            <a
+              href="/app/academic/verification"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <History size={12} /> Verification History
+            </a>
             {verStatus !== 'verified' &&
+              verStatus !== 'pending' &&
               verStatus !== 'pending_verification' &&
               verStatus !== 'under_review' &&
               verStatus !== 'resubmitted' && (
@@ -452,6 +584,79 @@ export function AcademicProfileManager({
             )}
           </div>
         </div>
+
+        {/* Verified Academic Profile Summary */}
+        {verStatus === 'verified' && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-bold">
+                <CheckCircle2 size={15} />
+                <span>Academic Profile Verified</span>
+              </div>
+              {(profile.reviewedAt || profile.verificationStatusUpdatedAt) && (
+                <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                  Verified on {new Date(profile.reviewedAt || profile.verificationStatusUpdatedAt!).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+            {profile.verificationReason && (
+              <p className="text-emerald-800/90 dark:text-emerald-200/90">
+                Remarks: {profile.verificationReason}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2 pt-1">
+              {profile.profilePhotoDocId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewItem({
+                      title: 'Verified Profile Photograph',
+                      url: `/api/academic/profile/photo?preview=1`,
+                      mimeType: 'image/jpeg',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-background/80 border border-emerald-500/30 font-semibold"
+                >
+                  <Eye size={11} /> Verified Photo
+                </button>
+              )}
+              {profile.cvVaultDocId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewItem({
+                      title: 'Verified CV / Resume',
+                      url: `/api/academic/profile/cv?preview=1`,
+                      mimeType: 'application/pdf',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-background/80 border border-emerald-500/30 font-semibold"
+                >
+                  <Eye size={11} /> Verified CV
+                </button>
+              )}
+              {(profile.supportingDocuments ?? []).map((sd) => {
+                const rev = (profile.documentReviews ?? []).find((r) => r.docKey === `supporting:${sd.id}`)
+                return (
+                  <button
+                    key={sd.id}
+                    type="button"
+                    onClick={() =>
+                      setPreviewItem({
+                        title: sd.label,
+                        url: `/api/academic/profile/documents?docId=${sd.vaultDocumentId}`,
+                        mimeType: sd.mimeType,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-background/80 border border-emerald-500/30 font-semibold"
+                  >
+                    <Eye size={11} /> {sd.label} ({rev?.status === 'verified' ? 'Verified' : rev?.status?.replace(/_/g, ' ') || 'Submitted'})
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Highlighted Field-Level Correction Workspace */}
         {verStatus === 'changes_requested' && profile.correctionItems && profile.correctionItems.length > 0 && (
@@ -593,14 +798,26 @@ export function AcademicProfileManager({
                       {rev?.reason && <p className="text-[10px] text-amber-600 truncate">{rev.reason}</p>}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <a
-                        href={`/api/academic/profile/documents?docId=${sd.vaultDocumentId}`}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewItem({
+                            title: sd.label,
+                            url: `/api/academic/profile/documents?docId=${sd.vaultDocumentId}`,
+                            mimeType: sd.mimeType,
+                          })
+                        }
                         className="px-2 py-1 rounded-lg border text-[11px] font-semibold"
                         style={{ borderColor: 'var(--border)' }}
                       >
-                        View
+                        Preview
+                      </button>
+                      <a
+                        href={`/api/academic/profile/documents?docId=${sd.vaultDocumentId}&download=1`}
+                        className="px-2 py-1 rounded-lg border text-[11px] font-semibold"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        Download
                       </a>
                       <label className="cursor-pointer px-2 py-1 rounded-lg border text-[11px] font-semibold" style={{ borderColor: 'var(--border)' }}>
                         Replace
@@ -640,8 +857,141 @@ export function AcademicProfileManager({
             </div>
           </details>
         )}
+
+        {/* Two-Way Verification Communication & In-App Reply */}
+        <div className="rounded-xl border border-black/[0.06] dark:border-white/[0.08] p-3.5 space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 font-bold" style={{ color: 'var(--text-primary)' }}>
+              <MessageSquare size={14} /> Verification Messages &amp; Replies
+            </div>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {inboundEmailConfigured
+                ? 'Reply via email or directly below with attachments (PDF, JPG, PNG).'
+                : 'Secure in-app reply & document attachment channel.'}
+            </span>
+          </div>
+
+          {messages.length > 0 ? (
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {messages.map((m) => (
+                <div
+                  key={m._id}
+                  className={`rounded-lg p-2.5 border ${
+                    m.senderRole === 'admin'
+                      ? 'bg-sky-500/5 border-sky-500/20'
+                      : 'bg-emerald-500/5 border-emerald-500/20'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                    <span className="font-semibold flex items-center gap-1">
+                      <Mail size={11} /> {m.senderName} ({m.senderRole === 'admin' ? 'Admin' : 'You'}) · {m.channel === 'email' ? 'Email' : 'In-App'}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      {new Date(m.createdAt).toLocaleString()}
+                      {m.deliveryStatus ? ` · ${m.deliveryStatus}` : ''}
+                    </span>
+                  </div>
+                  <p className="font-medium">{m.subject}</p>
+                  <p className="whitespace-pre-wrap mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>{m.bodyText}</p>
+                  {m.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {m.attachments.map((att) => (
+                        <button
+                          key={att.vaultDocumentId}
+                          type="button"
+                          onClick={() =>
+                            setPreviewItem({
+                              title: att.originalFilename,
+                              url: att.signedPreviewUrl,
+                              mimeType: att.mimeType,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-background/80 border text-[11px]"
+                        >
+                          <Paperclip size={10} /> {att.originalFilename}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              No verification messages yet. Use the form below to send a message or attach additional documents for reviewers.
+            </p>
+          )}
+
+          <div className="space-y-2 pt-1">
+            <textarea
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              rows={2}
+              placeholder="Write a reply or note for the academic verification team..."
+              className="glass-input w-full px-3 py-2 rounded-xl text-xs"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
+                <Paperclip size={12} />
+                {replyFiles.length > 0 ? `${replyFiles.length} file(s) selected` : 'Attach PDF / JPG / PNG'}
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  className="hidden"
+                  onChange={(e) => setReplyFiles(Array.from(e.target.files ?? []))}
+                />
+              </label>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                loading={sendingReply}
+                onClick={() => void handleSendReply()}
+              >
+                <Send size={12} /> Send Reply
+              </GlassButton>
+            </div>
+          </div>
+        </div>
         {void correctionMap}
       </div>
+
+      {/* Inline Document Preview Modal */}
+      {previewItem && (
+        <Modal isOpen={Boolean(previewItem)} onClose={() => setPreviewItem(null)} title={previewItem.title} size="xl">
+          <div className="space-y-3">
+            {previewItem.mimeType.startsWith('image/') ? (
+              <div className="flex justify-center bg-black/5 rounded-xl p-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewItem.url}
+                  alt={previewItem.title}
+                  className="max-h-[70vh] w-auto rounded-lg object-contain"
+                />
+              </div>
+            ) : (
+              <iframe
+                src={previewItem.url}
+                title={previewItem.title}
+                className="w-full h-[70vh] rounded-xl border border-black/10"
+              />
+            )}
+            <div className="flex justify-end gap-2">
+              <a
+                href={previewItem.url.includes('?') ? `${previewItem.url}&download=1` : `${previewItem.url}?download=1`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold border"
+              >
+                Open / Download
+              </a>
+              <GlassButton size="sm" variant="secondary" onClick={() => setPreviewItem(null)}>
+                Close
+              </GlassButton>
+            </div>
+          </div>
+        </Modal>
+      )}
       {/* Institution Summary & Actions */}
       <div className="glass rounded-2xl p-5 flex items-start justify-between gap-4 flex-wrap">
         <div>

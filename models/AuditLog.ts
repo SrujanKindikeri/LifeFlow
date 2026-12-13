@@ -114,6 +114,10 @@ export type AuditAction =
   | 'academic_document_viewed'
   | 'academic_document_downloaded'
   | 'academic_document_reviewed'
+  | 'academic_document_revoked'
+  | 'academic_verification_email_sent'
+  | 'academic_inbound_email_received'
+  | 'academic_in_app_reply_sent'
   | 'placement_opportunity_notified'
   // Verification request flow
   | 'verification_request_sent'
@@ -221,6 +225,10 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'academic_document_viewed',
         'academic_document_downloaded',
         'academic_document_reviewed',
+        'academic_document_revoked',
+        'academic_verification_email_sent',
+        'academic_inbound_email_received',
+        'academic_in_app_reply_sent',
         'placement_opportunity_notified',
         // Verification request flow
         'verification_request_sent',

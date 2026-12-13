@@ -238,6 +238,8 @@ export function resolveDesktopBackendCandidates(
 
   if (resolved.configSource === 'env' || resolved.configSource === 'runtime-file') {
     pushCandidate(resolved.appOrigin, 'override', 3500)
+  } else if (resolved.configSource === 'build-config' && !resolved.isLoopback) {
+    pushCandidate(resolved.appOrigin, 'aws', 3500)
   }
 
   pushCandidate(`http://127.0.0.1:${port}`, 'localhost', 2000)

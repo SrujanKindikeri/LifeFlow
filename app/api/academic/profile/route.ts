@@ -8,6 +8,7 @@ import {
   dispatchVerificationEmailAndInApp,
   notifyAcademicReviewersOfSubmission,
 } from '@/lib/academic/verification-notifications'
+import { createSubmissionRecordFromProfile } from '@/lib/academic/submission-records'
 import {
   academicProfileCompleteSchema,
   academicProfileDraftSchema,
@@ -333,7 +334,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'submit_for_verification' || action === 'resubmit') {
-      if (['pending_verification', 'under_review', 'resubmitted'].includes(profile.verificationStatus)) {
+      if (['pending', 'under_review', 'resubmitted'].includes(profile.verificationStatus)) {
         return NextResponse.json(
           { error: 'Your Academic Profile is already submitted and awaiting review.' },
           { status: 409 },
@@ -362,7 +363,7 @@ export async function PATCH(req: NextRequest) {
 
       const prevStatus = profile.verificationStatus
       const isResubmission = prevStatus === 'changes_requested' || prevStatus === 'rejected'
-      const nextStatus = isResubmission ? 'resubmitted' : 'pending_verification'
+      const nextStatus = isResubmission ? 'resubmitted' : 'pending'
       const nextVersion = (profile.submissionVersion ?? 0) + 1
       const now = new Date()
 
@@ -370,7 +371,11 @@ export async function PATCH(req: NextRequest) {
       if (prevStatus === 'changes_requested' && profile.correctionItems && profile.correctionItems.length > 0) {
         const unaddressed: string[] = []
         for (const item of profile.correctionItems) {
-          if (item.field === 'resume') {
+          if (item.field === 'profile_photo') {
+            if (!profile.profilePhotoDocId || (item.previousValue && String(profile.profilePhotoDocId) === item.previousValue)) {
+              unaddressed.push(`${item.label} (upload a replacement profile photograph)`)
+            }
+          } else if (item.field === 'resume') {
             if (!profile.cvVaultDocId || (item.previousValue && String(profile.cvVaultDocId) === item.previousValue)) {
               unaddressed.push(`${item.label} (upload a replacement CV)`)
             }
@@ -415,7 +420,8 @@ export async function PATCH(req: NextRequest) {
         for (const item of profile.correctionItems) {
           item.resolved = true
           item.resolvedAt = now
-          if (item.field === 'resume') item.newValue = String(profile.cvVaultDocId ?? '')
+          if (item.field === 'profile_photo') item.newValue = String(profile.profilePhotoDocId ?? '')
+          else if (item.field === 'resume') item.newValue = String(profile.cvVaultDocId ?? '')
           else if (item.field === 'id_card_front') item.newValue = String(profile.idCardFrontDocId ?? '')
           else if (item.field === 'id_card_back') item.newValue = String(profile.idCardBackDocId ?? '')
           else if (item.field.startsWith('supporting:')) {
@@ -462,6 +468,7 @@ export async function PATCH(req: NextRequest) {
         }
       }
 
+      if (profile.profilePhotoDocId) syncDocReview('profile_photo', 'profile_photo', 'Profile Photograph', String(profile.profilePhotoDocId))
       if (profile.cvVaultDocId) syncDocReview('resume', 'resume', 'Resume / CV', String(profile.cvVaultDocId))
       if (profile.idCardFrontDocId) syncDocReview('id_card_front', 'id_card_front', 'Student ID Card (Front)', String(profile.idCardFrontDocId))
       if (profile.idCardBackDocId) syncDocReview('id_card_back', 'id_card_back', 'Student ID Card (Back)', String(profile.idCardBackDocId))
@@ -496,6 +503,7 @@ export async function PATCH(req: NextRequest) {
         studentStatus: profile.studentStatus,
         gradingSystem: profile.gradingSystem,
         maxGpaScale: profile.maxGpaScale,
+        profilePhotoDocId: profile.profilePhotoDocId ?? null,
         cvVaultDocId: profile.cvVaultDocId ?? null,
         idCardFrontDocId: profile.idCardFrontDocId ?? null,
         idCardBackDocId: profile.idCardBackDocId ?? null,
@@ -517,6 +525,12 @@ export async function PATCH(req: NextRequest) {
       ]
       profile.serverRevision += 1
       await profile.save()
+      await createSubmissionRecordFromProfile({
+        profile,
+        actorId: userId,
+        statusAtSubmission: nextStatus,
+        now,
+      })
 
       const ackTitle = isResubmission ? 'Academic Profile Resubmitted' : 'Academic Profile Submitted for Verification'
       const ackMsg = isResubmission
@@ -576,12 +590,12 @@ export async function PATCH(req: NextRequest) {
       Object.assign(profile, safeData)
       if (sensitiveChanged) {
         const now = new Date()
-        profile.verificationStatus = 'pending_verification'
+        profile.verificationStatus = 'pending'
         profile.verifiedVersion = null
         profile.verificationHistory = [
           ...(profile.verificationHistory ?? []),
           {
-            status: 'pending_verification',
+            status: 'pending',
             previousStatus: 'verified',
             profileVersion: profile.submissionVersion ?? 1,
             actionByRole: 'student',

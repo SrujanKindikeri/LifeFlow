@@ -11,6 +11,7 @@ import {
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { academicApi } from '../src/api/domain'
+import { StudentAcademicVerificationSection } from '../src/components/AcademicVerificationMobile'
 import { generateUuid } from '../src/db/sqlite'
 import { formatYmdLocal } from '../src/calendar/engine'
 import { Badge, Button, EmptyState, GlassCard, Screen, SyncBanner } from '../src/components/ui'
@@ -704,26 +705,29 @@ export default function AcademicScreen() {
       ))}
 
       {tab === 'profile' && profile && (
-        <GlassCard style={{ marginBottom: 12 }}>
-          <Text style={[styles.cardTitle, { color: palette.text }]}>{String(profile.fullName)} ({String(profile.enrollmentNumber)})</Text>
-          <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
-            {String(profile.collegeName || profile.universityName)} · {String(profile.degree)} ({String(profile.department)}) · {String(profile.studentStatus)}
-          </Text>
-          <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 10 }]}>
-            {String(profile.academicYear)} · {String(profile.currentSemester)} · Scale: {String(profile.maxGpaScale)}
-          </Text>
-          {profile.studentStatus !== 'graduated' && (
-            <Button
-              title="Mark as Graduated"
-              variant="secondary"
-              onPress={async () => {
-                await academicApi.patchProfile('mark_graduated', {})
-                showToast('Marked as Graduated', 'success')
-                await fetchAll()
-              }}
-            />
-          )}
-        </GlassCard>
+        <>
+          <GlassCard style={{ marginBottom: 12 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>{String(profile.fullName)} ({String(profile.enrollmentNumber)})</Text>
+            <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
+              {String(profile.collegeName || profile.universityName)} · {String(profile.degree)} ({String(profile.department)}) · {String(profile.studentStatus)}
+            </Text>
+            <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 10 }]}>
+              {String(profile.academicYear)} · {String(profile.currentSemester)} · Scale: {String(profile.maxGpaScale)}
+            </Text>
+            {profile.studentStatus !== 'graduated' && (
+              <Button
+                title="Mark as Graduated"
+                variant="secondary"
+                onPress={async () => {
+                  await academicApi.patchProfile('mark_graduated', {})
+                  showToast('Marked as Graduated', 'success')
+                  await fetchAll()
+                }}
+              />
+            )}
+          </GlassCard>
+          <StudentAcademicVerificationSection onChanged={() => void fetchAll()} />
+        </>
       )}
 
       <Modal visible={quickModal} animationType="slide" transparent>

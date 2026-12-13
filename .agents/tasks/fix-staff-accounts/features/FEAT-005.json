@@ -1,0 +1,34 @@
+{
+  "id": "FEAT-005",
+  "type": "test",
+  "description": "Write tests/staff-accounts.test.ts covering all 12 required scenarios plus rate-limit checks. Also add checkActivationLimit and checkAdminDeletionLimit to lib/auth/rate-limit.ts if not added by earlier FEATs. This FEAT depends on FEAT-001, FEAT-002, FEAT-003, FEAT-004 being complete.",
+  "status": "pending",
+  "steps": [
+    "If not already added by FEAT-002 or FEAT-004: add `checkActivationLimit(ip: string): RateLimitResult` and `checkAdminDeletionLimit(ip: string, adminId: string): RateLimitResult` to lib/auth/rate-limit.ts. Use the same in-memory LRU pattern as the existing checkAccountDeletionLimit. Window: 1 hour. Max: 10 for activation (by IP), 3 for admin deletion (by IP+adminId).",
+    "Create tests/staff-accounts.test.ts following the structure of tests/rbac-otp-security.test.ts. Set up: MongoMemoryServer, mock lib/db connectDB, mock lib/notifications getNotificationService (initially returning { send: vi.fn().mockResolvedValue({ ok: true }) }), mock next/headers, mock iron-session/lib/session for admin session, mock server-only. Import: POST as staffPost from app/api/admin/staff/route, GET as staffGet, PATCH as staffPatch, DELETE as staffDelete from app/api/admin/staff/[id]/route, GET as activateGet / POST as activatePost from app/api/admin/auth/activate/route, GET as deliveryGet from app/api/admin/staff/[id]/email-delivery/route, POST as selfDeletePost from app/api/admin/profile/delete-account/route. Import models: AdminUser, StaffActivationToken, StaffEmailDelivery. Import hashActivationToken from lib/admin/staff-activation.",
+    "Write scenario 1: Successful staff creation + email send. Mock send to return ok:true. POST /api/admin/staff. Assert 201, StaffEmailDelivery count 1 with status 'sent', AdminUser count 1 with status 'pending_activation'.",
+    "Write scenario 2: SMTP failure on creation. Mock send to return ok:false, errorCategory:'transient'. POST /api/admin/staff. Assert 503, AdminUser count 0 (deleted), StaffEmailDelivery status 'failed' or absent (document may or may not exist depending on exact implementation — accept either; the key assertion is AdminUser count 0).",
+    "Write scenario 3: Duplicate staff creation (same email). Create AdminUser directly in DB. POST same email. Assert 409 code 'CONFLICT'.",
+    "Write scenario 4: Activation token expiry. Create expired StaffActivationToken (expiresAt = now - 1000). GET /api/admin/auth/activate?token=... Assert 400.",
+    "Write scenario 5: Activation token reuse. Create valid token, POST activate once (success). POST activate again same token. Assert second POST returns 400.",
+    "Write scenario 6: First login with pending_activation status. POST /api/auth/login with pending admin. Assert 403 code 'ACCOUNT_PENDING_ACTIVATION'.",
+    "Write scenario 7: Incorrect password on activation. POST /api/admin/auth/activate with wrong password format (< 12 chars). Assert 400 with password validation message.",
+    "Write scenario 8: Admin self-delete + session revoked. Create activated admin. Set mockAdminSession. POST /api/admin/profile/delete-account with correct password + phrase. Assert 200, admin.status === 'revoked', mockAdminSession.isAdminLoggedIn === undefined.",
+    "Write scenario 9: Self-delete with wrong password. POST with wrong password. Assert 403.",
+    "Write scenario 10: Last super_admin protection on self-delete. Single super_admin in DB. POST self-delete. Assert 409 code 'LAST_SUPER_ADMIN'.",
+    "Write scenario 11: DB consistency after DELETE /api/admin/staff/[id]. Create staff, DELETE it. Assert AdminUser gone, StaffActivationTokens for that adminId gone.",
+    "Write scenario 12: Admin resend-activation. Create pending staff. PATCH with action:'resend_activation'. Assert new StaffEmailDelivery created, old tokens marked used.",
+    "Write scenario 13 (rate limit): Call POST /api/admin/auth/activate 11 times from same IP. Assert 11th returns 429."
+  ],
+  "acceptance_criteria": [
+    "All 13 test scenarios pass",
+    "npx vitest run tests/staff-accounts.test.ts exits with 0",
+    "Existing tests tests/rbac-otp-security.test.ts, tests/smtp-auth-delivery.test.ts, tests/smtp-auth-fix.test.ts still pass"
+  ],
+  "verification": [
+    "npx vitest run tests/staff-accounts.test.ts tests/rbac-otp-security.test.ts tests/smtp-auth-delivery.test.ts tests/smtp-auth-fix.test.ts",
+    "npx tsc --noEmit"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

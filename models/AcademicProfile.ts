@@ -83,6 +83,7 @@ export interface ICvVersionEntry {
 }
 
 export type AcademicDocType =
+  | 'profile_photo'
   | 'resume'
   | 'id_card_front'
   | 'id_card_back'
@@ -163,6 +164,7 @@ export interface ISubmittedProfileSnapshot {
   studentStatus: StudentStatus
   gradingSystem: GradingSystemType
   maxGpaScale: number
+  profilePhotoDocId?: mongoose.Types.ObjectId | null
   cvVaultDocId?: mongoose.Types.ObjectId | null
   idCardFrontDocId?: mongoose.Types.ObjectId | null
   idCardBackDocId?: mongoose.Types.ObjectId | null
@@ -214,7 +216,9 @@ export interface IAcademicProfile extends Document {
   maxGpaScale: number
   attendanceTargetPercent: number
 
-  // Student ID card & CV (stored privately in Secure Document Vault — single source of truth)
+  // Student profile photo, ID card & CV (stored privately in Secure Document Vault — single source of truth)
+  profilePhotoDocId?: mongoose.Types.ObjectId | null
+  profilePhotoVersionHistory: ICvVersionEntry[]
   idCardFrontDocId?: mongoose.Types.ObjectId | null
   idCardBackDocId?: mongoose.Types.ObjectId | null
   cvVaultDocId?: mongoose.Types.ObjectId | null
@@ -365,6 +369,20 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
     maxGpaScale: { type: Number, default: 10, min: 1, max: 100 },
     attendanceTargetPercent: { type: Number, default: 75, min: 1, max: 100 },
 
+    profilePhotoDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
+    profilePhotoVersionHistory: {
+      type: [
+        new Schema(
+          {
+            vaultDocumentId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', required: true },
+            filename: { type: String, required: true, trim: true, maxlength: 200 },
+            uploadedAt: { type: Date, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     idCardFrontDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
     idCardBackDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
     cvVaultDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },

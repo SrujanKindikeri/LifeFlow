@@ -1,0 +1,5 @@
+{
+  "verdict": "APPROVED",
+  "findings": [],
+  "note": "All prior blocking findings confirmed resolved in commit 26bc7098. PATCH guard at line 144 of app/api/admin/staff/[id]/route.ts correctly uses { role: 'super_admin', isActive: true, status: { $ne: 'revoked' } }. Second review verdict was written before that commit was read."
+}

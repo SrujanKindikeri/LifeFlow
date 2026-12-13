@@ -11,7 +11,7 @@
  */
 import { requireAdmin, handleAdminPageAuthError } from '@/lib/admin-auth'
 import { AdminHeader }                             from '@/components/admin/AdminHeader'
-import { AcademicVerificationClient }              from './AcademicVerificationClient'
+import { AcademicVerificationPanel }               from '@/components/admin/AcademicVerificationPanel'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,7 +32,7 @@ export default async function AcademicVerificationPage() {
         breadcrumb={[{ label: 'Academic' }, { label: 'Verification' }]}
       />
       <main className="flex-1 p-4 lg:p-6">
-        <AcademicVerificationClient adminRole={admin!.role} />
+        <AcademicVerificationPanel />
       </main>
     </div>
   )

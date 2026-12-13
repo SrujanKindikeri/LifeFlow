@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -196,6 +197,25 @@ export function resolveBackendRuntimeEnv(params: {
   const userBackendEnv = parseEnvFile(path.join(params.userDataDir, 'backend.env'))
   for (const k of RUNTIME_ENV_KEYS) {
     if (userBackendEnv[k] && !stored[k]) merged[k] = userBackendEnv[k]
+  }
+
+  // Ensure local desktop backend always has valid 64-char session secrets so
+  // user and admin authentication never fail on a fresh Windows install.
+  let generated = false
+  if (!merged.SESSION_SECRET || merged.SESSION_SECRET.length < 32) {
+    merged.SESSION_SECRET = crypto.randomBytes(32).toString('hex')
+    generated = true
+  }
+  if (!merged.ADMIN_SESSION_SECRET || merged.ADMIN_SESSION_SECRET.length < 32) {
+    merged.ADMIN_SESSION_SECRET = crypto.randomBytes(32).toString('hex')
+    generated = true
+  }
+  if (generated) {
+    try {
+      saveEncryptedRuntimeEnv(params.userDataDir, merged, params.safeStorage)
+    } catch {
+      // Best-effort persistence
+    }
   }
 
   return merged

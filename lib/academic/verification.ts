@@ -13,7 +13,7 @@ export async function requireVerifiedAcademicProfile(
     return NextResponse.json(
       {
         error:
-          status === 'pending_verification' || status === 'under_review' || status === 'resubmitted'
+          status === 'pending' || status === 'under_review' || status === 'resubmitted'
             ? 'Your Academic Profile is currently under admin review. Protected academic modules unlock once verified.'
             : status === 'changes_requested'
               ? 'Corrections were requested on your Academic Profile. Please update and resubmit for verification.'

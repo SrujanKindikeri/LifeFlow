@@ -59,7 +59,9 @@ import {
   getIdleTimeoutMs,
   getAbsoluteTimeoutMs,
   resolvePublicOrigin,
+  shouldUseSecureCookie,
 } from '@/lib/session'
+import { applyCorsHeaders } from '@/lib/cors'
 import type { AdminSessionData } from '@/lib/admin-auth'
 
 // ── Routes where logged-in users should NOT be sent ───────────────────────────
@@ -105,11 +107,16 @@ async function checkMaintenanceMode(): Promise<boolean> {
 
 // ── Admin session helper ──────────────────────────────────────────────────────
 
-function getAdminSessionOptions(_req: NextRequest, _response: NextResponse) {
+function getAdminSessionOptions(req: NextRequest, _response: NextResponse) {
   return {
     password:   process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET || '',
     cookieName: 'lifeflow_admin_session',
-    cookieOptions: { httpOnly: true, sameSite: 'lax' as const },
+    cookieOptions: {
+      path:     '/',
+      secure:   shouldUseSecureCookie(req.headers),
+      httpOnly: true,
+      sameSite: 'lax' as const,
+    },
   }
 }
 
@@ -162,6 +169,10 @@ function isPrivateOrLoopbackHost(hostHeader: string): boolean {
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl
 
+  if (pathname.startsWith('/api/') && req.method === 'OPTIONS') {
+    return applyCorsHeaders(req, new NextResponse(null, { status: 204 }))
+  }
+
   // Local-first desktop backend security: validate Host/Origin and restrict desktop-only
   // control endpoints (/api/desktop/lan, /api/desktop/firewall) to loopback only.
   if (process.env.LIFEFLOW_LOCAL_BACKEND === '1') {
@@ -207,6 +218,12 @@ export async function proxy(req: NextRequest) {
       return NextResponse.redirect(loginUrl)
     }
 
+    if (pathname.startsWith('/admin') && !pathname.startsWith('/admin/login')) {
+      if (!(await hasValidAdminSession(req, NextResponse.next()))) {
+        return NextResponse.redirect(new URL('/login', publicOrigin))
+      }
+    }
+
     return NextResponse.next()
   }
 
@@ -215,7 +232,7 @@ export async function proxy(req: NextRequest) {
     pathname.startsWith('/api/') &&
     !LEGACY_WEB_API_MATCH_PREFIXES.some((prefix) => pathname.startsWith(prefix))
   ) {
-    return NextResponse.next()
+    return applyCorsHeaders(req, NextResponse.next())
   }
 
   // Read the encrypted session cookie from the incoming request.

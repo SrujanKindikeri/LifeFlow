@@ -17,7 +17,13 @@ export const signupSchema = z
   })
 
 export const loginSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: z
+    .string()
+    .trim()
+    .refine(
+      (v) => /^LF-[A-Z0-9-]+$/i.test(v) || z.string().email().safeParse(v).success,
+      'Invalid email address or Staff Login ID',
+    ),
   password: z.string().min(1, 'Password is required'),
 })
 

@@ -1,0 +1,24 @@
+{
+  "id": "FEAT-002",
+  "type": "refactor",
+  "description": "Extract validateStrongPassword into lib/auth/password.ts for reuse across activate and future change-password routes, and add inline password-strength checklist to StaffActivateClient. FEAT-002 is independent of FEAT-001 and can be sequenced after it without conflict.",
+  "status": "completed",
+  "steps": [
+    "Create lib/auth/password.ts. Move the `validateStrongPassword(pw: string): string | null` function from app/api/admin/auth/activate/route.ts into this new file and export it. Rules: min 12 chars, at least one uppercase, one lowercase, one digit, one special char.",
+    "In app/api/admin/auth/activate/route.ts: remove the local validateStrongPassword definition and import it from '@/lib/auth/password'.",
+    "In components/admin/StaffActivateClient.tsx: below the password input, add an inline checklist of 5 rules (12+ chars, uppercase, lowercase, number, special char). Each rule shows a green check icon when the current password input satisfies it and a grey dot otherwise. This is purely client-side — no API call. Import CheckCircle2 and Circle from lucide-react (already imported in that file).",
+    "Add rate limiting to POST /api/admin/auth/activate: import checkActivationLimit from lib/auth/rate-limit.ts (add that function there first — see FEAT-005 step 1), call it with the client IP before any DB work, return 429 if not allowed."
+  ],
+  "acceptance_criteria": [
+    "validateStrongPassword imported from lib/auth/password.ts in activate route with no behaviour change",
+    "StaffActivateClient shows password strength rule checklist that updates as user types",
+    "POST /api/admin/auth/activate returns 429 after 10 attempts from same IP within 1 hour",
+    "npx tsc --noEmit passes"
+  ],
+  "verification": [
+    "npx vitest run tests/staff-accounts.test.ts",
+    "npx tsc --noEmit"
+  ],
+  "blocked_reason": null,
+  "findings": "lib/auth/password.ts created with exported validateStrongPassword(pw: string): string|null (identical rules: 12+ chars, uppercase, lowercase, digit, special). activate/route.ts removes the local copy and imports from lib/auth/password; also imports checkActivationLimit from lib/auth/rate-limit. Rate limit check (10 attempts/IP/hour) runs before any DB work in POST handler; clientIp resolved once at top and reused for writeAuditLog. checkActivationLimit added to lib/auth/rate-limit.ts — skips guard when ip is null. StaffActivateClient: Circle imported from lucide-react; 5-rule inline checklist rendered below password input using map, CheckCircle2 (green) when met, Circle (grey) otherwise, purely client-side. All 15 existing staff-accounts.test.ts tests pass. tsc --noEmit reports 9 pre-existing errors in app/api/academic/profile/route.ts, app/api/admin/academic-verification/route.ts, app/api/admin/command-center/overview/route.ts, and lib/academic/verification.ts — none in FEAT-002 files; these pre-date this feature."
+}

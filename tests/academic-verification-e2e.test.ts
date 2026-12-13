@@ -308,7 +308,7 @@ describe('Complete Academic Profile Verification Workflow E2E', () => {
     )
     expect(submitRes.status).toBe(200)
     const submitJson = await submitRes.json()
-    expect(submitJson.profile.verificationStatus).toBe('pending_verification')
+    expect(submitJson.profile.verificationStatus).toBe('pending')
     expect(submitJson.profile.submissionVersion).toBe(1)
 
     // Duplicate submission blocked

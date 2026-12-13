@@ -1,0 +1,25 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Admin Command Center staff management UI: add email delivery status badge and Resend button per staff row; replace window.confirm revoke with ConfirmDialog; add separate permanent hard-delete action that calls DELETE /api/admin/staff/[id] (which must remove the AdminUser document, not just revoke it). Depends on FEAT-001 (emailDelivery field in GET response).",
+  "status": "completed",
+  "steps": [
+    "In app/api/admin/staff/[id]/route.ts DELETE handler: change from soft-revoke to hard-delete. Replace `target.status = 'revoked'; target.isActive = false; await target.save()` with `await AdminUser.findByIdAndDelete(id)`. Also delete all StaffActivationToken documents for this adminId: `await StaffActivationToken.deleteMany({ adminId: id })`. Audit log action: change from 'staff_revoked' to 'staff_deleted'. Keep the last-active-super_admin guard. Return { ok: true }.",
+    "In components/admin/StaffManagementClient.tsx: (1) Add an emailDelivery column to the staff table that reads the new emailDelivery field returned by GET /api/admin/staff. Display a badge: green 'Sent' for 'sent', amber 'Pending' for 'sending'/'queued', red 'Failed' for 'failed'/'dead_letter', grey 'Unknown' for null. (2) Next to 'Failed' badge, show a 'Resend' button that calls runStaffAction(id, { action: 'resend_activation' }, 'Activation email resent'). (3) Replace the existing window.confirm revoke flow with a ConfirmDialog (already exported from components/admin/AdminCard.tsx). (4) Add a 'Delete account permanently' action with its own ConfirmDialog using destructive styling (red confirm button). This calls `fetch('/api/admin/staff/${id}', { method: 'DELETE' })` and reloads on success.",
+    "Ensure the ConfirmDialog component in components/admin/AdminCard.tsx accepts a `destructive?: boolean` prop that makes the confirm button red. If not already present, add it."
+  ],
+  "acceptance_criteria": [
+    "Staff list shows email delivery status badge for each staff row",
+    "Resend button appears for failed/dead_letter delivery status and calls PATCH with action resend_activation",
+    "Revoke uses ConfirmDialog instead of window.confirm",
+    "Delete account permanently calls DELETE and removes the document from DB",
+    "Last active super_admin delete returns 409 and UI shows error",
+    "npx tsc --noEmit passes"
+  ],
+  "verification": [
+    "npx vitest run tests/staff-accounts.test.ts",
+    "npx tsc --noEmit"
+  ],
+  "blocked_reason": null,
+  "findings": "DELETE /api/admin/staff/[id] now hard-deletes: AdminUser.findByIdAndDelete(id) + StaffActivationToken.deleteMany({ adminId: id }); audit action changed to staff_deleted (added to AuditAction union in models/AuditLog.ts). Last-active super_admin guard kept, returns 409. ConfirmDialog in AdminCard.tsx gained destructive?: boolean as alias for danger — confirm button uses either flag to render red. StaffManagementClient.tsx: added EmailDeliveryInfo to StaffMember interface; new Email Delivery column with coloured badge (Sent=green, Pending=amber, Failed=red, Unknown=grey); inline Resend button appears only for failed/dead_letter rows and calls resend_activation PATCH; window.confirm revoke replaced with ConfirmDialog (revokeTarget state + revokeLoading); Delete Permanently button added per row (not isSelf) with its own ConfirmDialog (destructive, deleteTarget state + deleteLoading) that calls DELETE and reloads on success. All 15 staff-accounts.test.ts tests pass. tsc --noEmit reports 9 pre-existing errors in unrelated files (same as FEAT-001/FEAT-002); no new errors in FEAT-003 files."
+}

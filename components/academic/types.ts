@@ -263,9 +263,12 @@ export interface AcademicProfileItem {
   studentStatus: 'active' | 'on_leave' | 'graduated' | 'dropped_out' | 'alumni'
   gradingSystem: 'cgpa_10' | 'cgpa_4' | 'percentage' | 'letter_grade' | 'custom'
   maxGpaScale: number
-  verificationStatus?: 'not_submitted' | 'pending_verification' | 'under_review' | 'changes_requested' | 'resubmitted' | 'verified' | 'rejected'
+  verificationStatus?: 'not_submitted' | 'pending' | 'pending_verification' | 'under_review' | 'changes_requested' | 'resubmitted' | 'verified' | 'rejected'
   submissionVersion?: number
   verifiedVersion?: number | null
+  submittedAt?: string | null
+  reviewedAt?: string | null
+  verificationStatusUpdatedAt?: string | null
   verificationReason?: string | null
   correctionsRequired?: string | null
   correctionItems?: Array<{
@@ -286,6 +289,8 @@ export interface AcademicProfileItem {
     correctionsRequired?: string
     at: string
   }>
+  profilePhotoDocId?: string | null
+  profilePhotoVersionHistory?: Array<{ vaultDocumentId: string; filename: string; uploadedAt: string }>
   cvVaultDocId?: string | null
   cvVersionHistory?: Array<{ vaultDocumentId: string; filename: string; uploadedAt: string }>
   supportingDocuments?: Array<{

@@ -30,6 +30,7 @@ import { getIronSession, IronSession, SessionOptions, sealData, unsealData } fro
 import { cookies, headers }                          from 'next/headers'
 import bcrypt                                        from 'bcryptjs'
 import { connectDB }                                   from '@/lib/db'
+import { shouldUseSecureCookie }                       from '@/lib/session'
 import logger                                          from '@/lib/logger'
 import type { AdminRole }                              from '@/models/AdminUser'
 import type { AuditAction, AuditResult }               from '@/models/AuditLog'
@@ -62,7 +63,7 @@ const ADMIN_COOKIE_NAME       = 'lifeflow_admin_session'
 const ADMIN_ABSOLUTE_HOURS    = 8    // 8-hour hard deadline for admin sessions
 const ADMIN_IDLE_MINUTES      = 30   // 30-minute inactivity timeout
 
-export function getAdminSessionOptions(): SessionOptions {
+export function getAdminSessionOptions(requestHeaders?: Pick<Headers, 'get'>): SessionOptions {
   const secret = process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET
   if (!secret || secret.trim().length < 32) {
     throw new Error('[Admin] ADMIN_SESSION_SECRET (or SESSION_SECRET) must be at least 32 characters.')
@@ -71,9 +72,8 @@ export function getAdminSessionOptions(): SessionOptions {
     password:    secret,
     cookieName:  ADMIN_COOKIE_NAME,
     cookieOptions: {
-      secure:
-        process.env.NODE_ENV === 'production' &&
-        (process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://') ?? false),
+      path:      '/',
+      secure:    shouldUseSecureCookie(requestHeaders),
       httpOnly:  true,
       sameSite:  'lax',
       maxAge:    ADMIN_ABSOLUTE_HOURS * 60 * 60,
@@ -123,16 +123,16 @@ export async function unsealAdminSessionToken(
 }
 
 export async function getAdminSession(): Promise<IronSession<AdminSessionData>> {
+  let requestHeaders: Headers | undefined
+  try {
+    requestHeaders = await headers()
+  } catch {
+    requestHeaders = undefined
+  }
   const cookieStore = await cookies()
-  const session = await getIronSession<AdminSessionData>(cookieStore, getAdminSessionOptions())
+  const session = await getIronSession<AdminSessionData>(cookieStore, getAdminSessionOptions(requestHeaders))
 
   if (!session.isAdminLoggedIn) {
-    let requestHeaders: Headers | null = null
-    try {
-      requestHeaders = await headers()
-    } catch {
-      requestHeaders = null
-    }
     const authHeader = requestHeaders?.get('authorization') ?? ''
     if (authHeader.startsWith('Bearer ')) {
       const unsealed = await unsealAdminSessionToken(authHeader.slice(7))

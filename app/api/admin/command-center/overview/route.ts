@@ -303,7 +303,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       },
       auditLogs: recentAuditLogs,
       academicVerification: {
-        pendingCount: await AcademicProfile.countDocuments({ verificationStatus: 'pending_verification' }),
+        pendingCount: await AcademicProfile.countDocuments({ verificationStatus: 'pending' }),
         underReviewCount: await AcademicProfile.countDocuments({ verificationStatus: 'under_review' }),
         changesRequestedCount: await AcademicProfile.countDocuments({ verificationStatus: 'changes_requested' }),
         verifiedCount: await AcademicProfile.countDocuments({ verificationStatus: 'verified' }),

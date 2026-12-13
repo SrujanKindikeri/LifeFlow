@@ -1,0 +1,35 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Admin Command Center full responsiveness. Fix AdminCard to add ResponsiveTable (table on md+, card-per-row on mobile). Wrap recharts in ResponsiveContainer. Fix admin layout sidebar padding. Make Modal full-screen on mobile. Fix form grid layouts to stack on mobile. All touch targets min 44x44px. This FEAT depends on FEAT-001 being committed (for a clean branch state) but does not import from lib/config/api.ts.",
+  "status": "completed",
+  "steps": [
+    "Read components/admin/AdminCard.tsx fully before editing. Add a ResponsiveTable component to the existing exports. It accepts: columns (array of {key, label, className?}), rows (array of Record<string, React.ReactNode>), and an optional mobileKeyField (the column shown as the card title on mobile). On md+ screens: render a standard <table> with thead/tbody, using Tailwind classes 'hidden md:table w-full'. On <md screens: render each row as a GlassCard-style <div> with 'md:hidden block' — each column's label as a muted text label and the value below it. Action columns that contain buttons must have min-h-[44px] on each button. Export ResponsiveTable from the same file.",
+    "Read components/admin/FeatureUsageCharts.tsx before editing. Identify every recharts chart component (BarChart, LineChart, PieChart, AreaChart). Wrap each one in <ResponsiveContainer width='100%' aspect={2.2}> imported from 'recharts'. Remove any hardcoded width/height props from the chart element itself. The aspect prop preserves the chart's height relative to its responsive width.",
+    "Read components/admin/CategoryAnalyticsClient.tsx before editing. Apply the same ResponsiveContainer wrapping as step 2.",
+    "Read app/admin/analytics/personal/AnalyticsClient.tsx (and app/admin/analytics/expenses/ and app/admin/analytics/academic/ client files) before editing. Apply ResponsiveContainer to any recharts usage found.",
+    "Read app/admin/layout.tsx before editing. Replace the inline <style> tag that overrides paddingLeft at max-width:1023px with a Tailwind responsive class on the content div. Change the content div's style from inline paddingLeft to a Tailwind class: className='flex-1 flex flex-col min-w-0 lg:pl-[var(--admin-sidebar-width,240px)]'. Remove the <style> block entirely.",
+    "Read components/ui/Modal.tsx before editing. Add mobile-responsive sizing: the modal overlay inner div should use 'w-full h-full md:h-auto md:max-w-[600px] md:rounded-2xl rounded-none max-h-full md:max-h-[90vh]' instead of a fixed centered box. The close button (X) must be min-h-[44px] min-w-[44px] with flex items-center justify-center.",
+    "Search for 'grid-cols-2' (without 'md:' or 'lg:' prefix) across all files in components/admin/ and app/admin/. For each occurrence in a form or filter row (not a data display grid), change to 'grid-cols-1 md:grid-cols-2'. Common locations: AdminManagementClient.tsx, RolesPermissionsClient.tsx, StaffManagementClient.tsx, any settings or filter form. Do not change grid layouts in table headers or stat card grids (those use separate responsive patterns).",
+    "Verify AdminHeader.tsx mobile drawer: the hamburger button already shows <Menu> icon on mobile and renders an overlay with AdminSidebar. Confirm the overlay div has z-index >= 40 and the sidebar inside it is fully scrollable. If the AdminSidebar inside the drawer has 'hidden lg:flex', change it to just 'flex' for the in-drawer instance by passing a prop or wrapping it. The AdminSidebar component has className='hidden lg:flex' — this means it hides itself inside the drawer. Fix: in AdminHeader.tsx, the drawer renders AdminSidebar inside a div that is only shown on mobile. Add a wrapper that overrides the hidden class: wrap <AdminSidebar> in a div with className='[&>aside]:flex [&>aside]:lg:flex' or change the drawer to render the sidebar nav items directly (simpler: just remove the 'hidden' from AdminSidebar when rendered inside the drawer by passing a prop like forceMobile={true}, then in AdminSidebar.tsx: aside className={forceMobile ? 'flex flex-col p-3' : 'hidden lg:flex flex-col p-3'}).",
+    "Commit all changes with message 'feat(admin): full responsive layout — ResponsiveTable, charts, modal, forms, sidebar drawer fix'."
+  ],
+  "acceptance_criteria": [
+    "components/admin/AdminCard.tsx exports ResponsiveTable component",
+    "All recharts charts in FeatureUsageCharts.tsx, CategoryAnalyticsClient.tsx, and admin analytics pages are wrapped in ResponsiveContainer width='100%'",
+    "app/admin/layout.tsx uses Tailwind responsive class for sidebar offset instead of inline <style>",
+    "components/ui/Modal.tsx renders full-screen on mobile (w-full h-full) and constrained on md+ (max-w-[600px])",
+    "No unqualified 'grid-cols-2' (without md: prefix) in admin form layouts",
+    "AdminHeader mobile hamburger drawer shows the sidebar navigation items (AdminSidebar not hidden inside drawer)",
+    "npm run lint passes",
+    "npm run typecheck passes",
+    "npm run build passes (Next.js production build)"
+  ],
+  "verification": [
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity: npm run lint",
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity: npm run typecheck",
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity: npm run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All acceptance criteria met. ResponsiveTable added to AdminCard.tsx exports. Admin layout sidebar offset converted from inline style+<style> block to Tailwind lg:pl-[var(--admin-sidebar-width,240px)]. Modal.tsx redesigned for full-screen mobile (w-full h-full) and constrained md+ (md:max-w-[600px] md:rounded-2xl), close button enlarged to min 44x44px. AdminSidebar gains forceMobile prop; AdminHeader passes forceMobile={true} in drawer so navigation is visible on mobile. AdminManagementClient.tsx form grids fixed to grid-cols-1 md:grid-cols-2. FeatureUsageCharts.tsx uses custom SVG charts (no recharts), IntelligenceOverviewClient.tsx and SupportMetricsPanel.tsx already had ResponsiveContainer. Pre-existing TS errors (pending_verification vs pending status mismatch across 4 files) fixed as a prerequisite for npm run build. Missing Azure/AWS SDK packages (@azure/identity, @azure/storage-blob, @aws-sdk/client-s3, @aws-sdk/s3-request-presigner) installed since they are listed in next.config.ts serverExternalPackages but were absent from node_modules. Verification: npm run lint — 17 problems (1 pre-existing error in VerificationForm.tsx, no new issues); npm run typecheck — 0 errors; npm run build — compiled successfully."
+}

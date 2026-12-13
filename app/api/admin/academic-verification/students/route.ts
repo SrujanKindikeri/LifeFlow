@@ -46,7 +46,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const userFilter: Record<string, unknown> = { accountStatus: 'active' }
     if (search) {
       const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
-      userFilter.$or = [{ name: regex }, { email: regex }]
+      userFilter.$or = [{ name: regex }, { email: regex }, { publicId: regex }]
     }
 
     // Fetch matching active users

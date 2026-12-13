@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Staff self-account deletion: new POST /api/admin/profile/delete-account route for AdminUser self-deletion with password reauthentication, last-super-admin guard, session invalidation, and push subscription cleanup. New 'Delete Account' Danger Zone panel in AdminProfileClient.tsx. Independent of FEAT-001/002/003 on the backend; depends on none.",
+  "status": "pending",
+  "steps": [
+    "Check models/PushSubscription.ts to confirm the field name used to associate push subscriptions with admin users (may be 'userId' typed as string or ObjectId). Record the exact field name for use in the cleanup step.",
+    "Create app/api/admin/profile/delete-account/route.ts as a POST handler. Steps inside the handler: (1) `const actor = await requireAdmin()` — session-based adminId only, never from body. (2) Apply rate limit: import checkAdminDeletionLimit from lib/auth/rate-limit.ts (add it in FEAT-005 or add it here), 3 attempts/hour per IP+adminId. Return 429 if exceeded. (3) Parse body: { password: string, confirmPhrase: string }. (4) Validate confirmPhrase === 'Delete my LifeFlow account' (import DELETE_CONFIRMATION_PHRASE from app/api/auth/delete-account/route.ts). (5) await connectDB(). (6) Fetch AdminUser by actor.adminId with passwordHash. (7) If status 'revoked' or 'suspended', return 403 'Account already inactive'. (8) Count active super_admins: if actor.role === 'super_admin' && count <= 1, return 409 { code: 'LAST_SUPER_ADMIN', message: 'You are the last active Super Admin. Transfer the role before deleting your account.' }. (9) bcrypt.compare(password, admin.passwordHash) — if false return 403 'Incorrect password'. (10) Mark admin: status 'revoked', isActive false, sessionVersion + 1. await admin.save(). (11) Invalidate admin session: const session = await getAdminIronSession(); await session.destroy(). (12) PushSubscription.deleteMany({ userId: actor.adminId }) — adjust field if schema uses different name. (13) writeAuditLog({ actor, action: 'staff_self_deleted', module: 'staff_management', result: 'success', target: { type: 'admin', id: actor.adminId } }). (14) Return 200 { ok: true, message: 'Your account has been deleted.' }.",
+    "In lib/auth/rate-limit.ts: add `checkAdminDeletionLimit(ip: string, adminId: string): RateLimitResult` using the same in-memory LRU pattern as checkAccountDeletionLimit — 3 attempts per hour per key `admin-delete:${ip}:${adminId}`.",
+    "In components/admin/AdminProfileClient.tsx: add a 'Danger Zone' section below the change-password section. Add state: showDeleteModal (boolean), deletePassword (string), deletePhrase (string), deleteError (string|null), deleteLoading (boolean). The 'Delete My Account' button opens a Modal (use existing Modal import or add one). Modal contains: (1) warning paragraph with red AlertTriangle icon, (2) current password field (type password), (3) confirmation phrase field with label 'Type: Delete my LifeFlow account', (4) 'Delete Account' button (red/destructive). On submit: POST /api/admin/profile/delete-account with { password, confirmPhrase }. On 200: router.push('/login?deleted=1'). On 409 LAST_SUPER_ADMIN: show the error message inline. On 403: show 'Incorrect password'. On 429: show 'Too many attempts, try again later.'"
+  ],
+  "acceptance_criteria": [
+    "POST /api/admin/profile/delete-account with correct password and phrase returns 200 and sets admin status to revoked",
+    "POST with wrong password returns 403",
+    "POST as last super_admin returns 409 with code LAST_SUPER_ADMIN",
+    "Session is invalidated after successful deletion (requireAdmin() throws on next call)",
+    "PushSubscription documents for the admin are deleted",
+    "Delete Account UI panel renders in AdminProfileClient without type errors",
+    "npx tsc --noEmit passes"
+  ],
+  "verification": [
+    "npx vitest run tests/staff-accounts.test.ts",
+    "npx tsc --noEmit"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

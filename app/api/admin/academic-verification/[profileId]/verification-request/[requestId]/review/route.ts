@@ -189,6 +189,11 @@ export async function POST(
           verificationStatusUpdatedAt: now,
           verificationReviewedBy:      admin.adminId,
           verificationNote:            note,
+          reviewedAt:                  now,
+          reviewedByAdminId:           admin.adminId,
+          assignedReviewerId:          admin.adminId,
+          assignedReviewerName:        admin.name,
+          verificationReason:          note || 'Verified by LifeFlow Administration',
         },
       })
 

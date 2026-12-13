@@ -1,0 +1,7 @@
+{
+  "task_id": "task-cross-platform-parity",
+  "task_description": "Make LifeFlow fully cross-platform: responsive admin UI, centralized API config (new cloud IP 172.198.128.166), Android APK matching web visual identity with all 8 navigation sections, Windows desktop with cloud endpoint, security hardening, build validation, and final report.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

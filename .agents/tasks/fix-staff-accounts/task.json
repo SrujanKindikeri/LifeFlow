@@ -1,0 +1,7 @@
+{
+  "task_id": "task-fix-staff-accounts",
+  "task_description": "Fix staff account creation (email delivery reliability, no silent unusable accounts), add persistent activation email tracking, improve SMTP retry, add staff self-account deletion, and extend admin command center UI with delivery status and hard-delete.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004", "FEAT-005"],
+  "blocked_reason": null
+}

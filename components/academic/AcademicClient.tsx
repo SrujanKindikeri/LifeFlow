@@ -561,18 +561,26 @@ export function AcademicClient() {
                       ? 'An administrator requested corrections on your Academic Profile. Update the highlighted fields and resubmit to unlock protected academic modules.'
                       : profile?.verificationStatus === 'rejected'
                         ? `Verification was rejected${profile.verificationReason ? `: ${profile.verificationReason}` : '.'} Update your profile and resubmit for review.`
-                        : profile?.verificationStatus === 'pending_verification' ||
+                        : profile?.verificationStatus === 'pending' ||
+                            profile?.verificationStatus === 'pending_verification' ||
                             profile?.verificationStatus === 'under_review' ||
                             profile?.verificationStatus === 'resubmitted'
                           ? 'Your Academic Profile is currently in the admin verification queue. Protected modules unlock automatically once verified.'
                           : 'Complete and submit your Academic Profile with a supporting document (Student ID or CV) to unlock protected Academic and Placement modules.'}
                   </p>
-                  <div className="pt-1">
+                  <div className="pt-1 flex flex-wrap gap-2">
                     <GlassButton size="sm" variant="primary" onClick={() => setActiveModule('profile')}>
                       {profile?.verificationStatus === 'changes_requested'
                         ? 'Fix Requested Corrections'
                         : 'Open Academic Profile'}
                     </GlassButton>
+                    <a
+                      href="/app/academic/verification"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      View Verification History
+                    </a>
                   </div>
                 </div>
               </div>

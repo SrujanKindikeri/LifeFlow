@@ -158,7 +158,7 @@ describe('Academic Verification, Exam Prep, Study Analytics, Placement & AI Stud
       }),
     )
     expect(subRes.status).toBe(200)
-    expect((await subRes.json()).profile.verificationStatus).toBe('pending_verification')
+    expect((await subRes.json()).profile.verificationStatus).toBe('pending')
 
     // Reject without mandatory reason fails (400)
     const badReject = await patchAdminVerify(

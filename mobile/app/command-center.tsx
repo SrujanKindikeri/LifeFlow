@@ -9,6 +9,7 @@ import {
 } from 'react-native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { commandCenterApi } from '../src/api/domain'
+import { AdminAcademicVerificationSection } from '../src/components/AcademicVerificationMobile'
 import {
   Badge,
   Button,
@@ -23,11 +24,12 @@ import type {
   CommandCenterOverview,
 } from '../src/types'
 
-type ModuleTab = 'overview' | 'users' | 'apps' | 'security' | 'storage' | 'ops' | 'audit'
+type ModuleTab = 'overview' | 'users' | 'academic' | 'apps' | 'security' | 'storage' | 'ops' | 'audit'
 
 const MODULE_TABS: Array<{ id: ModuleTab; label: string }> = [
   { id: 'overview', label: 'A Overview' },
   { id: 'users', label: 'B Users' },
+  { id: 'academic', label: 'Academic' },
   { id: 'apps', label: 'C Apps' },
   { id: 'security', label: 'D Security' },
   { id: 'storage', label: 'E Storage' },
@@ -272,6 +274,9 @@ export default function CommandCenterScreen() {
           ) : null}
         </>
       ) : null}
+
+      {/* Module: Academic Verification */}
+      {activeTab === 'academic' ? <AdminAcademicVerificationSection /> : null}
 
       {/* Module C: Application Monitoring */}
       {activeTab === 'apps' && overview ? (

@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Create lib/config/api.ts with centralized API URLs (CLOUD_API_URL=http://172.198.128.166, LOCAL_API_URL=http://127.0.0.1:43921, resolveApiUrl()). Update mobile/src/config/env.ts to replace the old cloud IP (20.124.80.67). Update desktop/src/config.ts to add the cloud candidate. Update two hardcoded display strings in mobile/app/(tabs)/profile.tsx.",
+  "status": "completed",
+  "steps": [
+    "Create lib/config/api.ts at the worktree root (c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity\\lib\\config\\api.ts). Export: CLOUD_API_URL = 'http://172.198.128.166', LOCAL_API_URL = 'http://127.0.0.1:43921', and resolveApiUrl(options?: { platform: 'android' | 'desktop' | 'web', mode?: 'local' | 'cloud' | 'auto', envOverride?: string | null }): string. Android always returns CLOUD_API_URL unless envOverride is set. Desktop in 'auto' mode reads process.env.LIFEFLOW_REMOTE_URL first, falls back to LOCAL_API_URL. HTTPS-ready: if process.env.LIFEFLOW_USE_HTTPS === 'true', replace 'http://' with 'https://' in the returned URL. No secrets in this file — only public URLs.",
+    "Update mobile/src/config/env.ts: change DEFAULT_PRODUCTION_API_URL from 'http://20.124.80.67' to import from lib/config/api.ts. IMPORTANT: Metro bundler cannot resolve paths outside the mobile/ directory tree at runtime. Instead of a cross-package import, duplicate the value in env.ts as a typed constant with a comment: '// Source of truth: lib/config/api.ts CLOUD_API_URL — keep in sync'. Change the value to 'http://172.198.128.166'. Update the JSDoc comment that references the old IP.",
+    "Update mobile/app/(tabs)/profile.tsx lines 633 and 757: replace both occurrences of 'http://20.124.80.67' with 'http://172.198.128.166'. These are UI display strings (server URL display and input placeholder), not logic.",
+    "Update desktop/src/config.ts: (a) add 'cloud' to the DesktopCandidateLabel union type. (b) In resolveDesktopBackendCandidates(), after the localhost candidate push, add: pushCandidate('http://172.198.128.166', 'cloud', 4000). This ensures the cloud endpoint is always available as a fallback when local mode is running. Update the JSDoc comment that references '20.124.80.67' to reference '172.198.128.166'.",
+    "Commit all changes on the branch cross-platform-parity with message 'feat(config): centralize API URLs — add CLOUD_API_URL 172.198.128.166'."
+  ],
+  "acceptance_criteria": [
+    "lib/config/api.ts exists and exports CLOUD_API_URL = 'http://172.198.128.166', LOCAL_API_URL = 'http://127.0.0.1:43921', and resolveApiUrl function",
+    "mobile/src/config/env.ts DEFAULT_PRODUCTION_API_URL is 'http://172.198.128.166' (not 20.124.80.67)",
+    "mobile/app/(tabs)/profile.tsx contains no occurrences of '20.124.80.67'",
+    "desktop/src/config.ts DesktopCandidateLabel includes 'cloud' and resolveDesktopBackendCandidates pushes http://172.198.128.166 as a cloud candidate",
+    "npm run typecheck passes from the worktree root",
+    "npm run test passes from the worktree root (desktop-config.test.ts and mobile-api.test.ts suites pass)",
+    "cd mobile && npm run typecheck passes"
+  ],
+  "verification": [
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity: npm run typecheck",
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity: npm run test",
+    "From c:\\Users\\kindi\\OneDrive\\Documents\\LifeFlow-Main\\.worktrees\\cross-platform-parity\\mobile: npm run typecheck"
+  ],
+  "blocked_reason": null,
+  "findings": "lib/config/api.ts created with CLOUD_API_URL='http://172.198.128.166', LOCAL_API_URL='http://127.0.0.1:43921', and resolveApiUrl() supporting android/desktop/web platforms and LIFEFLOW_USE_HTTPS env var for HTTPS migration. mobile/src/config/env.ts updated with keep-in-sync comment (Metro cannot cross package boundaries). desktop/src/config.ts DesktopCandidateLabel now includes 'cloud'; cloud candidate (172.198.128.166, 4000ms timeout) appended after LAN candidates. Pre-existing failures not introduced by FEAT-001: web typecheck has 9 errors in app/api/academic/profile/route.ts, app/api/admin/academic-verification/route.ts, app/api/admin/command-center/overview/route.ts, lib/academic/verification.ts (all use 'pending_verification' literal not in AcademicVerificationStatus union); 3 test files fail (email-verification, offline-first-e2e, offline-sync) unrelated to config changes; mobile typecheck has 1720 pre-existing errors (esModuleInterop and other config issues). Commit: 9724215c on branch cross-platform-parity."
+}

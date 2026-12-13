@@ -3,8 +3,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Server, Database, Mail, Sparkles, Wifi, Cpu, ShieldCheck,
-  RefreshCw, AlertCircle, CheckCircle2, GlobeLock, Smartphone,
+  RefreshCw, AlertCircle, CheckCircle2, GlobeLock, Smartphone, Download, RotateCw,
 } from 'lucide-react'
+
+interface DesktopUpdatePayload {
+  desktopManaged: boolean
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  isPackaged: boolean
+  currentVersion: string
+  availableVersion: string | null
+  downloadPercent: number
+  error: string | null
+  lastCheckedAt?: string | null
+}
 
 interface ServiceStatusPayload {
   desktopShellManaged: boolean
@@ -58,15 +69,23 @@ export function DesktopServiceStatusClient() {
   const [togglingLan, setTogglingLan] = useState(false)
   const [configuringFw, setConfiguringFw] = useState(false)
   const [banner, setBanner] = useState<string | null>(null)
+  const [updateInfo, setUpdateInfo] = useState<DesktopUpdatePayload | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/desktop/service-status', { cache: 'no-store' })
+      const [res, updRes] = await Promise.all([
+        fetch('/api/desktop/service-status', { cache: 'no-store' }),
+        fetch('/api/desktop/updates', { cache: 'no-store' }),
+      ])
       const json = await res.json()
       if (!res.ok) throw new Error(json.error || 'Failed to load service status')
       setData(json)
+      if (updRes.ok) {
+        setUpdateInfo(await updRes.json())
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load service status')
     } finally {
@@ -77,6 +96,42 @@ export function DesktopServiceStatusClient() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (updateInfo?.status !== 'downloading') return
+    const timer = setInterval(() => {
+      void fetch('/api/desktop/updates', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((u) => {
+          if (u) setUpdateInfo(u)
+        })
+        .catch(() => {})
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [updateInfo?.status])
+
+  const triggerUpdateAction = async (action: 'check' | 'download' | 'install') => {
+    setCheckingUpdate(true)
+    setBanner(null)
+    try {
+      const res = await fetch('/api/desktop/updates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || `Failed to ${action} update`)
+      if (action === 'install') {
+        setBanner('Restarting LifeFlow Desktop to install update…')
+      } else {
+        setUpdateInfo(json)
+      }
+    } catch (e) {
+      setBanner(e instanceof Error ? e.message : 'Update action failed')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
 
   const toggleLanMode = async (enabled: boolean) => {
     setTogglingLan(true)
@@ -167,6 +222,72 @@ export function DesktopServiceStatusClient() {
           {banner}
         </div>
       )}
+
+      {/* Software Updates Card */}
+      <div className="rounded-2xl p-4 border space-y-3" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Download size={15} /> Desktop Software Updates
+            </h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Current version: <strong>v{updateInfo?.currentVersion ?? '0.2.0'}</strong>
+              {updateInfo?.availableVersion ? ` · Available: v${updateInfo.availableVersion}` : ''}
+              {updateInfo?.lastCheckedAt ? ` · Last checked: ${new Date(updateInfo.lastCheckedAt).toLocaleTimeString()}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate || !updateInfo?.desktopManaged}
+              onClick={() => void triggerUpdateAction('check')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border disabled:opacity-50"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <RefreshCw size={12} className={checkingUpdate || updateInfo?.status === 'checking' ? 'animate-spin' : ''} />
+              Check for Updates
+            </button>
+            {updateInfo?.status === 'available' && (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void triggerUpdateAction('download')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-600 text-white disabled:opacity-50"
+              >
+                <Download size={12} /> Download v{updateInfo.availableVersion}
+              </button>
+            )}
+            {updateInfo?.status === 'downloaded' && (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void triggerUpdateAction('install')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white disabled:opacity-50"
+              >
+                <RotateCw size={12} /> Restart &amp; Install Now
+              </button>
+            )}
+          </div>
+        </div>
+
+        {updateInfo?.status === 'downloading' && (
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span>Downloading update v{updateInfo.availableVersion}…</span>
+              <span>{updateInfo.downloadPercent}%</span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+              <div className="h-full bg-sky-600 transition-all" style={{ width: `${Math.min(100, updateInfo.downloadPercent)}%` }} />
+            </div>
+          </div>
+        )}
+
+        {updateInfo?.error && (
+          <p className="text-xs text-rose-600">
+            Update error: {updateInfo.error}
+          </p>
+        )}
+      </div>
 
       {/* Service Diagnostics Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

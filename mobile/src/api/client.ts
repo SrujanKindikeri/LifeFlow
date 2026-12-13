@@ -354,8 +354,11 @@ export async function apiMultipartUpload<T = Record<string, unknown>>(
 export async function apiDownloadBase64(
   path: string,
   extraHeaders?: Record<string, string>,
+  useAdminToken = false,
 ): Promise<{ base64: string; contentType: string; filename: string | null }> {
-  const token = await secureStorage.getSessionToken()
+  const token = useAdminToken
+    ? await secureStorage.getAdminSessionToken()
+    : await secureStorage.getSessionToken()
   const baseUrl = await getConfiguredApiBaseUrl()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 45_000)

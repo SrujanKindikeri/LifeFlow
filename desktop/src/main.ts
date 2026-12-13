@@ -65,6 +65,32 @@ let lastFailedTargetUrl: string | null = null
 let updaterInitialized = false
 let manualUpdateCheckInFlight = false
 
+export interface DesktopUpdateState {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  isPackaged: boolean
+  currentVersion: string
+  availableVersion: string | null
+  downloadPercent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+  error: string | null
+  lastCheckedAt: string | null
+}
+
+let updateState: DesktopUpdateState = {
+  status: 'idle',
+  isPackaged: false,
+  currentVersion: '0.2.0',
+  availableVersion: null,
+  downloadPercent: 0,
+  bytesPerSecond: 0,
+  transferred: 0,
+  total: 0,
+  error: null,
+  lastCheckedAt: null,
+}
+
 let sqliteStore: DesktopSqliteStore | null = null
 let syncWorker: DesktopSyncWorker | null = null
 let localBridge: DesktopLocalBridge | null = null
@@ -280,10 +306,32 @@ function initAutoUpdater(): void {
 
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.allowDowngrade = false
+
+  autoUpdater.on('checking-for-update', () => {
+    updateState = {
+      ...updateState,
+      status: 'checking',
+      isPackaged: app.isPackaged,
+      currentVersion: app.getVersion(),
+      error: null,
+      lastCheckedAt: new Date().toISOString(),
+    }
+  })
 
   autoUpdater.on('update-available', async (info) => {
     const manual = manualUpdateCheckInFlight
     manualUpdateCheckInFlight = false
+    updateState = {
+      ...updateState,
+      status: 'available',
+      isPackaged: app.isPackaged,
+      currentVersion: app.getVersion(),
+      availableVersion: info.version,
+      downloadPercent: 0,
+      error: null,
+      lastCheckedAt: new Date().toISOString(),
+    }
 
     const result = await dialog.showMessageBox(
       mainWindow ?? (undefined as unknown as BrowserWindow),
@@ -293,8 +341,8 @@ function initAutoUpdater(): void {
         defaultId: 0,
         cancelId: 1,
         title: 'LifeFlow Update Available',
-        message: `LifeFlow v${info.version} is available.`,
-        detail: 'Download the update in the background? Your current work will not be interrupted.',
+        message: `LifeFlow v${info.version} is available (current: v${app.getVersion()}).`,
+        detail: 'Download the update in the background? Your settings and local data will be preserved.',
       },
     )
 
@@ -302,6 +350,11 @@ function initAutoUpdater(): void {
       try {
         await autoUpdater.downloadUpdate()
       } catch (err) {
+        updateState = {
+          ...updateState,
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        }
         if (manual) {
           void dialog.showMessageBox({
             type: 'warning',
@@ -314,7 +367,29 @@ function initAutoUpdater(): void {
     }
   })
 
+  autoUpdater.on('download-progress', (progress) => {
+    updateState = {
+      ...updateState,
+      status: 'downloading',
+      downloadPercent: Math.round(progress.percent * 10) / 10,
+      bytesPerSecond: progress.bytesPerSecond,
+      transferred: progress.transferred,
+      total: progress.total,
+      error: null,
+    }
+  })
+
   autoUpdater.on('update-not-available', () => {
+    updateState = {
+      ...updateState,
+      status: 'not-available',
+      isPackaged: app.isPackaged,
+      currentVersion: app.getVersion(),
+      availableVersion: null,
+      downloadPercent: 0,
+      error: null,
+      lastCheckedAt: new Date().toISOString(),
+    }
     if (!manualUpdateCheckInFlight) return
     manualUpdateCheckInFlight = false
     void dialog.showMessageBox({
@@ -325,6 +400,13 @@ function initAutoUpdater(): void {
   })
 
   autoUpdater.on('update-downloaded', async (info) => {
+    updateState = {
+      ...updateState,
+      status: 'downloaded',
+      availableVersion: info.version,
+      downloadPercent: 100,
+      error: null,
+    }
     const result = await dialog.showMessageBox(
       mainWindow ?? (undefined as unknown as BrowserWindow),
       {
@@ -334,7 +416,7 @@ function initAutoUpdater(): void {
         cancelId: 1,
         title: 'Update Ready to Install',
         message: `LifeFlow v${info.version} has finished downloading.`,
-        detail: 'You can install now or wait until you close LifeFlow.',
+        detail: 'You can install now or wait until you close LifeFlow. Your settings and offline data are preserved.',
       },
     )
 
@@ -346,7 +428,13 @@ function initAutoUpdater(): void {
   autoUpdater.on('error', (err) => {
     const manual = manualUpdateCheckInFlight
     manualUpdateCheckInFlight = false
-    console.warn('[LifeFlow Updater]', err?.message ?? err)
+    const msg = err?.message ?? String(err)
+    updateState = {
+      ...updateState,
+      status: 'error',
+      error: msg,
+    }
+    console.warn('[LifeFlow Updater]', msg)
 
     if (manual) {
       void dialog.showMessageBox({
@@ -360,8 +448,18 @@ function initAutoUpdater(): void {
   })
 }
 
-async function checkForUpdates(manual: boolean): Promise<void> {
+async function checkForUpdates(manual: boolean): Promise<DesktopUpdateState> {
+  updateState = {
+    ...updateState,
+    isPackaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+  }
   if (!app.isPackaged) {
+    updateState = {
+      ...updateState,
+      status: 'not-available',
+      lastCheckedAt: new Date().toISOString(),
+    }
     if (manual) {
       await dialog.showMessageBox({
         type: 'info',
@@ -369,24 +467,37 @@ async function checkForUpdates(manual: boolean): Promise<void> {
         message: 'Automatic updates run only in installed production builds of LifeFlow.',
       })
     }
-    return
+    return updateState
   }
 
   initAutoUpdater()
   manualUpdateCheckInFlight = manual
+  updateState = {
+    ...updateState,
+    status: 'checking',
+    error: null,
+    lastCheckedAt: new Date().toISOString(),
+  }
   try {
     await autoUpdater.checkForUpdates()
   } catch (err) {
     manualUpdateCheckInFlight = false
+    const msg = err instanceof Error ? err.message : String(err)
+    updateState = {
+      ...updateState,
+      status: 'error',
+      error: msg,
+    }
     if (manual) {
       await dialog.showMessageBox({
         type: 'warning',
         title: 'Update Check Failed',
         message: 'Unable to contact the GitHub update feed.',
-        detail: err instanceof Error ? err.message : String(err),
+        detail: msg,
       })
     }
   }
+  return updateState
 }
 
 function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWindow {
@@ -507,7 +618,9 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     candidates,
     fallbackOrigin: config.appUrl,
   })
-  const activeRemoteOrigin = `http://127.0.0.1:${runtimeSettings.port}`
+  const activeRemoteOrigin = !config.isLoopback
+    ? config.appOrigin
+    : `http://127.0.0.1:${runtimeSettings.port}`
 
   sqliteStore = new DesktopSqliteStore(dbPath, masterKey)
   syncWorker = new DesktopSyncWorker({
@@ -604,6 +717,37 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
         runtimeSettings = saveDesktopRuntimeSettings(userDataDir, { firewallConfigured: true })
       }
       return res
+    },
+    onGetUpdateState: () => ({
+      ...updateState,
+      isPackaged: app.isPackaged,
+      currentVersion: app.getVersion(),
+    }),
+    onCheckUpdates: async () => {
+      return (await checkForUpdates(false)) as unknown as Record<string, unknown>
+    },
+    onDownloadUpdate: async () => {
+      if (!app.isPackaged) {
+        return { ...updateState, error: 'Downloads only run in packaged builds.' }
+      }
+      initAutoUpdater()
+      try {
+        await autoUpdater.downloadUpdate()
+        return { ...updateState }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        updateState = { ...updateState, status: 'error', error: msg }
+        return { ...updateState }
+      }
+    },
+    onInstallUpdate: async () => {
+      if (!app.isPackaged || updateState.status !== 'downloaded') {
+        return { ok: false, error: 'No downloaded update ready to install.' }
+      }
+      setTimeout(() => {
+        autoUpdater.quitAndInstall(false, true)
+      }, 250)
+      return { ok: true }
     },
   })
   await controlServer.start()

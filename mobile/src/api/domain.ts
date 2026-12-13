@@ -755,6 +755,32 @@ export const commandCenterApi = {
       { method: 'POST', body: input },
     )
   },
+  listAcademicVerifications(params?: { status?: string; q?: string; page?: number; limit?: number }) {
+    const qs = new URLSearchParams()
+    if (params?.status) qs.set('status', params.status)
+    if (params?.q) qs.set('q', params.q)
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.limit) qs.set('limit', String(params.limit))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return adminApiRequest<Record<string, unknown>>(`/api/admin/academic-verification${suffix}`, {
+      method: 'GET',
+    })
+  },
+  getAcademicVerificationReview(id: string) {
+    return adminApiRequest<Record<string, unknown>>(
+      `/api/admin/academic-verification/review/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+    )
+  },
+  patchAcademicVerification(payload: Record<string, unknown>) {
+    return adminApiRequest<Record<string, unknown>>('/api/admin/academic-verification', {
+      method: 'PATCH',
+      body: payload,
+    })
+  },
+  downloadAcademicSignedDocument(signedPath: string) {
+    return apiDownloadBase64(signedPath, undefined, true)
+  },
 }
 
 // ── Tasks & Calendar ──────────────────────────────────────────────────────────
@@ -1035,5 +1061,43 @@ export const academicApi = {
       method: 'POST',
       body: { opportunityId, action },
     })
+  },
+  getVerificationHistory() {
+    return apiRequest<{
+      overview: Record<string, unknown>
+      currentDocuments: Array<Record<string, unknown>>
+      submissions: Array<Record<string, unknown>>
+    }>('/api/academic/verification/history', { method: 'GET' })
+  },
+  uploadProfilePhoto(file: { uri: string; name: string; type: string }) {
+    const form = new FormData()
+    form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob)
+    return apiMultipartUpload<Record<string, unknown>>('/api/academic/profile/photo', form)
+  },
+  uploadVerificationDocument(input: {
+    file: { uri: string; name: string; type: string }
+    docType: string
+    label: string
+    replaceDocId?: string
+  }) {
+    const form = new FormData()
+    form.append('file', {
+      uri: input.file.uri,
+      name: input.file.name,
+      type: input.file.type,
+    } as unknown as Blob)
+    form.append('docType', input.docType)
+    form.append('label', input.label)
+    if (input.replaceDocId) form.append('replaceDocId', input.replaceDocId)
+    return apiMultipartUpload<Record<string, unknown>>('/api/academic/profile/documents', form)
+  },
+  submitVerification() {
+    return apiRequest<Record<string, unknown>>('/api/academic/profile', {
+      method: 'PATCH',
+      body: { action: 'submit_verification' },
+    })
+  },
+  downloadSignedDocument(signedPath: string) {
+    return apiDownloadBase64(signedPath, undefined, false)
   },
 }

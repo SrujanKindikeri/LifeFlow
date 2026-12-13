@@ -129,6 +129,10 @@ export class DesktopControlServer {
   }
   private readonly onToggleLanMode: (enabled: boolean) => Promise<void>
   private readonly onConfigureFirewall: (port: number) => Promise<{ ok: boolean; message: string }>
+  private readonly onGetUpdateState?: () => Record<string, unknown>
+  private readonly onCheckUpdates?: () => Promise<Record<string, unknown>>
+  private readonly onDownloadUpdate?: () => Promise<Record<string, unknown>>
+  private readonly onInstallUpdate?: () => Promise<Record<string, unknown>>
 
   constructor(params: {
     getState: () => {
@@ -140,10 +144,18 @@ export class DesktopControlServer {
     }
     onToggleLanMode: (enabled: boolean) => Promise<void>
     onConfigureFirewall: (port: number) => Promise<{ ok: boolean; message: string }>
+    onGetUpdateState?: () => Record<string, unknown>
+    onCheckUpdates?: () => Promise<Record<string, unknown>>
+    onDownloadUpdate?: () => Promise<Record<string, unknown>>
+    onInstallUpdate?: () => Promise<Record<string, unknown>>
   }) {
     this.getState = params.getState
     this.onToggleLanMode = params.onToggleLanMode
     this.onConfigureFirewall = params.onConfigureFirewall
+    this.onGetUpdateState = params.onGetUpdateState
+    this.onCheckUpdates = params.onCheckUpdates
+    this.onDownloadUpdate = params.onDownloadUpdate
+    this.onInstallUpdate = params.onInstallUpdate
   }
 
   getToken(): string {
@@ -229,6 +241,13 @@ export class DesktopControlServer {
 
     const urlPath = (req.url || '/').split('?')[0]
 
+    if (req.method === 'GET' && urlPath === '/updates') {
+      const state = this.onGetUpdateState ? this.onGetUpdateState() : { status: 'unsupported' }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(state))
+      return
+    }
+
     if (req.method === 'GET' && urlPath === '/status') {
       const state = this.getState()
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -280,6 +299,27 @@ export class DesktopControlServer {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ ok: true }))
+      return
+    }
+
+    if (req.method === 'POST' && urlPath === '/updates/check') {
+      const out = this.onCheckUpdates ? await this.onCheckUpdates() : { ok: false, error: 'Updater unavailable' }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(out))
+      return
+    }
+
+    if (req.method === 'POST' && urlPath === '/updates/download') {
+      const out = this.onDownloadUpdate ? await this.onDownloadUpdate() : { ok: false, error: 'Updater unavailable' }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(out))
+      return
+    }
+
+    if (req.method === 'POST' && urlPath === '/updates/install') {
+      const out = this.onInstallUpdate ? await this.onInstallUpdate() : { ok: false, error: 'Updater unavailable' }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(out))
       return
     }
 
