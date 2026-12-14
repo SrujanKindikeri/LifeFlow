@@ -24,6 +24,7 @@ import {
   writeEncryptedVaultBlob,
 } from '@/lib/vault/storage'
 import { validateVaultUploadFile } from '@/lib/vault/validation'
+import { assertStudentUploadAllowed, isProfileLocked } from '@/lib/academic/submission-lock'
 import AcademicProfile from '@/models/AcademicProfile'
 import VaultDocument from '@/models/VaultDocument'
 import VaultFolder from '@/models/VaultFolder'
@@ -158,6 +159,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     await connectDB()
+    const lockProfile = await AcademicProfile.findOne({ userId: auth.userId })
+    if (lockProfile) {
+      const lock = await assertStudentUploadAllowed(lockProfile)
+      if (!lock.allowed) {
+        return NextResponse.json({ error: lock.reason, code: 'SUBMISSION_LOCKED' }, { status: 403 })
+      }
+    }
     const folder = await getOrCreateAcademicIdFolder(auth.userId, auth.lifeFlowId)
 
     const uid = new mongoose.Types.ObjectId(auth.userId)
@@ -240,6 +248,12 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
     const profile = await AcademicProfile.findOne({ userId: auth.userId })
     if (!profile) {
       return NextResponse.json({ error: 'Academic profile not found' }, { status: 404 })
+    }
+    if (isProfileLocked(profile)) {
+      return NextResponse.json(
+        { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+        { status: 403 },
+      )
     }
 
     const oldDocId = side === 'front' ? profile.idCardFrontDocId : profile.idCardBackDocId

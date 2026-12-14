@@ -23,6 +23,7 @@ const KEYS = {
   SERVER_OVERRIDE_URL: 'lifeflow_server_url_override',
   BIOMETRIC_PREFIX: 'lifeflow_biometric_',
   THEME_OVERRIDE: 'lifeflow_theme_override',
+  KEEP_SIGNED_IN: 'lifeflow_keep_signed_in',
 } as const
 
 // Fallback store when running in pure Node test environments without native SecureStore
@@ -170,6 +171,15 @@ export const secureStorage = {
     await Promise.all([deleteItem(KEYS.ADMIN_TOKEN), deleteItem(KEYS.ADMIN_USER)])
   },
 
+  async setKeepSignedIn(enabled: boolean): Promise<void> {
+    await setItem(KEYS.KEEP_SIGNED_IN, enabled ? '1' : '0')
+  },
+
+  async getKeepSignedIn(): Promise<boolean> {
+    const val = await getItem(KEYS.KEEP_SIGNED_IN)
+    return val === '1'
+  },
+
   async clearAuthCredentials(): Promise<void> {
     await Promise.all([
       deleteItem(KEYS.SESSION_TOKEN),
@@ -177,6 +187,7 @@ export const secureStorage = {
       deleteItem(KEYS.USER_SUMMARY),
       deleteItem(KEYS.ADMIN_TOKEN),
       deleteItem(KEYS.ADMIN_USER),
+      deleteItem(KEYS.KEEP_SIGNED_IN),
     ])
   },
 }

@@ -111,14 +111,16 @@ describe('Central Command Centre Placement Management E2E', () => {
         email: 'eligible@student.edu',
         passwordHash: 'hash',
         publicId: 'LF-ELIG01',
-        notificationPreferences: { inApp: true, email: true, academicReminders: true },
+        notificationPreferences: { inApp: true, email: true, academicReminders: true, pushAndInAppEnabled: true },
+        emailNotifications: { enabled: true },
       }),
       User.create({
         name: 'Ineligible Student',
         email: 'ineligible@student.edu',
         passwordHash: 'hash',
         publicId: 'LF-INEL01',
-        notificationPreferences: { inApp: true, email: true, academicReminders: true },
+        notificationPreferences: { inApp: true, email: true, academicReminders: true, pushAndInAppEnabled: true },
+        emailNotifications: { enabled: true },
       }),
     ])
 

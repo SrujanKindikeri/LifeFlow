@@ -1,3 +1,8 @@
+import { redirect }                 from 'next/navigation'
+import { requireAuth }              from '@/lib/session'
+import { connectDB }                from '@/lib/db'
+import { getUserConsentState }      from '@/lib/legal/consent'
+import { isDesktopShellMode }       from '@/lib/desktopBridge'
 import { Sidebar }                  from '@/components/layout/Sidebar'
 import { BottomNav }                 from '@/components/layout/BottomNav'
 import { AppHeader }                 from '@/components/layout/AppHeader'
@@ -8,8 +13,42 @@ import { SessionHeartbeat }          from '@/components/providers/SessionHeartbe
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
 import { FloatingAssistant }         from '@/components/ai/FloatingAssistant'
+import { LegalFooter }               from '@/components/legal/LegalFooter'
+import { UpdatedTermsBanner }        from '@/components/legal/UpdatedTermsBanner'
 
-export default function AppLayout({ children }: { children: React.ReactNode }) {
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  let consentState: Awaited<ReturnType<typeof getUserConsentState>> | null = null
+
+  if (!isDesktopShellMode()) {
+    let auth
+    try {
+      auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: true })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (message.includes('Dynamic server usage')) {
+        throw err
+      }
+      if (message === 'UserNotFound' || message === 'AccountDeleted' || message === 'SessionExpired') {
+        redirect('/api/auth/clear-session?reason=session_expired')
+      }
+      if (message === 'Unauthorized') {
+        redirect('/login')
+      }
+      throw err
+    }
+
+    await connectDB()
+    consentState = await getUserConsentState(auth.userId, 'user')
+
+    if (consentState.needsReacceptance) {
+      return (
+        <div className="app-bg app-shell-min-h flex w-full">
+          <UpdatedTermsBanner initialConsentState={consentState} />
+        </div>
+      )
+    }
+  }
+
   return (
     /*
       SyncProvider wraps the entire authenticated shell.
@@ -39,6 +78,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           */}
           <main className="flex-1 min-h-0 w-full pb-mobile-nav lg:pb-8">
             {children}
+            <LegalFooter className="py-6 px-4" />
           </main>
         </div>
 
@@ -73,6 +113,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         renders ConflictResolutionModal.
       */}
       <ClientConflictBridge />
+      {isDesktopShellMode() ? <UpdatedTermsBanner /> : null}
     </SyncProvider>
   )
 }

@@ -55,7 +55,7 @@ export const EMAIL_DELIVERY_STATUSES = [
 
 export type EmailDeliveryStatus = (typeof EMAIL_DELIVERY_STATUSES)[number]
 
-export type AcademicNotificationType = 'academic_correction_request' | 'academic_verified' | 'academic_rejected'
+export type AcademicNotificationType = 'academic_correction_request' | 'academic_reupload_request' | 'academic_verified' | 'academic_rejected'
 
 export interface IEmailDeliveryAttempt {
   attemptNumber: number
@@ -142,7 +142,7 @@ const AcademicEmailDeliverySchema = new Schema<IAcademicEmailDelivery>(
     correctionId: { type: Schema.Types.ObjectId, ref: 'AcademicVerificationCorrection', default: null, index: true },
     notificationType: {
       type:     String,
-      enum:     ['academic_correction_request', 'academic_verified', 'academic_rejected'],
+      enum:     ['academic_correction_request', 'academic_reupload_request', 'academic_verified', 'academic_rejected'],
       required: true,
       index:    true,
     },

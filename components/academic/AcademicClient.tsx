@@ -10,6 +10,7 @@ import {
   Award,
   Clock,
   Briefcase,
+  ClipboardList,
   Brain,
   WifiOff,
   AlertTriangle,
@@ -28,6 +29,8 @@ import { triggerSync } from '@/lib/sync/engine'
 import { formatYmdInTimezone } from '@/lib/calendar/engine'
 import { AcademicOnboarding } from './AcademicOnboarding'
 import { AcademicProfileManager } from './AcademicProfileManager'
+import { JobsPortalSection } from './JobsPortalSection'
+import { DriveTrackingSection } from './DriveTrackingSection'
 import {
   AcademicManagerModule,
   AssignmentsModule,
@@ -35,7 +38,6 @@ import {
   ExamsModule,
 } from './ModulesPrimary'
 import {
-  CareerModule,
   FlashcardsModule,
   GpaModule,
   StudyAnalyticsModule,
@@ -65,21 +67,25 @@ const MODULES: Array<{ key: AcademicModuleKey; label: string; icon: typeof Gradu
   { key: 'exams', label: 'Exam Prep', icon: Calendar },
   { key: 'gpa', label: 'GPA & CGPA', icon: Award },
   { key: 'study', label: 'Study Analytics', icon: Clock },
-  { key: 'career', label: 'Career & Placement', icon: Briefcase },
+  { key: 'jobs', label: 'Jobs', icon: Briefcase },
+  { key: 'drive_tracking', label: 'Drive Tracking', icon: ClipboardList },
   { key: 'flashcards', label: 'Smart Flashcards', icon: Brain },
 ]
 
-export function AcademicClient() {
+export function AcademicClient({ initialTab = 'overview' }: { initialTab?: AcademicModuleKey } = {}) {
   const { error: toastError } = useToast()
   const [userId, setUserId] = useState('')
   const [userName, setUserName] = useState('')
   const [today, setToday] = useState(() => formatYmdInTimezone(new Date(), 'Asia/Kolkata'))
-  const [activeModule, setActiveModule] = useState<AcademicModuleKey>('overview')
+  const [activeModule, setActiveModule] = useState<AcademicModuleKey>(initialTab)
+  const [unreadJobsCount, setUnreadJobsCount] = useState(0)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const tab = new URLSearchParams(window.location.search).get('tab') as AcademicModuleKey | null
-    if (tab && ['overview', 'manager', 'attendance', 'assignments', 'exams', 'gpa', 'study', 'career', 'flashcards', 'profile'].includes(tab)) {
+    const rawTab = new URLSearchParams(window.location.search).get('tab')
+    const mapped = rawTab === 'career' ? 'jobs' : rawTab
+    const tab = mapped as AcademicModuleKey | null
+    if (tab && ['overview', 'manager', 'attendance', 'assignments', 'exams', 'gpa', 'study', 'jobs', 'drive_tracking', 'flashcards', 'profile'].includes(tab)) {
       setActiveModule(tab)
     }
   }, [])
@@ -117,7 +123,7 @@ export function AcademicClient() {
       }
 
       const semQs = selectedSemesterId ? `?semesterId=${encodeURIComponent(selectedSemesterId)}` : ''
-      const [profRes, ovRes, attRes, asgRes, exmRes, gpaRes, stuRes, carRes, flsRes] = await Promise.all([
+      const [profRes, ovRes, attRes, asgRes, exmRes, gpaRes, stuRes, carRes, flsRes, placRes] = await Promise.all([
         fetch('/api/academic/profile'),
         fetch(`/api/academic/overview${semQs}`),
         fetch(`/api/academic/attendance${semQs}`),
@@ -127,6 +133,7 @@ export function AcademicClient() {
         fetch(`/api/academic/study${semQs}`),
         fetch('/api/academic/career'),
         fetch('/api/academic/flashcards'),
+        fetch('/api/academic/placement?eligibility=all').catch(() => null),
       ])
 
       if (!ovRes.ok) throw new Error('Offline')
@@ -169,6 +176,10 @@ export function AcademicClient() {
       setStudySessions(stu.sessions ?? [])
       setCareerItems(car.items ?? [])
       setFlashcardDecks(fls.decks ?? [])
+      if (placRes && placRes.ok) {
+        const placData = await placRes.json().catch(() => ({}))
+        setUnreadJobsCount(Number(placData?.unreadCount ?? 0))
+      }
       setOfflineMode(false)
 
       // Cache offline-capable stores into Dexie
@@ -309,6 +320,11 @@ export function AcademicClient() {
             >
               <Icon size={13} />
               <span>{label}</span>
+              {key === 'jobs' && unreadJobsCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                  {unreadJobsCount}
+                </span>
+              )}
             </button>
           )
         })}
@@ -541,7 +557,7 @@ export function AcademicClient() {
             />
           )}
 
-          {['attendance', 'assignments', 'exams', 'gpa', 'study', 'career', 'flashcards'].includes(activeModule) &&
+          {['attendance', 'assignments', 'exams', 'gpa', 'study', 'jobs', 'drive_tracking', 'flashcards'].includes(activeModule) &&
           profile?.verificationStatus !== 'verified' ? (
             <div className="glass rounded-2xl p-6 border border-amber-500/30 bg-amber-500/[0.04] space-y-3">
               <div className="flex items-start gap-3">
@@ -658,8 +674,15 @@ export function AcademicClient() {
             />
           )}
 
-          {activeModule === 'career' && (
-            <CareerModule items={careerItems} onRefresh={loadAll} />
+          {activeModule === 'jobs' && (
+            <JobsPortalSection
+              onUnreadCountChange={setUnreadJobsCount}
+              onNavigateToTracking={() => setActiveModule('drive_tracking')}
+            />
+          )}
+
+          {activeModule === 'drive_tracking' && (
+            <DriveTrackingSection onNavigateToJobs={() => setActiveModule('jobs')} />
           )}
 
           {activeModule === 'flashcards' && (

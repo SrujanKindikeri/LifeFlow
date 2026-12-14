@@ -142,6 +142,20 @@ export interface IUserSession extends Document {
   /** Reason for revocation (admin-provided, sanitized). */
   revokeReason: string | null
 
+  /** Client platform ('web' | 'desktop' | 'android') */
+  platform?: 'web' | 'desktop' | 'android' | null
+  /** Client application version where available */
+  appVersion?: string | null
+  /** Most recent active route path */
+  currentRoute?: string | null
+  /** Latest client-reported synchronization telemetry */
+  syncStatus?: {
+    lastSyncAt?: Date | null
+    pendingCount?: number
+    failedCount?: number
+    lastError?: string | null
+  } | null
+
   createdAt: Date
   updatedAt: Date
 }
@@ -236,6 +250,27 @@ const UserSessionSchema = new Schema<IUserSession>(
       default:  null,
       maxlength: 500,
       trim:      true,
+    },
+    platform: {
+      type:    String,
+      enum:    ['web', 'desktop', 'android', null],
+      default: null,
+    },
+    appVersion: {
+      type:      String,
+      default:   null,
+      maxlength: 40,
+    },
+    currentRoute: {
+      type:      String,
+      default:   null,
+      maxlength: 120,
+    },
+    syncStatus: {
+      lastSyncAt:   { type: Date, default: null },
+      pendingCount: { type: Number, default: 0 },
+      failedCount:  { type: Number, default: 0 },
+      lastError:    { type: String, default: null, maxlength: 300 },
     },
   },
   {

@@ -35,7 +35,7 @@ import logger                                               from '@/lib/logger'
 export const dynamic = 'force-dynamic'
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ profileId: string; requestId: string }> },
 ): Promise<NextResponse> {
   try {
@@ -108,9 +108,13 @@ export async function POST(
       { $set: { revoked: true } },
     )
 
+    const body = await req.json().catch(() => ({}))
+    const rawExpiryHours = Number(body?.expiryHours ?? 6)
+    const expiryHours = Number.isFinite(rawExpiryHours) ? Math.min(168, Math.max(0.5, rawExpiryHours)) : 6
+
     // ── c) Generate a new token ────────────────────────────────────────────
     const { rawToken, tokenHash } = generateVerificationRequestToken()
-    const expiresAt = computeTokenExpiry()
+    const expiresAt = computeTokenExpiry(undefined, expiryHours)
 
     await VerificationToken.create({
       requestId: verRequest._id,
@@ -127,6 +131,9 @@ export async function POST(
           status:              'request_sent',
           linkOpenedAt:        null,
           submissionStartedAt: null,
+          expiresAt,
+          expiredAt:           null,
+          revokedAt:           null,
         },
         $inc: { attemptCount: 1 },
       },
@@ -162,6 +169,7 @@ export async function POST(
         requiredProfileFields: verRequest.requiredProfileFields,
         adminInstructions:    verRequest.adminInstructions,
         appBaseUrl,
+        expiresAt,
       })
     } catch (emailErr) {
       logger.error('[regenerate] Email send threw unexpectedly', {

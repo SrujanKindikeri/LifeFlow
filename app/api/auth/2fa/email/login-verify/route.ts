@@ -4,6 +4,7 @@ import {
   getSession,
   initializeAuthenticatedSession,
   isMobileClientRequest,
+  saveSessionWithPolicy,
   sealSessionData,
 } from '@/lib/session'
 import User from '@/models/User'
@@ -11,7 +12,7 @@ import AdminUser from '@/models/AdminUser'
 import AuthOtpChallenge from '@/models/AuthOtpChallenge'
 import { hashSubmittedOtp, EMAIL_OTP_VALID_MINUTES } from '@/lib/auth/otp'
 import { checkEmailOtpVerifyLimit, getClientIp } from '@/lib/auth/rate-limit'
-import { getAdminSession, sealAdminSessionData, writeAuditLog } from '@/lib/admin-auth'
+import { getAdminSession, saveAdminSessionWithPolicy, sealAdminSessionData, writeAuditLog } from '@/lib/admin-auth'
 import { resolveClientIp, isValidIp } from '@/lib/ip'
 import { parseUserAgent } from '@/lib/useragent'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
@@ -212,6 +213,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Account unavailable.' }, { status: 401 })
       }
 
+      const rememberMe = Boolean(session.pendingRememberMe)
       const adminSession = await getAdminSession()
       adminSession.adminId = String(admin._id)
       adminSession.adminName = admin.name
@@ -221,7 +223,8 @@ export async function POST(req: NextRequest) {
       adminSession.loginAt = Date.now()
       adminSession.lastActiveAt = Date.now()
       adminSession.sessionVersion = admin.sessionVersion ?? 1
-      await adminSession.save()
+      adminSession.rememberMe = rememberMe
+      await saveAdminSessionWithPolicy(adminSession, req.headers)
 
       // Clear pending user session cookie
       session.destroy()
@@ -290,13 +293,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid session. Please log in again.' }, { status: 401 })
     }
 
+    const rememberMe = Boolean(session.pendingRememberMe)
+
     initializeAuthenticatedSession(session, {
       userId: String(user._id),
       name: user.name,
       email: user.email,
       emailVerified: true,
+      rememberMe,
     })
-    await session.save()
+    await saveSessionWithPolicy(session, req.headers)
 
     void recordSecurityEvent({
       userId: String(user._id),

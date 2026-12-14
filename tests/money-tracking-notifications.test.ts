@@ -43,7 +43,8 @@ vi.mock('@/lib/notifications', async (importOriginal) => {
 import { GET as peopleGET, POST as peoplePOST } from '@/app/api/people/route'
 import { PATCH as personPATCH } from '@/app/api/people/[id]/route'
 import { GET as moneyGET, POST as moneyPOST } from '@/app/api/money-records/route'
-import { GET as moneyDetailGET, PATCH as moneyPATCH } from '@/app/api/money-records/[id]/route'
+import { GET as moneyDetailGET, PATCH as moneyPATCH, DELETE as moneyDELETE } from '@/app/api/money-records/[id]/route'
+import { POST as addAmountPOST } from '@/app/api/money-records/[id]/add-amount/route'
 import { GET as moneySummaryGET } from '@/app/api/money-records/summary/route'
 import { POST as paymentPOST } from '@/app/api/money-records/[id]/payments/route'
 import { DELETE as paymentDELETE } from '@/app/api/money-records/[id]/payments/[paymentId]/route'
@@ -89,7 +90,7 @@ async function createLinkedContact(owner: Awaited<ReturnType<typeof createUser>>
 }
 
 describe('Money Tracking — ID-Based People Management & Gmail Notifications', () => {
-  it('1-4. Resolves recipient via ID, checks verified DB email, and sends Gmail notifications on create/paid/overdue/updated/removed', async () => {
+  it('1-4. Resolves linked contact without sending automatic emails on create, add-amount, payment, edit, or delete', async () => {
     const owner = await createUser({ name: 'Asha', email: 'asha@example.com' })
     const recipient = await createUser({ name: 'Rahul', email: 'rahul.real@example.com' })
     const person = await createLinkedContact(owner, recipient)
@@ -102,7 +103,7 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
       email: owner.email,
     })
 
-    // 1. Create MoneyRecord referencing personId — supply fake spoofed name/email in payload to ensure server ignores them!
+    // 1. Create MoneyRecord referencing personId — must NOT send any automatic email
     const createRes = await moneyPOST(
       jsonReq('http://localhost/api/money-records', 'POST', {
         personId: person._id.toString(),
@@ -118,23 +119,27 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
     const created = await createRes.json()
     expect(created.record.person.name).toBe('Rahul')
     expect(created.record.person.email).toBeUndefined()
-    expect(created.notification.status).toBe('sent')
-
-    // Email went strictly to DB email of verified target user, NEVER attacker@evil.test
-    expect(mockSendEmail).toHaveBeenCalledTimes(1)
-    const sentMail = mockSendEmail.mock.calls[0][0]
-    expect(sentMail.to).toBe('rahul.real@example.com')
-    expect(sentMail.html).toContain('Rahul')
-    expect(sentMail.html).toContain('Flight tickets')
-    expect(sentMail.html).toContain('Asha')
-    expect(sentMail.html).toContain('/app/money')
+    expect(created.notification).toBeNull()
+    expect(mockSendEmail).not.toHaveBeenCalled()
 
     const recordId = created.record._id as string
 
-    // 2. Mark payment as fully paid -> triggers payment_paid email
+    // 2. Add amount — must NOT send any automatic email
+    const addRes = await addAmountPOST(
+      jsonReq(`http://localhost/api/money-records/${recordId}/add-amount`, 'POST', {
+        amount: 300,
+        reason: 'Luggage fee',
+        date: '2026-12-01',
+      }),
+      { params: Promise.resolve({ id: recordId }) }
+    )
+    expect(addRes.status).toBe(201)
+    expect(mockSendEmail).not.toHaveBeenCalled()
+
+    // 3. Record payment — must NOT send any automatic email
     const payRes = await paymentPOST(
       jsonReq(`http://localhost/api/money-records/${recordId}/payments`, 'POST', {
-        amount: 1200,
+        amount: 1500,
         paymentDate: '2026-12-02',
         idempotencyKey: 'pmt-key-1',
       }),
@@ -143,19 +148,16 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
     expect(payRes.status).toBe(201)
     const payBody = await payRes.json()
     expect(payBody.record.status).toBe('paid')
-    expect(payBody.notification.status).toBe('sent')
-    expect(mockSendEmail).toHaveBeenCalledTimes(2)
-    expect(mockSendEmail.mock.calls[1][0].subject).toContain('paid')
+    expect(mockSendEmail).not.toHaveBeenCalled()
 
-    // 3. Delete payment so status returns to overdue/pending (dueDate in past) -> triggers overdue email
+    // 4. Delete payment & PATCH dueDate -> overdue — must NOT send any automatic email
     const delPayRes = await paymentDELETE(
       jsonReq(`http://localhost/api/money-records/${recordId}/payments/${payBody.payment._id}`, 'DELETE'),
       { params: Promise.resolve({ id: recordId, paymentId: payBody.payment._id }) }
     )
     expect(delPayRes.status).toBe(200)
-    expect(mockSendEmail).toHaveBeenCalledTimes(3)
+    expect(mockSendEmail).not.toHaveBeenCalled()
 
-    // 4. PATCH dueDate to past -> transitions to overdue
     const overdueRes = await moneyPATCH(
       jsonReq(`http://localhost/api/money-records/${recordId}`, 'PATCH', {
         dueDate: '2025-01-01',
@@ -163,10 +165,16 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
       { params: Promise.resolve({ id: recordId }) }
     )
     expect(overdueRes.status).toBe(200)
-    const overdueBody = await overdueRes.json()
-    expect(overdueBody.record.status).toBe('overdue')
-    expect(mockSendEmail).toHaveBeenCalledTimes(4)
-    expect(mockSendEmail.mock.calls[3][0].subject.toLowerCase()).toContain('overdue')
+    expect((await overdueRes.json()).record.status).toBe('overdue')
+    expect(mockSendEmail).not.toHaveBeenCalled()
+
+    // 5. Delete MoneyRecord — must NOT send any automatic email
+    const delRecordRes = await moneyDELETE(
+      jsonReq(`http://localhost/api/money-records/${recordId}`, 'DELETE'),
+      { params: Promise.resolve({ id: recordId }) }
+    )
+    expect(delRecordRes.status).toBe(200)
+    expect(mockSendEmail).not.toHaveBeenCalled()
   })
 
   it('3 & 6. Skips unverified recipients and safely handles missing user IDs without sending email', async () => {
@@ -205,7 +213,7 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
     )
     expect(resUnverified.status).toBe(201)
     const body1 = await resUnverified.json()
-    expect(body1.notification.status).toBe('skipped')
+    expect(body1.notification).toBeNull()
 
     const resGhost = await moneyPOST(
       jsonReq('http://localhost/api/money-records', 'POST', {
@@ -219,7 +227,39 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
     )
     expect(resGhost.status).toBe(201)
     const body2 = await resGhost.json()
-    expect(body2.notification.status).toBe('skipped')
+    expect(body2.notification).toBeNull()
+
+    const skipUnverified = await dispatchMoneyEventNotification({
+      senderUserId: owner._id.toString(),
+      senderLifeFlowId: owner.publicId,
+      senderName: owner.name,
+      recipientPersonId: unverifiedPerson._id.toString(),
+      eventType: 'payment_assigned',
+      entityType: 'money_record',
+      entityId: body1.record._id,
+      description: 'Lunch',
+      amountFormatted: '₹300',
+      currency: 'INR',
+      paymentStatusLabel: 'Pending',
+      dedupKey: `test-skip-unverified:${body1.record._id}`,
+    })
+    expect(skipUnverified.status).toBe('skipped')
+
+    const skipGhost = await dispatchMoneyEventNotification({
+      senderUserId: owner._id.toString(),
+      senderLifeFlowId: owner.publicId,
+      senderName: owner.name,
+      recipientPersonId: ghostPerson._id.toString(),
+      eventType: 'payment_assigned',
+      entityType: 'money_record',
+      entityId: body2.record._id,
+      description: 'Coffee',
+      amountFormatted: '₹200',
+      currency: 'INR',
+      paymentStatusLabel: 'Pending',
+      dedupKey: `test-skip-ghost:${body2.record._id}`,
+    })
+    expect(skipGhost.status).toBe('skipped')
 
     expect(mockSendEmail).not.toHaveBeenCalled()
   })
@@ -474,15 +514,32 @@ describe('Money Tracking — ID-Based People Management & Gmail Notifications', 
     )
     expect(res.status).toBe(201)
     const body = await res.json()
-    expect(body.notification.status).toBe('failed')
-    expect(body.notification.error).not.toContain('mysecret')
+    expect(body.notification).toBeNull()
 
-    // Record is still cleanly persisted in MongoDB
+    // Record is still cleanly persisted in MongoDB without triggering email
     const savedRecord = await MoneyRecord.findById(body.record._id).lean()
     expect(savedRecord).not.toBeNull()
     expect(savedRecord?.originalAmountMinor).toBe(95000)
 
-    const failedLog = await NotificationLog.findById(body.notification.notificationLogId).lean()
+    // Explicit dispatch handles SMTP failure cleanly and redacts secrets
+    const failedDispatch = await dispatchMoneyEventNotification({
+      senderUserId: owner._id.toString(),
+      senderLifeFlowId: owner.publicId,
+      senderName: owner.name,
+      recipientPersonId: person._id.toString(),
+      eventType: 'payment_assigned',
+      entityType: 'money_record',
+      entityId: body.record._id,
+      description: 'Cab share',
+      amountFormatted: '₹950',
+      currency: 'INR',
+      paymentStatusLabel: 'Pending',
+      dedupKey: `test-smtp-fail:${body.record._id}`,
+    })
+    expect(failedDispatch.status).toBe('failed')
+    expect(failedDispatch.error).not.toContain('mysecret')
+
+    const failedLog = await NotificationLog.findById(failedDispatch.notificationLogId).lean()
     expect(failedLog?.status).toBe('failed')
     expect(failedLog?.errorMessage).toContain('[REDACTED]')
   })

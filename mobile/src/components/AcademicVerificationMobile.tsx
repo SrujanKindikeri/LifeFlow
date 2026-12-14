@@ -300,52 +300,77 @@ export function StudentAcademicVerificationSection({
           </View>
         ) : null}
 
-        <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-          <Button
-            title="Upload Photo"
-            variant="secondary"
-            loading={uploading}
-            onPress={() => void handleUploadPhoto()}
-            style={{ flex: 1 }}
-          />
-          <Button
-            title={overallStatus === 'changes_requested' ? 'Resubmit' : 'Submit Verification'}
-            loading={submitting}
-            onPress={() => void handleSubmitVerification()}
-            style={{ flex: 1 }}
-          />
-        </View>
+        {(() => {
+          const isProfileLocked =
+            typeof (overview?.profile as { profileLocked?: boolean } | undefined)?.profileLocked === 'boolean'
+              ? Boolean((overview?.profile as { profileLocked?: boolean }).profileLocked)
+              : overallStatus !== 'not_submitted'
+          return !isProfileLocked
+        })() ? (
+          <>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+              <Button
+                title="Upload Photo"
+                variant="secondary"
+                loading={uploading}
+                onPress={() => void handleUploadPhoto()}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Submit Verification"
+                loading={submitting}
+                onPress={() => void handleSubmitVerification()}
+                style={{ flex: 1 }}
+              />
+            </View>
 
-        <View style={{ marginTop: 12, gap: 8 }}>
-          <Text style={[styles.meta, { color: palette.textMuted, fontWeight: '700' }]}>
-            Upload Academic Document ({docType.replace(/_/g, ' ')})
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            {(['resume', 'marksheet', 'certificate', 'id_card_front', 'other'] as const).map((t) => (
-              <TouchableOpacity
-                key={t}
-                onPress={() => setDocType(t)}
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: docType === t ? palette.accent : palette.border,
-                    backgroundColor: docType === t ? palette.accent : palette.surface,
-                  },
-                ]}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '700', color: docType === t ? '#fff' : palette.text }}>
-                  {t.replace(/_/g, ' ')}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-          <Button
-            title="Choose & Upload Document"
-            variant="secondary"
-            loading={uploading}
-            onPress={() => void handleUploadDoc()}
-          />
-        </View>
+            <View style={{ marginTop: 12, gap: 8 }}>
+              <Text style={[styles.meta, { color: palette.textMuted, fontWeight: '700' }]}>
+                Upload Academic Document ({docType.replace(/_/g, ' ')})
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {(['resume', 'marksheet', 'certificate', 'id_card_front', 'other'] as const).map((t) => (
+                  <TouchableOpacity
+                    key={t}
+                    onPress={() => setDocType(t)}
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: docType === t ? palette.accent : palette.border,
+                        backgroundColor: docType === t ? palette.accent : palette.surface,
+                      },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: docType === t ? '#fff' : palette.text }}>
+                      {t.replace(/_/g, ' ')}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              <Button
+                title="Choose & Upload Document"
+                variant="secondary"
+                loading={uploading}
+                onPress={() => void handleUploadDoc()}
+              />
+            </View>
+          </>
+        ) : (
+          <View
+            style={{
+              marginTop: 12,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.surface,
+            }}
+          >
+            <Text style={[styles.meta, { color: palette.textMuted }]}>
+              Uploads are locked after submission. Use a time-limited email invitation link sent by an administrator if updates are requested.
+            </Text>
+          </View>
+        )}
       </GlassCard>
 
       <SectionHeader title={`Uploaded Documents (${docs.length})`} />
@@ -449,19 +474,21 @@ export function StudentAcademicVerificationSection({
 
       <Modal visible={Boolean(previewModal)} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+          <View style={[styles.modalCard, { backgroundColor: '#FFFFFF', borderColor: '#E5E7EB' }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]} numberOfLines={1}>
+              <Text style={[styles.cardTitle, { color: '#111827', flex: 1 }]} numberOfLines={1}>
                 {previewModal?.title}
               </Text>
               <TouchableOpacity onPress={() => setPreviewModal(null)}>
-                <Ionicons name="close" size={22} color={palette.text} />
+                <Ionicons name="close" size={22} color="#2563EB" />
               </TouchableOpacity>
             </View>
             {previewModal?.dataUri ? (
-              <Image source={{ uri: previewModal.dataUri }} style={styles.fullPreviewImage} resizeMode="contain" />
+              <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 6 }}>
+                <Image source={{ uri: previewModal.dataUri }} style={styles.fullPreviewImage} resizeMode="contain" />
+              </View>
             ) : null}
-            <Text style={[styles.meta, { color: palette.textMuted }]}>{previewModal?.filename}</Text>
+            <Text style={[styles.meta, { color: '#6B7280' }]}>{previewModal?.filename}</Text>
           </View>
         </View>
       </Modal>
@@ -844,19 +871,21 @@ export function AdminAcademicVerificationSection() {
 
       <Modal visible={Boolean(previewModal)} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+          <View style={[styles.modalCard, { backgroundColor: '#FFFFFF', borderColor: '#E5E7EB' }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]} numberOfLines={1}>
+              <Text style={[styles.cardTitle, { color: '#111827', flex: 1 }]} numberOfLines={1}>
                 {previewModal?.title}
               </Text>
               <TouchableOpacity onPress={() => setPreviewModal(null)}>
-                <Ionicons name="close" size={22} color={palette.text} />
+                <Ionicons name="close" size={22} color="#2563EB" />
               </TouchableOpacity>
             </View>
             {previewModal?.dataUri ? (
-              <Image source={{ uri: previewModal.dataUri }} style={styles.fullPreviewImage} resizeMode="contain" />
+              <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 10, padding: 6 }}>
+                <Image source={{ uri: previewModal.dataUri }} style={styles.fullPreviewImage} resizeMode="contain" />
+              </View>
             ) : null}
-            <Text style={[styles.meta, { color: palette.textMuted }]}>{previewModal?.filename}</Text>
+            <Text style={[styles.meta, { color: '#6B7280' }]}>{previewModal?.filename}</Text>
           </View>
         </View>
       </Modal>

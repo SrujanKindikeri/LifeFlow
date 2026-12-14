@@ -27,11 +27,17 @@ import type { VerificationPageData }             from './page'
 
 const DOCUMENT_LABELS: Record<string, string> = {
   resume_cv:            'Résumé / CV',
+  profile_photo:        'Profile Photo',
   student_id_front:     'Student ID Card (Front)',
   student_id_back:      'Student ID Card (Back)',
   marksheet_latest:     'Latest Mark Sheet',
   marksheet_all:        'All Mark Sheets',
+  marksheet_10th:       '10th Marksheet',
+  marksheet_12th:       '12th Marksheet',
+  marksheet_semester:   'Semester Marksheet',
   bonafide_certificate: 'Bonafide Certificate',
+  degree_certificate:   'Degree / Bonafide Certificate',
+  other:                'Other Supporting Document',
 }
 
 function labelDocument(code: string): string {
@@ -71,7 +77,10 @@ interface FileState {
 export default function VerificationForm({ data }: { data: VerificationPageData }) {
   const {
     requestId,
+    requestReference,
+    expiresAtDisplay,
     studentName,
+    lifeFlowId,
     universityName,
     degree,
     department,
@@ -208,9 +217,9 @@ export default function VerificationForm({ data }: { data: VerificationPageData 
         URL.revokeObjectURL(prev.previewUrl)
       }
 
-      // Create a preview URL for images
+      // Create a preview URL for images and PDFs
       let previewUrl: string | null = null
-      if (file.type.startsWith('image/')) {
+      if (file.type.startsWith('image/') || file.type === 'application/pdf') {
         previewUrl = URL.createObjectURL(file)
       }
 
@@ -307,32 +316,49 @@ export default function VerificationForm({ data }: { data: VerificationPageData 
       {/* Card header */}
       <div
         className="px-6 py-5"
-        style={{ borderBottom: '1px solid rgba(0,0,0,0.07)' }}
+        style={{ borderBottom: '1px solid #E5E7EB', background: '#F8FAFC' }}
       >
-        <p style={{ fontSize: 11, fontWeight: 600, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 4px' }}>
-          Academic Verification
-        </p>
+        <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+          <p style={{ fontSize: 11, fontWeight: 700, color: '#2563EB', textTransform: 'uppercase', letterSpacing: '0.07em', margin: 0 }}>
+            Academic Verification
+          </p>
+          <span style={{ fontSize: 11, fontWeight: 600, color: '#475569', fontFamily: 'monospace', background: '#FFFFFF', border: '1px solid #E5E7EB', borderRadius: 6, padding: '2px 8px' }}>
+            {requestReference}
+          </span>
+        </div>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: '#111827', margin: 0, lineHeight: 1.3 }}>
           {studentName ? `Hi ${studentName.split(' ')[0]},` : 'Complete Your Verification'}
         </h1>
-        <p style={{ fontSize: 14, color: '#6b7280', margin: '6px 0 0', lineHeight: 1.5 }}>
-          Please complete the form below to verify your academic profile.
+        <p style={{ fontSize: 13.5, color: '#6B7280', margin: '6px 0 0', lineHeight: 1.5 }}>
+          Upload the requested documents below without signing in. Link expires {expiresAtDisplay}.
         </p>
       </div>
 
       <div className="px-6 py-6 flex flex-col gap-6">
 
         {/* Student details (read-only) */}
-        {(universityName || degree || department) && (
+        {(studentName || lifeFlowId || universityName || degree || department) && (
           <section
             className="rounded-xl p-4"
-            style={{ background: '#f8fafc', border: '1px solid #e2e8f0' }}
+            style={{ background: '#F8FAFC', border: '1px solid #E5E7EB' }}
             aria-label="Student details"
           >
-            <p style={{ fontSize: 11, fontWeight: 600, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 10px' }}>
-              Your Profile
+            <p style={{ fontSize: 11, fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.07em', margin: '0 0 10px' }}>
+              Student Identification
             </p>
             <div className="flex flex-col gap-2">
+              {studentName && (
+                <div className="flex justify-between items-start gap-4">
+                  <span style={{ fontSize: 12, color: '#6B7280', flexShrink: 0 }}>Student</span>
+                  <span style={{ fontSize: 13, color: '#111827', fontWeight: 600, textAlign: 'right' }}>{studentName}</span>
+                </div>
+              )}
+              {lifeFlowId && (
+                <div className="flex justify-between items-start gap-4">
+                  <span style={{ fontSize: 12, color: '#6B7280', flexShrink: 0 }}>LifeFlow ID</span>
+                  <span style={{ fontSize: 12.5, color: '#111827', fontWeight: 600, fontFamily: 'monospace', textAlign: 'right' }}>{lifeFlowId}</span>
+                </div>
+              )}
               {universityName && (
                 <div className="flex justify-between items-start gap-4">
                   <span style={{ fontSize: 12, color: '#9ca3af', flexShrink: 0 }}>University</span>
@@ -489,20 +515,33 @@ export default function VerificationForm({ data }: { data: VerificationPageData 
                           background:   '#fafafa',
                         }}
                       >
-                        {/* Image thumbnail preview */}
-                        {state.previewUrl && (
+                        {/* Image thumbnail preview or PDF preview link */}
+                        {state.previewUrl && state.file.type.startsWith('image/') && (
                           <div style={{ padding: '8px 12px', borderBottom: '1px solid #f3f4f6' }}>
                             <img
                               src={state.previewUrl}
                               alt={`Preview of ${labelDocument(documentType)}`}
                               style={{
-                                maxHeight:    120,
+                                maxHeight:    140,
                                 maxWidth:     '100%',
                                 borderRadius: 4,
                                 objectFit:    'contain',
                                 display:      'block',
                               }}
                             />
+                          </div>
+                        )}
+                        {state.previewUrl && state.file.type === 'application/pdf' && (
+                          <div style={{ padding: '8px 12px', borderBottom: '1px solid #f3f4f6', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <span style={{ fontSize: 12, color: '#475569' }}>PDF document ready</span>
+                            <a
+                              href={state.previewUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ fontSize: 12, fontWeight: 600, color: '#2563EB', textDecoration: 'underline' }}
+                            >
+                              Preview PDF
+                            </a>
                           </div>
                         )}
 

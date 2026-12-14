@@ -27,6 +27,7 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassInput, GlassTextarea } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
+import { SendVerificationRequestModal } from './SendVerificationRequestModal'
 
 interface CorrectionItem {
   targetType?: 'field' | 'document'
@@ -208,6 +209,7 @@ export function AcademicVerificationClient() {
   const [reviewMode, setReviewMode] = useState<'none' | 'changes' | 'reject'>('none')
   const [internalNotes, setInternalNotes] = useState('')
   const [decisionReason, setDecisionReason] = useState('')
+  const [sendReqOpen, setSendReqOpen] = useState(false)
   const [corrections, setCorrections] = useState<CorrectionItem[]>([
     { field: 'id_card_front', label: 'Document: Student ID Card (Front)', reason: '', instruction: '', additionalNotes: '' },
   ])
@@ -466,9 +468,14 @@ export function AcademicVerificationClient() {
             <option value="name">Sort: Student Name</option>
           </select>
         </div>
-        <GlassButton size="sm" variant="secondary" icon={<RefreshCw size={13} />} onClick={() => void loadQueue()}>
-          Refresh
-        </GlassButton>
+        <div className="flex items-center gap-2">
+          <GlassButton size="sm" variant="primary" icon={<Plus size={13} />} onClick={() => setSendReqOpen(true)}>
+            Send Verification Request
+          </GlassButton>
+          <GlassButton size="sm" variant="secondary" icon={<RefreshCw size={13} />} onClick={() => void loadQueue()}>
+            Refresh
+          </GlassButton>
+        </div>
       </div>
 
       {/* Queue Table */}
@@ -994,6 +1001,21 @@ export function AcademicVerificationClient() {
           </div>
         )}
       </Modal>
+
+      <SendVerificationRequestModal
+        isOpen={sendReqOpen}
+        onClose={() => setSendReqOpen(false)}
+        students={profiles.map((p) => ({
+          _id: p._id,
+          lifeFlowId: p.lifeFlowId,
+          fullName: p.fullName,
+          email: p.email ?? null,
+        }))}
+        onSuccess={(msg) => {
+          success(msg)
+          void loadQueue()
+        }}
+      />
     </div>
   )
 }

@@ -42,15 +42,28 @@ import logger                                      from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
 
-// Statuses that mean "there is already an active request in progress"
+// Statuses that mean "there is already an open invitation link waiting for student submission"
+const ALLOWED_REQUEST_DOCS = new Set([
+  'resume_cv',
+  'profile_photo',
+  'student_id_front',
+  'student_id_back',
+  'marksheet_10th',
+  'marksheet_12th',
+  'marksheet_semester',
+  'marksheet_latest',
+  'marksheet_all',
+  'bonafide_certificate',
+  'degree_certificate',
+  'other',
+])
+
 const ACTIVE_STATUSES: VerificationRequestStatus[] = [
   'request_sent',
   'email_delivery_unconfirmed',
   'email_delivered',
   'link_opened',
   'in_progress',
-  'submitted_pending_review',
-  'under_review',
 ]
 
 // ── GET — list all verification requests for a profile ────────────────────────
@@ -72,6 +85,17 @@ export async function GET(
     }
 
     await connectDB()
+
+    // Auto-expire any active requests whose expiresAt has passed (keeps profile status unchanged)
+    const now = new Date()
+    await VerificationRequest.updateMany(
+      {
+        profileId,
+        status: { $in: ACTIVE_STATUSES },
+        expiresAt: { $ne: null, $lte: now },
+      },
+      { $set: { status: 'expired', expiredAt: now } },
+    )
 
     // ── a) Sync request statuses with recorded email delivery outcomes ─────
     // Requests parked at request_sent / email_delivery_unconfirmed move to
@@ -123,8 +147,49 @@ export async function POST(
     const adminInstructions     = typeof body.adminInstructions === 'string'
       ? body.adminInstructions.trim().slice(0, 2000)
       : ''
+    const replaceExisting = Boolean(body.replaceExisting)
+
+    if (body.expiryHours !== undefined) {
+      const parsedHours = Number(body.expiryHours)
+      if (!Number.isFinite(parsedHours) || parsedHours < 0.5 || parsedHours > 168) {
+        return NextResponse.json(
+          { error: { code: 'INVALID_EXPIRY', message: 'Expiry duration must be between 0.5 and 168 hours.' } },
+          { status: 400 },
+        )
+      }
+    }
+    const rawExpiryHours = Number(body.expiryHours ?? 6)
+    const expiryHours = Number.isFinite(rawExpiryHours) ? Math.min(168, Math.max(0.5, rawExpiryHours)) : 6
+    const linkMode = body.linkMode === 'reverify' ? 'reverify' : 'verify'
+
+    const cleanDocs = requiredDocuments.slice(0, 20).map((d) => String(d).trim()).filter(Boolean)
+    const invalidDocs = cleanDocs.filter((d) => !ALLOWED_REQUEST_DOCS.has(d))
+    if (invalidDocs.length > 0) {
+      return NextResponse.json(
+        { error: { code: 'INVALID_DOCUMENTS', message: `Invalid document selection: ${invalidDocs.join(', ')}` } },
+        { status: 400 },
+      )
+    }
+    const cleanFields = filterSafeProfileFields(requiredProfileFields)
+    if (cleanDocs.length === 0 && cleanFields.length === 0) {
+      return NextResponse.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Select at least one document or academic profile field.' } },
+        { status: 400 },
+      )
+    }
 
     await connectDB()
+
+    // Auto-expire any stale active requests whose expiresAt has passed
+    const now = new Date()
+    await VerificationRequest.updateMany(
+      {
+        profileId: new mongoose.Types.ObjectId(profileId),
+        status: { $in: ACTIVE_STATUSES },
+        expiresAt: { $ne: null, $lte: now },
+      },
+      { $set: { status: 'expired', expiredAt: now } },
+    )
 
     // ── a) Load profile ────────────────────────────────────────────────────
     const profile = await AcademicProfile.findById(profileId)
@@ -143,6 +208,14 @@ export async function POST(
       )
     }
 
+    const userDoc = await User.findById(profile.userId).select('name email').lean<{ name?: string; email?: string } | null>()
+    if (!userDoc?.email?.trim()) {
+      return NextResponse.json(
+        { error: { code: 'STUDENT_EMAIL_MISSING', message: 'Student email address is missing.' } },
+        { status: 400 },
+      )
+    }
+
     // ── b) Check for existing active request ──────────────────────────────
     const existingActive = await VerificationRequest.findOne({
       profileId: new mongoose.Types.ObjectId(profileId),
@@ -150,21 +223,37 @@ export async function POST(
     }).select('_id status').lean<{ _id: mongoose.Types.ObjectId; status: string } | null>()
 
     if (existingActive) {
-      return NextResponse.json(
-        {
-          code:              'ACTIVE_REQUEST_EXISTS',
-          existingRequestId: String(existingActive._id),
-          status:            existingActive.status,
-        },
-        { status: 409 },
-      )
+      if (replaceExisting) {
+        await VerificationRequest.updateMany(
+          { profileId: new mongoose.Types.ObjectId(profileId), status: { $in: ACTIVE_STATUSES } },
+          { $set: { status: 'revoked', revokedAt: now, revokedByAdminId: admin.adminId } },
+        )
+        await VerificationToken.updateMany(
+          { requestId: existingActive._id, consumed: false, revoked: false },
+          { $set: { revoked: true, revokedAt: now } },
+        )
+      } else {
+        return NextResponse.json(
+          {
+            code:              'ACTIVE_REQUEST_EXISTS',
+            existingRequestId: String(existingActive._id),
+            status:            existingActive.status,
+            error: {
+              code: 'ACTIVE_REQUEST_EXISTS',
+              message: 'An active verification request already exists for this student. Revoke it or replace it to send a new link.',
+            },
+          },
+          { status: 409 },
+        )
+      }
     }
 
     // ── c) Create VerificationRequest ─────────────────────────────────────
     // requiredProfileFields is replayed onto AcademicProfile by the PUBLIC
     // submit route — only allow-listed field names may ever be stored here.
-    const cleanDocs    = requiredDocuments.slice(0, 20).map(String)
-    const cleanFields  = filterSafeProfileFields(requiredProfileFields)
+
+    const { rawToken, tokenHash } = generateVerificationRequestToken()
+    const expiresAt = computeTokenExpiry(undefined, expiryHours)
 
     const verRequest = await VerificationRequest.create({
       userId:               profile.userId,
@@ -175,11 +264,8 @@ export async function POST(
       status:               'request_sent',
       assignedAdminId:      admin.adminId,
       attemptCount:         1,
+      expiresAt,
     })
-
-    // ── d) Generate token (store only hash + expiry) ───────────────────────
-    const { rawToken, tokenHash } = generateVerificationRequestToken()
-    const expiresAt = computeTokenExpiry()
 
     await VerificationToken.create({
       requestId: verRequest._id,
@@ -192,13 +278,9 @@ export async function POST(
     const appBaseUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://app.lifeflow.in'
 
     // Resolve student name from User if profile.fullName is empty
-    let studentName = profile.fullName
-    if (!studentName) {
-      const userDoc = await User.findById(profile.userId).select('name').lean<{ name: string } | null>()
-      studentName = userDoc?.name ?? ''
-    }
+    const studentName = profile.fullName || userDoc.name || ''
 
-    let emailResult: { ok: boolean; status: string; error?: string } = {
+    let emailResult: { ok: boolean; status: string; errorCode?: string; error?: string } = {
       ok: false, status: 'not_attempted',
     }
     try {
@@ -214,6 +296,8 @@ export async function POST(
         requiredProfileFields: cleanFields,
         adminInstructions,
         appBaseUrl,
+        expiresAt,
+        linkMode,
       })
     } catch (emailErr) {
       logger.error('[verification-request] Email send threw unexpectedly', {
@@ -231,19 +315,30 @@ export async function POST(
         { _id: verRequest._id },
         { $set: { emailSentAt: new Date() } },
       )
+      await syncVerificationRequestEmailStatus(verRequest._id)
+    } else {
+      await VerificationRequest.updateOne(
+        { _id: verRequest._id },
+        { $set: { status: 'email_delivery_unconfirmed' } },
+      )
+      await VerificationToken.updateOne(
+        { requestId: verRequest._id },
+        { $set: { revoked: true, revokedAt: new Date() } },
+      )
+      return NextResponse.json(
+        {
+          error: {
+            code: emailResult.errorCode || 'EMAIL_DELIVERY_FAILED',
+            message: emailResult.error || 'Email delivery failed; please retry.',
+          },
+          requestId: String(verRequest._id),
+          emailStatus: 'failed',
+        },
+        { status: 502 },
+      )
     }
-    await syncVerificationRequestEmailStatus(verRequest._id)
 
-    // ── g) Update AcademicProfile.verificationStatus → 'pending' ─────────
-    await AcademicProfile.findByIdAndUpdate(profileId, {
-      $set: {
-        verificationStatus:          'pending',
-        verificationStatusUpdatedAt: new Date(),
-        verificationReviewedBy:      admin.adminId,
-        verificationNote:            null,
-      },
-    })
-
+    // Keep AcademicProfile.verificationStatus unchanged until the student actually submits!
     // ── h) In-app notification for student (non-fatal) ────────────────────
     try {
       await createNotificationForUser({

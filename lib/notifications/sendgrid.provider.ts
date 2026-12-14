@@ -44,9 +44,11 @@ export class SendGridProvider implements NotificationProvider {
         subject: message.subject,
         text:    message.text,
         html:    message.html,
+        ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+        ...(message.headers ? { headers: message.headers } : {}),
       })
 
-      return { ok: true }
+      return { ok: true, provider: 'sendgrid' }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       logger.error('[SendGrid] Send failed', { to: message.to, errorMessage: msg })

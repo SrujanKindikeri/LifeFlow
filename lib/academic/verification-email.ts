@@ -369,6 +369,201 @@ export async function retryDelivery(
   }
 }
 
+export interface SendReuploadEmailInput {
+  userId: mongoose.Types.ObjectId | string
+  profileId: mongoose.Types.ObjectId | string
+  adminName: string
+  reason: string
+  requiredDocuments: string[]
+  idempotencyKey: string
+}
+
+export async function sendReuploadRequestEmail(
+  input: SendReuploadEmailInput,
+): Promise<SendEmailResult> {
+  await connectDB()
+
+  const userId = String(input.userId)
+  const user = await User.findById(userId)
+    .select('email name emailVerified accountStatus')
+    .lean<{ email: string; name: string; emailVerified?: boolean; accountStatus?: string } | null>()
+
+  if (!user || !user.email) {
+    logger.warn('[verification-email] User not found, skipping re-upload email', { userId })
+    return { deliveryId: null, ok: false, status: 'failed', error: 'User not found' }
+  }
+
+  const subject = 'Action Required – Re-upload Your Academic Documents'
+  const maskedEmail = maskEmail(user.email)
+
+  const existing = await AcademicEmailDelivery.findOne({
+    idempotencyKey: input.idempotencyKey,
+  })
+    .select('_id status lastError')
+    .lean<{ _id: mongoose.Types.ObjectId; status: string; lastError?: string } | null>()
+
+  if (existing) {
+    return {
+      deliveryId: String(existing._id),
+      ok: existing.status === 'sent' || existing.status === 'delivered',
+      status: existing.status,
+      ...(existing.lastError ? { error: existing.lastError } : {}),
+    }
+  }
+
+  const deliveryDoc = await AcademicEmailDelivery.create({
+    userId: input.userId,
+    profileId: input.profileId,
+    notificationType: 'academic_reupload_request' as AcademicNotificationType,
+    recipientEmailMasked: maskedEmail,
+    emailSubject: subject,
+    idempotencyKey: input.idempotencyKey,
+    status: 'queued',
+    queuedAt: new Date(),
+    maxAttempts: 5,
+  })
+
+  const deliveryId = String(deliveryDoc._id)
+
+  if (!user.emailVerified) {
+    const errMsg = 'Student email address is not verified.'
+    await AcademicEmailDelivery.updateOne(
+      { _id: deliveryDoc._id },
+      {
+        $set: {
+          status: 'failed',
+          lastAttemptAt: new Date(),
+          attemptCount: 1,
+          lastError: errMsg,
+        },
+        $push: {
+          attemptHistory: {
+            attemptNumber: 1,
+            timestamp: new Date(),
+            status: 'failed',
+            errorMessage: errMsg,
+          },
+        },
+      },
+    )
+    return { deliveryId, ok: false, status: 'failed', error: errMsg }
+  }
+
+  const appBase = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/$/, '')
+  const uploadUrl = `${appBase}/app/academic?tab=profile#academic-verification`
+  const docsListText =
+    input.requiredDocuments.length > 0
+      ? input.requiredDocuments.map((d, i) => `${i + 1}. ${d}`).join('\n')
+      : 'All required academic verification documents'
+
+  const text = [
+    `Hello ${user.name || 'Student'},`,
+    '',
+    'Your academic verification documents need to be uploaded again.',
+    '',
+    'Our verification team has requested a fresh submission of your academic documents.',
+    '',
+    'Reason:',
+    input.reason,
+    '',
+    'Documents required:',
+    docsListText,
+    '',
+    'Please sign in to your LifeFlow account and open Academic Hub → Profile / Academic Verification to upload the requested documents:',
+    uploadUrl,
+    '',
+    'Please complete the submission as soon as possible.',
+    '',
+    'Regards,',
+    'LifeFlow Academic Verification Team',
+  ].join('\n')
+
+  await AcademicEmailDelivery.updateOne(
+    { _id: deliveryDoc._id },
+    { $set: { status: 'sending', lastAttemptAt: new Date(), attemptCount: 1 } },
+  )
+
+  try {
+    const provider = await getNotificationService()
+    const result = await provider.send({
+      to: user.email,
+      subject,
+      text,
+    })
+
+    if (result.ok) {
+      await AcademicEmailDelivery.updateOne(
+        { _id: deliveryDoc._id },
+        {
+          $set: {
+            status: 'sent',
+            sentAt: new Date(),
+            providerMessageId: result.messageId ?? null,
+            lastError: null,
+          },
+          $push: {
+            attemptHistory: {
+              attemptNumber: 1,
+              timestamp: new Date(),
+              status: 'sent',
+              providerMessageId: result.messageId ?? null,
+              errorMessage: null,
+            },
+          },
+        },
+      )
+      return { deliveryId, ok: true, status: 'sent' }
+    } else {
+      const safeError = sanitizeError(result.error ?? 'Unknown error')
+      const isPermanent =
+        result.errorCategory === 'permanent' ||
+        result.errorCategory === 'validation' ||
+        result.errorCategory === 'auth'
+      const nextRetry = isPermanent ? null : computeNextRetry(1)
+      await AcademicEmailDelivery.updateOne(
+        { _id: deliveryDoc._id },
+        {
+          $set: {
+            status: isPermanent ? 'failed' : 'retrying',
+            lastError: safeError,
+            nextRetryAt: nextRetry,
+          },
+          $push: {
+            attemptHistory: {
+              attemptNumber: 1,
+              timestamp: new Date(),
+              status: isPermanent ? 'failed' : 'retrying',
+              errorMessage: safeError,
+            },
+          },
+        },
+      )
+      return { deliveryId, ok: false, status: isPermanent ? 'failed' : 'retrying', error: safeError }
+    }
+  } catch (err) {
+    const safeError = sanitizeError(err instanceof Error ? err.message : String(err))
+    await AcademicEmailDelivery.updateOne(
+      { _id: deliveryDoc._id },
+      {
+        $set: {
+          status: 'retrying',
+          lastError: safeError,
+          nextRetryAt: computeNextRetry(1),
+        },
+        $push: {
+          attemptHistory: {
+            attemptNumber: 1,
+            timestamp: new Date(),
+            status: 'retrying',
+            errorMessage: safeError,
+          },
+        },
+      },
+    )
+    return { deliveryId, ok: false, status: 'retrying', error: safeError }
+  }
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function computeNextRetry(attemptNumber: number): Date {

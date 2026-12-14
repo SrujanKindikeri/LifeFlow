@@ -17,27 +17,12 @@ interface Props {
 
 function buildDefaultSubject(record: MoneyRecordData): string {
   const totalMinor = record.totalAmountMinor ?? record.originalAmountMinor
-  const formattedRemaining = formatPaiseDisplay(record.remainingMinor, record.currency)
   const formattedTotal = formatPaiseDisplay(totalMinor, record.currency)
-  if (record.status === 'paid') {
-    return `Money Tracker Summary: ${record.reason} (${formattedTotal} Settled)`
-  }
-  return record.direction === 'given'
-    ? `Friendly Reminder: ${formattedRemaining} remaining for ${record.reason}`
-    : `Payment Update: ${formattedRemaining} remaining for ${record.reason}`
+  return `Transaction Details: ${record.reason} (${formattedTotal})`
 }
 
 function buildDefaultMessage(record: MoneyRecordData): string {
-  const totalMinor = record.totalAmountMinor ?? record.originalAmountMinor
-  const formattedTotal = formatPaiseDisplay(totalMinor, record.currency)
-  const formattedPaid = formatPaiseDisplay(record.paidMinor, record.currency)
-  const formattedRemaining = formatPaiseDisplay(record.remainingMinor, record.currency)
-  const dueLine = record.dueDate ? `\nDue Date: ${shortDate(record.dueDate)}` : ''
-
-  if (record.direction === 'given') {
-    return `Hi ${record.person.name},\n\nSharing a quick update on "${record.reason}" (${shortDate(record.givenDate)}).\nTotal: ${formattedTotal} · Paid: ${formattedPaid} · Remaining: ${formattedRemaining}${dueLine}\n\nThank you!`
-  }
-  return `Hi ${record.person.name},\n\nSharing a quick update regarding "${record.reason}" (${shortDate(record.givenDate)}).\nTotal: ${formattedTotal} · Paid: ${formattedPaid} · Remaining: ${formattedRemaining}${dueLine}\n\nThank you!`
+  return `Hi ${record.person.name},\n\nSharing the details for "${record.reason}".\n\nThank you!`
 }
 
 export function SendMoneyEmailModal({ isOpen, onClose, record }: Props) {
@@ -45,15 +30,22 @@ export function SendMoneyEmailModal({ isOpen, onClose, record }: Props) {
   const [recipientEmail, setRecipientEmail] = useState(record.person.email ?? '')
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')
+  const [includeNotes, setIncludeNotes] = useState(false)
   const [sending, setSending] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [idempotencyKey, setIdempotencyKey] = useState('')
+
+  const totalMinor = record.totalAmountMinor ?? record.originalAmountMinor
+  const categoryLabel =
+    (record as MoneyRecordData & { category?: string }).category ||
+    (record.direction === 'given' ? 'Money Lent' : 'Money Borrowed')
 
   useEffect(() => {
     if (!isOpen) return
     setRecipientEmail(record.person.email ?? '')
     setSubject(buildDefaultSubject(record))
     setMessage(buildDefaultMessage(record))
+    setIncludeNotes(false)
     setSubmitError(null)
     setIdempotencyKey(
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -90,6 +82,7 @@ export function SendMoneyEmailModal({ isOpen, onClose, record }: Props) {
           recipientEmail: cleanEmail,
           subject: subject.trim(),
           message: message.trim(),
+          includeNotes,
           idempotencyKey,
         }),
       })
@@ -112,16 +105,37 @@ export function SendMoneyEmailModal({ isOpen, onClose, record }: Props) {
   }
 
   return (
-    <Modal isOpen={isOpen} onClose={() => { if (!sending) onClose() }} title="Send Money Tracker Email" size="md">
+    <Modal isOpen={isOpen} onClose={() => { if (!sending) onClose() }} title="Email Preview — Selected Transaction" size="md">
       <form onSubmit={handleSend} className="space-y-4">
         <div
-          className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs"
+          className="rounded-xl p-3.5 text-xs space-y-1.5"
           style={{ background: 'var(--glass-subtle)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
         >
-          <Mail size={14} className="shrink-0" style={{ color: 'var(--accent)' }} />
-          <span>
-            Review the details below before sending to <strong>{record.person.name}</strong>.
-          </span>
+          <div className="flex items-center gap-2 font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <Mail size={14} className="shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>Only this transaction&apos;s details will be sent</span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1">
+            <span><strong>Title:</strong> {record.reason}</span>
+            <span><strong>Amount:</strong> {formatPaiseDisplay(totalMinor, record.currency)} ({record.currency})</span>
+            <span><strong>Date:</strong> {shortDate(record.givenDate)}</span>
+            <span><strong>Category:</strong> {categoryLabel}</span>
+            {record.paidMinor > 0 && (
+              <span><strong>Remaining:</strong> {formatPaiseDisplay(record.remainingMinor, record.currency)}</span>
+            )}
+          </div>
+          {record.note?.trim() && (
+            <label className="flex items-center gap-2 pt-1.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeNotes}
+                disabled={sending}
+                onChange={(e) => setIncludeNotes(e.target.checked)}
+                className="rounded border-gray-300"
+              />
+              <span>Include notes ({record.note.trim()})</span>
+            </label>
+          )}
         </div>
 
         <GlassInput

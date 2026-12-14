@@ -36,7 +36,6 @@ import {
 } from '@/lib/moneyCalculator'
 import { resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
 import {
-  dispatchMoneyEventNotification,
   getLatestMoneyNotificationStatuses,
   type EntityNotificationStatus,
 } from '@/lib/moneyNotifications'
@@ -258,27 +257,7 @@ export async function POST(
       console.error('[add-amount POST] notification error', notifErr)
     }
 
-    let notification = null
-    if (updated.personId) {
-      const addedSub = (updated.additionalAmounts ?? [])[(updated.additionalAmounts ?? []).length - 1]
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: updated.personId,
-        eventType: 'expense_updated',
-        entityType: 'money_record',
-        entityId: recordId,
-        description: `${updated.reason} (+ ${reason})`,
-        amountFormatted: newTotalStr,
-        currency: updated.currency,
-        paymentStatusLabel: updated.status === 'paid' ? 'Paid' : updated.status === 'overdue' ? 'Overdue' : updated.status === 'partially_paid' ? 'Partially Paid' : 'Pending',
-        detailNote: `Added ${amountStr}. Total is now ${newTotalStr}.`,
-        dedupKey: `${userId}:MONEY_ADD:${recordId}:${idempotencyKey ?? addedSub?._id?.toString() ?? Date.now()}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
+    // Emails are strictly user-controlled; never send automatically when adding an amount.
     const notifMap = await getLatestMoneyNotificationStatuses(userId, [recordId])
 
     // ── 8. Return updated record ──────────────────────────────────────────────
@@ -290,7 +269,7 @@ export async function POST(
           liveMap,
           notifMap,
         ),
-        notification,
+        notification: null,
       },
       { status: 201 }
     )

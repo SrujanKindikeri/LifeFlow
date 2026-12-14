@@ -25,7 +25,6 @@ import { moneyRecordSchema } from '@/lib/validations'
 import { calcBalance, formatPaise, rupeesToPaise } from '@/lib/moneyCalculator'
 import { resolveOwnedPerson, resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
 import {
-  dispatchMoneyEventNotification,
   getLatestMoneyNotificationStatuses,
   type EntityNotificationStatus,
 } from '@/lib/moneyNotifications'
@@ -231,34 +230,11 @@ export async function POST(req: NextRequest) {
       status: 'pending',
     })
 
-    // Non-fatal ID-based notification to linked recipient
-    let notification = null
-    if (resolved?.linkedUserId) {
-      const amountFormatted = formatPaise(originalAmountMinor, curr)
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: resolved.person._id,
-        eventType: 'payment_assigned',
-        entityType: 'money_record',
-        entityId: record._id.toString(),
-        description: rest.reason,
-        amountFormatted,
-        currency: curr,
-        paymentStatusLabel: 'Pending',
-        detailNote: rest.direction === 'given'
-          ? `${senderName} recorded lending ${amountFormatted} to you.`
-          : `${senderName} recorded borrowing ${amountFormatted} from you.`,
-        dedupKey: `${userId}:MONEY_PAYMENT_ASSIGNED:${record._id.toString()}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
+    // Emails are strictly user-controlled; never send automatically on record creation.
     return NextResponse.json(
       {
         record: serializeRecord(record as unknown as IMoneyRecord, []),
-        notification,
+        notification: null,
       },
       { status: 201 }
     )

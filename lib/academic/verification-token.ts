@@ -21,8 +21,9 @@ import { generateVerificationToken, hashToken } from '../auth/crypto'
 
 // ── Expiry constant ────────────────────────────────────────────────────────────
 
-/** Token lifetime: 24 hours in milliseconds */
-export const TOKEN_EXPIRY_MS = 24 * 60 * 60 * 1000
+/** Default token lifetime: 6 hours in milliseconds */
+export const DEFAULT_EXPIRY_HOURS = 6
+export const TOKEN_EXPIRY_MS = DEFAULT_EXPIRY_HOURS * 60 * 60 * 1000
 
 // ── Token generation ───────────────────────────────────────────────────────────
 
@@ -63,9 +64,10 @@ export function hashVerificationToken(raw: string | null | undefined): string | 
  *              Override in tests to get a deterministic expiry.
  * @returns   A Date exactly TOKEN_EXPIRY_MS (24 h) in the future.
  */
-export function computeTokenExpiry(now?: Date): Date {
+export function computeTokenExpiry(now?: Date, expiryHours = DEFAULT_EXPIRY_HOURS): Date {
+  const safeHours = Number.isFinite(expiryHours) ? Math.min(168, Math.max(0.5, expiryHours)) : DEFAULT_EXPIRY_HOURS
   const base = now ? now.getTime() : Date.now()
-  return new Date(base + TOKEN_EXPIRY_MS)
+  return new Date(base + safeHours * 60 * 60 * 1000)
 }
 
 // ── Token validation ───────────────────────────────────────────────────────────

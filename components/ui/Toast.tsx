@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { CheckCircle2, XCircle, AlertTriangle, Info, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { extractErrorMessage } from '@/lib/errors/extract-error-message'
 
 type ToastType = 'success' | 'error' | 'warning' | 'info'
 
@@ -59,8 +60,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const toast = useCallback(
     (message: string, type: ToastType = 'info') => {
+      const safeMessage = extractErrorMessage(message, 'Notification')
       const id = Math.random().toString(36).slice(2)
-      setToasts((prev) => [...prev.slice(-3), { id, message, type }])
+      setToasts((prev) => {
+        if (prev.some((t) => t.type === type && t.message === safeMessage)) {
+          return prev
+        }
+        return [...prev.slice(-3), { id, message: safeMessage, type }]
+      })
       setTimeout(() => dismiss(id), 4200)
     },
     [dismiss]

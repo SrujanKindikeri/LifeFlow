@@ -6,11 +6,11 @@
  * Administrators see activity METADATA only — never private note/task content.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Monitor, Smartphone, Tablet, Globe, CheckCircle, XCircle,
   RefreshCw, Layers, Shield, Bell, ShieldAlert,
-  HelpCircle,
+  HelpCircle, Wifi, WifiOff, Pause, Play, LogOut, Activity, Server,
 } from 'lucide-react'
 import {
   AdminCard, SectionHeader, StatCard, ErrorState, LoadingSpinner,
@@ -23,7 +23,17 @@ import { formatRelativeTime } from '@/lib/utils'
 interface ProfileData {
   generatedAt: string
   thresholds: { activeMinutes: number; recentMinutes: number }
-  account: { name: string; email: string; publicId: string; accountStatus: string; createdAt: string }
+  account: {
+    name: string
+    email: string
+    publicId: string
+    accountStatus: string
+    emailVerified?: boolean
+    timezone?: string
+    lastLoginAt?: string | null
+    lastActiveAt?: string | null
+    createdAt: string
+  }
   sessions: SessionItem[]
   activeSessionCount: number
   loginHistory: LoginItem[]
@@ -54,6 +64,22 @@ interface ProfileData {
     failed: number
     pending: number
     deadLetter: number
+    skipped?: number
+    lastSuccessfulEmailAt?: string | null
+    lastSuccessfulPushAt?: string | null
+    preferences?: {
+      pushAndInAppEnabled: boolean
+      emailEnabled: boolean
+      notificationsTested: boolean
+      summaryDeliveryTime: string
+      endOfDayTaskReminderEnabled: boolean
+      endOfDayTaskReminderTime: string
+    }
+    registeredPushDevices?: Array<{
+      id: string
+      providerHost: string
+      createdAt: string | null
+    }>
     items: Array<{
       notificationId: string
       type: string
@@ -64,6 +90,16 @@ interface ProfileData {
       lastAttemptAt: string | null
       sentAt: string | null
     }>
+  }
+  synchronization?: {
+    lastSyncAt: string | null
+    pendingCount: number
+    failedCount: number
+    lastError: string | null
+  }
+  systemHealth?: {
+    schedulerLastRunAt: string | null
+    authErrorsCount: number
   }
   systemIssues?: {
     total: number
@@ -85,6 +121,8 @@ interface ProfileData {
 interface SessionItem {
   sessionId: string; status: string; estimated: boolean
   sessionStartedAt: string | null; lastSeenAt: string | null; lastModule: string | null
+  platform?: string; appVersion?: string | null; currentRoute?: string | null
+  syncStatus?: { lastSyncAt: string | null; pendingCount: number; failedCount: number; lastError: string | null } | null
   browser: string; browserVersion: string; os: string; osVersion: string
   deviceCategory: string; ip: string | null; ipSource: string
   approximateLocation: string | null; revokedAt: string | null; loggedOutAt: string | null
@@ -147,20 +185,79 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
   const [tlModuleFilter, setTlModuleFilter] = useState('all')
   const [tlOutcomeFilter, setTlOutcomeFilter] = useState('all')
   const [tlDateFilter, setTlDateFilter] = useState('')
+  const [livePaused, setLivePaused] = useState(false)
+  const [connState, setConnState] = useState<'live' | 'reconnecting' | 'offline' | 'paused'>('live')
+  const [actionBusy, setActionBusy] = useState<string | null>(null)
+  const [diagCheckResult, setDiagCheckResult] = useState<{
+    checkedAt: string
+    checks: Record<string, boolean | number>
+  } | null>(null)
+  const inFlightRef = useRef(false)
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true); else setLoading(true)
-    setError(null)
+  const load = useCallback(async (mode: 'initial' | 'manual' | 'poll' = 'initial') => {
+    if (inFlightRef.current && mode === 'poll') return
+    inFlightRef.current = true
+    if (mode === 'initial') setLoading(true)
+    if (mode === 'manual') setRefreshing(true)
     try {
-      const res  = await fetch(`/api/admin/user-profile/${encodeURIComponent(publicId)}`)
+      const qs = mode === 'poll' ? '?silent=1' : ''
+      const res  = await fetch(`/api/admin/user-profile/${encodeURIComponent(publicId)}${qs}`, { cache: 'no-store' })
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed to load profile')
       setData(json as ProfileData)
-    } catch (e) { setError(e instanceof Error ? e.message : 'Failed') }
-    finally { setLoading(false); setRefreshing(false) }
-  }, [publicId])
+      setError(null)
+      setConnState(livePaused ? 'paused' : 'live')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed'
+      if (mode === 'initial') setError(msg)
+      setConnState(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting')
+    } finally {
+      inFlightRef.current = false
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [publicId, livePaused])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load('initial') }, [load])
+
+  useEffect(() => {
+    if (livePaused) {
+      setConnState('paused')
+      return
+    }
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void load('poll')
+    }, 8000)
+    return () => clearInterval(timer)
+  }, [livePaused, load])
+
+  const runAdminAction = async (payload: {
+    action: 'revoke_session' | 'force_logout' | 'run_diagnostic_check'
+    sessionId?: string
+    reason?: string
+  }) => {
+    setActionBusy(payload.sessionId ? `revoke:${payload.sessionId}` : payload.action)
+    setDiagBanner(null)
+    try {
+      const res = await fetch(`/api/admin/user-profile/${encodeURIComponent(publicId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error?.message ?? 'Action failed')
+      setDiagBanner(json.message ?? 'Action completed.')
+      if (payload.action === 'run_diagnostic_check' && json.checks) {
+        setDiagCheckResult({ checkedAt: json.checkedAt, checks: json.checks })
+      }
+      await load('manual')
+    } catch (e) {
+      setDiagBanner(e instanceof Error ? e.message : 'Action failed')
+    } finally {
+      setActionBusy(null)
+    }
+  }
 
   const retryNotification = async (notificationId: string) => {
     setRetryingNotifId(notificationId)
@@ -174,7 +271,7 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Retry failed')
       setDiagBanner(json.message ?? 'Notification queued for retry.')
-      await load(true)
+      await load('manual')
     } catch (e) {
       setDiagBanner(e instanceof Error ? e.message : 'Retry failed')
     } finally {
@@ -193,7 +290,7 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Update failed')
       setDiagBanner(`Issue marked as ${status}.`)
-      await load(true)
+      await load('manual')
     } catch (e) {
       setDiagBanner(e instanceof Error ? e.message : 'Failed to update issue')
     }
@@ -217,19 +314,65 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
           <div>
             <h2 className="text-[17px] font-bold" style={{ color: 'var(--text-primary)' }}>{account.name}</h2>
             <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-              {account.email} · {account.publicId}
+              {account.email} · {account.publicId} · {account.emailVerified ? 'Email verified' : 'Email unverified'} · {account.timezone || 'UTC'}
+            </p>
+            <p className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
+              Last login: {account.lastLoginAt ? formatRelativeTime(account.lastLoginAt) : 'No recorded login'} · Last active: {account.lastActiveAt ? formatRelativeTime(account.lastActiveAt) : 'No heartbeat'}
             </p>
           </div>
           <StatusBadge status={account.accountStatus} />
         </div>
-        <div className="flex gap-2 items-center">
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Joined {formatRelativeTime(account.createdAt)}
+        <div className="flex gap-2 items-center flex-wrap">
+          <span
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10.5px] font-semibold"
+            style={{
+              background: connState === 'live' ? 'var(--success-dim)' : connState === 'reconnecting' ? 'var(--warning-dim)' : 'rgba(148,163,184,0.16)',
+              color: connState === 'live' ? 'var(--success-text)' : connState === 'reconnecting' ? 'var(--warning-text)' : 'var(--text-muted)',
+            }}
+          >
+            {connState === 'offline' ? <WifiOff size={11} /> : <Wifi size={11} />}
+            {connState === 'live' ? 'Live (8s)' : connState === 'reconnecting' ? 'Reconnecting' : connState === 'paused' ? 'Paused' : 'Offline'}
           </span>
-          <button onClick={() => void load(true)} disabled={refreshing}
+          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            Updated {formatRelativeTime(data.generatedAt)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setLivePaused((p) => !p)}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium"
+            style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+          >
+            {livePaused ? <Play size={11} /> : <Pause size={11} />}
+            {livePaused ? 'Resume' : 'Pause'}
+          </button>
+          <button onClick={() => void load('manual')} disabled={refreshing}
             className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-medium"
             style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
             <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />Refresh
+          </button>
+          <button
+            type="button"
+            disabled={actionBusy !== null}
+            onClick={() => void runAdminAction({ action: 'run_diagnostic_check' })}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-medium text-white disabled:opacity-50"
+            style={{ background: 'var(--accent)' }}
+          >
+            <Activity size={12} />
+            {actionBusy === 'run_diagnostic_check' ? 'Checking…' : 'Run Check'}
+          </button>
+          <button
+            type="button"
+            disabled={actionBusy !== null}
+            onClick={() => {
+              if (typeof window !== 'undefined' && window.confirm(`Force logout all sessions for ${account.name}?`)) {
+                void runAdminAction({ action: 'force_logout', reason: 'Admin forced logout from User Diagnostics' })
+              }
+            }}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
+            style={{ background: 'var(--danger-dim)', color: 'var(--danger-text)', border: '1px solid var(--border)' }}
+          >
+            <LogOut size={12} />
+            {actionBusy === 'force_logout' ? 'Logging out…' : 'Force Logout'}
           </button>
         </div>
       </div>
@@ -254,6 +397,38 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
           {diagBanner}
         </div>
       )}
+
+      {/* Sync & System Health Live Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <AdminCard padding="sm">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+              <RefreshCw size={13} style={{ color: 'var(--accent)' }} /> Synchronization Status
+            </span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              Last sync: {data.synchronization?.lastSyncAt ? formatRelativeTime(data.synchronization.lastSyncAt) : 'No sync recorded'}
+            </span>
+          </div>
+          <p className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            Pending: <strong>{data.synchronization?.pendingCount ?? 0}</strong> · Failed: <strong>{data.synchronization?.failedCount ?? 0}</strong>
+            {data.synchronization?.lastError ? ` · Last error: ${data.synchronization.lastError}` : ''}
+          </p>
+        </AdminCard>
+        <AdminCard padding="sm">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+              <Server size={13} style={{ color: 'var(--accent)' }} /> System &amp; Scheduler Health
+            </span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              Scheduler: {data.systemHealth?.schedulerLastRunAt ? formatRelativeTime(data.systemHealth.schedulerLastRunAt) : 'No runs'}
+            </span>
+          </div>
+          <p className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+            Auth errors (30d): <strong>{data.systemHealth?.authErrorsCount ?? 0}</strong> · Push devices: <strong>{data.notifications?.registeredPushDevices?.length ?? 0}</strong>
+            {diagCheckResult ? ` · Check @ ${formatRelativeTime(diagCheckResult.checkedAt)}: OK` : ''}
+          </p>
+        </AdminCard>
+      </div>
 
       {/* Tabs */}
       <div className="flex gap-1 flex-wrap">
@@ -381,15 +556,39 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
                       <span className="flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
                         <PresenceDot status={s.status} />
                         {s.status}{s.estimated ? '*' : ''}
+                        {s.platform ? ` · ${s.platform === 'desktop' ? 'Windows' : s.platform}` : ''}
+                        {s.appVersion ? ` v${s.appVersion}` : ''}
                       </span>
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {s.lastSeenAt ? formatRelativeTime(s.lastSeenAt) : '—'}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {s.lastSeenAt ? formatRelativeTime(s.lastSeenAt) : '—'}
+                        </span>
+                        {s.status !== 'revoked' && s.status !== 'logged_out' && (
+                          <button
+                            type="button"
+                            disabled={actionBusy !== null}
+                            onClick={() => {
+                              if (typeof window !== 'undefined' && window.confirm('Revoke this session?')) {
+                                void runAdminAction({
+                                  action: 'revoke_session',
+                                  sessionId: s.sessionId,
+                                  reason: 'Revoked from User Diagnostics',
+                                })
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded-lg text-[10.5px] font-semibold"
+                            style={{ background: 'var(--danger-dim)', color: 'var(--danger-text)' }}
+                          >
+                            {actionBusy === `revoke:${s.sessionId}` ? 'Revoking…' : 'Revoke'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       <span className="flex items-center gap-1"><DeviceIcon cat={s.deviceCategory} /> {s.browser} · {s.os}</span>
                       {s.ip && <span className="flex items-center gap-1"><Globe size={11} />{s.ip}</span>}
                       {s.lastModule && <span className="flex items-center gap-1"><Layers size={11} />{s.lastModule}</span>}
+                      {s.currentRoute && <span className="text-[10.5px] opacity-80">{s.currentRoute}</span>}
                     </div>
                   </div>
                 ))}
@@ -436,8 +635,19 @@ export function UserProfileClient({ publicId }: { publicId: string }) {
         <AdminCard>
           <SectionHeader
             title="User Notification Delivery Diagnostics"
-            subtitle={`Delivered: ${data.notifications?.delivered ?? 0} · Failed: ${data.notifications?.failed ?? 0} · Pending: ${data.notifications?.pending ?? 0} · Dead Letter: ${data.notifications?.deadLetter ?? 0}`}
+            subtitle={`Sent/Delivered: ${data.notifications?.delivered ?? 0} · Failed: ${data.notifications?.failed ?? 0} · Skipped: ${data.notifications?.skipped ?? 0} · Pending: ${data.notifications?.pending ?? 0} · Dead Letter: ${data.notifications?.deadLetter ?? 0}`}
           />
+          {data.notifications?.preferences && (
+            <div className="mb-3 p-3 rounded-xl border text-xs flex flex-wrap gap-3" style={{ borderColor: 'var(--border)' }}>
+              <span>Push &amp; In-app: <strong>{data.notifications.preferences.pushAndInAppEnabled ? 'Enabled' : 'Disabled'}</strong></span>
+              <span>Email: <strong>{data.notifications.preferences.emailEnabled ? 'Enabled' : 'Disabled'}</strong></span>
+              <span>Daily Summary: <strong>{String(data.notifications.preferences.summaryDeliveryTime)}</strong></span>
+              <span>EOD Task Reminder: <strong>{data.notifications.preferences.endOfDayTaskReminderEnabled ? String(data.notifications.preferences.endOfDayTaskReminderTime) : 'Disabled'}</strong></span>
+              <span>Push Devices: <strong>{data.notifications.registeredPushDevices?.length ?? 0}</strong></span>
+              <span>Last Email: <strong>{data.notifications.lastSuccessfulEmailAt ? formatRelativeTime(data.notifications.lastSuccessfulEmailAt) : 'Never'}</strong></span>
+              <span>Last Push: <strong>{data.notifications.lastSuccessfulPushAt ? formatRelativeTime(data.notifications.lastSuccessfulPushAt) : 'Never'}</strong></span>
+            </div>
+          )}
           {!data.notifications || data.notifications.items.length === 0 ? (
             <EmptyState message="No notifications recorded for this user." />
           ) : (

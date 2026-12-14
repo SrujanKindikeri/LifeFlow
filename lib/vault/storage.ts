@@ -213,20 +213,33 @@ export async function deleteEncryptedVaultBlob(params: {
   userId: string
   storageKey: string
   provider: VaultStorageBackend
+  strict?: boolean
 }): Promise<void> {
   const safeKey = assertSafeStorageKey(params.storageKey)
 
   if (params.provider === 'local') {
     const root = getLocalVaultRootDir()
     const filePath = path.join(root, `${safeKey}.enc`)
-    if (filePath.startsWith(`${root}${path.sep}`)) {
+    if (!filePath.startsWith(`${root}${path.sep}`)) {
+      throw new Error('[vault-storage] Path traversal prevented.')
+    }
+    if (params.strict) {
+      await fs.rm(filePath, { force: true })
+    } else {
       await fs.rm(filePath, { force: true }).catch(() => undefined)
     }
     return
   }
 
   if (params.provider === 's3') {
-    await signedS3Request('DELETE', safeKey).catch(() => undefined)
+    if (params.strict) {
+      const res = await signedS3Request('DELETE', safeKey)
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`[vault-storage] Failed to delete object from S3 (${res.status}).`)
+      }
+    } else {
+      await signedS3Request('DELETE', safeKey).catch(() => undefined)
+    }
     return
   }
 

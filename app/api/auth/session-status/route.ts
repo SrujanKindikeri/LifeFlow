@@ -22,8 +22,9 @@ function buildSessionStatusPayload(
   session: Partial<SessionData>,
   now = Date.now(),
 ) {
-  const idleTimeout = getIdleTimeoutMs()
-  const absoluteTimeout = getAbsoluteTimeoutMs()
+  const rememberMe = Boolean(session.rememberMe)
+  const idleTimeout = getIdleTimeoutMs(rememberMe)
+  const absoluteTimeout = getAbsoluteTimeoutMs(rememberMe)
 
   if (!session.isLoggedIn || !session.userId) {
     return {
@@ -70,6 +71,7 @@ function buildSessionStatusPayload(
 
   return {
     active: true as const,
+    rememberMe,
     serverNow: now,
     idleTimeoutMs: idleTimeout,
     absoluteTimeoutMs: absoluteTimeout,

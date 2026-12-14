@@ -19,16 +19,17 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAdmin, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import { requireAdmin, requireRole, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
 import UserSession, { HEARTBEAT_ACTIVE_MINUTES, HEARTBEAT_RECENT_MINUTES } from '@/models/UserSession'
-import { resolveSessionStatus } from '@/lib/session-tracking'
+import { resolveSessionStatus, revokeSession, revokeAllUserSessions } from '@/lib/session-tracking'
 import SecurityEvent from '@/models/SecurityEvent'
 import ModuleEvent from '@/models/ModuleEvent'
 import AnalyticsEvent from '@/models/AnalyticsEvent'
 import FeatureUsageEvent from '@/models/FeatureUsageEvent'
 import NotificationLog from '@/models/NotificationLog'
+import PushSubscription from '@/models/PushSubscription'
 import SystemIssue from '@/models/SystemIssue'
 import { FEATURE_USAGE_CATALOG } from '@/lib/analytics/feature-usage'
 import mongoose from 'mongoose'
@@ -61,8 +62,20 @@ export async function GET(
 
     // ── Find user ───────────────────────────────────────────────────────────
     const user = await User.findOne({ publicId })
-      .select('name email publicId accountStatus createdAt')
-      .lean<{ name: string; email: string; publicId: string; accountStatus?: string; createdAt: Date } | null>()
+      .select('name email publicId accountStatus emailVerified timezone notificationsTested notificationPreferences emailNotifications createdAt')
+      .lean<{
+        _id: mongoose.Types.ObjectId
+        name: string
+        email: string
+        publicId: string
+        accountStatus?: string
+        emailVerified?: boolean
+        timezone?: string
+        notificationsTested?: boolean
+        notificationPreferences?: Record<string, unknown>
+        emailNotifications?: Record<string, unknown>
+        createdAt: Date
+      } | null>()
 
     if (!user) {
       return NextResponse.json(
@@ -71,21 +84,21 @@ export async function GET(
       )
     }
 
-    // Record audit log for user diagnostic view
-    void writeAuditLog({
-      actor: admin,
-      action: 'admin_user_diagnostic_viewed',
-      result: 'success',
-      target: { type: 'user', id: publicId },
-      metadata: { source: 'user_diagnostic_profile' },
-    })
+    const isSilentPoll = req.nextUrl.searchParams.get('silent') === '1'
+    if (!isSilentPoll) {
+      void writeAuditLog({
+        actor: admin,
+        action: 'admin_user_diagnostic_viewed',
+        result: 'success',
+        target: { type: 'user', id: publicId },
+        metadata: { source: 'user_diagnostic_profile' },
+      })
+    }
 
     const now = new Date()
     const since30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
 
-    // ── Find user's _id for queries ──────────────────────────────────────────
-    const userDoc = await User.findOne({ publicId }).select('_id').lean<{ _id: mongoose.Types.ObjectId } | null>()
-    const userObjectId = userDoc!._id
+    const userObjectId = user._id
 
     // ── Run all queries in parallel ──────────────────────────────────────────
     const [
@@ -112,7 +125,7 @@ export async function GET(
       UserSession.find({ userId: userObjectId, lastSeenAt: { $gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } })
         .sort({ lastSeenAt: -1 })
         .limit(50)
-        .select('sessionId status lastSeenAt sessionStartedAt lastModule browser browserVersion os osVersion deviceCategory ip ipSource approximateLocation revokedAt loggedOutAt')
+        .select('sessionId status lastSeenAt sessionStartedAt lastModule platform appVersion currentRoute syncStatus browser browserVersion os osVersion deviceCategory ip ipSource approximateLocation revokedAt loggedOutAt')
         .lean(),
 
       // ── Login history ─────────────────────────────────────────────────────
@@ -213,6 +226,8 @@ export async function GET(
       userNotifLogs,
       userSystemIssues,
       syncFailuresCount,
+      pushSubs,
+      latestSchedulerLog,
     ] = await Promise.all([
       FeatureUsageEvent.aggregate<{
         _id: { category: string; featureKey: string }
@@ -250,6 +265,15 @@ export async function GET(
         source: 'sync',
         outcome: 'failure',
       }).catch(() => 0),
+      PushSubscription.find({ userId: userObjectId })
+        .select('endpoint createdAt')
+        .lean()
+        .catch(() => []),
+      NotificationLog.findOne({})
+        .sort({ updatedAt: -1 })
+        .select('updatedAt')
+        .lean<{ updatedAt?: Date } | null>()
+        .catch(() => null),
     ])
 
     const catalogLabelMap = new Map(FEATURE_USAGE_CATALOG.map((c) => [c.featureKey, c.label]))
@@ -281,10 +305,24 @@ export async function GET(
     let notifFailed = 0
     let notifPending = 0
     let notifDeadLetter = 0
+    let notifSkipped = 0
+    let lastSuccessfulEmailAt: string | null = null
+    let lastSuccessfulPushAt: string | null = null
     for (const n of userNotifLogs) {
-      if (n.status === 'sent_to_smtp') notifDelivered++
-      else if (n.status === 'failed') notifFailed++
+      if (n.status === 'sent_to_smtp' || n.status === 'delivered') {
+        notifDelivered++
+        const ts = (n.sentAt || n.createdAt)?.toISOString?.() ?? null
+        if (ts) {
+          if ((n.channel === 'email' || n.emailSubject) && !lastSuccessfulEmailAt) {
+            lastSuccessfulEmailAt = ts
+          }
+          if ((n.channel === 'push_in_app' || n.channel === 'web_push' || n.channel === 'android_push') && !lastSuccessfulPushAt) {
+            lastSuccessfulPushAt = ts
+          }
+        }
+      } else if (n.status === 'failed') notifFailed++
       else if (n.status === 'dead_letter') notifDeadLetter++
+      else if (n.status === 'skipped') notifSkipped++
       else if (n.status === 'pending' || n.status === 'processing') notifPending++
     }
 
@@ -385,6 +423,17 @@ export async function GET(
         sessionStartedAt:   s.sessionStartedAt?.toISOString() ?? null,
         lastSeenAt:         s.lastSeenAt?.toISOString() ?? null,
         lastModule:         s.lastModule ?? null,
+        platform:           s.platform ?? (s.deviceCategory === 'mobile' ? 'android' : s.deviceCategory === 'desktop' ? 'web' : 'unknown'),
+        appVersion:         s.appVersion ?? null,
+        currentRoute:       s.currentRoute ?? null,
+        syncStatus: s.syncStatus
+          ? {
+              lastSyncAt: s.syncStatus.lastSyncAt ? new Date(s.syncStatus.lastSyncAt).toISOString() : null,
+              pendingCount: s.syncStatus.pendingCount ?? 0,
+              failedCount: s.syncStatus.failedCount ?? 0,
+              lastError: s.syncStatus.lastError ?? null,
+            }
+          : null,
         browser:            s.browser,
         browserVersion:     s.browserVersion,
         os:                 s.os,
@@ -416,8 +465,22 @@ export async function GET(
       failures: d.failures,
     }))
 
-    // ── Active sessions count ────────────────────────────────────────────────
+    // ── Active sessions count & account/sync/health derivations ──────────────
     const activeSessionCount = sessionDisplay.filter((s) => s.status === 'active').length
+    const latestLoginEvent = loginHistory.find((e) => e.eventType === 'login_success' && e.outcome === 'success')
+    const authErrorsCount = loginHistory.filter((e) => e.outcome === 'failure').length
+    const latestSessionWithSync = sessionDisplay.find((s) => s.syncStatus?.lastSyncAt || (s.syncStatus?.pendingCount ?? 0) > 0 || (s.syncStatus?.failedCount ?? 0) > 0)
+    const registeredPushDevices = (pushSubs ?? []).map((sub: { _id: unknown; endpoint?: string; createdAt?: Date }) => {
+      let host = 'push-endpoint'
+      try {
+        if (sub.endpoint) host = new URL(sub.endpoint).hostname
+      } catch { /* ignore */ }
+      return {
+        id: String(sub._id),
+        providerHost: host,
+        createdAt: sub.createdAt ? new Date(sub.createdAt).toISOString() : null,
+      }
+    })
 
     return NextResponse.json({
       generatedAt: now.toISOString(),
@@ -430,6 +493,10 @@ export async function GET(
         email:          user.email,
         publicId:        user.publicId,
         accountStatus:   user.accountStatus ?? 'active',
+        emailVerified:   Boolean(user.emailVerified),
+        timezone:        user.timezone ?? 'Asia/Kolkata',
+        lastLoginAt:     latestLoginEvent?.createdAt ? new Date(latestLoginEvent.createdAt).toISOString() : null,
+        lastActiveAt:    sessionDisplay[0]?.lastSeenAt ?? null,
         createdAt:       user.createdAt.toISOString(),
       },
       sessions: sessionDisplay,
@@ -472,8 +539,35 @@ export async function GET(
         failed: notifFailed,
         pending: notifPending,
         deadLetter: notifDeadLetter,
+        skipped: notifSkipped,
+        lastSuccessfulEmailAt,
+        lastSuccessfulPushAt,
+        preferences: {
+          pushAndInAppEnabled:
+            (user.notificationPreferences as Record<string, unknown> | undefined)?.pushAndInAppEnabled ?? true,
+          emailEnabled:
+            (user.emailNotifications as Record<string, unknown> | undefined)?.enabled ?? false,
+          notificationsTested: Boolean(user.notificationsTested),
+          summaryDeliveryTime:
+            (user.notificationPreferences as Record<string, unknown> | undefined)?.summaryDeliveryTime ?? '21:00',
+          endOfDayTaskReminderEnabled:
+            (user.notificationPreferences as Record<string, unknown> | undefined)?.endOfDayTaskReminderEnabled ?? true,
+          endOfDayTaskReminderTime:
+            (user.notificationPreferences as Record<string, unknown> | undefined)?.endOfDayTaskReminderTime ?? '20:00',
+        },
+        registeredPushDevices,
         recentFailures: recentNotificationFailures,
         items: notificationItems,
+      },
+      synchronization: {
+        lastSyncAt: latestSessionWithSync?.syncStatus?.lastSyncAt ?? null,
+        pendingCount: latestSessionWithSync?.syncStatus?.pendingCount ?? 0,
+        failedCount: (latestSessionWithSync?.syncStatus?.failedCount ?? 0) + syncFailuresCount,
+        lastError: latestSessionWithSync?.syncStatus?.lastError ?? null,
+      },
+      systemHealth: {
+        schedulerLastRunAt: latestSchedulerLog?.updatedAt ? new Date(latestSchedulerLog.updatedAt).toISOString() : null,
+        authErrorsCount,
       },
       systemIssues: {
         total: systemIssuesFormatted.length,
@@ -481,6 +575,137 @@ export async function GET(
         items: systemIssuesFormatted,
       },
     })
+  } catch (err) {
+    return handleAdminAuthError(err)
+  }
+}
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: Promise<{ publicId: string }> },
+): Promise<NextResponse> {
+  try {
+    const admin = await requireRole('admin')
+    await connectDB()
+    const { publicId } = await params
+    const body = (await req.json().catch(() => ({}))) as {
+      action?: 'revoke_session' | 'force_logout' | 'run_diagnostic_check'
+      sessionId?: string
+      reason?: string
+    }
+
+    const user = await User.findOne({ publicId })
+      .select('_id publicId name email accountStatus emailVerified')
+      .lean<{
+        _id: mongoose.Types.ObjectId
+        publicId: string
+        name: string
+        email: string
+        accountStatus?: string
+        emailVerified?: boolean
+      } | null>()
+
+    if (!user) {
+      return NextResponse.json(
+        { error: { code: 'NOT_FOUND', message: 'User not found.' } },
+        { status: 404 },
+      )
+    }
+
+    const userId = user._id.toString()
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : 'Admin diagnostic action'
+
+    if (body.action === 'revoke_session') {
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+      if (!sessionId) {
+        return NextResponse.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'sessionId is required.' } },
+          { status: 400 },
+        )
+      }
+      const ok = await revokeSession({
+        userId,
+        sessionId,
+        revokedBy: admin.adminId,
+        adminName: admin.name,
+        revokeReason: reason,
+      })
+      if (!ok) {
+        return NextResponse.json(
+          { error: { code: 'NOT_FOUND', message: 'Session not found or already revoked.' } },
+          { status: 404 },
+        )
+      }
+      await writeAuditLog({
+        actor: admin,
+        action: 'user_session_revoked',
+        result: 'success',
+        target: { type: 'user_session', id: sessionId },
+        metadata: { publicId, reason },
+      })
+      return NextResponse.json({ ok: true, action: 'revoke_session', message: 'Session revoked.' })
+    }
+
+    if (body.action === 'force_logout') {
+      const revokedCount = await revokeAllUserSessions({
+        userId,
+        revokedBy: admin.adminId,
+        adminName: admin.name,
+        revokeReason: reason,
+      })
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { sessionsInvalidBefore: new Date() } },
+      )
+      await writeAuditLog({
+        actor: admin,
+        action: 'user_force_logout',
+        result: 'success',
+        target: { type: 'user', id: publicId },
+        metadata: { revokedCount, reason },
+      })
+      return NextResponse.json({
+        ok: true,
+        action: 'force_logout',
+        revokedCount,
+        message: `Force-logged out user across ${revokedCount} tracked session(s) and invalidated active tokens.`,
+      })
+    }
+
+    if (body.action === 'run_diagnostic_check') {
+      const [sessionCount, openIssues, recentFailures, pushCount] = await Promise.all([
+        UserSession.countDocuments({ userId: user._id, status: { $nin: ['revoked', 'logged_out'] } }),
+        SystemIssue.countDocuments({ userId: user._id, status: 'open' }),
+        NotificationLog.countDocuments({ userId: user._id, status: { $in: ['failed', 'dead_letter'] } }),
+        PushSubscription.countDocuments({ userId: user._id }),
+      ])
+      await writeAuditLog({
+        actor: admin,
+        action: 'admin_user_diagnostic_check',
+        result: 'success',
+        target: { type: 'user', id: publicId },
+        metadata: { sessionCount, openIssues, recentFailures, pushCount },
+      })
+      return NextResponse.json({
+        ok: true,
+        action: 'run_diagnostic_check',
+        checkedAt: new Date().toISOString(),
+        checks: {
+          accountActive: (user.accountStatus ?? 'active') === 'active',
+          emailVerified: Boolean(user.emailVerified),
+          trackedSessions: sessionCount,
+          registeredPushDevices: pushCount,
+          openSystemIssues: openIssues,
+          failedNotifications: recentFailures,
+        },
+        message: 'Live diagnostic check completed.',
+      })
+    }
+
+    return NextResponse.json(
+      { error: { code: 'VALIDATION_ERROR', message: 'Unsupported diagnostic action.' } },
+      { status: 400 },
+    )
   } catch (err) {
     return handleAdminAuthError(err)
   }

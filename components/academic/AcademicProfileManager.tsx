@@ -84,6 +84,126 @@ export function AcademicProfileManager({
   const [savingCorrections, setSavingCorrections] = useState(false)
   const [correctionDirty, setCorrectionDirty] = useState(false)
 
+  const [reverifyToken, setReverifyToken] = useState<string | null>(null)
+  const [reverifySession, setReverifySession] = useState<{
+    requestId: string
+    requiredDocuments: string[]
+    requiredProfileFields: string[]
+    adminInstructions: string
+    expiresAt: string
+  } | null>(null)
+  const [reverifyError, setReverifyError] = useState<string | null>(null)
+  const [reverifyFields, setReverifyFields] = useState<Record<string, string>>({})
+  const [reverifyFiles, setReverifyFiles] = useState<Record<string, File>>({})
+  const [submittingReverify, setSubmittingReverify] = useState(false)
+
+  const [stagedPhotoFile, setStagedPhotoFile] = useState<File | null>(null)
+  const [stagedPhotoPreviewUrl, setStagedPhotoPreviewUrl] = useState<string | null>(null)
+  const [removingPhoto, setRemovingPhoto] = useState(false)
+  const [photoError, setPhotoError] = useState<string | null>(null)
+
+  const handleSelectPhotoFile = (file: File | undefined) => {
+    if (!file) return
+    setPhotoError(null)
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+    if (!['jpg', 'jpeg', 'png'].includes(ext) || (file.type && !['image/jpeg', 'image/png'].includes(file.type))) {
+      setPhotoError('Only JPG, JPEG, and PNG images are allowed.')
+      return
+    }
+    if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
+      setPhotoError('Profile photo must be 5 MB or smaller.')
+      return
+    }
+    if (stagedPhotoPreviewUrl) URL.revokeObjectURL(stagedPhotoPreviewUrl)
+    setStagedPhotoFile(file)
+    setStagedPhotoPreviewUrl(URL.createObjectURL(file))
+  }
+
+  const cancelStagedPhoto = () => {
+    if (stagedPhotoPreviewUrl) URL.revokeObjectURL(stagedPhotoPreviewUrl)
+    setStagedPhotoFile(null)
+    setStagedPhotoPreviewUrl(null)
+    setPhotoError(null)
+  }
+
+  const saveStagedPhoto = async () => {
+    if (!stagedPhotoFile) return
+    await handlePhotoUpload(stagedPhotoFile)
+    cancelStagedPhoto()
+  }
+
+  const removeProfilePhoto = async () => {
+    setRemovingPhoto(true)
+    setPhotoError(null)
+    try {
+      const res = await fetch('/api/academic/profile/photo', { method: 'DELETE' })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Failed to remove photo')
+      success('Profile photo removed')
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Failed to remove photo')
+    } finally {
+      setRemovingPhoto(false)
+    }
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tok = new URLSearchParams(window.location.search).get('reverifyToken')?.trim()
+    if (!tok) return
+    setReverifyToken(tok)
+    fetch(`/api/academic/reverification?token=${encodeURIComponent(tok)}`, { cache: 'no-store' })
+      .then(async (res) => {
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          setReverifyError(json.error || 'This re-verification link is invalid, expired, or has already been used.')
+          return
+        }
+        setReverifySession({
+          requestId: json.requestId,
+          requiredDocuments: json.requiredDocuments ?? [],
+          requiredProfileFields: json.requiredProfileFields ?? [],
+          adminInstructions: json.adminInstructions ?? '',
+          expiresAt: json.expiresAt,
+        })
+        setReverifyFields(json.currentValues ?? {})
+      })
+      .catch(() => setReverifyError('Unable to validate re-verification link.'))
+  }, [])
+
+  const submitReverificationUpdate = async () => {
+    if (!reverifyToken || !reverifySession || submittingReverify) return
+    setSubmittingReverify(true)
+    try {
+      const fd = new FormData()
+      fd.append('token', reverifyToken)
+      fd.append('profileFields', JSON.stringify(reverifyFields))
+      for (const [docType, file] of Object.entries(reverifyFiles)) {
+        fd.append(`doc_${docType}`, file)
+      }
+      const res = await fetch('/api/academic/reverification', { method: 'POST', body: fd })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(json.error || 'Failed to submit re-verification updates.')
+      }
+      success('Re-verification submitted. Status is now Under Review.')
+      setReverifySession(null)
+      setReverifyToken(null)
+      setReverifyFiles({})
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href)
+        url.searchParams.delete('reverifyToken')
+        window.history.replaceState({}, '', url.toString())
+      }
+      await onRefresh()
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Submission failed')
+    } finally {
+      setSubmittingReverify(false)
+    }
+  }
+
   useEffect(() => {
     if (!correctionDirty) return
     const handler = (e: BeforeUnloadEvent) => {
@@ -164,6 +284,11 @@ export function AcademicProfileManager({
     yearOfPassing: '',
     scoreOrGpa: '',
   })
+
+  const isProfileLocked =
+    typeof profile.profileLocked === 'boolean'
+      ? profile.profileLocked
+      : (profile.verificationStatus || 'not_submitted') !== 'not_submitted'
 
   async function saveDetails() {
     setSaving(true)
@@ -479,7 +604,100 @@ export function AcademicProfileManager({
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Verification & CV Card */}
+      {/* Temporary Admin-Invited Re-verification Panel */}
+      {reverifyError && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-300 space-y-1">
+          <p className="font-bold">Re-verification Link Unavailable</p>
+          <p>{reverifyError}</p>
+        </div>
+      )}
+
+      {reverifySession && (
+        <div className="glass rounded-2xl p-5 border-2 border-[#2563EB]/40 space-y-4 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#2563EB] flex items-center gap-2">
+                <UserCheck size={15} /> Requested Academic Re-verification
+              </h3>
+              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Invitation expires: <strong>{new Date(reverifySession.expiresAt).toLocaleString()}</strong>
+              </p>
+            </div>
+          </div>
+
+          {reverifySession.adminInstructions && (
+            <div className="rounded-xl p-3 bg-sky-500/10 border border-sky-500/25 text-sky-900 dark:text-sky-200">
+              <strong>Admin Instructions:</strong> {reverifySession.adminInstructions}
+            </div>
+          )}
+
+          {reverifySession.requiredProfileFields.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {reverifySession.requiredProfileFields.map((field) => (
+                <div key={field} className="space-y-1">
+                  <label className="block font-semibold capitalize">{field.replace(/([A-Z])/g, ' $1')}</label>
+                  <input
+                    value={reverifyFields[field] ?? ''}
+                    onChange={(e) => setReverifyFields((prev) => ({ ...prev, [field]: e.target.value }))}
+                    className="glass-input w-full px-3 py-1.5 rounded-xl text-xs"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {reverifySession.requiredDocuments.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-semibold">Requested Documents:</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {reverifySession.requiredDocuments.map((docType) => {
+                  const picked = reverifyFiles[docType]
+                  return (
+                    <label
+                      key={docType}
+                      className="cursor-pointer rounded-xl border p-3 flex items-center justify-between gap-2 hover:border-[#2563EB]"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold capitalize truncate">{docType.replace(/_/g, ' ')}</p>
+                        <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          {picked ? picked.name : 'Choose PDF, JPG, PNG, or DOCX'}
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white font-semibold text-[11px] shrink-0">
+                        {picked ? 'Change' : 'Upload'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          if (f) setReverifyFiles((prev) => ({ ...prev, [docType]: f }))
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end pt-1">
+            <GlassButton
+              size="sm"
+              variant="primary"
+              loading={submittingReverify}
+              onClick={() => void submitReverificationUpdate()}
+            >
+              Submit Requested Updates
+            </GlassButton>
+          </div>
+        </div>
+      )}
+
+      {/* Initial Verification Setup Card (hidden once submitted) */}
+      {(verStatus as string) === 'not_submitted' && (
       <div className="glass rounded-2xl p-5 space-y-3">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
@@ -655,6 +873,51 @@ export function AcademicProfileManager({
                 )
               })}
             </div>
+          </div>
+        )}
+
+        {/* Highlighted Document Re-upload Request Banner */}
+        {verStatus === 'changes_requested' && profile.reuploadRequest && !profile.reuploadRequest.fulfilledAt && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-rose-700 dark:text-rose-200">
+                  Action Required — Document Re-upload Requested ({profile.reuploadRequest.mode === 'full' ? 'Full Re-upload' : 'Selected Documents'})
+                </p>
+                <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
+                  Reason: {profile.reuploadRequest.reason}
+                </p>
+              </div>
+              <GlassButton size="sm" variant="primary" loading={submittingVerify} onClick={() => void submitForVerification()}>
+                Submit for Re-verification
+              </GlassButton>
+            </div>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {(profile.reuploadRequest.requiredDocKeys ?? []).map((key, idx) => {
+                const label = profile.reuploadRequest?.requiredDocuments?.[idx] || key
+                const fulfilled =
+                  (key === 'photo' && Boolean(profile.profilePhotoDocId)) ||
+                  (key === 'resume' && Boolean(profile.cvVaultDocId)) ||
+                  (key === 'id_front' && Boolean(profile.idCardFrontDocId)) ||
+                  (key === 'id_back' && Boolean(profile.idCardBackDocId)) ||
+                  (key.startsWith('supporting:') && (profile.supportingDocuments?.length ?? 0) > 0)
+                return (
+                  <li
+                    key={key}
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border ${
+                      fulfilled
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-rose-500/30 bg-background/80 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    <span className="font-medium truncate">{label}</span>
+                    <span className="text-[10px] font-bold uppercase shrink-0 ml-2">
+                      {fulfilled ? 'Uploaded' : 'Needs Upload'}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
           </div>
         )}
 
@@ -857,104 +1120,18 @@ export function AcademicProfileManager({
             </div>
           </details>
         )}
-
-        {/* Two-Way Verification Communication & In-App Reply */}
-        <div className="rounded-xl border border-black/[0.06] dark:border-white/[0.08] p-3.5 space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 font-bold" style={{ color: 'var(--text-primary)' }}>
-              <MessageSquare size={14} /> Verification Messages &amp; Replies
-            </div>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {inboundEmailConfigured
-                ? 'Reply via email or directly below with attachments (PDF, JPG, PNG).'
-                : 'Secure in-app reply & document attachment channel.'}
-            </span>
-          </div>
-
-          {messages.length > 0 ? (
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {messages.map((m) => (
-                <div
-                  key={m._id}
-                  className={`rounded-lg p-2.5 border ${
-                    m.senderRole === 'admin'
-                      ? 'bg-sky-500/5 border-sky-500/20'
-                      : 'bg-emerald-500/5 border-emerald-500/20'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-                    <span className="font-semibold flex items-center gap-1">
-                      <Mail size={11} /> {m.senderName} ({m.senderRole === 'admin' ? 'Admin' : 'You'}) · {m.channel === 'email' ? 'Email' : 'In-App'}
-                    </span>
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      {new Date(m.createdAt).toLocaleString()}
-                      {m.deliveryStatus ? ` · ${m.deliveryStatus}` : ''}
-                    </span>
-                  </div>
-                  <p className="font-medium">{m.subject}</p>
-                  <p className="whitespace-pre-wrap mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>{m.bodyText}</p>
-                  {m.attachments.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {m.attachments.map((att) => (
-                        <button
-                          key={att.vaultDocumentId}
-                          type="button"
-                          onClick={() =>
-                            setPreviewItem({
-                              title: att.originalFilename,
-                              url: att.signedPreviewUrl,
-                              mimeType: att.mimeType,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-background/80 border text-[11px]"
-                        >
-                          <Paperclip size={10} /> {att.originalFilename}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              No verification messages yet. Use the form below to send a message or attach additional documents for reviewers.
-            </p>
-          )}
-
-          <div className="space-y-2 pt-1">
-            <textarea
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              rows={2}
-              placeholder="Write a reply or note for the academic verification team..."
-              className="glass-input w-full px-3 py-2 rounded-xl text-xs"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border" style={{ borderColor: 'var(--border)' }}>
-                <Paperclip size={12} />
-                {replyFiles.length > 0 ? `${replyFiles.length} file(s) selected` : 'Attach PDF / JPG / PNG'}
-                <input
-                  type="file"
-                  multiple
-                  accept=".pdf,.jpg,.jpeg,.png"
-                  className="hidden"
-                  onChange={(e) => setReplyFiles(Array.from(e.target.files ?? []))}
-                />
-              </label>
-              <GlassButton
-                size="sm"
-                variant="primary"
-                loading={sendingReply}
-                onClick={() => void handleSendReply()}
-              >
-                <Send size={12} /> Send Reply
-              </GlassButton>
-            </div>
-          </div>
-        </div>
-        {void correctionMap}
       </div>
+      )}
+
+        {void correctionMap}
+        {void messages}
+        {void inboundEmailConfigured}
+        {void replyText}
+        {void setReplyText}
+        {void replyFiles}
+        {void setReplyFiles}
+        {void sendingReply}
+        {void handleSendReply}
 
       {/* Inline Document Preview Modal */}
       {previewItem && (
@@ -1017,11 +1194,11 @@ export function AcademicProfileManager({
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <GlassButton size="sm" variant="secondary" onClick={() => setChangeInstModal(true)}>
+          <GlassButton size="sm" variant="secondary" disabled={isProfileLocked} onClick={() => setChangeInstModal(true)}>
             <RefreshCw size={13} /> Change Institution
           </GlassButton>
           {profile.studentStatus !== 'graduated' && (
-            <GlassButton size="sm" variant="secondary" loading={saving} onClick={markGraduated}>
+            <GlassButton size="sm" variant="secondary" loading={saving} disabled={isProfileLocked} onClick={markGraduated}>
               <Award size={13} /> Mark Graduated
             </GlassButton>
           )}
@@ -1034,11 +1211,99 @@ export function AcademicProfileManager({
           <h3 className="text-sm font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
             <UserCheck size={15} /> Student &amp; Academic Details
           </h3>
-          <GlassButton size="sm" variant="primary" loading={saving} onClick={saveDetails}>
+          <GlassButton size="sm" variant="primary" loading={saving} disabled={isProfileLocked} onClick={saveDetails}>
             <CheckCircle2 size={13} /> Save Changes
           </GlassButton>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+
+        {isProfileLocked && (
+          <div className="rounded-xl border border-amber-300/60 bg-amber-50/80 dark:bg-amber-950/30 dark:border-amber-700/50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <Lock size={14} className="shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Your academic profile is locked. Changes require administrator approval.</p>
+              {profile.profileLockReason && <p className="text-[11px] opacity-85 mt-0.5">{profile.profileLockReason}</p>}
+            </div>
+          </div>
+        )}
+
+        {/* Dedicated Profile Photo Section */}
+        <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] dark:bg-slate-900/50 dark:border-slate-700">
+          <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-[#E5E7EB] bg-[#FFFFFF] flex items-center justify-center shrink-0">
+            {stagedPhotoPreviewUrl ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img src={stagedPhotoPreviewUrl} alt="Preview" className="w-full h-full object-cover" />
+            ) : profile.profilePhotoDocId ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={`/api/academic/profile/photo?preview=1&v=${encodeURIComponent(String(profile.profilePhotoDocId))}`}
+                alt={profile.fullName || 'Profile Photo'}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <Camera size={22} className="text-[#2563EB]" />
+            )}
+          </div>
+          <div className="flex-1 min-w-[200px] space-y-1.5 text-xs">
+            <p className="font-bold text-[#111827] dark:text-slate-100">Profile Photo</p>
+            <p className="text-[11px] text-[#6B7280] dark:text-slate-400">
+              {stagedPhotoFile
+                ? `Preview ready: ${stagedPhotoFile.name} — click Save Photo to apply.`
+                : 'JPG, JPEG, or PNG up to 5 MB.'}
+            </p>
+            {photoError && <p className="text-[11px] font-medium text-rose-600">{photoError}</p>}
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <label
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold text-xs ${
+                  isProfileLocked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-[#1D4ED8]'
+                }`}
+              >
+                <Camera size={12} />
+                {profile.profilePhotoDocId || stagedPhotoFile ? 'Replace Photo' : 'Upload Photo'}
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png"
+                  className="hidden"
+                  disabled={isProfileLocked || uploadingPhoto || removingPhoto}
+                  onChange={(e) => {
+                    handleSelectPhotoFile(e.target.files?.[0])
+                    e.currentTarget.value = ''
+                  }}
+                />
+              </label>
+              {stagedPhotoFile && (
+                <>
+                  <button
+                    type="button"
+                    disabled={uploadingPhoto}
+                    onClick={() => void saveStagedPhoto()}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs disabled:opacity-50"
+                  >
+                    {uploadingPhoto ? 'Saving...' : 'Save Photo'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingPhoto}
+                    onClick={cancelStagedPhoto}
+                    className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] text-[#111827] font-semibold text-xs"
+                  >
+                    Cancel
+                  </button>
+                </>
+              )}
+              {!stagedPhotoFile && profile.profilePhotoDocId && (
+                <button
+                  type="button"
+                  disabled={isProfileLocked || removingPhoto}
+                  onClick={() => void removeProfilePhoto()}
+                  className="px-3 py-1.5 rounded-lg border border-rose-200 bg-[#FFFFFF] text-rose-600 hover:bg-rose-50 font-semibold text-xs disabled:opacity-50"
+                >
+                  {removingPhoto ? 'Removing...' : 'Remove Photo'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+        <fieldset disabled={isProfileLocked} className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-0 p-0 m-0 disabled:opacity-80">
           <GlassInput label="Full Name" value={details.fullName} onChange={(e) => setDetails((p) => ({ ...p, fullName: e.target.value }))} />
           <GlassInput label="Enrollment / ID" value={details.enrollmentNumber} onChange={(e) => setDetails((p) => ({ ...p, enrollmentNumber: e.target.value }))} />
           <GlassInput label="Degree" value={details.degree} onChange={(e) => setDetails((p) => ({ ...p, degree: e.target.value }))} />
@@ -1053,6 +1318,7 @@ export function AcademicProfileManager({
           <GlassSelect
             label="Student Status"
             value={details.studentStatus}
+            disabled={isProfileLocked}
             onChange={(v) => setDetails((p) => ({ ...p, studentStatus: v as AcademicProfileItem['studentStatus'] }))}
             options={[
               { value: 'active', label: 'Active' },
@@ -1064,6 +1330,7 @@ export function AcademicProfileManager({
           <GlassSelect
             label="Grading System"
             value={details.gradingSystem}
+            disabled={isProfileLocked}
             onChange={(v) => setDetails((p) => ({ ...p, gradingSystem: v as AcademicProfileItem['gradingSystem'] }))}
             options={[
               { value: 'cgpa_10', label: '10-Point CGPA' },
@@ -1075,7 +1342,7 @@ export function AcademicProfileManager({
           />
           <GlassInput label="Max GPA Scale" type="number" value={details.maxGpaScale} onChange={(e) => setDetails((p) => ({ ...p, maxGpaScale: e.target.value }))} />
           <GlassInput label="Attendance Target %" type="number" value={details.attendanceTargetPercent} onChange={(e) => setDetails((p) => ({ ...p, attendanceTargetPercent: e.target.value }))} />
-        </div>
+        </fieldset>
       </div>
 
       {/* Private Student ID Card Vault Section */}
@@ -1109,22 +1376,28 @@ export function AcademicProfileManager({
                         Preview {doc.originalFilename}
                       </a>
                     )}
-                    <div className="flex justify-between text-xs">
-                      <label className="text-indigo-600 font-semibold cursor-pointer">
-                        {busy ? 'Uploading…' : 'Replace'}
-                        <input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
-                          className="hidden"
-                          onChange={(e) => void handleIdUpload(side, e.target.files?.[0])}
-                        />
-                      </label>
-                      <button type="button" onClick={() => void handleIdDelete(side)} className="text-red-500">
-                        Delete
-                      </button>
-                    </div>
+                    {!isProfileLocked ? (
+                      <div className="flex justify-between text-xs">
+                        <label className="text-indigo-600 font-semibold cursor-pointer">
+                          {busy ? 'Uploading…' : 'Replace'}
+                          <input
+                            type="file"
+                            accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                            className="hidden"
+                            onChange={(e) => void handleIdUpload(side, e.target.files?.[0])}
+                          />
+                        </label>
+                        <button type="button" onClick={() => void handleIdDelete(side)} className="text-red-500">
+                          Delete
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Locked — read-only
+                      </span>
+                    )}
                   </>
-                ) : (
+                ) : !isProfileLocked ? (
                   <label className="py-4 border border-dashed border-black/20 rounded-lg text-center text-xs cursor-pointer" style={{ color: 'var(--text-muted)' }}>
                     <Upload size={14} className="inline mr-1" /> {busy ? 'Uploading…' : `Upload ${side} (JPG/PNG/PDF)`}
                     <input
@@ -1134,6 +1407,10 @@ export function AcademicProfileManager({
                       onChange={(e) => void handleIdUpload(side, e.target.files?.[0])}
                     />
                   </label>
+                ) : (
+                  <div className="py-4 border border-dashed border-black/15 rounded-lg text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Locked — administrator approval required
+                  </div>
                 )}
               </div>
             )

@@ -511,74 +511,151 @@ export default function ProfileScreen() {
           <Ionicons name="notifications-outline" size={18} color={palette.accent} />
         </TouchableOpacity>
 
-        {(
-          [
-            {
-              scope: 'notif' as const,
-              key: 'androidPushEnabled' as const,
-              label: 'Receive Android Push',
-              sub: 'Deliver alerts to this Android device',
-              value: user?.notificationPreferences?.androidPushEnabled ?? true,
-            },
-            {
-              scope: 'notif' as const,
-              key: 'quietHoursEnabled' as const,
-              label: 'Quiet Hours (12 AM – 7 AM)',
-              sub: 'Silence non-critical alerts overnight',
-              value: user?.notificationPreferences?.quietHoursEnabled ?? true,
-            },
-            {
-              scope: 'email' as const,
-              key: 'dailySummary' as const,
-              label: 'Daily Summary Email',
-              sub: 'End-of-day wrap-up of tasks & spend',
-              value: user?.emailNotifications?.dailySummary ?? true,
-            },
-            {
-              scope: 'email' as const,
-              key: 'weeklySummary' as const,
-              label: 'Weekly Summary Email',
-              sub: 'Sunday evening recap',
-              value: user?.emailNotifications?.weeklySummary ?? true,
-            },
-            {
-              scope: 'email' as const,
-              key: 'monthlySummary' as const,
-              label: 'Monthly Summary Email',
-              sub: '1st-of-month financial & habit overview',
-              value: user?.emailNotifications?.monthlySummary ?? true,
-            },
-          ] as const
-        ).map((item) => (
-          <View
-            key={`${item.scope}-${item.key}`}
-            style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
-          >
-            <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={[styles.settingTitle, { color: palette.text }]}>{item.label}</Text>
-              <Text style={[styles.settingSub, { color: palette.textMuted }]}>{item.sub}</Text>
-            </View>
-            <Switch
-              value={Boolean(item.value)}
-              onValueChange={async (next) => {
+        {/* A. Push & In-app (single master toggle) */}
+        <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Push &amp; In-app</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              Controls all push and in-app notifications. Mandatory security alerts remain active.
+            </Text>
+          </View>
+          <Switch
+            value={
+              user?.notificationPreferences?.pushAndInAppEnabled ??
+              (user?.notificationPreferences?.inAppEnabled !== false ||
+                user?.notificationPreferences?.androidPushEnabled !== false)
+            }
+            onValueChange={async (next) => {
+              if (!user) return
+              const prevUser = user
+              const patch = {
+                notificationPreferences: {
+                  ...user.notificationPreferences,
+                  pushAndInAppEnabled: next,
+                  inAppEnabled: next,
+                  browserPushEnabled: next,
+                  desktopPushEnabled: next,
+                  androidPushEnabled: next,
+                },
+              }
+              updateUserLocal({ ...user, ...patch })
+              try {
+                const res = await profileApi.updateNotifications(patch)
+                updateUserLocal(res.user)
+              } catch {
+                updateUserLocal(prevUser)
+                showToast('Failed to update notification preference', 'warning')
+              }
+            }}
+          />
+        </View>
+
+        {/* B. Email Notifications (single master toggle) */}
+        <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Email Notifications</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              Controls all summary, task, habit, and spending emails. Mandatory security emails remain active.
+            </Text>
+          </View>
+          <Switch
+            value={Boolean(user?.emailNotifications?.enabled ?? true)}
+            onValueChange={async (next) => {
+              if (!user) return
+              const prevUser = user
+              const patch = {
+                emailNotifications: {
+                  ...user.emailNotifications,
+                  enabled: next,
+                },
+              }
+              updateUserLocal({ ...user, ...patch })
+              try {
+                const res = await profileApi.updateNotifications(patch)
+                updateUserLocal(res.user)
+              } catch {
+                updateUserLocal(prevUser)
+                showToast('Failed to update email preference', 'warning')
+              }
+            }}
+          />
+        </View>
+
+        {/* C. Daily Summary Time */}
+        <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Daily Summary Time</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              HH:MM ({user?.timezone ?? 'Asia/Kolkata'})
+            </Text>
+          </View>
+          <View style={{ width: 92 }}>
+            <InputField
+              value={user?.notificationPreferences?.summaryDeliveryTime ?? '21:00'}
+              onChangeText={(val) => {
                 if (!user) return
-                const prevUser = user
-                const patch =
-                  item.scope === 'notif'
-                    ? { notificationPreferences: { ...user.notificationPreferences, [item.key]: next } }
-                    : { emailNotifications: { ...user.emailNotifications, [item.key]: next } }
-                updateUserLocal({ ...user, ...patch })
-                try {
-                  const res = await profileApi.updateNotifications(patch)
-                  updateUserLocal(res.user)
-                } catch {
-                  updateUserLocal(prevUser)
-                  showToast('Failed to update notification preference', 'warning')
+                const updated = { ...user.notificationPreferences, dailySummary: true, summaryDeliveryTime: val }
+                updateUserLocal({ ...user, notificationPreferences: updated })
+                if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                  void profileApi.updateNotifications({ notificationPreferences: updated }).catch(() => undefined)
                 }
               }}
+              placeholder="21:00"
             />
           </View>
-        ))}
+        </View>
+
+        {/* D. End-of-Day Task Reminder */}
+        <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>End-of-Day Task Reminder</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]}>
+              Remind only if incomplete tasks remain ({user?.notificationPreferences?.endOfDayTaskReminderTime ?? '20:00'})
+            </Text>
+          </View>
+          <Switch
+            value={user?.notificationPreferences?.endOfDayTaskReminderEnabled ?? true}
+            onValueChange={async (next) => {
+              if (!user) return
+              const prevUser = user
+              const patch = {
+                notificationPreferences: {
+                  ...user.notificationPreferences,
+                  endOfDayTaskReminderEnabled: next,
+                },
+              }
+              updateUserLocal({ ...user, ...patch })
+              try {
+                const res = await profileApi.updateNotifications(patch)
+                updateUserLocal(res.user)
+              } catch {
+                updateUserLocal(prevUser)
+                showToast('Failed to update task reminder', 'warning')
+              }
+            }}
+          />
+        </View>
+        {(user?.notificationPreferences?.endOfDayTaskReminderEnabled ?? true) ? (
+          <View style={[styles.settingRow, { paddingTop: 0 }]}>
+            <Text style={[styles.settingSub, { color: palette.textMuted, flex: 1 }]}>
+              Reminder Time (HH:MM · {user?.timezone ?? 'Asia/Kolkata'})
+            </Text>
+            <View style={{ width: 92 }}>
+              <InputField
+                value={user?.notificationPreferences?.endOfDayTaskReminderTime ?? '20:00'}
+                onChangeText={(val) => {
+                  if (!user) return
+                  const updated = { ...user.notificationPreferences, endOfDayTaskReminderTime: val }
+                  updateUserLocal({ ...user, notificationPreferences: updated })
+                  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                    void profileApi.updateNotifications({ notificationPreferences: updated }).catch(() => undefined)
+                  }
+                }}
+                placeholder="20:00"
+              />
+            </View>
+          </View>
+        ) : null}
 
         <View style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}>
           <View style={{ flex: 1 }}>
@@ -630,10 +707,23 @@ export default function ProfileScreen() {
           <View style={{ flex: 1 }}>
             <Text style={[styles.settingTitle, { color: palette.text }]}>Backend Server URL</Text>
             <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
-              {serverUrl || 'http://20.124.80.67'}
+              {serverUrl || 'http://172.198.128.166'}
             </Text>
           </View>
           <Ionicons name="server-outline" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={() => router.push({ pathname: '/legal', params: { docKey: 'terms' } })}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Legal Documents &amp; Consent</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
+              Terms, Privacy Policy, Cookies, Data Retention &amp; Consent History
+            </Text>
+          </View>
+          <Ionicons name="document-text-outline" size={18} color={palette.textMuted} />
         </TouchableOpacity>
       </GlassCard>
 

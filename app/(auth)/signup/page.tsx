@@ -10,6 +10,7 @@ import { User, Mail, Lock, Eye, EyeOff } from 'lucide-react'
 import { signupSchema, type SignupInput } from '@/lib/validations'
 import { GlassInput } from '@/components/ui/GlassInput'
 import { GlassButton } from '@/components/ui/GlassButton'
+import { LegalFooter } from '@/components/legal/LegalFooter'
 import { useToast } from '@/components/ui/Toast'
 
 // Inner component that reads search params (must be inside a Suspense boundary)
@@ -20,22 +21,51 @@ function SignupForm() {
   const [showPassword, setShowPassword]               = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [legalModal, setLegalModal] = useState<{
+    title: string
+    version: string
+    effectiveDate: string
+    sections: Array<{ id: string; heading: string; paragraphs: string[]; bullets?: string[] }>
+  } | null>(null)
+  const [legalLoading, setLegalLoading] = useState(false)
 
   // Pre-fill email when coming from the ACCOUNT_NOT_FOUND login redirect
   const prefillEmail = searchParams.get('email') ?? ''
 
-  const { register, handleSubmit, formState: { errors } } = useForm<SignupInput>({
+  const { register, handleSubmit, watch, formState: { errors } } = useForm<SignupInput>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { email: prefillEmail },
+    defaultValues: { email: prefillEmail, acceptLegal: false as unknown as true },
   })
+
+  const acceptLegalChecked = Boolean(watch('acceptLegal'))
+
+  async function openLegalDoc(key: 'terms' | 'privacy') {
+    setLegalLoading(true)
+    try {
+      const res = await fetch(`/api/legal/documents?key=${key}`)
+      const json = await res.json()
+      if (res.ok && json.document) {
+        setLegalModal(json.document)
+      }
+    } catch {
+      // Fallback: open in new tab if fetch fails
+      window.open(key === 'terms' ? '/legal/terms' : '/legal/privacy', '_blank', 'noopener,noreferrer')
+    } finally {
+      setLegalLoading(false)
+    }
+  }
 
   async function onSubmit(data: SignupInput) {
     setLoading(true)
     try {
+      const signupSource =
+        typeof navigator !== 'undefined' && navigator.userAgent.includes('LifeFlowDesktop/')
+          ? 'windows'
+          : 'web'
       const res  = await fetch('/api/auth/signup', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(data),
+        body:    JSON.stringify({ ...data, signupSource }),
       })
       const json = await res.json()
       if (!res.ok) { error(json.error ?? 'Signup failed'); return }
@@ -159,12 +189,49 @@ function SignupForm() {
               {...register('confirmPassword')}
             />
 
+            <div className="space-y-1.5 pt-1">
+              <label className="flex items-start gap-2.5 text-xs cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 rounded border-gray-300"
+                  {...register('acceptLegal')}
+                />
+                <span style={{ color: 'var(--text-muted)' }}>
+                  I have read and agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={() => void openLegalDoc('terms')}
+                    className="underline font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Terms &amp; Conditions
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    onClick={() => void openLegalDoc('privacy')}
+                    className="underline font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Privacy Policy
+                  </button>
+                  .
+                </span>
+              </label>
+              {errors.acceptLegal?.message && (
+                <p className="text-[11.5px] font-medium text-rose-500">
+                  {errors.acceptLegal.message}
+                </p>
+              )}
+            </div>
+
             <GlassButton
               type="submit"
               variant="primary"
               fullWidth
               size="lg"
               loading={loading}
+              disabled={!acceptLegalChecked}
               className="mt-2"
             >
               Create account
@@ -192,9 +259,54 @@ function SignupForm() {
         </div>
       </div>
 
-      <p className="text-center text-[11px] mt-5" style={{ color: 'var(--text-faint)' }}>
-        By signing up you agree to our terms and privacy policy.
-      </p>
+      <LegalFooter className="mt-5" />
+
+      {(legalModal || legalLoading) && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="glass-floating rounded-3xl max-w-2xl w-full max-h-[82vh] flex flex-col border overflow-hidden"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center justify-between gap-3 px-6 py-4 border-b" style={{ borderColor: 'var(--border)' }}>
+              <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {legalLoading ? 'Loading document…' : legalModal?.title}
+                </h2>
+                {legalModal && (
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Version {legalModal.version} · Effective {legalModal.effectiveDate}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLegalModal(null)}
+                className="px-3 py-1 rounded-lg text-xs font-semibold border"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto space-y-4 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              {legalModal?.sections.map((sec) => (
+                <div key={sec.id} className="space-y-1.5">
+                  <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{sec.heading}</h3>
+                  {sec.paragraphs.map((p, i) => <p key={i}>{p}</p>)}
+                  {sec.bullets && (
+                    <ul className="list-disc pl-5 space-y-1">
+                      {sec.bullets.map((b, i) => <li key={i}>{b}</li>)}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </motion.div>
   )
 }

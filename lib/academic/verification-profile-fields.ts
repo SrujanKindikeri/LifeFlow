@@ -30,6 +30,8 @@ export const SAFE_PROFILE_FIELDS = [
   'admissionYear',
   'expectedGraduationYear',
   'currentSemester',
+  'academicYear',
+  'cgpa',
 ] as const
 
 export type SafeProfileField = (typeof SAFE_PROFILE_FIELDS)[number]

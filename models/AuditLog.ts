@@ -64,6 +64,8 @@ export type AuditAction =
   | 'placement_published'
   | 'placement_closed'
   | 'placement_archived'
+  | 'placement_unarchived'
+  | 'placement_deleted'
   // Notifications
   | 'notification_retry'
   | 'notification_test_sent'
@@ -103,18 +105,24 @@ export type AuditAction =
   | 'admin_notification_retried'
   | 'admin_issue_reviewed'
   | 'admin_user_diagnostic_viewed'
+  | 'admin_user_diagnostic_check'
+  | 'user_force_logout'
   // Academic verification
   | 'academic_verification_status_changed'
   | 'academic_correction_requested'
   | 'academic_email_resent'
   | 'academic_profile_verified'
   | 'academic_profile_rejected'
+  | 'academic_profile_locked'
+  | 'academic_profile_unlocked'
   | 'academic_profile_changes_requested'
   | 'academic_verification_revoked'
   | 'academic_document_viewed'
   | 'academic_document_downloaded'
+  | 'academic_document_reupload_requested'
   | 'academic_document_reviewed'
   | 'academic_document_revoked'
+  | 'academic_document_deleted'
   | 'academic_verification_email_sent'
   | 'academic_inbound_email_received'
   | 'academic_in_app_reply_sent'
@@ -183,7 +191,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'staff_created', 'staff_activated', 'staff_activation_resent',
         'staff_suspended', 'staff_revoked', 'staff_deleted', 'staff_updated',
         'role_created', 'role_updated', 'role_deleted', 'permission_changed', 'permission_denied',
-        'placement_created', 'placement_edited', 'placement_published', 'placement_closed', 'placement_archived',
+        'placement_created', 'placement_edited', 'placement_published', 'placement_closed', 'placement_archived', 'placement_unarchived', 'placement_deleted',
         'notification_retry', 'notification_test_sent',
         'announcement_created', 'announcement_updated',
         'announcement_deleted', 'announcement_published',
@@ -214,18 +222,24 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'admin_notification_retried',
         'admin_issue_reviewed',
         'admin_user_diagnostic_viewed',
+        'admin_user_diagnostic_check',
+        'user_force_logout',
         // Academic verification
         'academic_verification_status_changed',
         'academic_correction_requested',
         'academic_email_resent',
         'academic_profile_verified',
         'academic_profile_rejected',
+        'academic_profile_locked',
+        'academic_profile_unlocked',
         'academic_profile_changes_requested',
         'academic_verification_revoked',
         'academic_document_viewed',
         'academic_document_downloaded',
+        'academic_document_reupload_requested',
         'academic_document_reviewed',
         'academic_document_revoked',
+        'academic_document_deleted',
         'academic_verification_email_sent',
         'academic_inbound_email_received',
         'academic_in_app_reply_sent',

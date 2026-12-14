@@ -4,6 +4,7 @@ import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../../src/navigation/navigationRef'
 import { ApiHttpError, getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
 import { authApi } from '../../src/api/domain'
+import { secureStorage } from '../../src/security/secureStorage'
 import { Button, GlassCard, InputField, Screen } from '../../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
 
@@ -15,6 +16,7 @@ export default function LoginScreen() {
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [keepSignedIn, setKeepSignedIn] = useState(false)
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [needsVerifyEmail, setNeedsVerifyEmail] = useState(false)
@@ -41,7 +43,8 @@ export default function LoginScreen() {
     setNeedsVerifyEmail(false)
     setLoading(true)
     try {
-      const res = await authApi.login(cleanEmail, password)
+      await secureStorage.setKeepSignedIn(keepSignedIn)
+      const res = await authApi.login(cleanEmail, password, keepSignedIn)
       if (res.isAdminSession && res.adminSessionToken && res.admin) {
         await completeAdminLogin(res.adminSessionToken, res.admin)
         showToast(`Signed in as ${res.admin.role.replace('_', ' ')}`, 'success')
@@ -114,6 +117,26 @@ export default function LoginScreen() {
           autoCapitalize="none"
         />
 
+        <TouchableOpacity
+          onPress={() => setKeepSignedIn((v) => !v)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: keepSignedIn }}
+          style={styles.keepRow}
+        >
+          <View
+            style={[
+              styles.keepBox,
+              {
+                borderColor: keepSignedIn ? palette.accent : palette.border,
+                backgroundColor: keepSignedIn ? palette.accent : 'transparent',
+              },
+            ]}
+          >
+            {keepSignedIn ? <Ionicons name="checkmark" size={14} color="#fff" /> : null}
+          </View>
+          <Text style={[styles.keepText, { color: palette.textMuted }]}>Keep me signed in</Text>
+        </TouchableOpacity>
+
         {errorMsg ? (
           <View style={[styles.errorBox, { backgroundColor: palette.dangerSoft }]}>
             <Text style={[styles.errorText, { color: palette.danger }]}>{errorMsg}</Text>
@@ -152,22 +175,40 @@ export default function LoginScreen() {
       >
         <Ionicons name="server-outline" size={14} color={palette.textMuted} />
         <Text style={[styles.serverText, { color: palette.textMuted }]} numberOfLines={1}>
-          Server: {serverUrl || 'http://52.65.104.110'}
+          Server: {serverUrl || 'http://172.198.128.166'}
         </Text>
       </TouchableOpacity>
+
+      <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 14, marginTop: 14 }}>
+        <TouchableOpacity onPress={() => router.push({ pathname: '/legal', params: { docKey: 'terms' } })}>
+          <Text style={{ fontSize: 12, color: palette.textMuted, textDecorationLine: 'underline' }}>
+            Terms &amp; Conditions
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => router.push({ pathname: '/legal', params: { docKey: 'privacy' } })}>
+          <Text style={{ fontSize: 12, color: palette.textMuted, textDecorationLine: 'underline' }}>
+            Privacy Policy
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => router.push({ pathname: '/legal', params: { docKey: 'retention' } })}>
+          <Text style={{ fontSize: 12, color: palette.textMuted, textDecorationLine: 'underline' }}>
+            Data Retention
+          </Text>
+        </TouchableOpacity>
+      </View>
 
       <Modal visible={serverModal} transparent animationType="fade" onRequestClose={() => setServerModal(false)}>
         <View style={styles.modalBackdrop}>
           <GlassCard style={styles.modalCard}>
             <Text style={[styles.modalTitle, { color: palette.text }]}>Backend Server URL</Text>
             <Text style={[styles.modalHint, { color: palette.textMuted }]}>
-              Default production server is http://52.65.104.110. Set your HTTPS domain once configured.
+              Default production server is http://172.198.128.166. Set your HTTPS domain once configured.
             </Text>
             <InputField
               label="API URL"
               value={serverInput}
               onChangeText={setServerInput}
-              placeholder="http://52.65.104.110"
+              placeholder="http://172.198.128.166"
               autoCapitalize="none"
             />
             <View style={styles.modalActions}>
@@ -278,5 +319,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 10,
     marginTop: 6,
+  },
+  keepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    marginTop: 2,
+    marginBottom: 12,
+  },
+  keepBox: {
+    width: 19,
+    height: 19,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  keepText: {
+    fontSize: 13,
+    fontWeight: '500',
   },
 })

@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import { getNotificationService } from '@/lib/notifications'
+import { buildStaffActivationEmail } from '@/lib/email/templates/account'
 import logger from '@/lib/logger'
 import StaffActivationToken from '@/models/StaffActivationToken'
 import StaffEmailDelivery from '@/models/StaffEmailDelivery'
@@ -87,40 +88,14 @@ export async function createAndSendStaffActivation(params: {
     'http://localhost:3000'
   const activationUrl = `${baseUrl}/admin/activate?token=${encodeURIComponent(rawToken)}`
 
-  const subject = 'LifeFlow Staff Account Activation'
-  const text = [
-    `Hello ${params.name},`,
-    '',
-    `A LifeFlow staff account (${params.role}) has been created for you.`,
-    `Your Login ID: ${params.loginId}`,
-    `Your Registered Email: ${params.email}`,
-    '',
-    `Complete your account setup and create your password using this single-use link (valid for ${STAFF_ACTIVATION_TTL_HOURS} hours):`,
+  const { subject, text, html } = buildStaffActivationEmail({
+    name: params.name,
+    role: params.role,
+    loginId: params.loginId,
+    email: params.email,
     activationUrl,
-    '',
-    'After activation, Gmail OTP verification is mandatory on every sign-in.',
-    'If you did not expect this invitation, please contact your LifeFlow Super Admin.',
-  ].join('\n')
-
-  const html = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:540px;margin:0 auto;padding:24px;color:#0f172a">
-      <h2 style="margin:0 0 12px;font-size:20px">LifeFlow Staff Account Activation</h2>
-      <p style="margin:0 0 12px;font-size:14px;color:#334155">Hello <strong>${params.name}</strong>,</p>
-      <p style="margin:0 0 16px;font-size:14px;color:#334155">
-        A LifeFlow staff account (<strong>${params.role}</strong>) has been provisioned for you.
-      </p>
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin-bottom:18px;font-size:13px">
-        <div><strong>Login ID:</strong> ${params.loginId}</div>
-        <div style="margin-top:4px"><strong>Email:</strong> ${params.email}</div>
-      </div>
-      <a href="${activationUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:10px">
-        Set Password &amp; Activate Account
-      </a>
-      <p style="margin:18px 0 0;font-size:12px;color:#64748b">
-        This single-use link expires in ${STAFF_ACTIVATION_TTL_HOURS} hours. Gmail OTP verification will be required every time you sign in.
-      </p>
-    </div>
-  `
+    ttlHours: STAFF_ACTIVATION_TTL_HOURS,
+  })
 
   try {
     const notifier = await getNotificationService()

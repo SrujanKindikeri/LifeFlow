@@ -22,7 +22,6 @@ import { moneyRecordUpdateSchema } from '@/lib/validations'
 import { calcBalance, deriveStatus, formatPaise, rupeesToPaise } from '@/lib/moneyCalculator'
 import { resolveOwnedPerson, resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
 import {
-  dispatchMoneyEventNotification,
   getLatestMoneyNotificationStatuses,
   type EntityNotificationStatus,
 } from '@/lib/moneyNotifications'
@@ -227,123 +226,7 @@ export async function PATCH(
     record.serverRevision = (record.serverRevision ?? 0) + 1
     await record.save()
 
-    // Notify affected linked recipients (non-fatal)
-    let notification = null
-    const nextPersonId = record.personId?.toString()
-    const amountFormatted = formatPaise(balance.totalMinor, record.currency)
-    const revTs = record.updatedAt.getTime()
-
-    if (prevPersonId && prevPersonId !== nextPersonId) {
-      await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: prevPersonId,
-        eventType: 'person_removed',
-        entityType: 'money_record',
-        entityId: id,
-        description: prevReason,
-        amountFormatted: formatPaise(prevAmount, record.currency),
-        currency: record.currency,
-        paymentStatusLabel: 'Removed',
-        dedupKey: `${userId}:MONEY_PERSON_REMOVED:${id}:${prevPersonId}:${revTs}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
-    if (nextPersonId) {
-      const switchedPerson = nextPersonId !== prevPersonId
-      const statusChanged = record.status !== prevStatus
-      const termsChanged =
-        record.originalAmountMinor !== prevAmount ||
-        record.dueDate !== prevDueDate ||
-        record.reason !== prevReason ||
-        record.direction !== prevDirection
-
-      if (switchedPerson) {
-        notification = await dispatchMoneyEventNotification({
-          senderUserId: userId,
-          senderLifeFlowId: lifeFlowId,
-          senderName,
-          recipientPersonId: nextPersonId,
-          eventType: 'payment_assigned',
-          entityType: 'money_record',
-          entityId: id,
-          description: record.reason,
-          amountFormatted,
-          currency: record.currency,
-          paymentStatusLabel: statusDisplayLabel(record.status),
-          dedupKey: `${userId}:MONEY_PAYMENT_ASSIGNED:${id}:${nextPersonId}:${revTs}`,
-          targetPath: '/app/money',
-        }).catch(() => null)
-      } else if (statusChanged && record.status === 'overdue') {
-        notification = await dispatchMoneyEventNotification({
-          senderUserId: userId,
-          senderLifeFlowId: lifeFlowId,
-          senderName,
-          recipientPersonId: nextPersonId,
-          eventType: 'payment_overdue',
-          entityType: 'money_record',
-          entityId: id,
-          description: record.reason,
-          amountFormatted: formatPaise(balance.remainingMinor, record.currency),
-          currency: record.currency,
-          paymentStatusLabel: 'Overdue',
-          detailNote: record.dueDate ? `Due date was ${record.dueDate}.` : undefined,
-          dedupKey: `${userId}:MONEY_PAYMENT_OVERDUE:${id}:${revTs}`,
-          targetPath: '/app/money',
-        }).catch(() => null)
-      } else if (statusChanged && record.status === 'pending') {
-        notification = await dispatchMoneyEventNotification({
-          senderUserId: userId,
-          senderLifeFlowId: lifeFlowId,
-          senderName,
-          recipientPersonId: nextPersonId,
-          eventType: 'payment_pending',
-          entityType: 'money_record',
-          entityId: id,
-          description: record.reason,
-          amountFormatted: formatPaise(balance.remainingMinor, record.currency),
-          currency: record.currency,
-          paymentStatusLabel: 'Pending',
-          dedupKey: `${userId}:MONEY_PAYMENT_PENDING:${id}:${revTs}`,
-          targetPath: '/app/money',
-        }).catch(() => null)
-      } else if (statusChanged && record.status === 'paid') {
-        notification = await dispatchMoneyEventNotification({
-          senderUserId: userId,
-          senderLifeFlowId: lifeFlowId,
-          senderName,
-          recipientPersonId: nextPersonId,
-          eventType: 'payment_paid',
-          entityType: 'money_record',
-          entityId: id,
-          description: record.reason,
-          amountFormatted,
-          currency: record.currency,
-          paymentStatusLabel: 'Paid',
-          dedupKey: `${userId}:MONEY_PAYMENT_PAID:${id}:${revTs}`,
-          targetPath: '/app/money',
-        }).catch(() => null)
-      } else if (termsChanged) {
-        notification = await dispatchMoneyEventNotification({
-          senderUserId: userId,
-          senderLifeFlowId: lifeFlowId,
-          senderName,
-          recipientPersonId: nextPersonId,
-          eventType: 'expense_updated',
-          entityType: 'money_record',
-          entityId: id,
-          description: record.reason,
-          amountFormatted,
-          currency: record.currency,
-          paymentStatusLabel: statusDisplayLabel(record.status),
-          dedupKey: `${userId}:MONEY_EXPENSE_UPDATED:${id}:${revTs}`,
-          targetPath: '/app/money',
-        }).catch(() => null)
-      }
-    }
-
+    // Emails are strictly user-controlled; never send automatically on edit/status update.
     const [liveMap, notifMap] = await Promise.all([
       resolveLivePersonMap(userId, [record.personId]),
       getLatestMoneyNotificationStatuses(userId, [id]),
@@ -356,7 +239,7 @@ export async function PATCH(
         liveMap,
         notifMap,
       ),
-      notification,
+      notification: null,
     })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
@@ -394,27 +277,8 @@ export async function DELETE(
       await recordTombstone({ userId, entityType: 'moneyPayment', entityId: p._id.toString() })
     }
 
-    let notification = null
-    if (record.personId) {
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: record.personId,
-        eventType: 'person_removed',
-        entityType: 'money_record',
-        entityId: id,
-        description: record.reason,
-        amountFormatted: formatPaise(record.originalAmountMinor, record.currency),
-        currency: record.currency,
-        paymentStatusLabel: 'Removed',
-        detailNote: 'The tracked money record was deleted by the creator.',
-        dedupKey: `${userId}:MONEY_PERSON_REMOVED:${id}:delete`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
-    return NextResponse.json({ message: 'Deleted', notification })
+    // Emails are strictly user-controlled; never send automatically on deletion.
+    return NextResponse.json({ message: 'Deleted', notification: null })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

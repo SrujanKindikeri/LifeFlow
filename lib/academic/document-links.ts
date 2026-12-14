@@ -40,7 +40,7 @@ function getSigningSecret(): string {
 export function createSignedDocumentToken(
   input: Omit<SignedDocumentTokenPayload, 'exp'> & { ttlSeconds?: number },
 ): string {
-  const ttl = Math.max(30, Math.min(3600, input.ttlSeconds ?? 300))
+  const ttl = Math.max(30, Math.min(7200, input.ttlSeconds ?? 3600))
   const payload: SignedDocumentTokenPayload = {
     docId: input.docId,
     profileId: input.profileId,

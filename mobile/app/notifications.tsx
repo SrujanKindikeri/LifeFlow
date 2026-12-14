@@ -15,8 +15,12 @@ export default function NotificationsScreen() {
   const { showToast } = useToast()
 
   const [tab, setTab] = useState<'inbox' | 'history'>('inbox')
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'push_in_app' | 'email' | 'failed' | 'skipped'>('all')
   const [items, setItems] = useState<NotificationItem[]>([])
   const [logs, setLogs] = useState<NotificationLogEntry[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [hasMoreLogs, setHasMoreLogs] = useState(false)
+  const [loadingMoreLogs, setLoadingMoreLogs] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
 
   const loadLocal = useCallback(() => {
@@ -29,10 +33,12 @@ export default function NotificationsScreen() {
     try {
       const [inboxRes, histRes] = await Promise.all([
         notificationsApi.list(false),
-        notificationsApi.history(1, 25),
+        notificationsApi.history(1, 20),
       ])
       setItems(inboxRes.notifications ?? [])
       setLogs(histRes.history ?? histRes.logs ?? [])
+      setHasMoreLogs(Boolean(histRes.hasMore))
+      setNextCursor(histRes.nextCursor ?? null)
       if (db) db.saveNotifications(userId, inboxRes.notifications ?? [])
     } catch {
       loadLocal()
@@ -50,6 +56,25 @@ export default function NotificationsScreen() {
     setRefreshing(true)
     await fetchRemote()
     setRefreshing(false)
+  }
+
+  const handleLoadMoreLogs = async () => {
+    if (!hasMoreLogs || loadingMoreLogs || !nextCursor) return
+    setLoadingMoreLogs(true)
+    try {
+      const res = await notificationsApi.history(1, 20, nextCursor)
+      const incoming = res.history ?? res.logs ?? []
+      setLogs((prev) => {
+        const seen = new Set(prev.map((x) => x._id))
+        return [...prev, ...incoming.filter((x) => !seen.has(x._id))]
+      })
+      setHasMoreLogs(Boolean(res.hasMore))
+      setNextCursor(res.nextCursor ?? null)
+    } catch {
+      showToast('Unable to load older notifications', 'warning')
+    } finally {
+      setLoadingMoreLogs(false)
+    }
   }
 
   const handleMarkAllRead = async () => {
@@ -136,32 +161,99 @@ export default function NotificationsScreen() {
               </GlassCard>
             ))
           )
-        ) : logs.length === 0 ? (
-          <EmptyState
-            icon="mail-outline"
-            title="No delivery logs yet"
-            subtitle="Push and email notification delivery records appear here when sent."
-          />
         ) : (
-          logs.map((log) => (
-            <GlassCard key={log._id} style={styles.notifCard}>
-              <View style={styles.notifTop}>
-                <Text style={[styles.notifTitle, { color: palette.text }]}>
-                  {log.typeLabel || log.type}
-                </Text>
-                <Badge
-                  label={log.status}
-                  tone={log.status === 'sent' ? 'success' : log.status === 'failed' ? 'danger' : 'neutral'}
-                />
-              </View>
-              <Text style={[styles.notifMsg, { color: palette.textSecondary }]}>
-                {log.emailSubject || log.contentPreview}
-              </Text>
-              <Text style={[styles.notifTime, { color: palette.textMuted, marginTop: 6 }]}>
-                {(log.sentAt || log.scheduledAt).slice(0, 16).replace('T', ' ')}
-              </Text>
-            </GlassCard>
-          ))
+          <View style={{ gap: 10 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+              {(
+                [
+                  { key: 'all', label: 'All' },
+                  { key: 'push_in_app', label: 'Push & In-app' },
+                  { key: 'email', label: 'Email' },
+                  { key: 'failed', label: 'Failed' },
+                  { key: 'skipped', label: 'Skipped' },
+                ] as const
+              ).map((f) => {
+                const active = historyFilter === f.key
+                return (
+                  <TouchableOpacity
+                    key={f.key}
+                    onPress={() => setHistoryFilter(f.key)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: active ? palette.accent : palette.border,
+                      backgroundColor: active ? palette.accent : palette.surface,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: active ? '#FFFFFF' : palette.text }}>
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                )
+              })}
+            </View>
+
+            {(() => {
+              const filtered = logs.filter((l) => {
+                if (historyFilter === 'push_in_app') return l.channel !== 'email'
+                if (historyFilter === 'email') return l.channel === 'email'
+                if (historyFilter === 'failed') return l.deliveryStatus === 'failed' || l.deliveryStatus === 'retrying' || l.status === 'failed'
+                if (historyFilter === 'skipped') return l.deliveryStatus === 'skipped' || l.status === 'skipped'
+                return true
+              })
+              if (filtered.length === 0) {
+                return (
+                  <EmptyState
+                    icon="mail-outline"
+                    title="No matching delivery logs"
+                    subtitle="Push and email notification delivery records appear here."
+                  />
+                )
+              }
+              return filtered.map((log) => {
+                const statusText = log.deliveryStatusLabel || log.status
+                const ds = log.deliveryStatus || log.status
+                const tone =
+                  ds === 'delivered' || ds === 'sent' || ds === 'sent_to_smtp'
+                    ? 'success'
+                    : ds === 'failed' || ds === 'dead_letter'
+                      ? 'danger'
+                      : 'neutral'
+                return (
+                  <GlassCard key={log._id} style={styles.notifCard}>
+                    <View style={styles.notifTop}>
+                      <Text style={[styles.notifTitle, { color: palette.text }]}>
+                        {log.typeLabel || log.type}
+                      </Text>
+                      <Badge label={statusText} tone={tone} />
+                    </View>
+                    <Text style={[styles.notifMsg, { color: palette.textSecondary }]}>
+                      {log.emailSubject || log.contentPreview}
+                    </Text>
+                    {(log.failureReason || log.skipReason) ? (
+                      <Text style={[styles.notifTime, { color: palette.danger, marginTop: 4 }]}>
+                        {log.failureReason || log.skipReason}
+                      </Text>
+                    ) : null}
+                    <Text style={[styles.notifTime, { color: palette.textMuted, marginTop: 6 }]}>
+                      {log.channel === 'email' ? 'Email' : 'Push/In-app'} • {(log.sentAt || log.scheduledAt).slice(0, 16).replace('T', ' ')}
+                    </Text>
+                  </GlassCard>
+                )
+              })
+            })()}
+            {hasMoreLogs ? (
+              <Button
+                title={loadingMoreLogs ? 'Loading older...' : 'Load older notifications'}
+                variant="secondary"
+                loading={loadingMoreLogs}
+                onPress={() => void handleLoadMoreLogs()}
+                style={{ marginTop: 4 }}
+              />
+            ) : null}
+          </View>
         )}
       </View>
     </Screen>

@@ -59,6 +59,10 @@ export interface IAdminUser extends Document {
   createdBy: string
   /** Optional profile avatar URL. Null until the admin sets one. */
   avatar: string | null
+  acceptedTermsVersion?: string | null
+  acceptedPrivacyVersion?: string | null
+  latestConsentAt?: Date | null
+  latestConsentId?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -154,6 +158,22 @@ const AdminUserSchema = new Schema<IAdminUser>(
       type: String,
       default: null,
       maxlength: 2048,
+    },
+    acceptedTermsVersion: {
+      type: String,
+      default: null,
+    },
+    acceptedPrivacyVersion: {
+      type: String,
+      default: null,
+    },
+    latestConsentAt: {
+      type: Date,
+      default: null,
+    },
+    latestConsentId: {
+      type: String,
+      default: null,
     },
   },
   {

@@ -39,19 +39,21 @@ export class ResendProvider implements NotificationProvider {
       const client     = new Resend(this.apiKey)
 
       const { data, error } = await client.emails.send({
-        from:    message.from ?? this.from,
-        to:      [message.to],
-        subject: message.subject,
-        text:    message.text,
-        html:    message.html,
+        from:     message.from ?? this.from,
+        to:       [message.to],
+        subject:  message.subject,
+        text:     message.text,
+        html:     message.html,
+        ...(message.replyTo ? { reply_to: message.replyTo } : {}),
+        ...(message.headers ? { headers: message.headers } : {}),
       })
 
       if (error) {
         logger.warn('[Resend] Send failed', { to: message.to, error: error.message })
-        return { ok: false, error: error.message }
+        return { ok: false, provider: 'resend', error: error.message }
       }
 
-      return { ok: true, messageId: data?.id }
+      return { ok: true, provider: 'resend', messageId: data?.id }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       logger.error('[Resend] Unexpected error', { to: message.to, errorMessage: msg })

@@ -56,6 +56,7 @@ import { publicEnv } from '@/lib/env'
 import { signupSchema } from '@/lib/validations'
 import User, { generatePublicId } from '@/models/User'
 import { generateVerificationToken } from '@/lib/auth/crypto'
+import { detectSignupSource, recordUserConsent } from '@/lib/legal/consent'
 import { buildVerificationEmail } from '@/lib/auth/email-templates'
 import { getNotificationService } from '@/lib/notifications'
 import {
@@ -115,8 +116,9 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { name, email, password } = parsed.data
+  const { name, email, password, signupSource } = parsed.data
   const normalizedEmail = email.toLowerCase()
+  const resolvedSource = detectSignupSource(req.headers, signupSource)
 
   await connectDB()
 
@@ -213,6 +215,12 @@ export async function POST(req: NextRequest) {
       emailVerificationExpiresAt: expiresAt,
     })
 
+    const consentRecord = await recordUserConsent({
+      userId: user._id.toString(),
+      signupSource: resolvedSource,
+      eventType: 'signup',
+    })
+
     // Build verification URL — always reads NEXT_PUBLIC_APP_URL from env
     const verificationUrl = `${publicEnv.APP_URL}/verify-email?token=${verificationToken}`
 
@@ -254,6 +262,7 @@ export async function POST(req: NextRequest) {
       {
         message: 'Account created. Please check your email to verify your account.',
         user: { name: user.name, email: user.email, publicId: user.publicId },
+        consentRecordId: consentRecord.consentRecordId,
       },
       { status: 201 }
     )

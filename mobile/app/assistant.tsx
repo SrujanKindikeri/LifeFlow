@@ -14,6 +14,7 @@ import {
 } from '../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
 import { AiMarkdownMessage } from '../src/components/AiMarkdownMessage'
+import { LearningAssistantMobile } from '../src/components/LearningAssistantMobile'
 import { formatMoney } from '../src/theme/tokens'
 import type { AiProviderStatus, AiQueryResponse, AssistantPeriod, PersonalAiContext } from '../src/types'
 
@@ -29,6 +30,7 @@ export default function AssistantScreen() {
   const { user } = useAuthSync()
   const { showToast } = useToast()
 
+  const [assistantTab, setAssistantTab] = useState<'personal' | 'learning'>('personal')
   const [period, setPeriod] = useState<AssistantPeriod>('monthly')
   const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
@@ -96,16 +98,31 @@ export default function AssistantScreen() {
 
       <SegmentedControl
         options={[
-          { label: 'Daily', value: 'daily' },
-          { label: 'Weekly', value: 'weekly' },
-          { label: 'Monthly', value: 'monthly' },
+          { label: 'Personal AI', value: 'personal' },
+          { label: 'Learning', value: 'learning' },
         ]}
-        value={period}
-        onChange={(next) => {
-          setPeriod(next)
-          setResponse(null)
-        }}
+        value={assistantTab}
+        onChange={setAssistantTab}
       />
+
+      {assistantTab === 'learning' ? (
+        <LearningAssistantMobile />
+      ) : (
+        <>
+          <View style={{ marginTop: 10 }}>
+            <SegmentedControl
+              options={[
+                { label: 'Daily', value: 'daily' },
+                { label: 'Weekly', value: 'weekly' },
+                { label: 'Monthly', value: 'monthly' },
+              ]}
+              value={period}
+              onChange={(next) => {
+                setPeriod(next)
+                setResponse(null)
+              }}
+            />
+          </View>
 
       {providerStatus && !providerStatus.configured ? (
         <GlassCard style={{ marginTop: 12 }}>
@@ -254,6 +271,8 @@ export default function AssistantScreen() {
           ) : null}
         </>
       ) : null}
+        </>
+      )}
     </Screen>
   )
 }

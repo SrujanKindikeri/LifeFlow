@@ -1,5 +1,12 @@
 import crypto from 'node:crypto'
 import { getNotificationService } from '@/lib/notifications'
+import {
+  buildAcademicApprovedEmail,
+  buildAcademicChangesRequestedEmail,
+  buildAcademicRejectionEmail,
+  buildAcademicReuploadRequiredEmail,
+  buildAcademicReverificationEmail,
+} from '@/lib/email/templates/academic'
 import type { ICorrectionItem } from '@/models/AcademicProfile'
 import AcademicCorrectionToken from '@/models/AcademicCorrectionToken'
 import AdminUser from '@/models/AdminUser'
@@ -51,9 +58,12 @@ export async function dispatchVerificationEmailAndInApp(params: {
     return { inAppSent, emailSent: false, emailError: 'No registered email address on account' }
   }
 
-  const emailSubject = params.title === 'Action Required: Update Your LifeFlow Academic Profile'
-    ? params.title
-    : `LifeFlow — ${params.title}`
+  const emailSubject =
+    params.title.startsWith('Action Required') ||
+    params.title.startsWith('Academic ') ||
+    params.title.startsWith('LifeFlow')
+      ? params.title
+      : `LifeFlow — ${params.title}`
 
   let log
   try {
@@ -84,6 +94,8 @@ export async function dispatchVerificationEmailAndInApp(params: {
     })
     log.attempts += 1
     log.lastAttemptAt = new Date()
+    log.provider = res.provider ?? (process.env.EMAIL_PROVIDER ?? 'none').toLowerCase()
+    if (res.messageId) log.providerMessageId = res.messageId
     if (res.ok) {
       log.status = 'sent_to_smtp'
       log.sentAt = new Date()
@@ -147,57 +159,19 @@ export function buildChangesRequestedEmail(params: {
   summaryNote?: string
 }): { subject: string; text: string; html: string } {
   const loginLink = params.correctionUrl || buildSecureCorrectionLoginLink()
-  const itemsText = params.correctionItems
-    .map(
-      (c, i) =>
-        `${i + 1}. ${c.label}\n   Reason: ${c.reason}\n   Instructions: ${c.instruction}${c.additionalNotes ? `\n   Note: ${c.additionalNotes}` : ''}`,
-    )
-    .join('\n\n')
+  return buildAcademicChangesRequestedEmail({
+    studentName: params.studentName,
+    correctionItems: params.correctionItems,
+    correctionUrl: loginLink,
+    summaryNote: params.summaryNote,
+  })
+}
 
-  const itemsHtml = params.correctionItems
-    .map(
-      (c) => `
-        <li style="margin-bottom:12px;padding:10px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px">
-          <div style="font-weight:600;color:#92400e">${c.label}</div>
-          <div style="font-size:13px;color:#78350f;margin-top:4px"><strong>Reason:</strong> ${c.reason}</div>
-          <div style="font-size:13px;color:#0f172a;margin-top:2px"><strong>Instructions:</strong> ${c.instruction}</div>
-          ${c.additionalNotes ? `<div style="font-size:12px;color:#475569;margin-top:2px">Note: ${c.additionalNotes}</div>` : ''}
-        </li>
-      `,
-    )
-    .join('')
-
-  const text = [
-    `Hello ${params.studentName},`,
-    '',
-    'Verification Status: Changes Requested',
-    'Your LifeFlow Academic Profile requires updates before verification can be completed.',
-    params.summaryNote ? `Summary: ${params.summaryNote}` : '',
-    '',
-    'Items Requiring Correction:',
-    itemsText,
-    '',
-    'Click the link below to sign in and fix your Academic Profile:',
-    loginLink,
-  ]
-    .filter(Boolean)
-    .join('\n')
-
-  const html = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
-      <h2 style="margin:0 0 10px;font-size:20px">Action Required: Update Your LifeFlow Academic Profile</h2>
-      <p style="font-size:14px;color:#334155">Hello <strong>${params.studentName}</strong>,</p>
-      <p style="font-size:13px;color:#475569"><strong>Verification Status:</strong> Changes Requested</p>
-      ${params.summaryNote ? `<p style="font-size:13px;color:#475569">${params.summaryNote}</p>` : ''}
-      <ul style="list-style:none;padding:0;margin:16px 0">${itemsHtml}</ul>
-      <a href="${loginLink}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:10px">
-        Review and Fix Academic Profile
-      </a>
-      <p style="margin-top:16px;font-size:12px;color:#64748b">You will be asked to sign in to your LifeFlow account before viewing or updating your Academic Profile.</p>
-    </div>
-  `
-
-  return { subject: 'Action Required: Update Your LifeFlow Academic Profile', text, html }
+export {
+  buildAcademicApprovedEmail,
+  buildAcademicRejectionEmail,
+  buildAcademicReuploadRequiredEmail,
+  buildAcademicReverificationEmail,
 }
 
 export async function notifyAcademicReviewersOfSubmission(params: {

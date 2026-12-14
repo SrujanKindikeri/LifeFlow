@@ -13,6 +13,7 @@ import { EditPersonModal, type EditablePersonData } from '@/components/people/Ed
 import { MoneyRecordCard } from './MoneyRecordCard'
 import { MoneyRecordDetail } from './MoneyRecordDetail'
 import { AddMoneyRecordModal } from './AddMoneyRecordModal'
+import { SendMoneyEmailModal } from './SendMoneyEmailModal'
 import { formatPaiseDisplay } from './types'
 import type { MoneyRecordData, MoneyDirection, MoneyStatus } from './types'
 import { cn } from '@/lib/utils'
@@ -55,11 +56,11 @@ const SORT_OPTIONS: { value: SortValue; label: string }[] = [
 ]
 
 export function MoneyPageClient() {
-  const { error, success } = useToast()
+  const { error } = useToast()
 
   const [records, setRecords]         = useState<MoneyRecordData[]>([])
   const [loading, setLoading]         = useState(true)
-  const [sendingEmail, setSendingEmail] = useState(false)
+  const [sendEmailPreviewRecord, setSendEmailPreviewRecord] = useState<MoneyRecordData | null>(null)
   const [peopleList, setPeopleList]   = useState<MoneyPersonDirectoryItem[]>([])
   const [peopleLoading, setPeopleLoading] = useState(false)
   const [editingPerson, setEditingPerson] = useState<MoneyPersonDirectoryItem | null>(null)
@@ -143,30 +144,12 @@ export function MoneyPageClient() {
     )
   }
 
-  const handleSendSummaryEmail = async () => {
-    if (sendingEmail) return
-    setSendingEmail(true)
-    const idempotencyKey =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `money-summary-${Date.now()}`
-    try {
-      const res = await fetch('/api/money-records/send-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idempotencyKey }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || data.sent === false) {
-        error(data.error || 'Failed to send Money Tracker report email')
-        return
-      }
-      success('Money Tracker report sent to your verified email')
-    } catch {
-      error('Network error while sending email')
-    } finally {
-      setSendingEmail(false)
+  const openSendEmailPreview = () => {
+    if (records.length === 0) {
+      error('Select or create a transaction first to preview and send an email.')
+      return
     }
+    setSendEmailPreviewRecord(records[0])
   }
 
   return (
@@ -185,9 +168,7 @@ export function MoneyPageClient() {
           <GlassButton
             variant="secondary"
             size="sm"
-            loading={sendingEmail}
-            disabled={sendingEmail}
-            onClick={() => void handleSendSummaryEmail()}
+            onClick={openSendEmailPreview}
           >
             <Mail size={13} />
             Send Email
@@ -523,6 +504,14 @@ export function MoneyPageClient() {
         onClose={() => setAddModal(null)}
         onCreated={handleCreated}
       />
+
+      {sendEmailPreviewRecord && (
+        <SendMoneyEmailModal
+          isOpen={!!sendEmailPreviewRecord}
+          onClose={() => setSendEmailPreviewRecord(null)}
+          record={sendEmailPreviewRecord}
+        />
+      )}
     </div>
   )
 }

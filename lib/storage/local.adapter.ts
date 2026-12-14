@@ -54,14 +54,18 @@ export class LocalStorageAdapter implements StorageAdapter {
     )
 
     logger.debug('[LocalStorage] uploaded', { fileId, filePath })
-    return { fileId, url: '', key: filePath }
+    return { fileId, url: '', key: fileId }
   }
 
-  async download(fileId: string): Promise<DownloadResult> {
-    const dir = this.fileDir(fileId)
+  async download(fileIdOrPath: string): Promise<DownloadResult> {
+    const resolvedId =
+      fileIdOrPath.includes(path.sep) || fileIdOrPath.includes('/')
+        ? path.basename(path.dirname(fileIdOrPath))
+        : fileIdOrPath
+    const dir = this.fileDir(resolvedId)
 
     const metaRaw = await fs.readFile(path.join(dir, 'meta.json'), 'utf8').catch(() => null)
-    if (!metaRaw) throw new Error(`[LocalStorage] File not found: ${fileId}`)
+    if (!metaRaw) throw new Error(`[LocalStorage] File not found: ${fileIdOrPath}`)
 
     const meta = JSON.parse(metaRaw) as { filename: string; mimeType: string }
 

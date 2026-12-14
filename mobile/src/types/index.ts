@@ -38,6 +38,9 @@ export interface MobileUser {
     quietHoursStart?: string
     quietHoursEnd?: string
     summaryDeliveryTime?: string
+    pushAndInAppEnabled?: boolean
+    endOfDayTaskReminderEnabled?: boolean
+    endOfDayTaskReminderTime?: string
   }
   emailNotifications: {
     enabled: boolean
@@ -159,6 +162,11 @@ export interface NotificationLogEntry {
   scheduledAt: string
   sentAt: string | null
   status: string
+  channel?: 'push_in_app' | 'email'
+  deliveryStatus?: 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
+  deliveryStatusLabel?: string
+  failureReason?: string | null
+  skipReason?: string | null
   contentPreview: string
   emailSubject?: string | null
   forDate?: string

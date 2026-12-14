@@ -65,6 +65,9 @@ export interface IUser extends Document {
     quietHoursStart?: string
     quietHoursEnd?: string
     summaryDeliveryTime?: string
+    pushAndInAppEnabled?: boolean
+    endOfDayTaskReminderEnabled?: boolean
+    endOfDayTaskReminderTime?: string
   }
   /**
    * Per-category email notification preferences.
@@ -277,6 +280,11 @@ export interface IUser extends Document {
    */
   enabledFeatures?: string[]
 
+  acceptedTermsVersion?: string | null
+  acceptedPrivacyVersion?: string | null
+  latestConsentAt?: Date | null
+  latestConsentId?: string | null
+  aiWordLimitPreference?: 300 | 500 | 1000 | 2000 | 'unlimited'
   createdAt: Date
   updatedAt: Date
 }
@@ -344,7 +352,10 @@ const UserSchema = new Schema<IUser>(
       quietHoursEnabled:   { type: Boolean, default: true },
       quietHoursStart:     { type: String,  default: '00:00' },
       quietHoursEnd:       { type: String,  default: '07:00' },
-      summaryDeliveryTime: { type: String,  default: '23:55' },
+      summaryDeliveryTime: { type: String,  default: '21:00' },
+      pushAndInAppEnabled: { type: Boolean, default: true },
+      endOfDayTaskReminderEnabled: { type: Boolean, default: true },
+      endOfDayTaskReminderTime:    { type: String,  default: '20:00' },
     },
 
     // ── Email notification preferences ──────────────────────────────────────
@@ -555,6 +566,22 @@ const UserSchema = new Schema<IUser>(
       type:    [String],
       default: undefined,
     },
+    acceptedTermsVersion: {
+      type:    String,
+      default: null,
+    },
+    acceptedPrivacyVersion: {
+      type:    String,
+      default: null,
+    },
+    latestConsentAt: {
+      type:    Date,
+      default: null,
+    },
+    latestConsentId: {
+      type:    String,
+      default: null,
+    },
 
     // ── Daily Intelligence preferences ───────────────────────────────────────
     // Controls the Daily Intelligence briefing feature.
@@ -597,6 +624,10 @@ const UserSchema = new Schema<IUser>(
       includeFinancial: { type: Boolean, default: true },
     },
     sessionsInvalidBefore: { type: Date, default: null },
+    aiWordLimitPreference: {
+      type: Schema.Types.Mixed,
+      default: 1000,
+    },
   },
   { timestamps: true }
 )

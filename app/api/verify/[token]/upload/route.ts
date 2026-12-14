@@ -189,7 +189,10 @@ export async function POST(
     try {
       const storage = await getStorageService()
       const uploadResult = await storage.upload(fileId, buffer, mimeType, originalFilename)
-      storagePath = uploadResult.key || uploadResult.fileId
+      storagePath = uploadResult.fileId || uploadResult.key
+      if (!storagePath) {
+        throw new Error('Storage adapter returned empty storage reference')
+      }
     } catch (storageErr) {
       logger.error('[verify/upload] Storage upload failed', {
         requestId:    String(verRequest._id),
@@ -201,12 +204,13 @@ export async function POST(
 
     // Create VerificationUpload document (only after successful storage upload)
     const upload = await VerificationUpload.create({
-      requestId:    verRequest._id,
-      userId:       verRequest.userId,
-      documentType: cleanDocumentType,
+      requestId:        verRequest._id,
+      userId:           verRequest.userId,
+      documentType:     cleanDocumentType,
       storagePath,
+      originalFilename: originalFilename.slice(0, 255),
       mimeType,
-      fileSize:     file.size,
+      fileSize:         file.size,
       versionNumber,
     })
 

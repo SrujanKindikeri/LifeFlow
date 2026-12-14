@@ -25,6 +25,7 @@ import VerificationRequest             from '@/models/VerificationRequest'
 import VerificationUpload              from '@/models/VerificationUpload'
 import VerificationSubmission          from '@/models/VerificationSubmission'
 import AcademicProfile                 from '@/models/AcademicProfile'
+import { createSubmissionRecordFromProfile } from '@/lib/academic/submission-records'
 import { getNotificationService }      from '@/lib/notifications'
 import { createNotificationForUser }   from '@/lib/createNotification'
 import EmailDeliveryEvent              from '@/models/EmailDeliveryEvent'
@@ -189,18 +190,46 @@ export async function POST(
       },
     })
 
-    // ── Update AcademicProfile with submitted field values & submission metadata ──
-    const profileUpdateSet: Record<string, unknown> = {
-      verificationStatus: 'pending',
-      submittedAt: now,
+    // ── Update AcademicProfile with submitted field values & new submission version ──
+    const existingProfile = await AcademicProfile.findById(verRequest.profileId)
+    if (existingProfile) {
+      const prevStatus = existingProfile.verificationStatus
+      const nextStatus = prevStatus === 'not_submitted' ? 'pending' : 'resubmitted'
+      const nextVersion = (existingProfile.submissionVersion || 0) + 1
+
+      for (const [field, value] of Object.entries(fieldValues)) {
+        ;(existingProfile as unknown as Record<string, unknown>)[field] = value
+      }
+      existingProfile.verificationStatus = nextStatus
+      existingProfile.submittedAt = now
+      existingProfile.submissionVersion = nextVersion
+      existingProfile.correctionsRequired = undefined
+      existingProfile.profileLocked = true
+      existingProfile.profileLockedAt = now
+      existingProfile.profileLockReason = 'Automatically re-locked after temporary link submission'
+      existingProfile.verificationHistory = [
+        ...(existingProfile.verificationHistory ?? []),
+        {
+          status: nextStatus,
+          previousStatus: prevStatus,
+          profileVersion: nextVersion,
+          actionByRole: 'student',
+          actorId: String(verRequest.userId),
+          actorName: existingProfile.fullName || 'Student',
+          reason: `Submitted ${uploads.length} document(s) via time-limited verification invitation`,
+          at: now,
+        },
+      ]
+      existingProfile.serverRevision += 1
+      await existingProfile.save()
+
+      await createSubmissionRecordFromProfile({
+        profile: existingProfile,
+        actorId: String(verRequest.userId),
+        statusAtSubmission: nextStatus,
+        now,
+      }).catch(() => undefined)
     }
-    for (const [field, value] of Object.entries(fieldValues)) {
-      profileUpdateSet[field] = value
-    }
-    await AcademicProfile.findByIdAndUpdate(verRequest.profileId, {
-      $set: profileUpdateSet,
-      $inc: { submissionVersion: 1 },
-    })
 
     // ── In-app notification for assigned admin (non-fatal) ────────────────────
 

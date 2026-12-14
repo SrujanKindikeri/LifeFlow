@@ -3,7 +3,11 @@ import { isValidObjectId } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requirePlacementAdmin, requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { serializeDoc } from '@/lib/academic/server'
-import { notifyPlacementUsers, syncPlacementOpportunityLifecycle } from '@/lib/academic/placement-server'
+import {
+  notifyPlacementRemovalOutbox,
+  notifyPlacementUsers,
+  syncPlacementOpportunityLifecycle,
+} from '@/lib/academic/placement-server'
 import PlacementApplication from '@/models/PlacementApplication'
 import PlacementOpportunity, { type PlacementOpportunityStatus } from '@/models/PlacementOpportunity'
 
@@ -36,7 +40,7 @@ export async function GET(req: NextRequest) {
     await syncPlacementOpportunityLifecycle()
 
     const status = req.nextUrl.searchParams.get('status')
-    const filter: Record<string, unknown> = {}
+    const filter: Record<string, unknown> = { status: { $ne: 'deleted' } }
     if (status && ['draft', 'scheduled', 'published', 'closed', 'archived'].includes(status)) {
       filter.status = status
     }
@@ -64,6 +68,37 @@ export async function POST(req: NextRequest) {
   try {
     const admin = await requirePermission('placement', 'create')
     const body = await req.json()
+    const { validateOptionalWebsiteUrl, validatePublicApplicationUrl } = await import('@/lib/academic/placement-url')
+
+    await connectDB()
+
+    if (body?.action === 'duplicate' && body?.sourceId && isValidObjectId(body.sourceId)) {
+      const src = await PlacementOpportunity.findById(body.sourceId).lean()
+      if (!src) {
+        return NextResponse.json({ error: 'Source placement opportunity not found.' }, { status: 404 })
+      }
+      const { _id: _omitId, createdAt: _omitCreated, updatedAt: _omitUpdated, ...rest } = src as unknown as Record<string, unknown>
+      const duplicated = await PlacementOpportunity.create({
+        ...rest,
+        title: `${src.title} (Copy)`.slice(0, 180),
+        status: 'draft',
+        publishedAt: null,
+        viewCount: 0,
+        applyClickCount: 0,
+        announcements: [],
+        createdByAdminId: admin.adminId,
+        updatedByAdminId: admin.adminId,
+      })
+      await writeAuditLog({
+        actor: admin,
+        action: 'placement_created',
+        module: 'placement',
+        target: { type: 'placement_opportunity', id: String(duplicated._id) },
+        metadata: { module: 'placement_opportunity', duplicatedFrom: String(src._id), title: duplicated.title },
+        result: 'success',
+      })
+      return NextResponse.json({ opportunity: serializeDoc(duplicated) }, { status: 201 })
+    }
 
     const companyName = String(body?.companyName ?? '').trim()
     const title = String(body?.title ?? '').trim()
@@ -72,15 +107,43 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Company name, job title, and job description are required.' }, { status: 400 })
     }
 
+    const applicationMethod: 'external' | 'internal' | 'email' = ['external', 'internal', 'email'].includes(body?.applicationMethod)
+      ? body.applicationMethod
+      : body?.applicationUrl
+        ? 'external'
+        : 'internal'
+
+    let validatedAppUrl: string | undefined
+    if (applicationMethod === 'external' || (body?.applicationUrl && String(body.applicationUrl).trim())) {
+      const urlCheck = validatePublicApplicationUrl(body?.applicationUrl)
+      if (!urlCheck.ok) {
+        return NextResponse.json({ error: urlCheck.error }, { status: 400 })
+      }
+      validatedAppUrl = urlCheck.url
+    }
+
+    const websiteCheck = validateOptionalWebsiteUrl(body?.companyWebsite)
+    if (!websiteCheck.ok) {
+      return NextResponse.json({ error: websiteCheck.error }, { status: 400 })
+    }
+
+    const applicationEmail = body?.applicationEmail ? String(body.applicationEmail).trim() : undefined
+    if (applicationMethod === 'email' && (!applicationEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicationEmail))) {
+      return NextResponse.json({ error: 'Please provide a valid application email address.' }, { status: 400 })
+    }
+
     const status = (['draft', 'scheduled', 'published', 'closed'].includes(body?.status)
       ? body.status
       : 'draft') as PlacementOpportunityStatus
 
-    await connectDB()
     const created = await PlacementOpportunity.create({
       companyId: body?.companyId && isValidObjectId(body.companyId) ? body.companyId : null,
       companyName: companyName.slice(0, 160),
       companyLogoUrl: body?.companyLogoUrl ? String(body.companyLogoUrl).trim() : undefined,
+      companyWebsite: websiteCheck.url || undefined,
+      companyDescription: body?.companyDescription ? String(body.companyDescription).trim().slice(0, 2000) : undefined,
+      industry: body?.industry ? String(body.industry).trim().slice(0, 120) : undefined,
+      openingsCount: body?.openingsCount !== undefined && body.openingsCount !== '' ? Math.max(1, Number(body.openingsCount)) : null,
       title: title.slice(0, 180),
       description: description.slice(0, 8000),
       responsibilities: parseLinesOrArray(body?.responsibilities),
@@ -106,8 +169,10 @@ export async function POST(req: NextRequest) {
       applicationOpenAt: body?.applicationOpenAt ? new Date(body.applicationOpenAt) : null,
       applicationDeadline: body?.applicationDeadline ? new Date(body.applicationDeadline) : null,
       driveDate: body?.driveDate ? new Date(body.driveDate) : null,
-      applicationUrl: body?.applicationUrl ? String(body.applicationUrl).trim() : undefined,
-      internalApplyEnabled: body?.internalApplyEnabled !== false,
+      applicationMethod,
+      applicationUrl: validatedAppUrl,
+      applicationEmail,
+      internalApplyEnabled: applicationMethod === 'internal',
       contactInfo: body?.contactInfo ? String(body.contactInfo).trim() : undefined,
       supportingDocuments: Array.isArray(body?.supportingDocuments) ? body.supportingDocuments : [],
       status,
@@ -146,7 +211,7 @@ export async function PATCH(req: NextRequest) {
     const targetAction =
       body?.status === 'published'
         ? 'publish'
-        : body?.status === 'archived'
+        : body?.status === 'archived' || body?.action === 'archive' || body?.action === 'unarchive'
           ? 'archive'
           : 'edit'
     const admin = await requirePermission('placement', targetAction)
@@ -155,10 +220,48 @@ export async function PATCH(req: NextRequest) {
 
     await connectDB()
     const opp = await PlacementOpportunity.findById(id)
-    if (!opp) return NextResponse.json({ error: 'Opportunity not found' }, { status: 404 })
+    if (!opp || opp.status === 'deleted') {
+      return NextResponse.json({ error: 'Opportunity not found' }, { status: 404 })
+    }
 
     const prevStatus = opp.status
     const prevDeadline = opp.applicationDeadline ? opp.applicationDeadline.toISOString() : null
+
+    if (body?.action === 'unarchive') {
+      if (opp.status !== 'archived') {
+        return NextResponse.json({ error: 'Only archived placements can be unarchived.' }, { status: 400 })
+      }
+      const prev = opp.previousStatus
+      const isExpired =
+        Boolean(opp.applicationDeadline) && new Date(opp.applicationDeadline!).getTime() < Date.now()
+      let restoredStatus: 'draft' | 'scheduled' | 'published' | 'closed' = 'draft'
+      if (prev === 'closed' || (prev === 'published' && isExpired)) {
+        restoredStatus = 'closed'
+      } else if (prev === 'published' || prev === 'scheduled' || prev === 'draft') {
+        restoredStatus = prev
+      }
+      opp.status = restoredStatus
+      opp.previousStatus = null
+      opp.archivedAt = null
+      opp.archivedByAdminId = undefined
+      opp.updatedByAdminId = admin.adminId
+      await opp.save()
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'placement_unarchived',
+        module: 'placement',
+        target: { type: 'placement_opportunity', id },
+        metadata: {
+          module: 'placement_opportunity',
+          restoredStatus,
+          prevStatus,
+          expiredClosed: prev === 'published' && isExpired,
+        },
+        result: 'success',
+      })
+      return NextResponse.json({ opportunity: serializeDoc(opp), restoredStatus })
+    }
 
     if (body?.announcement?.title && body?.announcement?.message) {
       opp.announcements.push({
@@ -188,11 +291,56 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ opportunity: serializeDoc(opp) })
     }
 
-    const strFields = ['companyName', 'companyLogoUrl', 'title', 'description', 'additionalInstructions', 'roleCategory', 'location', 'ctcDisplay', 'otherEligibilityConditions', 'applicationUrl', 'contactInfo'] as const
+    const { validateOptionalWebsiteUrl, validatePublicApplicationUrl } = await import('@/lib/academic/placement-url')
+
+    const strFields = [
+      'companyName',
+      'companyLogoUrl',
+      'companyDescription',
+      'industry',
+      'title',
+      'description',
+      'additionalInstructions',
+      'roleCategory',
+      'location',
+      'ctcDisplay',
+      'otherEligibilityConditions',
+      'applicationEmail',
+      'contactInfo',
+    ] as const
     for (const f of strFields) {
       if (body?.[f] !== undefined) {
         ;(opp as unknown as Record<string, unknown>)[f] = String(body[f]).trim() || undefined
       }
+    }
+    if (body?.companyWebsite !== undefined) {
+      const websiteCheck = validateOptionalWebsiteUrl(body.companyWebsite)
+      if (!websiteCheck.ok) {
+        return NextResponse.json({ error: websiteCheck.error }, { status: 400 })
+      }
+      opp.companyWebsite = websiteCheck.url || undefined
+    }
+    if (body?.applicationMethod && ['external', 'internal', 'email'].includes(body.applicationMethod)) {
+      opp.applicationMethod = body.applicationMethod
+      opp.internalApplyEnabled = body.applicationMethod === 'internal'
+    }
+    if (body?.applicationUrl !== undefined || opp.applicationMethod === 'external') {
+      const rawUrl = body?.applicationUrl !== undefined ? body.applicationUrl : opp.applicationUrl
+      if (opp.applicationMethod === 'external' || (rawUrl && String(rawUrl).trim())) {
+        const urlCheck = validatePublicApplicationUrl(rawUrl)
+        if (!urlCheck.ok) {
+          return NextResponse.json({ error: urlCheck.error }, { status: 400 })
+        }
+        opp.applicationUrl = urlCheck.url
+      } else {
+        opp.applicationUrl = undefined
+      }
+    }
+    if (body?.openingsCount !== undefined) {
+      opp.openingsCount = body.openingsCount === '' || body.openingsCount === null ? null : Math.max(1, Number(body.openingsCount))
+    }
+    if (Array.isArray(body?.supportingDocuments)) {
+      opp.supportingDocuments = body.supportingDocuments
     }
     if (body?.workMode && ['onsite', 'hybrid', 'remote'].includes(body.workMode)) opp.workMode = body.workMode
     if (body?.employmentType) opp.employmentType = body.employmentType
@@ -208,9 +356,19 @@ export async function PATCH(req: NextRequest) {
     if (body?.applicationOpenAt !== undefined) opp.applicationOpenAt = body.applicationOpenAt ? new Date(body.applicationOpenAt) : null
     if (body?.applicationDeadline !== undefined) opp.applicationDeadline = body.applicationDeadline ? new Date(body.applicationDeadline) : null
     if (body?.driveDate !== undefined) opp.driveDate = body.driveDate ? new Date(body.driveDate) : null
-    if (body?.status && ['draft', 'scheduled', 'published', 'closed', 'archived'].includes(body.status)) {
+    if (body?.action === 'archive' || body?.status === 'archived') {
+      if (opp.status !== 'archived') {
+        if (['draft', 'scheduled', 'published', 'closed'].includes(opp.status)) {
+          opp.previousStatus = opp.status as 'draft' | 'scheduled' | 'published' | 'closed'
+        }
+        opp.status = 'archived'
+        opp.archivedAt = new Date()
+        opp.archivedByAdminId = admin.adminId
+      }
+    } else if (body?.status && ['draft', 'scheduled', 'published', 'closed'].includes(body.status)) {
       opp.status = body.status
       if (body.status === 'published' && !opp.publishedAt) opp.publishedAt = new Date()
+      if (body.status === 'draft') opp.publishedAt = null
     }
     opp.updatedByAdminId = admin.adminId
     await opp.save()
@@ -273,36 +431,102 @@ export async function DELETE(req: NextRequest) {
   try {
     const admin = await requirePermission('placement', 'delete')
     const id = req.nextUrl.searchParams.get('id')
-    const force = req.nextUrl.searchParams.get('force') === 'true'
     if (!id || !isValidObjectId(id)) return NextResponse.json({ error: 'Invalid opportunity ID' }, { status: 400 })
 
+    let bodyReason: string | undefined
+    try {
+      const parsedBody = await req.json()
+      if (typeof parsedBody?.reason === 'string') {
+        bodyReason = parsedBody.reason.trim().slice(0, 500) || undefined
+      }
+    } catch {
+      // DELETE may be called without a JSON body; query param reason is also supported
+    }
+    const reason =
+      bodyReason || req.nextUrl.searchParams.get('reason')?.trim().slice(0, 500) || undefined
+
     await connectDB()
-    const activeApps = await PlacementApplication.countDocuments({
-      opportunityId: id,
-      status: { $nin: ['not_applied', 'withdrawn'] },
-    })
-    if (activeApps > 0 && !force) {
-      return NextResponse.json(
-        { error: `Cannot delete: ${activeApps} active student application(s) exist. Close the drive or pass force=true.` },
-        { status: 409 },
-      )
+    const opp = await PlacementOpportunity.findById(id)
+    if (!opp || opp.status === 'deleted') {
+      return NextResponse.json({ error: 'Opportunity not found or already deleted' }, { status: 404 })
     }
 
-    const deleted = await PlacementOpportunity.findByIdAndDelete(id)
-    if (!deleted) return NextResponse.json({ error: 'Opportunity not found' }, { status: 404 })
-    if (force) {
-      await PlacementApplication.deleteMany({ opportunityId: id })
+    // 1. Capture all affected applicants BEFORE changing placement state
+    const affectedApps = await PlacementApplication.find({
+      opportunityId: id,
+      status: { $ne: 'not_applied' },
+    })
+      .select('userId')
+      .lean()
+    const recipientUserIds = Array.from(new Set(affectedApps.map((a) => String(a.userId))))
+
+    // 2. Soft-delete placement atomically so repeated/concurrent deletes are blocked and history/analytics remain intact
+    const now = new Date()
+    const updated = await PlacementOpportunity.findOneAndUpdate(
+      { _id: id, status: { $ne: 'deleted' } },
+      {
+        $set: {
+          status: 'deleted',
+          deletedAt: now,
+          deletedByAdminId: admin.adminId,
+          deletionReason: reason,
+          updatedByAdminId: admin.adminId,
+        },
+      },
+      { returnDocument: 'after' },
+    )
+    if (!updated) {
+      return NextResponse.json({ error: 'Placement already deleted' }, { status: 409 })
+    }
+
+    // 3. Dispatch outbox notifications (Push/In-app + individual verified Email) safely
+    let notificationSummary = {
+      totalRecipients: recipientUserIds.length,
+      inAppSent: 0,
+      pushSent: 0,
+      emailSentToSmtp: 0,
+      emailSkipped: 0,
+      emailFailed: 0,
+      alreadyProcessed: 0,
+    }
+    let notificationWarning: string | undefined
+    try {
+      notificationSummary = await notifyPlacementRemovalOutbox({
+        opportunity: opp,
+        recipientUserIds,
+        reason,
+      })
+      if (notificationSummary.emailFailed > 0) {
+        notificationWarning = `Email notification failed for ${notificationSummary.emailFailed} student(s) and is queued for retry.`
+      }
+    } catch (notifyErr) {
+      console.error('[placement/delete] Notification dispatch warning:', notifyErr instanceof Error ? notifyErr.message : String(notifyErr))
+      notificationWarning = 'Placement deletion completed, but some notifications are pending.'
     }
 
     await writeAuditLog({
       actor: admin,
-      action: 'announcement_updated',
+      action: 'placement_deleted',
+      module: 'placement',
       target: { type: 'placement_opportunity', id },
-      metadata: { module: 'placement_opportunity', deleted: deleted.title, force },
+      metadata: {
+        module: 'placement_opportunity',
+        title: opp.title,
+        companyName: opp.companyName,
+        reason: reason || null,
+        affectedApplicants: recipientUserIds.length,
+        notificationSummary,
+        notificationWarning: notificationWarning || null,
+      },
       result: 'success',
     })
 
-    return NextResponse.json({ deleted: true })
+    return NextResponse.json({
+      deleted: true,
+      affectedApplicants: recipientUserIds.length,
+      notificationSummary,
+      ...(notificationWarning ? { notificationWarning } : {}),
+    })
   } catch (err) {
     return handleAdminAuthError(err)
   }

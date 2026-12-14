@@ -16,7 +16,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { connectDB } from '@/lib/db'
-import { getSession, isMobileClientRequest, sealSessionData } from '@/lib/session'
+import { getSession, isMobileClientRequest, saveSessionWithPolicy, sealSessionData } from '@/lib/session'
 import User from '@/models/User'
 import { decryptTotpSecret, hashRecoveryCode } from '@/lib/auth/crypto'
 import { checkTotpAttemptLimit, checkRecoveryCodeLimit } from '@/lib/auth/rate-limit'
@@ -175,6 +175,7 @@ export async function POST(req: NextRequest) {
 
     // ── Promote to full session ───────────────────────────────────────────
     const now = Date.now()
+    const rememberMe = Boolean(session.pendingRememberMe)
     session.userId             = user._id.toString()
     session.name               = user.name
     session.email              = user.email
@@ -183,9 +184,11 @@ export async function POST(req: NextRequest) {
     session.twoFactorPending   = false
     session.pendingUserId      = undefined
     session.twoFactorPendingAt = undefined
+    session.rememberMe         = rememberMe
+    session.pendingRememberMe  = undefined
     session.lastActiveAt       = now    // inactivity timer starts at successful 2FA
     session.loginAt            = now    // absolute deadline starts at successful 2FA
-    await session.save()
+    await saveSessionWithPolicy(session, req.headers)
 
     logger.info('[verify-2fa] 2FA verified, session created', {
       userId: user._id.toString(),

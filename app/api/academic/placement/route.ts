@@ -58,6 +58,7 @@ export async function GET(req: NextRequest) {
       })
       const app = appMap.get(String(opp._id))
       const isRestricted = eligibility.status === 'not_eligible'
+      const isNew = !isRestricted && opp.status === 'published' && !app?.viewedAt
       const base = serializeDoc(opp)
       return {
         ...base,
@@ -66,6 +67,8 @@ export async function GET(req: NextRequest) {
         contactInfo: isRestricted ? undefined : opp.contactInfo,
         announcements: isRestricted ? [] : opp.announcements,
         restricted: isRestricted,
+        isNew,
+        viewedAt: app?.viewedAt ? new Date(app.viewedAt).toISOString() : null,
         companyName: opp.companyName,
         title: opp.title,
         location: opp.location,
@@ -78,12 +81,15 @@ export async function GET(req: NextRequest) {
         eligibleBranches: opp.eligibleBranches ?? [],
         eligibleGraduationYears: opp.eligibleGraduationYears ?? [],
         applicationDeadline: opp.applicationDeadline ? new Date(opp.applicationDeadline).toISOString() : null,
+        driveDate: opp.driveDate ? new Date(opp.driveDate).toISOString() : null,
         ctcMinLpa: opp.ctcMinLpa ?? null,
         ctcMaxLpa: opp.ctcMaxLpa ?? null,
         eligibility,
         application: app ? serializeDoc(app) : null,
       }
     })
+
+    const unreadCount = enriched.filter((o) => o.isNew && o.eligibility.status === 'eligible').length
 
     if (search) {
       enriched = enriched.filter((o) =>
@@ -126,6 +132,12 @@ export async function GET(req: NextRequest) {
       const now = Date.now()
       const weekEnd = now + 7 * 24 * 60 * 60 * 1000
       enriched = enriched.filter((o) => o.applicationDeadline && new Date(o.applicationDeadline).getTime() >= now && new Date(o.applicationDeadline).getTime() <= weekEnd)
+    } else if (deadlineFilter === 'upcoming_drives') {
+      const now = Date.now()
+      enriched = enriched.filter((o) => o.status === 'published' && o.driveDate && new Date(o.driveDate).getTime() >= now)
+    } else if (deadlineFilter === 'expired') {
+      const now = Date.now()
+      enriched = enriched.filter((o) => o.status === 'closed' || (o.applicationDeadline && new Date(o.applicationDeadline).getTime() < now))
     } else if (deadlineFilter === 'open') {
       enriched = enriched.filter((o) => o.status === 'published')
     }
@@ -145,6 +157,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       studentProfile,
+      unreadCount,
       opportunities: enriched,
     })
   } catch (err) {
@@ -157,7 +170,7 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth()
     const body = await req.json()
     const opportunityId = String(body?.opportunityId ?? '')
-    const action = String(body?.action ?? 'apply') as 'save' | 'unsave' | 'apply' | 'withdraw' | 'interested' | 'calendar_reminder' | 'track'
+    const action = String(body?.action ?? 'apply') as 'save' | 'unsave' | 'apply' | 'withdraw' | 'interested' | 'calendar_reminder' | 'track' | 'mark_viewed'
 
     if (!isValidObjectId(opportunityId)) {
       return NextResponse.json({ error: 'Invalid opportunityId' }, { status: 400 })
@@ -172,6 +185,24 @@ export async function POST(req: NextRequest) {
     }
 
     let app = await PlacementApplication.findOne({ userId: auth.userId, opportunityId })
+
+    if (action === 'mark_viewed') {
+      if (!app) {
+        app = await PlacementApplication.create({
+          userId: auth.userId,
+          lifeFlowId: auth.lifeFlowId,
+          opportunityId,
+          status: 'not_applied',
+          saved: false,
+          viewedAt: new Date(),
+          history: [],
+        })
+      } else if (!app.viewedAt) {
+        app.viewedAt = new Date()
+        await app.save()
+      }
+      return NextResponse.json({ application: serializeDoc(app) })
+    }
 
     if (action === 'save' || action === 'unsave') {
       if (!app) {

@@ -104,6 +104,18 @@ export type DocumentReviewStatus =
   | 'unreadable'
   | 'missing'
   | 'correction_required'
+  | 'replacement_required'
+
+export interface IAcademicReuploadRequest {
+  mode: 'full' | 'selected'
+  reason: string
+  requiredDocuments: string[]
+  requiredDocKeys: string[]
+  requestedAt: Date
+  requestedByAdminId: string
+  requestedByAdminName: string
+  fulfilledAt?: Date | null
+}
 
 export interface ISupportingAcademicDoc {
   id: string
@@ -239,9 +251,20 @@ export interface IAcademicProfile extends Document {
   correctionsRequired?: string
   correctionItems: ICorrectionItem[]
   lastCorrectionRequest?: ILastCorrectionRequestSummary | null
+  reuploadRequest?: IAcademicReuploadRequest | null
   previousSubmittedSnapshot?: ISubmittedProfileSnapshot | null
   internalAdminNotes?: string
   verificationHistory: IVerificationHistoryEntry[]
+
+  // Admin-controlled Academic Profile lock
+  profileLocked?: boolean
+  profileLockedAt?: Date | null
+  profileLockedByAdminId?: string | null
+  profileLockedByAdminName?: string | null
+  profileLockReason?: string | null
+  profileUnlockedAt?: Date | null
+  profileUnlockedByAdminId?: string | null
+  profileUnlockedByAdminName?: string | null
 
   // Transparent Study Analytics privacy controls
   studyTrackingPaused: boolean
@@ -430,7 +453,7 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
             vaultDocumentId: { type: String, default: null },
             status: {
               type: String,
-              enum: ['not_reviewed', 'verified', 'invalid', 'unreadable', 'missing', 'correction_required'],
+              enum: ['not_reviewed', 'verified', 'invalid', 'unreadable', 'missing', 'correction_required', 'replacement_required'],
               default: 'not_reviewed',
             },
             reason: { type: String, trim: true, maxlength: 600 },
@@ -517,7 +540,31 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
     },
 
     studyTrackingPaused: { type: Boolean, default: false },
+    profileLocked: { type: Boolean, default: undefined },
+    profileLockedAt: { type: Date, default: null },
+    profileLockedByAdminId: { type: String, default: null },
+    profileLockedByAdminName: { type: String, default: null },
+    profileLockReason: { type: String, default: null, maxlength: 500 },
+    profileUnlockedAt: { type: Date, default: null },
+    profileUnlockedByAdminId: { type: String, default: null },
+    profileUnlockedByAdminName: { type: String, default: null },
     studyAnalyticsEnabled: { type: Boolean, default: true },
+    reuploadRequest: {
+      type: new Schema(
+        {
+          mode: { type: String, enum: ['full', 'selected'], required: true },
+          reason: { type: String, required: true, trim: true, maxlength: 1000 },
+          requiredDocuments: { type: [String], default: [] },
+          requiredDocKeys: { type: [String], default: [] },
+          requestedAt: { type: Date, required: true },
+          requestedByAdminId: { type: String, required: true },
+          requestedByAdminName: { type: String, required: true },
+          fulfilledAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
 
     // ── Academic profile verification ───────────────────────────────────────
     verificationStatus: {

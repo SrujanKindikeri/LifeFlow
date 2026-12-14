@@ -73,6 +73,60 @@ export default function MoneyScreen() {
   const [budgetAmount, setBudgetAmount] = useState('')
   const [savingBudget, setSavingBudget] = useState(false)
 
+  // Send Email Preview Modal
+  const [emailTx, setEmailTx] = useState<TransactionRecord | null>(null)
+  const [emailRecipient, setEmailRecipient] = useState('')
+  const [emailSubject, setEmailSubject] = useState('')
+  const [emailMessage, setEmailMessage] = useState('')
+  const [emailIncludeNotes, setEmailIncludeNotes] = useState(false)
+  const [emailIdemKey, setEmailIdemKey] = useState('')
+  const [sendingTxEmail, setSendingTxEmail] = useState(false)
+
+  const openEmailPreview = (tx: TransactionRecord) => {
+    const id = tx._id || tx.id
+    if (!id || String(id).startsWith('local_')) {
+      showToast('Sync this transaction online before sending an email.', 'warning')
+      return
+    }
+    const title = tx.description || tx.category
+    setEmailTx(tx)
+    setEmailRecipient(user?.email ?? '')
+    setEmailSubject(`Transaction Details: ${title} (${formatMoney(tx.amount, currency)})`)
+    setEmailMessage(`Sharing the details for "${title}".`)
+    setEmailIncludeNotes(false)
+    setEmailIdemKey(`mob-tx-${id}-${Date.now()}`)
+  }
+
+  const handleConfirmSendEmail = async () => {
+    if (!emailTx || sendingTxEmail) return
+    const id = String(emailTx._id || emailTx.id)
+    const cleanEmail = emailRecipient.trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      showToast('Please enter a valid recipient email address.', 'warning')
+      return
+    }
+    setSendingTxEmail(true)
+    try {
+      const res = await moneyApi.sendTransactionEmail(id, {
+        recipientEmail: cleanEmail,
+        subject: emailSubject.trim(),
+        message: emailMessage.trim(),
+        includeNotes: emailIncludeNotes,
+        idempotencyKey: emailIdemKey,
+      })
+      if (!res.sent) {
+        showToast(res.error || 'Failed to send email', 'danger')
+        return
+      }
+      showToast(`Email sent to ${cleanEmail}`, 'success')
+      setEmailTx(null)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to send email', 'danger')
+    } finally {
+      setSendingTxEmail(false)
+    }
+  }
+
   const loadLocal = useCallback(() => {
     if (!db || !userId) return
     setTransactions(db.listTransactions(userId, { month: currentMonth }))
@@ -430,9 +484,14 @@ export default function MoneyScreen() {
                         {isIncome ? '+' : '-'}
                         {formatMoney(tx.amount, currency)}
                       </Text>
-                      <TouchableOpacity onPress={() => handleDeleteTx(tx)} hitSlop={8}>
-                        <Ionicons name="trash-outline" size={15} color={palette.textMuted} style={{ marginTop: 4 }} />
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 4 }}>
+                        <TouchableOpacity onPress={() => openEmailPreview(tx)} hitSlop={8}>
+                          <Ionicons name="mail-outline" size={15} color={palette.accent} />
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => handleDeleteTx(tx)} hitSlop={8}>
+                          <Ionicons name="trash-outline" size={15} color={palette.textMuted} />
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   </TouchableOpacity>
                 )
@@ -652,6 +711,75 @@ export default function MoneyScreen() {
                 loading={savingTx}
                 style={{ marginTop: 12 }}
               />
+            </ScrollView>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* Email Preview Modal */}
+      <Modal
+        visible={!!emailTx}
+        transparent
+        animationType="slide"
+        onRequestClose={() => { if (!sendingTxEmail) setEmailTx(null) }}
+      >
+        <View style={styles.modalBackdrop}>
+          <GlassCard style={[styles.modalSheet, { backgroundColor: palette.surface }]}>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={styles.modalHead}>
+                <Text style={[styles.modalTitle, { color: palette.text }]}>Email Preview</Text>
+                <TouchableOpacity onPress={() => { if (!sendingTxEmail) setEmailTx(null) }}>
+                  <Ionicons name="close" size={22} color={palette.textMuted} />
+                </TouchableOpacity>
+              </View>
+              {emailTx ? (
+                <View style={{ gap: 8 }}>
+                  <View style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surfaceMuted }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: palette.text }}>
+                      {emailTx.description || emailTx.category}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: palette.textMuted, marginTop: 2 }}>
+                      {formatMoney(emailTx.amount, currency)} ({currency}) • {emailTx.date} • {emailTx.category}
+                      {emailTx.paymentMethod ? ` • ${emailTx.paymentMethod.replace(/_/g, ' ').toUpperCase()}` : ''}
+                    </Text>
+                  </View>
+                  <InputField
+                    label="Recipient Email"
+                    value={emailRecipient}
+                    onChangeText={setEmailRecipient}
+                    placeholder="name@example.com"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                  />
+                  <InputField
+                    label="Subject"
+                    value={emailSubject}
+                    onChangeText={setEmailSubject}
+                  />
+                  <InputField
+                    label="Message"
+                    value={emailMessage}
+                    onChangeText={setEmailMessage}
+                    multiline
+                  />
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                    <Button
+                      title="Cancel"
+                      variant="secondary"
+                      onPress={() => setEmailTx(null)}
+                      disabled={sendingTxEmail}
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      title="Send Email"
+                      onPress={() => void handleConfirmSendEmail()}
+                      loading={sendingTxEmail}
+                      disabled={sendingTxEmail}
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                </View>
+              ) : null}
             </ScrollView>
           </GlassCard>
         </View>

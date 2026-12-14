@@ -11,9 +11,11 @@
 import crypto from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
+import { recordEmailSuppression } from '@/lib/email/suppression'
 import AcademicEmailDelivery from '@/models/AcademicEmailDelivery'
 import AcademicVerificationMessage from '@/models/AcademicVerificationMessage'
 import EmailDeliveryEvent from '@/models/EmailDeliveryEvent'
+import NotificationLog from '@/models/NotificationLog'
 
 export const dynamic = 'force-dynamic'
 
@@ -48,33 +50,76 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const providerMessageId = String(body.providerMessageId ?? body.messageId ?? '').trim()
   const eventType = String(body.eventType ?? body.status ?? '').toLowerCase().trim()
-  if (!providerMessageId || !['delivered', 'bounced', 'failed', 'sent'].includes(eventType)) {
+  const recipientEmail = String(body.recipientEmail ?? body.email ?? '').trim().toLowerCase()
+  const reasonDetail = String(body.reason ?? body.error ?? '').trim().slice(0, 400) || null
+  const validEvents = ['delivered', 'bounced', 'complained', 'rejected', 'deferred', 'failed', 'sent']
+  if (!providerMessageId || !validEvents.includes(eventType)) {
     return NextResponse.json({ error: 'providerMessageId and valid eventType required.' }, { status: 400 })
   }
 
   await connectDB()
   const now = new Date()
 
+  const academicStatus =
+    eventType === 'complained' || eventType === 'rejected'
+      ? 'bounced'
+      : eventType === 'deferred'
+        ? 'retrying'
+        : eventType
+
+  const notificationLogStatus = eventType === 'sent' ? 'sent_to_smtp' : eventType
+
   await Promise.all([
     AcademicEmailDelivery.updateMany(
       { providerMessageId },
       {
         $set: {
-          status: eventType,
+          status: academicStatus,
+          ...(reasonDetail ? { lastError: reasonDetail } : {}),
           ...(eventType === 'delivered' ? { deliveredAt: now } : {}),
-          ...(eventType === 'bounced' ? { bouncedAt: now } : {}),
+          ...(eventType === 'bounced' || eventType === 'complained' || eventType === 'rejected'
+            ? { bouncedAt: now }
+            : {}),
         },
       },
     ),
     AcademicVerificationMessage.updateMany(
       { providerMessageId },
-      { $set: { deliveryStatus: eventType } },
+      { $set: { deliveryStatus: academicStatus } },
     ),
     EmailDeliveryEvent.updateMany(
+      { providerReference: providerMessageId },
+      {
+        $set: {
+          eventType:
+            eventType === 'complained' || eventType === 'rejected'
+              ? 'bounced'
+              : eventType === 'deferred'
+                ? 'sent'
+                : eventType,
+          timestamp: now,
+        },
+      },
+    ),
+    NotificationLog.updateMany(
       { providerMessageId },
-      { $set: { eventType, timestamp: now } },
+      {
+        $set: {
+          status: notificationLogStatus,
+          ...(reasonDetail ? { errorMessage: reasonDetail } : {}),
+        },
+      },
     ),
   ])
+
+  if ((eventType === 'bounced' || eventType === 'complained') && recipientEmail) {
+    await recordEmailSuppression({
+      email: recipientEmail,
+      reason: eventType === 'complained' ? 'spam_complaint' : 'hard_bounce',
+      detail: reasonDetail || `Provider webhook reported ${eventType}`,
+      providerReference: providerMessageId,
+    })
+  }
 
   return NextResponse.json({ ok: true, providerMessageId, status: eventType })
 }

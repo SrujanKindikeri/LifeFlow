@@ -30,6 +30,7 @@ export const VERIFICATION_REQUEST_STATUS_VALUES = [
   'link_opened',
   'in_progress',
   'expired',
+  'revoked',
   'submitted_pending_review',
   'under_review',
   'changes_requested',
@@ -94,6 +95,12 @@ export interface IVerificationRequest extends Document {
   /** When this request expired (UTC). Null unless expired. */
   expiredAt: Date | null
 
+  /** Configured token expiry timestamp (UTC). */
+  expiresAt?: Date | null
+
+  /** When an admin revoked this invitation (UTC). */
+  revokedAt?: Date | null
+
   createdAt: Date
   updatedAt: Date
 }
@@ -155,6 +162,8 @@ const VerificationRequestSchema = new Schema<IVerificationRequest>(
     submissionStartedAt:  { type: Date, default: null },
     submissionCompletedAt:{ type: Date, default: null },
     expiredAt:            { type: Date, default: null },
+    expiresAt:            { type: Date, default: null },
+    revokedAt:            { type: Date, default: null },
   },
   {
     timestamps: true,

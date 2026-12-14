@@ -42,8 +42,10 @@ export class ApiHttpError extends Error {
 }
 
 type UnauthorizedListener = (reason: 'idle_expired' | 'absolute_expired' | 'session_expired') => void
+type ConsentRequiredListener = () => void
 
 let onUnauthorizedCallback: UnauthorizedListener | null = null
+let onConsentRequiredCallback: ConsentRequiredListener | null = null
 let activeApiBaseUrl: string | null = null
 
 mobileConnectionManager.onConnectionChange((nextOrigin) => {
@@ -52,6 +54,28 @@ mobileConnectionManager.onConnectionChange((nextOrigin) => {
 
 export function setOnSessionExpiredListener(cb: UnauthorizedListener | null): void {
   onUnauthorizedCallback = cb
+}
+
+export function setOnConsentRequiredListener(cb: ConsentRequiredListener | null): void {
+  onConsentRequiredCallback = cb
+}
+
+function notifyIfConsentRequired(data: unknown): void {
+  if (!data || typeof data !== 'object') return
+  const record = data as Record<string, unknown>
+  const nestedError =
+    record.error && typeof record.error === 'object'
+      ? (record.error as Record<string, unknown>)
+      : null
+  const code =
+    typeof record.code === 'string'
+      ? record.code
+      : typeof nestedError?.code === 'string'
+        ? nestedError.code
+        : undefined
+  if (code === 'LEGAL_CONSENT_REQUIRED') {
+    onConsentRequiredCallback?.()
+  }
 }
 
 export async function getConfiguredApiBaseUrl(): Promise<string> {
@@ -179,6 +203,7 @@ export async function apiRequest<T = Record<string, unknown>>(
       }
 
       if (res.status === 403) {
+        notifyIfConsentRequired(data)
         throw new ApiForbiddenError(String(data.error ?? 'Access denied'))
       }
 
@@ -323,6 +348,7 @@ export async function apiMultipartUpload<T = Record<string, unknown>>(
       throw new ApiAuthError(String(data.error ?? 'Session expired. Please sign in again.'))
     }
     if (res.status === 403) {
+      notifyIfConsentRequired(data)
       throw new ApiForbiddenError(String(data.error ?? 'Access denied'))
     }
     if (!res.ok) {
@@ -469,6 +495,7 @@ export async function adminApiRequest<T = Record<string, unknown>>(
     }
 
     if (res.status === 403) {
+      notifyIfConsentRequired(data)
       throw new ApiForbiddenError(extractAdminErrorMessage(data, 'Insufficient admin privileges.'))
     }
 

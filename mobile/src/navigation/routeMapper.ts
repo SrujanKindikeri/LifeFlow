@@ -27,6 +27,7 @@ export type RootStackParamList = {
   Vault: undefined
   Assistant: undefined
   CommandCenter: undefined
+  Legal: { docKey?: 'terms' | 'privacy' | 'cookies' | 'retention' } | undefined
 }
 
 export type AppRouteInput =
@@ -93,6 +94,8 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
       return { rootScreen: 'Assistant' }
     case '/command-center':
       return { rootScreen: 'CommandCenter' }
+    case '/legal':
+      return { rootScreen: 'Legal', params }
     default:
       return { rootScreen: 'Notifications' }
   }

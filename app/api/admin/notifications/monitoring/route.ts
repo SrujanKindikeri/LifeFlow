@@ -76,7 +76,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const [
       total,
+      acceptedByProvider,
       delivered,
+      bounced,
+      complained,
+      deferred,
       failed,
       pending,
       retrying,
@@ -84,6 +88,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     ] = await Promise.all([
       NotificationLog.countDocuments(baseFilter),
       NotificationLog.countDocuments({ ...baseFilter, status: 'sent_to_smtp' }),
+      NotificationLog.countDocuments({ ...baseFilter, status: 'delivered' }),
+      NotificationLog.countDocuments({ ...baseFilter, status: { $in: ['bounced', 'rejected'] } }),
+      NotificationLog.countDocuments({ ...baseFilter, status: 'complained' }),
+      NotificationLog.countDocuments({ ...baseFilter, status: 'deferred' }),
       NotificationLog.countDocuments({ ...baseFilter, status: 'failed' }),
       NotificationLog.countDocuments({ ...baseFilter, status: 'pending', attempts: { $lte: 0 } }),
       NotificationLog.countDocuments({
@@ -96,7 +104,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       NotificationLog.countDocuments({ ...baseFilter, status: 'dead_letter' }),
     ])
 
-    const deliverySuccessPct = total > 0 ? Math.round((delivered / total) * 1000) / 10 : 100
+    const deliverySuccessPct =
+      total > 0 ? Math.round(((delivered + acceptedByProvider) / total) * 1000) / 10 : 100
 
     const listFilter: Record<string, unknown> = { ...baseFilter }
     if (statusParam === 'failed') {
@@ -105,6 +114,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       listFilter.status = 'dead_letter'
     } else if (statusParam === 'failed_or_dead') {
       listFilter.status = { $in: ['failed', 'dead_letter'] }
+    } else if (statusParam === 'delivered') {
+      listFilter.status = 'delivered'
+    } else if (statusParam === 'bounced') {
+      listFilter.status = { $in: ['bounced', 'rejected'] }
+    } else if (statusParam === 'complained') {
+      listFilter.status = 'complained'
+    } else if (statusParam === 'deferred') {
+      listFilter.status = 'deferred'
     } else if (statusParam === 'pending') {
       listFilter.status = 'pending'
       listFilter.attempts = { $lte: 0 }
@@ -166,8 +183,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         userEmail: uInfo?.userEmail || null,
         accountStatus: uInfo?.accountStatus || 'unknown',
         notificationType: row.type,
+        triggeringEvent: row.type,
+        emailSubject: row.emailSubject || null,
         channel: row.channel || 'email',
+        provider: row.provider || null,
+        providerMessageId: row.providerMessageId || null,
         status: row.status,
+        canRetry:
+          ['failed', 'deferred', 'dead_letter'].includes(row.status) &&
+          (row.channel || 'email') === 'email',
         failureReason: sanitizeErrorText(row.errorMessage),
         errorCategory: row.errorCategory || null,
         providerResponse: sanitizeErrorText(row.providerResponse),
@@ -191,7 +215,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({
       summary: {
         total,
+        acceptedByProvider,
         delivered,
+        bounced,
+        complained,
+        deferred,
         failed,
         pending,
         retrying,

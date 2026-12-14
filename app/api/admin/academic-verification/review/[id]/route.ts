@@ -19,6 +19,7 @@ import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requirePermission, handleAdminAuthError } from '@/lib/admin-auth'
 import { buildSignedDocumentUrl } from '@/lib/academic/document-links'
+import { evaluateProfileChecklistFromDb } from '@/lib/academic/document-matching'
 import { calculateWeightedGpa } from '@/lib/academic/engine'
 import AcademicGrade from '@/models/AcademicGrade'
 import AcademicProfile, {
@@ -27,6 +28,7 @@ import AcademicProfile, {
 } from '@/models/AcademicProfile'
 import AcademicSubmissionRecord from '@/models/AcademicSubmissionRecord'
 import AcademicVerificationMessage from '@/models/AcademicVerificationMessage'
+import AcademicEmailDelivery from '@/models/AcademicEmailDelivery'
 import AdminUser from '@/models/AdminUser'
 import CareerItem from '@/models/CareerItem'
 import EmailDeliveryEvent from '@/models/EmailDeliveryEvent'
@@ -86,6 +88,7 @@ export async function GET(
 
     const profileIdStr = String(profile._id)
     const signLinks = (docId: string, source: 'vault' | 'verification_upload' = 'vault') => ({
+      docSource: source,
       signedPreviewUrl: buildSignedDocumentUrl({
         docId,
         profileId: profileIdStr,
@@ -93,6 +96,7 @@ export async function GET(
         viewerId: admin.adminId,
         mode: 'preview',
         source,
+        ttlSeconds: 3600,
       }),
       signedDownloadUrl: buildSignedDocumentUrl({
         docId,
@@ -101,10 +105,13 @@ export async function GET(
         viewerId: admin.adminId,
         mode: 'download',
         source,
+        ttlSeconds: 3600,
       }),
+      directPreviewUrl: `/api/admin/academic-verification/documents/${encodeURIComponent(docId)}?profileId=${encodeURIComponent(profileIdStr)}&source=${source}&mode=preview`,
+      directDownloadUrl: `/api/admin/academic-verification/documents/${encodeURIComponent(docId)}?profileId=${encodeURIComponent(profileIdStr)}&source=${source}&mode=download`,
     })
 
-    const [user, grades, careerItems, submissions, messages, verRequests, verSubmissions, verUploads] = await Promise.all([
+    const [user, grades, careerItems, submissions, messages, verRequests, verSubmissions, verUploads, emailDeliveries] = await Promise.all([
       User.findById(profile.userId).select('_id email phone publicId name').lean(),
       AcademicGrade.find({ userId: profile.userId }).lean(),
       CareerItem.find({ userId: profile.userId, kind: { $in: ['skill', 'certification'] } })
@@ -124,6 +131,11 @@ export async function GET(
         .lean(),
       VerificationUpload.find({ userId: profile.userId })
         .sort({ uploadedAt: 1, versionNumber: 1 })
+        .lean(),
+      AcademicEmailDelivery.find({ profileId: profile._id })
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .select('_id notificationType emailSubject status lastError attemptCount maxAttempts sentAt createdAt')
         .lean(),
     ])
 
@@ -170,8 +182,8 @@ export async function GET(
     const validDocIds = Array.from(docIds).filter((x) => mongoose.Types.ObjectId.isValid(x))
     const vaultDocs =
       validDocIds.length > 0
-        ? await VaultDocument.find({ _id: { $in: validDocIds }, deleted: false })
-            .select('_id originalFilename mimeType sizeBytes createdAt updatedAt')
+        ? await VaultDocument.find({ _id: { $in: validDocIds } })
+            .select('_id originalFilename mimeType sizeBytes deleted createdAt updatedAt')
             .lean()
         : []
     const docMap = new Map(vaultDocs.map((d) => [String(d._id), d]))
@@ -227,7 +239,7 @@ export async function GET(
       if (!idObj) return
       const idStr = String(idObj)
       const meta = docMap.get(idStr)
-      if (!meta) return
+      if (!meta || meta.deleted) return
       const rev = reviewMap.get(docKey)
       const versionHistory = rawHistory
         .filter((hv) => String(hv.vaultDocumentId) !== idStr)
@@ -254,7 +266,7 @@ export async function GET(
         mimeType: meta.mimeType,
         sizeBytes: meta.sizeBytes,
         uploadedAt: (meta.createdAt ?? meta.updatedAt ?? new Date()).toISOString(),
-        version: rawHistory.length || 1,
+        version: Math.max(rawHistory.length, versionHistory.length + 1, 1),
         reviewStatus: rev?.status ?? 'not_reviewed',
         reviewReason: rev?.reason ?? null,
         reviewedByAdminName: rev?.reviewedByAdminName ?? null,
@@ -279,6 +291,7 @@ export async function GET(
       const docKey = `supporting:${sd.id}`
       const idStr = String(sd.vaultDocumentId)
       const meta = docMap.get(idStr)
+      if (meta?.deleted) continue
       const rev = reviewMap.get(docKey)
       documents.push({
         docKey,
@@ -530,7 +543,9 @@ export async function GET(
               docType: u.documentType,
               label: u.documentType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
               vaultDocumentId: uid,
-              originalFilename: `${u.documentType}-v${u.versionNumber ?? 1}.${ext}`,
+              originalFilename:
+                (u as { originalFilename?: string }).originalFilename ||
+                `${u.documentType}-v${u.versionNumber ?? 1}.${ext}`,
               mimeType: u.mimeType || 'application/octet-stream',
               sizeBytes: u.fileSize ?? 0,
               uploadedAt: u.uploadedAt instanceof Date ? u.uploadedAt.toISOString() : String(u.uploadedAt),
@@ -557,6 +572,8 @@ export async function GET(
       profile.reviewedAt ??
       profile.verificationStatusUpdatedAt ??
       (verSubmissions.length > 0 ? verSubmissions[verSubmissions.length - 1].reviewedAt : null)
+
+    const approvalChecklist = await evaluateProfileChecklistFromDb(profile)
 
     return NextResponse.json({
       student: {
@@ -598,16 +615,39 @@ export async function GET(
         verificationReason: profile.verificationReason ?? profile.verificationNote ?? null,
         correctionsRequired: profile.correctionsRequired ?? null,
         correctionItems: profile.correctionItems ?? [],
+        reuploadRequest: profile.reuploadRequest ?? null,
         verificationChecklist: profile.verificationChecklist ?? {
           profileInfoReviewed: false,
           academicDetailsReviewed: false,
         },
         internalAdminNotes: profile.internalAdminNotes ?? '',
+        profileLocked:
+          typeof profile.profileLocked === 'boolean'
+            ? profile.profileLocked
+            : (profile.verificationStatus || 'not_submitted') !== 'not_submitted',
+        profileLockedAt: profile.profileLockedAt ? new Date(profile.profileLockedAt).toISOString() : null,
+        profileLockedByAdminName: profile.profileLockedByAdminName ?? null,
+        profileLockReason: profile.profileLockReason ?? null,
+        profileUnlockedAt: profile.profileUnlockedAt ? new Date(profile.profileUnlockedAt).toISOString() : null,
+        profileUnlockedByAdminName: profile.profileUnlockedByAdminName ?? null,
         profilePhotoSignedUrl: profilePhotoDoc?.signedPreviewUrl ?? null,
+        profilePhotoDownloadUrl: profilePhotoDoc?.signedDownloadUrl ?? null,
       },
       documents,
+      approvalChecklist,
       submissions: serializedSubmissions,
       timeline,
+      emailDeliveries: emailDeliveries.map((ed) => ({
+        _id: String(ed._id),
+        notificationType: ed.notificationType,
+        emailSubject: ed.emailSubject,
+        status: ed.status,
+        lastError: ed.lastError ?? null,
+        attemptCount: ed.attemptCount ?? 0,
+        maxAttempts: ed.maxAttempts ?? 5,
+        sentAt: ed.sentAt ? new Date(ed.sentAt).toISOString() : null,
+        createdAt: ed.createdAt ? new Date(ed.createdAt).toISOString() : null,
+      })),
       messages: messages.map((m) => ({
         _id: String(m._id),
         direction: m.direction,

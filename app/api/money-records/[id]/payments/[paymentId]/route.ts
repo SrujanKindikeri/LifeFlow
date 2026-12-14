@@ -23,7 +23,6 @@ import {
 } from '@/lib/moneyCalculator'
 import { resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
 import {
-  dispatchMoneyEventNotification,
   getLatestMoneyNotificationStatuses,
   type EntityNotificationStatus,
 } from '@/lib/moneyNotifications'
@@ -176,32 +175,7 @@ export async function PATCH(
     record.status = nextStatus
     await record.save()
 
-    let notification = null
-    if (record.personId) {
-      const eventType = nextStatus === 'paid'
-        ? 'payment_paid'
-        : nextStatus === 'overdue'
-          ? 'payment_overdue'
-          : (prevStatus === 'paid' && nextStatus === 'pending')
-            ? 'payment_pending'
-            : 'expense_updated'
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: record.personId,
-        eventType,
-        entityType: 'money_record',
-        entityId: recordId,
-        description: record.reason,
-        amountFormatted: formatPaise(payment.amountMinor, record.currency),
-        currency: record.currency,
-        paymentStatusLabel: nextStatus === 'paid' ? 'Paid' : nextStatus === 'overdue' ? 'Overdue' : nextStatus === 'pending' ? 'Pending' : 'Partially Paid',
-        dedupKey: `${userId}:MONEY_PMT_EDIT:${paymentId}:${record.updatedAt.getTime()}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
+    // Emails are strictly user-controlled; never send automatically when editing a payment.
     const [liveMap, notifMap] = await Promise.all([
       resolveLivePersonMap(userId, [record.personId]),
       getLatestMoneyNotificationStatuses(userId, [recordId]),
@@ -215,7 +189,7 @@ export async function PATCH(
         liveMap,
         notifMap,
       ),
-      notification,
+      notification: null,
     })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
@@ -271,31 +245,7 @@ export async function DELETE(
     record.status = nextStatus
     await record.save()
 
-    let notification = null
-    if (record.personId) {
-      const eventType = nextStatus === 'overdue'
-        ? 'payment_overdue'
-        : nextStatus === 'pending'
-          ? 'payment_pending'
-          : 'expense_updated'
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: record.personId,
-        eventType,
-        entityType: 'money_record',
-        entityId: recordId,
-        description: record.reason,
-        amountFormatted: formatPaise(newBalance.remainingMinor, record.currency),
-        currency: record.currency,
-        paymentStatusLabel: nextStatus === 'overdue' ? 'Overdue' : nextStatus === 'pending' ? 'Pending' : 'Partially Paid',
-        detailNote: 'A recorded payment entry was removed.',
-        dedupKey: `${userId}:MONEY_PMT_DEL:${paymentId}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
+    // Emails are strictly user-controlled; never send automatically when deleting a payment.
     const [liveMap, notifMap] = await Promise.all([
       resolveLivePersonMap(userId, [record.personId]),
       getLatestMoneyNotificationStatuses(userId, [recordId]),
@@ -309,7 +259,7 @@ export async function DELETE(
         liveMap,
         notifMap,
       ),
-      notification,
+      notification: null,
     })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {

@@ -19,6 +19,7 @@ import 'server-only'
 
 import { connectDB }              from '@/lib/db'
 import { getNotificationService } from '@/lib/notifications'
+import { renderLifeFlowEmail } from '@/lib/email/design-system'
 import EmailDeliveryEvent         from '@/models/EmailDeliveryEvent'
 import User                       from '@/models/User'
 import logger                     from '@/lib/logger'
@@ -38,11 +39,14 @@ export interface SendVerificationRequestEmailInput {
   requiredProfileFields: string[]
   adminInstructions:    string
   appBaseUrl:           string
+  expiresAt?:           Date
+  linkMode?:            'verify' | 'reverify'
 }
 
 export interface SendEmailResult {
   ok:        boolean
   status:    string
+  errorCode?: string
   error?:    string
 }
 
@@ -79,15 +83,25 @@ export async function sendVerificationRequestEmail(
     .select('email name accountStatus')
     .lean<{ email: string; name: string; accountStatus?: string } | null>()
 
-  if (!user || !user.email) {
-    logger.warn('[verification-request-email] User not found, skipping email', { userId })
-    return { ok: false, status: 'failed', error: 'User not found' }
+  if (!user || !user.email?.trim()) {
+    logger.warn('[verification-request-email] Student email missing, skipping email', { userId })
+    return {
+      ok: false,
+      status: 'failed',
+      errorCode: 'STUDENT_EMAIL_MISSING',
+      error: 'Student email address is missing.',
+    }
   }
 
   // Build verification URL — rawToken goes in the URL only, never persisted
-  const verificationUrl = `${input.appBaseUrl}/verify/${input.rawToken}`
+  const isReverify = input.linkMode === 'reverify'
+  const verificationUrl = isReverify
+    ? `${input.appBaseUrl}/app/academic?tab=profile&reverifyToken=${encodeURIComponent(input.rawToken)}`
+    : `${input.appBaseUrl}/verify/${input.rawToken}`
 
-  const subject = 'Action Required — Complete Your LifeFlow Academic Verification'
+  const subject = isReverify
+    ? 'Action Required — Update Your LifeFlow Academic Profile'
+    : 'Action Required — Complete Your LifeFlow Academic Verification'
 
   // Build plain-text body
   const docList = input.requiredDocuments.length > 0
@@ -98,46 +112,71 @@ export async function sendVerificationRequestEmail(
     ? input.requiredProfileFields.map((f, i) => `  ${i + 1}. ${f}`).join('\n')
     : '  (No additional profile fields required)'
 
-  const instructionsSection = input.adminInstructions.trim()
-    ? `\nAdmin Instructions:\n${input.adminInstructions.trim()}\n`
-    : ''
+  const expiryLabel = input.expiresAt
+    ? input.expiresAt.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }) + ' IST'
+    : '6 hours from receipt'
 
-  const text = [
-    `Dear ${input.studentName || user.name},`,
-    '',
-    'Your academic profile at LifeFlow requires verification. Please complete the',
-    'verification process within 24 hours by using the link below.',
-    '',
-    `University: ${input.universityName || 'Your institution'}`,
-    `Degree:     ${input.degree || 'Your programme'}`,
-    '',
-    'Required Documents:',
-    docList,
-    '',
-    'Required Profile Fields:',
-    fieldList,
-    instructionsSection,
-    '── Complete Your Verification ──────────────────────────────────────────────',
-    '',
-    verificationUrl,
-    '',
-    '────────────────────────────────────────────────────────────────────────────',
-    '',
-    'This link expires in 24 hours. After expiry you will need to contact your',
-    'administrator to request a new link.',
-    '',
-    'If you did not expect this email, please contact support@lifeflow.app.',
-    '',
-    '— LifeFlow Team',
-  ].join('\n')
+  const rendered = renderLifeFlowEmail({
+    subject,
+    preheader: `Submit your requested academic documents before ${expiryLabel}.`,
+    badge: { text: 'Verification Invitation', tone: 'brand' },
+    heading: 'Submit Academic Documents',
+    greeting: `Hello ${input.studentName || user.name},`,
+    intro:
+      'An administrator has invited you to submit or update your academic verification documents on LifeFlow. This invitation is single-use and time-limited.',
+    details: [
+      { label: 'Institution', value: input.universityName || 'Your institution' },
+      { label: 'Programme', value: input.degree || 'Your programme' },
+      { label: 'Link Expires', value: expiryLabel },
+    ],
+    callout: input.adminInstructions.trim()
+      ? { title: 'Administrator Instructions', body: input.adminInstructions.trim(), tone: 'brand' }
+      : undefined,
+    items:
+      input.requiredDocuments.length > 0
+        ? input.requiredDocuments.map((d) => ({
+            title: labelDocument(d),
+            description: 'Required for this verification submission.',
+          }))
+        : undefined,
+    cta: {
+      label: isReverify ? 'Update Academic Profile' : 'Upload Academic Documents',
+      url: verificationUrl,
+    },
+    secondaryNote:
+      'This link can only be used once and expires automatically at the time shown above. If it expires before you submit, contact your administrator to request a new invitation.',
+    footerReason: 'You received this transactional email because a LifeFlow administrator sent you an academic verification invitation.',
+  })
 
   try {
     const provider = await getNotificationService()
     const result   = await provider.send({
       to:      user.email,
-      subject: subject,
-      text:    text,
+      subject: rendered.subject,
+      text:    rendered.text,
+      html:    rendered.html,
     })
+
+    if (result.ok && result.messageId === 'noop') {
+      await EmailDeliveryEvent.create({
+        requestId:         input.requestId,
+        userId:            input.userId,
+        eventType:         'failed',
+        timestamp:         new Date(),
+        providerReference: null,
+      }).catch(() => undefined)
+
+      logger.warn('[verification-request-email] Email service not configured (NoOpProvider)', {
+        requestId: String(input.requestId),
+      })
+
+      return {
+        ok: false,
+        status: 'failed',
+        errorCode: 'EMAIL_NOT_CONFIGURED',
+        error: 'Email service is not configured.',
+      }
+    }
 
     if (result.ok) {
       // Record 'sent' event
@@ -176,13 +215,27 @@ export async function sendVerificationRequestEmail(
         })
       })
 
+      const mappedMessage =
+        result.errorCategory === 'auth'
+          ? 'Email service authentication failed. Please check SMTP configuration.'
+          : result.errorCategory === 'timeout'
+            ? 'Email service timed out while connecting. Please retry.'
+            : result.errorCategory === 'validation' || result.errorCategory === 'permanent'
+              ? 'Email provider rejected the recipient.'
+              : 'Email delivery failed; please retry.'
+
       logger.warn('[verification-request-email] Send failed', {
         requestId:     String(input.requestId),
         errorCategory: result.errorCategory,
         safeError,
       })
 
-      return { ok: false, status: 'failed', error: safeError }
+      return {
+        ok: false,
+        status: 'failed',
+        errorCode: result.errorCategory === 'auth' ? 'SMTP_AUTH_FAILED' : 'EMAIL_DELIVERY_FAILED',
+        error: mappedMessage,
+      }
     }
   } catch (err) {
     const safeError = sanitizeError(err instanceof Error ? err.message : String(err))

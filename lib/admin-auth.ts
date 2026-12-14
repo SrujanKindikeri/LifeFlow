@@ -46,6 +46,7 @@ export interface AdminSessionData {
   loginAt:     number   // ms timestamp — absolute expiry
   lastActiveAt: number  // ms timestamp — idle expiry
   sessionVersion?: number
+  rememberMe?: boolean
 }
 
 // Resolved admin identity returned by requireAdmin()
@@ -59,15 +60,26 @@ export interface AdminUser {
 
 // ── Session options ───────────────────────────────────────────────────────────
 
-const ADMIN_COOKIE_NAME       = 'lifeflow_admin_session'
-const ADMIN_ABSOLUTE_HOURS    = 8    // 8-hour hard deadline for admin sessions
-const ADMIN_IDLE_MINUTES      = 30   // 30-minute inactivity timeout
+const ADMIN_COOKIE_NAME             = 'lifeflow_admin_session'
+const ADMIN_ABSOLUTE_HOURS          = 8    // 8-hour hard deadline for normal admin sessions
+const ADMIN_IDLE_MINUTES            = 30   // 30-minute inactivity timeout
+const ADMIN_REMEMBER_ABSOLUTE_HOURS = 24 * 7 // 7-day hard deadline when Keep me signed in is checked
+const ADMIN_REMEMBER_IDLE_MINUTES   = 24 * 60 // 24-hour idle window when Keep me signed in is checked
 
-export function getAdminSessionOptions(requestHeaders?: Pick<Headers, 'get'>): SessionOptions {
+export function getAdminSessionOptions(
+  requestHeaders?: Pick<Headers, 'get'>,
+  options?: { rememberMe?: boolean },
+): SessionOptions {
   const secret = process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET
   if (!secret || secret.trim().length < 32) {
     throw new Error('[Admin] ADMIN_SESSION_SECRET (or SESSION_SECRET) must be at least 32 characters.')
   }
+  const maxAge =
+    options?.rememberMe === true
+      ? ADMIN_REMEMBER_ABSOLUTE_HOURS * 60 * 60
+      : options?.rememberMe === false
+        ? undefined
+        : ADMIN_REMEMBER_ABSOLUTE_HOURS * 60 * 60
   return {
     password:    secret,
     cookieName:  ADMIN_COOKIE_NAME,
@@ -76,9 +88,18 @@ export function getAdminSessionOptions(requestHeaders?: Pick<Headers, 'get'>): S
       secure:    shouldUseSecureCookie(requestHeaders),
       httpOnly:  true,
       sameSite:  'lax',
-      maxAge:    ADMIN_ABSOLUTE_HOURS * 60 * 60,
+      maxAge,
     },
   }
+}
+
+export async function saveAdminSessionWithPolicy(
+  session: IronSession<AdminSessionData>,
+  requestHeaders?: Pick<Headers, 'get'>,
+): Promise<void> {
+  const opts = getAdminSessionOptions(requestHeaders, { rememberMe: Boolean(session.rememberMe) })
+  session.updateConfig(opts)
+  await session.save()
 }
 
 export async function sealAdminSessionData(
@@ -94,10 +115,12 @@ export async function sealAdminSessionData(
       isAdminLoggedIn: Boolean(sessionData.isAdminLoggedIn),
       loginAt: sessionData.loginAt,
       lastActiveAt: sessionData.lastActiveAt,
+      sessionVersion: sessionData.sessionVersion,
+      rememberMe: Boolean(sessionData.rememberMe),
     },
     {
       password: opts.password,
-      ttl: opts.cookieOptions?.maxAge,
+      ttl: sessionData.rememberMe ? ADMIN_REMEMBER_ABSOLUTE_HOURS * 60 * 60 : ADMIN_ABSOLUTE_HOURS * 60 * 60,
     },
   )
 }
@@ -150,6 +173,7 @@ export async function getAdminSession(): Promise<IronSession<AdminSessionData>> 
           loginAt: unsealed.loginAt,
           lastActiveAt: unsealed.lastActiveAt,
           sessionVersion: unsealed.sessionVersion,
+          rememberMe: unsealed.rememberMe,
           save: async () => {},
           destroy: () => {
             bearerSession.isAdminLoggedIn = false
@@ -195,6 +219,7 @@ async function refreshAdminActivity(session: IronSession<AdminSessionData>): Pro
 export async function requireAdmin(options?: {
   skipActivityUpdate?: boolean
   requiredRole?: AdminRole | AdminRole[]
+  allowMissingConsent?: boolean
 }): Promise<AdminUser> {
   const { isDesktopShellMode, requireDesktopBridgeAdminAuth } = await import('@/lib/desktopBridge')
   if (isDesktopShellMode()) {
@@ -216,11 +241,13 @@ export async function requireAdmin(options?: {
   }
 
   const now = Date.now()
+  const idleMinutes = session.rememberMe ? ADMIN_REMEMBER_IDLE_MINUTES : ADMIN_IDLE_MINUTES
+  const absHours = session.rememberMe ? ADMIN_REMEMBER_ABSOLUTE_HOURS : ADMIN_ABSOLUTE_HOURS
 
-  // Idle timeout (30 minutes)
+  // Idle timeout
   if (session.lastActiveAt) {
     const idleMs = now - session.lastActiveAt
-    if (idleMs > ADMIN_IDLE_MINUTES * 60 * 1000) {
+    if (idleMs > idleMinutes * 60 * 1000) {
       logger.info('[admin-auth] session expired — idle timeout', {
         adminId: session.adminId,
         idleMinutes: Math.round(idleMs / 60_000),
@@ -229,10 +256,10 @@ export async function requireAdmin(options?: {
     }
   }
 
-  // Absolute timeout (8 hours)
+  // Absolute timeout
   if (session.loginAt) {
     const ageMs = now - session.loginAt
-    if (ageMs > ADMIN_ABSOLUTE_HOURS * 60 * 60 * 1000) {
+    if (ageMs > absHours * 60 * 60 * 1000) {
       logger.info('[admin-auth] session expired — absolute timeout', {
         adminId: session.adminId,
         ageHours: (ageMs / 3_600_000).toFixed(2),
@@ -248,7 +275,7 @@ export async function requireAdmin(options?: {
   await connectDB()
 
   const admin = await AdminUserModel.findById(session.adminId)
-    .select('name email role status isActive sessionVersion permissionOverrides')
+    .select('name email role status isActive sessionVersion permissionOverrides acceptedTermsVersion acceptedPrivacyVersion')
     .lean<{
       name: string
       email: string
@@ -257,6 +284,8 @@ export async function requireAdmin(options?: {
       isActive: boolean
       sessionVersion?: number
       permissionOverrides?: { allow?: string[]; deny?: string[] }
+      acceptedTermsVersion?: string | null
+      acceptedPrivacyVersion?: string | null
     } | null>()
 
   if (!admin) {
@@ -273,6 +302,13 @@ export async function requireAdmin(options?: {
     session.sessionVersion !== admin.sessionVersion
   ) {
     throw new Error('AdminSessionExpired')
+  }
+
+  if (!options?.allowMissingConsent) {
+    const { computeNeedsReacceptance } = await import('@/lib/legal/consent')
+    if (computeNeedsReacceptance(admin.acceptedTermsVersion ?? null, admin.acceptedPrivacyVersion ?? null)) {
+      throw new Error('AdminConsentRequired')
+    }
   }
 
   let rolePerms: string[] = []
@@ -445,6 +481,17 @@ export function handleAdminAuthError(err: unknown): NextResponse {
   if (msg === 'AdminForbidden') {
     return NextResponse.json(
       { error: { code: 'FORBIDDEN', message: 'Insufficient permissions.' } },
+      { status: 403 }
+    )
+  }
+  if (msg === 'AdminConsentRequired') {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'LEGAL_CONSENT_REQUIRED',
+          message: 'You must accept the current Terms & Conditions and Privacy Policy to continue.',
+        },
+      },
       { status: 403 }
     )
   }

@@ -40,11 +40,20 @@ async function ensureConnected(): Promise<void> {
  *          whether the session is currently revoked.
  */
 export async function upsertSessionFromHeartbeat(params: {
-  userId:     string
-  publicId:   string
-  sessionId:  string
-  module:     ModuleName
-  req:        NextRequest
+  userId:       string
+  publicId:     string
+  sessionId:    string
+  module:       ModuleName | null
+  req:          NextRequest
+  platform?:    'web' | 'desktop' | 'android'
+  appVersion?:  string | null
+  currentRoute?: string | null
+  syncStatus?: {
+    lastSyncAt?:   Date | null
+    pendingCount?: number
+    failedCount?:  number
+    lastError?:    string | null
+  } | null
 }): Promise<{ revoked: boolean }> {
   try {
     await ensureConnected()
@@ -88,6 +97,10 @@ export async function upsertSessionFromHeartbeat(params: {
           deviceCategory:  parsed.deviceCategory,
           lastModule:      params.module,
           lastSeenAt:     now,
+          ...(params.platform ? { platform: params.platform } : {}),
+          ...(params.appVersion ? { appVersion: params.appVersion } : {}),
+          ...(params.currentRoute ? { currentRoute: params.currentRoute } : {}),
+          ...(params.syncStatus ? { syncStatus: params.syncStatus } : {}),
           // Reset to 'active' — the time-based status will be recomputed
           // by the admin API at read time using computePresenceStatus.
           // Only override if it was previously 'idle' or 'expired' —

@@ -12,7 +12,12 @@ import logger from '@/lib/logger'
  * Reads SESSION_ABSOLUTE_TIMEOUT_HOURS at runtime; defaults to 24 hours.
  * A value of 0 disables the absolute check entirely (not recommended).
  */
-export function getAbsoluteTimeoutMs(): number {
+export const REMEMBER_ME_IDLE_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000
+export const REMEMBER_ME_ABSOLUTE_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000
+export const REMEMBER_ME_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+
+export function getAbsoluteTimeoutMs(rememberMe = false): number {
+  if (rememberMe) return REMEMBER_ME_ABSOLUTE_TIMEOUT_MS
   const hours = serverEnv.SESSION_ABSOLUTE_TIMEOUT_HOURS
   return hours > 0 ? hours * 60 * 60 * 1000 : 0
 }
@@ -24,7 +29,8 @@ export function getAbsoluteTimeoutMs(): number {
  * Reads SESSION_IDLE_TIMEOUT_MINUTES at runtime; defaults to 60 minutes.
  * A value of 0 disables the inactivity check entirely.
  */
-export function getIdleTimeoutMs(): number {
+export function getIdleTimeoutMs(rememberMe = false): number {
+  if (rememberMe) return REMEMBER_ME_IDLE_TIMEOUT_MS
   const minutes = serverEnv.SESSION_IDLE_TIMEOUT_MINUTES
   return minutes > 0 ? minutes * 60 * 1000 : 0
 }
@@ -130,6 +136,10 @@ export interface SessionData {
   sessionId?: string
   /** Internal marker indicating the session was loaded from a Bearer token. */
   isBearer?: boolean
+  /** True when user selected "Keep me signed in". */
+  rememberMe?: boolean
+  /** Preserved across 2FA step before full session issuance. */
+  pendingRememberMe?: boolean
 
   /**
    * Unix timestamp (ms) of the last meaningful authenticated request.
@@ -393,9 +403,18 @@ export function resolvePublicOrigin(req: Pick<Request, 'url' | 'headers'>): stri
  * This keeps `next build` working in Docker / CI where SESSION_SECRET is
  * intentionally absent during the build stage.
  */
-export function getSessionOptions(requestHeaders?: Pick<Headers, 'get'>): SessionOptions {
+export function getSessionOptions(
+  requestHeaders?: Pick<Headers, 'get'>,
+  options?: { rememberMe?: boolean },
+): SessionOptions {
   const absHours = serverEnv.SESSION_ABSOLUTE_TIMEOUT_HOURS
-  const maxAge = absHours > 0 ? absHours * 60 * 60 : 7 * 24 * 60 * 60
+  const defaultMaxAge = absHours > 0 ? absHours * 60 * 60 : 7 * 24 * 60 * 60
+  const maxAge =
+    options?.rememberMe === true
+      ? REMEMBER_ME_COOKIE_MAX_AGE_SECONDS
+      : options?.rememberMe === false
+        ? undefined
+        : Math.max(defaultMaxAge, REMEMBER_ME_COOKIE_MAX_AGE_SECONDS)
 
   return {
     password: getSessionSecret(),
@@ -405,8 +424,6 @@ export function getSessionOptions(requestHeaders?: Pick<Headers, 'get'>): Sessio
       secure: shouldUseSecureCookie(requestHeaders),
       httpOnly: true,
       sameSite: 'lax',
-      // The cookie TTL matches SESSION_ABSOLUTE_TIMEOUT_HOURS (default 24h),
-      // or caps at 7 days when absolute expiry is disabled (0).
       maxAge,
     },
   }
@@ -434,12 +451,16 @@ export async function sealSessionData(
     ...(sessionData.challengeId !== undefined ? { challengeId: sessionData.challengeId } : {}),
     ...(sessionData.pendingAccountType !== undefined ? { pendingAccountType: sessionData.pendingAccountType } : {}),
     ...(sessionData.twoFactorPendingAt !== undefined ? { twoFactorPendingAt: sessionData.twoFactorPendingAt } : {}),
+    ...(sessionData.sessionId !== undefined ? { sessionId: sessionData.sessionId } : {}),
+    ...(sessionData.rememberMe !== undefined ? { rememberMe: sessionData.rememberMe } : {}),
+    ...(sessionData.pendingRememberMe !== undefined ? { pendingRememberMe: sessionData.pendingRememberMe } : {}),
     ...(sessionData.lastActiveAt !== undefined ? { lastActiveAt: sessionData.lastActiveAt } : {}),
     ...(sessionData.loginAt !== undefined ? { loginAt: sessionData.loginAt } : {}),
   }
+  const ttl = sessionData.rememberMe ? REMEMBER_ME_COOKIE_MAX_AGE_SECONDS : opts.cookieOptions?.maxAge
   return sealData(payload, {
     password: opts.password,
-    ttl: opts.cookieOptions?.maxAge,
+    ttl,
   })
 }
 
@@ -517,6 +538,7 @@ export async function getSession(): Promise<IronSession<SessionData>> {
           lastActiveAt: unsealed.lastActiveAt,
           loginAt: unsealed.loginAt,
           sessionId: unsealed.sessionId,
+          rememberMe: unsealed.rememberMe,
           isBearer: true,
           save: async () => {},
           destroy: () => {
@@ -554,6 +576,7 @@ export function initializeAuthenticatedSession(
     name: string
     email: string
     emailVerified?: boolean
+    rememberMe?: boolean
   },
   now = Date.now(),
 ): void {
@@ -567,6 +590,8 @@ export function initializeAuthenticatedSession(
   session.challengeId = undefined
   session.pendingAccountType = undefined
   session.twoFactorPendingAt = undefined
+  session.rememberMe = Boolean(user.rememberMe)
+  session.pendingRememberMe = undefined
   session.lastActiveAt = now
   session.loginAt = now
   if (!session.sessionId) {
@@ -574,6 +599,16 @@ export function initializeAuthenticatedSession(
       ? globalThis.crypto.randomUUID()
       : `${user.userId}-${now}`
   }
+}
+
+export async function saveSessionWithPolicy(
+  session: IronSession<SessionData>,
+  requestHeaders?: Pick<Headers, 'get'>,
+): Promise<void> {
+  const remember = Boolean(session.rememberMe)
+  const opts = getSessionOptions(requestHeaders, { rememberMe: remember })
+  session.updateConfig(opts)
+  await session.save()
 }
 
 /**
@@ -584,7 +619,7 @@ export function setPendingTwoFactorSession(
   session: Partial<SessionData>,
   pendingUserId: string,
   now = Date.now(),
-  extra?: { challengeId?: string; accountType?: 'user' | 'admin' },
+  extra?: { challengeId?: string; accountType?: 'user' | 'admin'; rememberMe?: boolean },
 ): void {
   session.userId = pendingUserId
   session.name = ''
@@ -596,6 +631,8 @@ export function setPendingTwoFactorSession(
   session.challengeId = extra?.challengeId
   session.pendingAccountType = extra?.accountType
   session.twoFactorPendingAt = now
+  session.pendingRememberMe = Boolean(extra?.rememberMe)
+  session.rememberMe = undefined
   session.lastActiveAt = undefined
   session.loginAt = undefined
 }
@@ -664,7 +701,7 @@ export async function updateSessionActivity(
  *   that should NOT reset the inactivity timer (e.g. /api/notifications).
  */
 export async function requireAuth(
-  options?: { skipActivityUpdate?: boolean }
+  options?: { skipActivityUpdate?: boolean; allowMissingConsent?: boolean }
 ): Promise<AuthUser> {
   const { isDesktopShellMode, requireDesktopBridgeAuth } = await import('@/lib/desktopBridge')
   if (isDesktopShellMode()) {
@@ -699,7 +736,8 @@ export async function requireAuth(
   }
 
   // ── Inactivity check ────────────────────────────────────────────────────────
-  const idleTimeoutMs = getIdleTimeoutMs()
+  const rememberMe = Boolean(session.rememberMe)
+  const idleTimeoutMs = getIdleTimeoutMs(rememberMe)
 
   if (idleTimeoutMs > 0) {
     const lastActive = session.lastActiveAt
@@ -738,7 +776,7 @@ export async function requireAuth(
   // loginAt is stamped at login / 2FA completion and NEVER updated.
   // IMPORTANT: same cookie-write constraint as inactivity — only throw here,
   // never call session.destroy(). Callers redirect to /api/auth/clear-session.
-  const absoluteTimeoutMs = getAbsoluteTimeoutMs()
+  const absoluteTimeoutMs = getAbsoluteTimeoutMs(rememberMe)
 
   if (absoluteTimeoutMs > 0) {
     const loginAt = session.loginAt
@@ -774,8 +812,16 @@ export async function requireAuth(
   // with its real message.
   await connectDB()
   const user = await User.findById(session.userId)
-    .select('publicId name email accountStatus sessionsInvalidBefore')
-    .lean<{ publicId: string; name: string; email: string; accountStatus?: string; sessionsInvalidBefore?: Date | null } | null>()
+    .select('publicId name email accountStatus sessionsInvalidBefore acceptedTermsVersion acceptedPrivacyVersion')
+    .lean<{
+      publicId: string
+      name: string
+      email: string
+      accountStatus?: string
+      sessionsInvalidBefore?: Date | null
+      acceptedTermsVersion?: string | null
+      acceptedPrivacyVersion?: string | null
+    } | null>()
 
   if (!user) {
     // Session refers to a deleted or non-existent account (stale cookie).
@@ -813,6 +859,13 @@ export async function requireAuth(
 
   if (user.sessionsInvalidBefore && session.loginAt && session.loginAt < user.sessionsInvalidBefore.getTime()) {
     throw new Error('SessionExpired')
+  }
+
+  if (!options?.allowMissingConsent) {
+    const { computeNeedsReacceptance } = await import('@/lib/legal/consent')
+    if (computeNeedsReacceptance(user.acceptedTermsVersion ?? null, user.acceptedPrivacyVersion ?? null)) {
+      throw new Error('ConsentRequired')
+    }
   }
 
   if (session.sessionId) {

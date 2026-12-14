@@ -1016,255 +1016,189 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
             ))}
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3.5">
 
-            {/* ── In-app / push categories ── */}
-            <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
-              Push &amp; In-app
-            </p>
-            {([
-              { key: 'taskReminders',  label: 'Task reminders',     desc: 'Reminders for upcoming and overdue tasks' },
-              { key: 'habitReminders', label: 'Habit reminders',    desc: 'Daily reminders to complete your habits'  },
-              { key: 'spendingAlerts', label: 'Spending alerts',    desc: 'Alerts when spending exceeds thresholds' },
-              { key: 'savingsAlerts',  label: 'Savings milestones', desc: 'Celebrations at 50% and 100% goal targets' },
-              { key: 'dailySummary',   label: 'Daily summary',      desc: 'End-of-day wrap-up of tasks, habits, and spend' },
-              { key: 'weeklySummary',  label: 'Weekly summary',     desc: 'Sunday recap of weekly progress & bills' },
-              { key: 'monthlySummary', label: 'Monthly summary',    desc: '1st-of-month overview of spending, savings & goals' },
-            ] as const).map(({ key, label, desc }) => (
-              <div key={key} className="flex items-center justify-between gap-4 py-1">
+            {/* ── A. Push & In-app (single master toggle) ── */}
+            <div className="rounded-xl border p-3.5 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>{label}</p>
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{desc}</p>
+                  <p className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Push &amp; In-app
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Controls all push and in-app notifications across your devices. Mandatory security alerts always remain active.
+                  </p>
                 </div>
                 <Toggle
-                  checked={Boolean(user.notificationPreferences[key] ?? true)}
+                  checked={
+                    user.notificationPreferences.pushAndInAppEnabled ??
+                    (user.notificationPreferences.inAppEnabled !== false ||
+                      user.notificationPreferences.browserPushEnabled !== false ||
+                      user.notificationPreferences.androidPushEnabled !== false)
+                  }
                   onChange={(v) => {
-                    const updated = { ...user.notificationPreferences, [key]: v }
-                    setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                    if (typeof window !== 'undefined') {
+                      try { window.localStorage.setItem('lifeflow_desktop_push_enabled', String(v)) } catch { /* noop */ }
+                    }
+                    const updated = {
+                      ...user.notificationPreferences,
+                      pushAndInAppEnabled: v,
+                      inAppEnabled: v,
+                      browserPushEnabled: v,
+                      desktopPushEnabled: v,
+                      androidPushEnabled: v,
+                    }
+                    setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
                     saveNotifPrefs({ notificationPreferences: updated })
                   }}
                 />
               </div>
-            ))}
 
-            {/* ── Delivery channels & quiet hours ── */}
-            <div className="border-t pt-3 flex flex-col gap-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-              <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
-                Channels &amp; Quiet Hours
-              </p>
-              {([
-                { key: 'inAppEnabled',       label: 'In-app feed',            desc: 'Show notifications inside the LifeFlow bell feed' },
-                { key: 'browserPushEnabled', label: 'Browser Web Push',       desc: 'Send Web Push to Chrome/Edge tabs &amp; PWA' },
-                { key: 'desktopPushEnabled', label: 'Windows desktop alerts', desc: 'Native Windows OS notifications in LifeFlow Desktop' },
-                { key: 'androidPushEnabled', label: 'Android mobile push',    desc: 'Expo Push notifications to signed-in Android devices' },
-                { key: 'quietHoursEnabled',  label: 'Quiet hours',            desc: 'Pause non-critical alerts during sleep hours' },
-              ] as const).map(({ key, label, desc }) => (
-                <div key={key} className="flex items-center justify-between gap-4 py-0.5">
+              {showPushButton && (
+                <div className="flex items-center justify-between gap-4 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {pushStatusDesc()}
+                  </p>
+                  <GlassButton
+                    variant={pushStatus === 'subscribed' ? 'secondary' : 'primary'}
+                    size="sm"
+                    loading={pushLoading}
+                    disabled={pushLoading}
+                    onClick={pushStatus === 'subscribed' ? disablePushNotifications : enablePushNotifications}
+                    className="flex-shrink-0"
+                  >
+                    <Bell size={12} />
+                    {pushStatus === 'subscribed' ? 'Disable Browser Push' : 'Enable Browser Push'}
+                  </GlassButton>
+                </div>
+              )}
+            </div>
+
+            {/* ── B. Email Notifications (single master toggle) ── */}
+            <div className="rounded-xl border p-3.5 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Email Notifications
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Controls all summary, task, habit, and spending emails sent to <span className="font-mono">{user.email}</span>. Mandatory security emails remain active.
+                  </p>
+                </div>
+                <Toggle
+                  checked={user.emailNotifications?.enabled ?? true}
+                  onChange={(v) => {
+                    const updated = { ...(user.emailNotifications ?? defaultEmailNotifs), enabled: v }
+                    setUser((u) => (u ? { ...u, emailNotifications: updated } : u))
+                    saveNotifPrefs({ emailNotifications: updated })
+                  }}
+                />
+              </div>
+
+              {!(user.notificationsTested ?? false) && (
+                <div className="pt-2 border-t flex flex-col gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Verify email delivery once to enable scheduled notification emails.
+                  </p>
+                  {testEmailError && <p className="text-[11px] text-red-500">{testEmailError}</p>}
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    onClick={sendTestNotification}
+                    loading={testingEmail}
+                    disabled={testingEmail}
+                    className="self-start"
+                  >
+                    {testingEmail
+                      ? <><Loader2 size={12} className="animate-spin" /> Sending…</>
+                      : <><Bell size={12} /> Send Test Notification</>
+                    }
+                  </GlassButton>
+                </div>
+              )}
+            </div>
+
+            {/* ── C. Schedule Settings ── */}
+            <div className="rounded-xl border p-3.5 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div>
+                <p className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Reminder &amp; Summary Schedule
+                </p>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Scheduled in your account timezone ({user.timezone ?? 'Asia/Kolkata'}).
+                </p>
+              </div>
+
+              {/* Daily Summary Time */}
+              <div className="flex items-center justify-between gap-4 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div>
+                  <p className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    Daily Summary Time
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Exact time to receive your daily summary
+                  </p>
+                </div>
+                <input
+                  type="time"
+                  value={user.notificationPreferences.summaryDeliveryTime ?? '21:00'}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    const updated = { ...user.notificationPreferences, dailySummary: true, summaryDeliveryTime: val }
+                    setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                      saveNotifPrefs({ notificationPreferences: updated })
+                    }
+                  }}
+                  className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
+                  style={{ color: 'var(--text-primary)' }}
+                />
+              </div>
+
+              {/* End-of-Day Task Reminder */}
+              <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between gap-4">
                   <div>
-                    <p className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>{label}</p>
-                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{desc}</p>
+                    <p className="text-[12.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                      End-of-Day Task Reminder
+                    </p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Remind you only when incomplete tasks remain for the day
+                    </p>
                   </div>
                   <Toggle
-                    checked={Boolean(user.notificationPreferences[key] ?? true)}
+                    checked={user.notificationPreferences.endOfDayTaskReminderEnabled ?? true}
                     onChange={(v) => {
-                      if (key === 'desktopPushEnabled' && typeof window !== 'undefined') {
-                        try { window.localStorage.setItem('lifeflow_desktop_push_enabled', String(v)) } catch { /* noop */ }
-                      }
-                      const updated = { ...user.notificationPreferences, [key]: v }
-                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
+                      const updated = { ...user.notificationPreferences, endOfDayTaskReminderEnabled: v }
+                      setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
                       saveNotifPrefs({ notificationPreferences: updated })
                     }}
                   />
                 </div>
-              ))}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Quiet start (HH:MM)</span>
-                  <input
-                    type="time"
-                    value={user.notificationPreferences.quietHoursStart ?? '00:00'}
-                    disabled={user.notificationPreferences.quietHoursEnabled === false}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      const updated = { ...user.notificationPreferences, quietHoursStart: val }
-                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
-                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
-                        saveNotifPrefs({ notificationPreferences: updated })
-                      }
-                    }}
-                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Quiet end (HH:MM)</span>
-                  <input
-                    type="time"
-                    value={user.notificationPreferences.quietHoursEnd ?? '07:00'}
-                    disabled={user.notificationPreferences.quietHoursEnabled === false}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      const updated = { ...user.notificationPreferences, quietHoursEnd: val }
-                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
-                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
-                        saveNotifPrefs({ notificationPreferences: updated })
-                      }
-                    }}
-                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Daily summary time</span>
-                  <input
-                    type="time"
-                    value={user.notificationPreferences.summaryDeliveryTime ?? '23:55'}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      const updated = { ...user.notificationPreferences, summaryDeliveryTime: val }
-                      setUser((u) => u ? { ...u, notificationPreferences: updated } : u)
-                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
-                        saveNotifPrefs({ notificationPreferences: updated })
-                      }
-                    }}
-                    className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
-                    style={{ color: 'var(--text-primary)' }}
-                  />
-                </label>
+                {(user.notificationPreferences.endOfDayTaskReminderEnabled ?? true) && (
+                  <div className="flex items-center justify-between gap-4 pl-1">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Reminder time
+                    </span>
+                    <input
+                      type="time"
+                      value={user.notificationPreferences.endOfDayTaskReminderTime ?? '20:00'}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        const updated = { ...user.notificationPreferences, endOfDayTaskReminderTime: val }
+                        setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                        if (/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+                          saveNotifPrefs({ notificationPreferences: updated })
+                        }
+                      }}
+                      className="rounded-lg px-2.5 py-1.5 text-[12px] glass border border-black/10 dark:border-white/10"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                )}
               </div>
             </div>
-
-          {/* ── Browser push notifications row — always rendered, status-aware ── */}
-          <div className="flex items-center justify-between gap-4 py-1 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div>
-              <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Browser push notifications</p>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                {pushStatusDesc()}
-              </p>
-            </div>
-            {showPushButton && (
-              <GlassButton
-                variant={pushStatus === 'subscribed' ? 'secondary' : 'primary'}
-                size="sm"
-                loading={pushLoading}
-                onClick={pushStatus === 'subscribed' ? disablePushNotifications : enablePushNotifications}
-                disabled={pushLoading}
-              >
-                <Bell size={12} />
-                {pushStatus === 'subscribed' ? 'Disable' : 'Enable'}
-              </GlassButton>
-            )}
           </div>
-
-          {/* ── Email notifications ── */}
-          <div className="border-t pt-3 mt-1 flex flex-col gap-3" style={{ borderColor: 'var(--border-subtle)' }}>
-
-            {/* ── BEFORE TEST: show description + button ── */}
-            {!(user.notificationsTested ?? false) && (
-              <>
-                <div className="flex items-start justify-between gap-4 py-1">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[13px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                      Email notifications
-                    </p>
-                    <p className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      Verify your notification delivery once. After successful verification,
-                      LifeFlow will automatically send your scheduled notifications to your
-                      registered email.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Error message */}
-                {testEmailError && (
-                  <p className="text-[11px] text-red-500 px-1">{testEmailError}</p>
-                )}
-
-                <GlassButton
-                  variant="primary"
-                  size="sm"
-                  onClick={sendTestNotification}
-                  loading={testingEmail}
-                  disabled={testingEmail}
-                  className="self-start"
-                >
-                  {testingEmail
-                    ? <><Loader2 size={12} className="animate-spin" /> Sending…</>
-                    : <><Bell size={12} /> Send Test Notification</>
-                  }
-                </GlassButton>
-              </>
-            )}
-
-            {/* ── AFTER TEST: show active status ── */}
-            {(user.notificationsTested ?? false) && (
-              <>
-                <div className="flex items-center gap-2 py-1">
-                  <CheckCircle2 size={15} className="text-emerald-500 flex-shrink-0" />
-                  <div>
-                    <p className="text-[13px] font-medium text-emerald-600">
-                      Email notifications active
-                    </p>
-                    <p className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      LifeFlow will automatically send reminders and summaries to your registered email.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Master on/off toggle — still let the user disable all emails */}
-                <div className="flex items-center justify-between gap-4 py-0.5 pl-1">
-                  <div>
-                    <p className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>Enabled</p>
-                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      Emails sent to <span className="font-mono">{user.email}</span>
-                    </p>
-                  </div>
-                  <Toggle
-                    checked={user.emailNotifications?.enabled ?? true}
-                    onChange={(v) => {
-                      const updated = { ...(user.emailNotifications ?? defaultEmailNotifs), enabled: v }
-                      setUser((u) => u ? { ...u, emailNotifications: updated } : u)
-                      saveNotifPrefs({ emailNotifications: updated })
-                    }}
-                  />
-                </div>
-
-                {/* Category toggles — only shown when email is enabled */}
-                {(user.emailNotifications?.enabled ?? true) && (
-                  <div className="flex flex-col gap-2 pl-3 border-l-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <p className="text-[11px] font-semibold uppercase tracking-wide mb-1" style={{ color: 'var(--text-faint)' }}>
-                      Email categories
-                    </p>
-                    {([
-                      { key: 'taskReminders',  label: 'Task reminders',  desc: 'Upcoming tasks · 30-minute due reminders · end-of-day incomplete reminders' },
-                      { key: 'habitReminders', label: 'Habit reminders', desc: 'Upcoming and incomplete habit reminders'            },
-                      { key: 'spendingAlerts', label: 'Spending alerts', desc: 'Budget threshold, savings milestones & spending alerts' },
-                      { key: 'dailySummary',   label: 'Daily summary',   desc: 'Daily summary of tasks, habits, expenses and activity' },
-                      { key: 'weeklySummary',  label: 'Weekly summary',  desc: 'Weekly summary sent every Sunday evening' },
-                      { key: 'monthlySummary', label: 'Monthly summary', desc: 'Monthly summary sent on the 1st of each month' },
-                    ] as { key: keyof Omit<UserType['emailNotifications'], 'enabled'>; label: string; desc: string }[]).map(({ key, label, desc }) => (
-                      <div key={key} className="flex items-center justify-between gap-4 py-0.5">
-                        <div>
-                          <p className="text-[12.5px]" style={{ color: 'var(--text-primary)' }}>{label}</p>
-                          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{desc}</p>
-                        </div>
-                        <Toggle
-                          checked={(user.emailNotifications?.[key] ?? true)}
-                          onChange={(v) => {
-                            const updated = { ...(user.emailNotifications ?? defaultEmailNotifs), [key]: v }
-                            setUser((u) => u ? { ...u, emailNotifications: updated } : u)
-                            saveNotifPrefs({ emailNotifications: updated })
-                          }}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
         )}
       </CollapsibleNotifications>
 

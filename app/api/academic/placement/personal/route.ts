@@ -7,6 +7,9 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { getTodayYmd, serializeDoc } from '@/lib/academic/server'
 import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import PersonalPlacementDrive from '@/models/PersonalPlacementDrive'
+import PlacementApplication from '@/models/PlacementApplication'
+import { PlacementClickEvent } from '@/models/PlacementClickEvent'
+import PlacementOpportunity from '@/models/PlacementOpportunity'
 import User from '@/models/User'
 
 export const dynamic = 'force-dynamic'
@@ -18,6 +21,7 @@ const personalDriveSchema = z.object({
   roleTitle: z.string().min(1, 'Job or internship title is required').max(180),
   jobDescription: z.string().max(6000).optional(),
   applicationLink: z.string().max(500).optional(),
+  appliedDate: z.string().max(10).optional(),
   applicationDeadline: z.string().max(10).optional(),
   driveDate: z.string().max(10).optional(),
   salaryOrStipend: z.string().max(120).optional(),
@@ -27,14 +31,19 @@ const personalDriveSchema = z.object({
       'interested',
       'preparing',
       'applied',
+      'application_submitted',
+      'assessment',
       'online_assessment',
+      'shortlisted',
       'interview',
+      'interview_scheduled',
+      'interview_completed',
       'selected',
       'rejected',
       'withdrawn',
     ])
     .optional()
-    .default('interested'),
+    .default('applied'),
   notes: z.string().max(2000).optional(),
   interviewDetails: z
     .object({
@@ -43,6 +52,15 @@ const personalDriveSchema = z.object({
       locationOrLink: z.string().max(300).optional(),
       notes: z.string().max(1000).optional(),
     })
+    .optional(),
+  attachments: z
+    .array(
+      z.object({
+        title: z.string().min(1).max(200),
+        url: z.string().max(500).optional(),
+        vaultDocumentId: z.string().max(100).optional(),
+      }),
+    )
     .optional(),
   sourceOpportunityId: z.string().max(64).optional().nullable(),
 })
@@ -59,10 +77,42 @@ export async function GET(): Promise<NextResponse> {
     await connectDB()
     const unverified = await requireVerifiedAcademicProfile(auth.userId)
     if (unverified) return unverified
-    const drives = await PersonalPlacementDrive.find({ userId: auth.userId })
-      .sort({ updatedAt: -1 })
-      .lean()
-    return NextResponse.json({ drives: drives.map(serializeDoc) })
+    const [drives, internalApps, clickEvents] = await Promise.all([
+      PersonalPlacementDrive.find({ userId: auth.userId }).sort({ updatedAt: -1 }).lean(),
+      PlacementApplication.find({ userId: auth.userId, status: { $ne: 'not_applied' } })
+        .sort({ updatedAt: -1 })
+        .lean(),
+      PlacementClickEvent.find({ userId: auth.userId }).sort({ clickedAt: -1 }).limit(30).lean(),
+    ])
+
+    const oppIds = Array.from(
+      new Set([
+        ...internalApps.map((a) => String(a.opportunityId)),
+        ...clickEvents.map((c) => String(c.placementId)),
+      ]),
+    )
+    const opps = oppIds.length
+      ? await PlacementOpportunity.find({ _id: { $in: oppIds } })
+          .select('companyName title companyLogoUrl applicationUrl applicationDeadline driveDate ctcDisplay location workMode')
+          .lean()
+      : []
+    const oppMap = new Map(opps.map((o) => [String(o._id), serializeDoc(o)]))
+
+    return NextResponse.json({
+      drives: drives.map(serializeDoc),
+      applications: internalApps.map((a) => ({
+        ...serializeDoc(a),
+        opportunity: oppMap.get(String(a.opportunityId)) ?? null,
+      })),
+      clickedLinks: clickEvents.map((c) => ({
+        _id: String(c._id),
+        placementId: String(c.placementId),
+        targetHost: c.targetHost,
+        targetUrl: c.targetUrl,
+        clickedAt: new Date(c.clickedAt).toISOString(),
+        opportunity: oppMap.get(String(c.placementId)) ?? null,
+      })),
+    })
   } catch (err) {
     return handleApiAuthError(err)
   }
@@ -87,6 +137,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     const created = await PersonalPlacementDrive.create({
       ...parsed.data,
+      appliedDate: parsed.data.appliedDate || todayYmd,
+      history: [{ status: parsed.data.status, note: 'Tracking record created', at: new Date() }],
       sourceOpportunityId:
         parsed.data.sourceOpportunityId && isValidObjectId(parsed.data.sourceOpportunityId)
           ? parsed.data.sourceOpportunityId
@@ -144,9 +196,20 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       }
     }
 
+    const updatePayload: Record<string, unknown> = { $set: updates }
+    if (parsed.data.status && parsed.data.status !== existing.status) {
+      updatePayload.$push = {
+        history: {
+          status: parsed.data.status,
+          note: typeof body?.historyNote === 'string' ? body.historyNote.slice(0, 500) : `Status updated to ${parsed.data.status.replace(/_/g, ' ')}`,
+          at: new Date(),
+        },
+      }
+    }
+
     const updated = await PersonalPlacementDrive.findOneAndUpdate(
       { _id: id, userId: auth.userId },
-      { $set: updates },
+      updatePayload,
       { returnDocument: 'after' },
     )
     return NextResponse.json({ drive: serializeDoc(updated!) })

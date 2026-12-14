@@ -276,7 +276,6 @@ export async function sendAccountMoneyReportEmail(params: {
       userId: params.userId,
       recordId: params.recordId ?? null,
       errorCategory: result.errorCategory,
-      providerError: result.error,
     })
     return {
       ok: false,
@@ -293,6 +292,368 @@ export async function sendAccountMoneyReportEmail(params: {
     sent: true,
     messageId: result.messageId ?? null,
   }
+}
+
+async function resolveVerifiedOrConfirmedRecipient(params: {
+  userId: string
+  recipientEmail?: string
+}): Promise<
+  | { ok: true; user: { publicId: string; name: string; timezone?: string; currency?: string }; recipientEmail: string }
+  | { ok: false; result: MoneyEmailReportResult }
+> {
+  const user = await User.findById(params.userId)
+    .select('email emailVerified publicId name timezone currency accountStatus')
+    .lean<{
+      email?: string
+      emailVerified?: boolean
+      publicId: string
+      name: string
+      timezone?: string
+      currency?: string
+      accountStatus?: string
+    } | null>()
+
+  if (!user || (user.accountStatus ?? 'active') !== 'active') {
+    return { ok: false, result: { ok: false, status: 404, sent: false, error: 'Authenticated user account not found.' } }
+  }
+
+  const customEmail = params.recipientEmail?.trim()
+  if (customEmail) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customEmail)) {
+      return { ok: false, result: { ok: false, status: 400, sent: false, error: 'Please enter a valid recipient email address.' } }
+    }
+    return { ok: true, user, recipientEmail: customEmail }
+  }
+
+  const accountEmail = user.email?.trim()
+  if (!accountEmail) {
+    return { ok: false, result: { ok: false, status: 400, sent: false, error: 'No email address is linked to your LifeFlow account.' } }
+  }
+  if (!user.emailVerified) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        status: 403,
+        sent: false,
+        error: 'Your LifeFlow account email must be verified before sending emails.',
+      },
+    }
+  }
+  return { ok: true, user, recipientEmail: accountEmail }
+}
+
+export async function sendSingleMoneyRecordEmail(params: {
+  userId: string
+  recordId: string
+  recipientEmail?: string
+  subject?: string
+  message?: string
+  includeNotes?: boolean
+  idempotencyKey?: string
+}): Promise<MoneyEmailReportResult> {
+  if (!isValidObjectId(params.recordId)) {
+    return { ok: false, status: 400, sent: false, error: 'Invalid money record ID.' }
+  }
+
+  const resolved = await resolveVerifiedOrConfirmedRecipient({
+    userId: params.userId,
+    recipientEmail: params.recipientEmail,
+  })
+  if (!resolved.ok) return resolved.result
+
+  const uid = new mongoose.Types.ObjectId(params.userId)
+  const record = await MoneyRecord.findOne({
+    _id: new mongoose.Types.ObjectId(params.recordId),
+    userId: uid,
+  }).lean<{
+    _id: mongoose.Types.ObjectId
+    person: { name: string }
+    direction: 'given' | 'borrowed'
+    originalAmountMinor: number
+    additionalAmounts?: Array<{ amountMinor: number }>
+    currency: string
+    reason: string
+    category?: string
+    givenDate: string
+    dueDate?: string
+    note?: string
+    status: string
+  } | null>()
+
+  if (!record) {
+    return { ok: false, status: 404, sent: false, error: 'Money record not found.' }
+  }
+
+  const today = todayInTimezone(resolved.user.timezone || 'Asia/Kolkata')
+  const idemKey = params.idempotencyKey
+    ? `${params.userId}:MONEY_RECORD_EMAIL:${params.recordId}:${params.idempotencyKey}`
+    : null
+
+  if (idemKey) {
+    const existing = await NotificationLog.findOne({ key: idemKey, status: 'sent_to_smtp' }).lean()
+    if (existing) {
+      return { ok: true, status: 200, sent: true, deduplicated: true, messageId: null }
+    }
+  }
+
+  const payments = await MoneyPayment.find({ moneyRecordId: record._id, userId: uid })
+    .select('amountMinor')
+    .lean()
+  const bal = calcBalance(
+    record.originalAmountMinor,
+    record.additionalAmounts ?? [],
+    payments.map((p) => p.amountMinor),
+  )
+
+  const totalStr = formatPaise(bal.totalMinor, record.currency)
+  const remainingStr = formatPaise(bal.remainingMinor, record.currency)
+  const categoryLabel = record.category?.trim() || (record.direction === 'given' ? 'Money Lent' : 'Money Borrowed')
+  const includeNotes = params.includeNotes === true && Boolean(record.note?.trim())
+
+  const subject =
+    params.subject?.trim().slice(0, 200) ||
+    `Transaction Details: ${record.reason} (${totalStr})`
+
+  const detailLines = [
+    `Title: ${record.reason}`,
+    `Amount: ${totalStr} (${record.currency})`,
+    ...(bal.paidMinor > 0 ? [`Remaining: ${remainingStr}`] : []),
+    `Date: ${record.givenDate}`,
+    `Category: ${categoryLabel}`,
+    `Contact: ${record.person.name}`,
+    ...(includeNotes ? [`Notes: ${record.note!.trim()}`] : []),
+  ]
+
+  const customMsg = params.message?.trim()
+  const textBody = [
+    ...(customMsg ? [customMsg, ''] : [`Hi,`, '', 'Here are the transaction details:', '']),
+    ...detailLines,
+  ].join('\n')
+
+  const htmlRows = [
+    ['Title', record.reason],
+    ['Amount', `${totalStr} (${record.currency})`],
+    ...(bal.paidMinor > 0 ? [['Remaining', remainingStr]] : []),
+    ['Date', record.givenDate],
+    ['Category', categoryLabel],
+    ['Contact', record.person.name],
+    ...(includeNotes ? [['Notes', record.note!.trim()]] : []),
+  ]
+    .map(
+      ([k, v]) =>
+        `<tr><td style="padding:6px 0;color:#64748b;font-size:13px;width:120px;">${escapeHtml(k)}</td><td style="padding:6px 0;color:#111827;font-size:13px;font-weight:600;">${escapeHtml(v)}</td></tr>`,
+    )
+    .join('')
+
+  const htmlBody = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;color:#111827;line-height:1.5;">
+      <h2 style="margin:0 0 10px 0;font-size:17px;color:#0f172a;">${escapeHtml(subject)}</h2>
+      ${customMsg ? `<p style="margin:0 0 14px 0;font-size:13.5px;color:#334155;white-space:pre-line;">${escapeHtml(customMsg)}</p>` : ''}
+      <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;">
+        <tbody>${htmlRows}</tbody>
+      </table>
+    </div>
+  `
+
+  const notifier = await getNotificationService()
+  const result = await notifier.send({
+    to: resolved.recipientEmail,
+    subject,
+    text: textBody,
+    html: htmlBody,
+  })
+
+  const logKey = idemKey ?? `${params.userId}:MONEY_RECORD_EMAIL:${params.recordId}:${Date.now()}`
+  const isPermanent =
+    !result.ok &&
+    (result.errorCategory === 'auth' || result.errorCategory === 'permanent' || result.errorCategory === 'validation')
+
+  await NotificationLog.findOneAndUpdate(
+    { key: logKey },
+    {
+      $set: {
+        userId: uid,
+        type: 'MONEY_PAYMENT_PENDING',
+        forDate: today,
+        status: result.ok ? 'sent_to_smtp' : isPermanent ? 'dead_letter' : 'failed',
+        sentAt: result.ok ? new Date() : null,
+        errorCategory: result.ok ? null : (result.errorCategory ?? 'transient'),
+        errorMessage: result.ok ? null : (result.error ?? 'SMTP delivery failed').slice(0, 500),
+        attempts: 1,
+        lastAttemptAt: new Date(),
+        nextRetryAt: result.ok || isPermanent ? null : new Date(Date.now() + 60_000),
+      },
+    },
+    { upsert: true },
+  ).catch(() => undefined)
+
+  if (!result.ok) {
+    logger.warn('[money-record-email] Delivery failed', {
+      userId: params.userId,
+      recordId: params.recordId,
+      errorCategory: result.errorCategory,
+    })
+    return {
+      ok: false,
+      status: result.errorCategory === 'validation' ? 422 : 502,
+      sent: false,
+      error: result.error || 'Email delivery failed. Please check SMTP configuration.',
+      errorCategory: result.errorCategory ?? 'transient',
+    }
+  }
+
+  logger.info('[money-record-email] Email sent', { userId: params.userId, recordId: params.recordId })
+  return { ok: true, status: 200, sent: true, messageId: result.messageId ?? null }
+}
+
+export async function sendSingleExpenseTransactionEmail(params: {
+  userId: string
+  expenseId: string
+  recipientEmail?: string
+  subject?: string
+  message?: string
+  includeNotes?: boolean
+  idempotencyKey?: string
+}): Promise<MoneyEmailReportResult> {
+  if (!isValidObjectId(params.expenseId)) {
+    return { ok: false, status: 400, sent: false, error: 'Invalid transaction ID.' }
+  }
+
+  const resolved = await resolveVerifiedOrConfirmedRecipient({
+    userId: params.userId,
+    recipientEmail: params.recipientEmail,
+  })
+  if (!resolved.ok) return resolved.result
+
+  const uid = new mongoose.Types.ObjectId(params.userId)
+  const tx = await Expense.findOne({
+    _id: new mongoose.Types.ObjectId(params.expenseId),
+    userId: uid,
+  }).lean<{
+    _id: mongoose.Types.ObjectId
+    entryType: 'expense' | 'income'
+    amount: number
+    category: string
+    date: string
+    description?: string
+    merchantName?: string
+    paymentMethod?: string
+    notes?: string
+  } | null>()
+
+  if (!tx) {
+    return { ok: false, status: 404, sent: false, error: 'Transaction not found.' }
+  }
+
+  const today = todayInTimezone(resolved.user.timezone || 'Asia/Kolkata')
+  const currency = resolved.user.currency || 'INR'
+  const idemKey = params.idempotencyKey
+    ? `${params.userId}:EXPENSE_EMAIL:${params.expenseId}:${params.idempotencyKey}`
+    : null
+
+  if (idemKey) {
+    const existing = await NotificationLog.findOne({ key: idemKey, status: 'sent_to_smtp' }).lean()
+    if (existing) {
+      return { ok: true, status: 200, sent: true, deduplicated: true, messageId: null }
+    }
+  }
+
+  const title = tx.description?.trim() || tx.merchantName?.trim() || tx.category
+  const amountStr = formatPaise(rupeesToPaise(tx.amount), currency)
+  const includeNotes = params.includeNotes === true && Boolean(tx.notes?.trim())
+  const subject =
+    params.subject?.trim().slice(0, 200) ||
+    `Transaction Details: ${title} (${amountStr})`
+
+  const detailLines = [
+    `Title: ${title}`,
+    `Amount: ${amountStr} (${currency})`,
+    `Date: ${tx.date}`,
+    `Category: ${tx.category}`,
+    ...(tx.paymentMethod ? [`Payment Method: ${tx.paymentMethod.replace(/_/g, ' ')}`] : []),
+    ...(includeNotes ? [`Notes: ${tx.notes!.trim()}`] : []),
+  ]
+
+  const customMsg = params.message?.trim()
+  const textBody = [
+    ...(customMsg ? [customMsg, ''] : ['Here are the transaction details:', '']),
+    ...detailLines,
+  ].join('\n')
+
+  const htmlRows = [
+    ['Title', title],
+    ['Amount', `${amountStr} (${currency})`],
+    ['Date', tx.date],
+    ['Category', tx.category],
+    ...(tx.paymentMethod ? [['Payment Method', tx.paymentMethod.replace(/_/g, ' ')]] : []),
+    ...(includeNotes ? [['Notes', tx.notes!.trim()]] : []),
+  ]
+    .map(
+      ([k, v]) =>
+        `<tr><td style="padding:6px 0;color:#64748b;font-size:13px;width:130px;">${escapeHtml(k)}</td><td style="padding:6px 0;color:#111827;font-size:13px;font-weight:600;">${escapeHtml(v)}</td></tr>`,
+    )
+    .join('')
+
+  const htmlBody = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;color:#111827;line-height:1.5;">
+      <h2 style="margin:0 0 10px 0;font-size:17px;color:#0f172a;">${escapeHtml(subject)}</h2>
+      ${customMsg ? `<p style="margin:0 0 14px 0;font-size:13.5px;color:#334155;white-space:pre-line;">${escapeHtml(customMsg)}</p>` : ''}
+      <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;">
+        <tbody>${htmlRows}</tbody>
+      </table>
+    </div>
+  `
+
+  const notifier = await getNotificationService()
+  const result = await notifier.send({
+    to: resolved.recipientEmail,
+    subject,
+    text: textBody,
+    html: htmlBody,
+  })
+
+  const logKey = idemKey ?? `${params.userId}:EXPENSE_EMAIL:${params.expenseId}:${Date.now()}`
+  const isPermanent =
+    !result.ok &&
+    (result.errorCategory === 'auth' || result.errorCategory === 'permanent' || result.errorCategory === 'validation')
+
+  await NotificationLog.findOneAndUpdate(
+    { key: logKey },
+    {
+      $set: {
+        userId: uid,
+        type: 'MONEY_PAYMENT_PENDING',
+        forDate: today,
+        status: result.ok ? 'sent_to_smtp' : isPermanent ? 'dead_letter' : 'failed',
+        sentAt: result.ok ? new Date() : null,
+        errorCategory: result.ok ? null : (result.errorCategory ?? 'transient'),
+        errorMessage: result.ok ? null : (result.error ?? 'SMTP delivery failed').slice(0, 500),
+        attempts: 1,
+        lastAttemptAt: new Date(),
+        nextRetryAt: result.ok || isPermanent ? null : new Date(Date.now() + 60_000),
+      },
+    },
+    { upsert: true },
+  ).catch(() => undefined)
+
+  if (!result.ok) {
+    logger.warn('[expense-email] Delivery failed', {
+      userId: params.userId,
+      expenseId: params.expenseId,
+      errorCategory: result.errorCategory,
+    })
+    return {
+      ok: false,
+      status: result.errorCategory === 'validation' ? 422 : 502,
+      sent: false,
+      error: result.error || 'Email delivery failed. Please check SMTP configuration.',
+      errorCategory: result.errorCategory ?? 'transient',
+    }
+  }
+
+  logger.info('[expense-email] Email sent', { userId: params.userId, expenseId: params.expenseId })
+  return { ok: true, status: 200, sent: true, messageId: result.messageId ?? null }
 }
 
 export function formatRupeesSafe(amount: number, currency = 'INR'): string {

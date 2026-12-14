@@ -25,7 +25,8 @@ type ModuleTab =
   | 'exams'
   | 'gpa'
   | 'study'
-  | 'career'
+  | 'jobs'
+  | 'drive_tracking'
   | 'flashcards'
   | 'profile'
 
@@ -38,7 +39,8 @@ const MODULE_TABS: Array<{ key: ModuleTab; label: string }> = [
   { key: 'exams', label: 'Exams' },
   { key: 'gpa', label: 'GPA' },
   { key: 'study', label: 'Study' },
-  { key: 'career', label: 'Career' },
+  { key: 'jobs', label: 'Jobs' },
+  { key: 'drive_tracking', label: 'Drive Tracking' },
   { key: 'flashcards', label: 'Cards' },
 ]
 
@@ -186,7 +188,7 @@ export default function AcademicScreen() {
 
   const handlePlacementAction = async (
     opportunityId: string,
-    action: 'save' | 'unsave' | 'apply' | 'withdraw',
+    action: 'save' | 'unsave' | 'apply' | 'withdraw' | 'track',
   ) => {
     setBusyActionId(opportunityId)
     try {
@@ -196,9 +198,11 @@ export default function AcademicScreen() {
           ? 'Application submitted'
           : action === 'withdraw'
             ? 'Application withdrawn'
-            : action === 'save'
-              ? 'Opportunity saved'
-              : 'Removed from saved',
+            : action === 'track'
+              ? 'Added to Drive Tracking'
+              : action === 'save'
+                ? 'Opportunity saved'
+                : 'Removed from saved',
         'success',
       )
       await fetchAll()
@@ -324,7 +328,7 @@ export default function AcademicScreen() {
           durationMinutes: Number(quickNum) || 45,
           mode: 'manual',
         })
-      } else if (tab === 'career') {
+      } else if (tab === 'drive_tracking') {
         await academicApi.createCareer({
           kind: 'application',
           title: quickTitle.trim(),
@@ -621,20 +625,20 @@ export default function AcademicScreen() {
         </GlassCard>
       ))}
 
-      {tab === 'career' && (
+      {tab === 'jobs' && (
         <>
           <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
-            Campus Placement Drives ({placementOpportunities.length})
+            Jobs &amp; Placement Drives ({placementOpportunities.length})
           </Text>
           {placementOpportunities.length === 0 ? (
-            <EmptyState icon="briefcase-outline" title="No active placement drives" subtitle="Published campus drives will appear here automatically." />
+            <EmptyState icon="briefcase-outline" title="No active jobs or drives" subtitle="Published campus jobs will appear here automatically." />
           ) : (
             placementOpportunities.map((opp) => {
               const oid = String(opp._id)
               const elig = opp.eligibility as { status?: string; summary?: string } | undefined
               const app = opp.application as { status?: string; saved?: boolean } | undefined
               const isBusy = busyActionId === oid
-              const applied = app?.status && app.status !== 'withdrawn' && app.status !== 'saved'
+              const applied = app?.status && app.status !== 'not_applied' && app.status !== 'withdrawn' && app.status !== 'saved'
               const eligTone =
                 elig?.status === 'eligible'
                   ? 'success'
@@ -671,6 +675,12 @@ export default function AcademicScreen() {
                       disabled={isBusy}
                       onPress={() => void handlePlacementAction(oid, app?.saved ? 'unsave' : 'save')}
                     />
+                    <Button
+                      title="Track"
+                      variant="secondary"
+                      disabled={isBusy || elig?.status === 'not_eligible'}
+                      onPress={() => void handlePlacementAction(oid, 'track')}
+                    />
                     {applied ? (
                       <Badge label={`Status: ${String(app?.status)}`} tone="accent" />
                     ) : (
@@ -685,15 +695,24 @@ export default function AcademicScreen() {
               )
             })
           )}
-          <Text style={[styles.sectionTitle, { color: palette.text, marginTop: 10, marginBottom: 8 }]}>
-            Personal Career Tracker ({careerItems.length})
+        </>
+      )}
+
+      {tab === 'drive_tracking' && (
+        <>
+          <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
+            Drive Tracking ({careerItems.length})
           </Text>
-          {careerItems.map((c) => (
-            <GlassCard key={String(c._id)} style={{ marginBottom: 10 }}>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>{String(c.title)}</Text>
-              <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(c.kind)} · {String(c.issuerOrCompany ?? '')} · {String(c.status ?? '')}</Text>
-            </GlassCard>
-          ))}
+          {careerItems.length === 0 ? (
+            <EmptyState icon="clipboard-outline" title="No tracked applications" subtitle="Add applications manually or track jobs from the Jobs tab." />
+          ) : (
+            careerItems.map((c) => (
+              <GlassCard key={String(c._id)} style={{ marginBottom: 10 }}>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>{String(c.title)}</Text>
+                <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(c.kind)} · {String(c.issuerOrCompany ?? '')} · {String(c.status ?? '')}</Text>
+              </GlassCard>
+            ))
+          )}
         </>
       )}
 

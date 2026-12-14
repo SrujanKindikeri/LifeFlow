@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Sparkles, Send, Wallet, BarChart2,
   Activity, StickyNote, FolderLock, TrendingUp, AlertTriangle, RefreshCw,
-  BookOpen, Paperclip, X,
+  BookOpen, Paperclip, X, GraduationCap,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { AiMarkdownMessage } from './AiMarkdownMessage'
+import { LearningAssistantSection } from './LearningAssistantSection'
 import type { AssistantPeriod, PersonalAiContext } from '@/lib/ai/context'
 import type { AiProviderStatus } from '@/lib/ai/provider'
 
@@ -53,7 +54,7 @@ export function AssistantClient() {
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
 
   // ── Study Guide Mode State ─────────────────────────────────────────────────
-  const [assistantMode, setAssistantMode] = useState<'personal' | 'study_guide'>('personal')
+  const [assistantMode, setAssistantMode] = useState<'personal' | 'learning' | 'study_guide'>('personal')
   const [studyFile, setStudyFile] = useState<File | null>(null)
   const [studyText, setStudyText] = useState('')
   const [studySourceLabel, setStudySourceLabel] = useState('')
@@ -234,6 +235,17 @@ export function AssistantClient() {
             </button>
             <button
               type="button"
+              onClick={() => setAssistantMode('learning')}
+              className="px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
+              style={{
+                background: assistantMode === 'learning' ? 'var(--accent)' : 'transparent',
+                color: assistantMode === 'learning' ? '#fff' : 'var(--text-secondary)',
+              }}
+            >
+              <GraduationCap size={12} /> Learning
+            </button>
+            <button
+              type="button"
               onClick={() => setAssistantMode('study_guide')}
               className="px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
               style={{
@@ -266,6 +278,9 @@ export function AssistantClient() {
           </div>
         </GlassCard>
       )}
+
+      {/* Learning Assistant Mode */}
+      {assistantMode === 'learning' && <LearningAssistantSection />}
 
       {/* Study Guide Mode */}
       {assistantMode === 'study_guide' && (

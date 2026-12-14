@@ -137,6 +137,7 @@ export type ScheduledNotificationType =
   | 'STUDY_PLAN_REMINDER'
   | 'PLACEMENT_FOLLOWUP'
   | 'PLACEMENT_NEW_OPPORTUNITY'
+  | 'PLACEMENT_OPPORTUNITY_REMOVED'
   | 'ACADEMIC_VERIFICATION_SUBMITTED'
   | 'ACADEMIC_VERIFICATION_RESUBMITTED'
   | 'ACADEMIC_VERIFICATION_APPROVED'
@@ -147,9 +148,23 @@ export type NotificationDeliveryStatus =
   | 'pending'
   | 'processing'
   | 'sent_to_smtp'
+  | 'delivered'
+  | 'bounced'
+  | 'rejected'
+  | 'deferred'
+  | 'complained'
   | 'failed'
   | 'dead_letter'
   | 'skipped'
+
+export type ChannelOutcomeStatus = 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
+
+export interface IChannelOutcome {
+  channel: 'push_in_app' | 'email'
+  status: ChannelOutcomeStatus
+  detail?: string | null
+  timestamp?: Date
+}
 
 export type NotificationErrorCategory =
   | 'transient'
@@ -226,7 +241,10 @@ export interface INotificationLog extends Document {
   /** Error message if status === 'failed' or 'dead_letter'. Sanitised — never contains secrets. */
   errorMessage: string | null
   errorCategory?: NotificationErrorCategory | null
-  channel?: 'email' | 'web_push' | 'android_push'
+  channel?: 'email' | 'web_push' | 'android_push' | 'push_in_app'
+  channelOutcomes?: IChannelOutcome[]
+  provider?: string | null
+  providerMessageId?: string | null
   providerResponse?: string | null
   attemptHistory?: Array<{
     attemptNumber: number
@@ -296,6 +314,7 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'STUDY_PLAN_REMINDER',
         'PLACEMENT_FOLLOWUP',
         'PLACEMENT_NEW_OPPORTUNITY',
+        'PLACEMENT_OPPORTUNITY_REMOVED',
         'ACADEMIC_VERIFICATION_SUBMITTED',
         'ACADEMIC_VERIFICATION_RESUBMITTED',
         'ACADEMIC_VERIFICATION_APPROVED',
@@ -317,7 +336,19 @@ const NotificationLogSchema = new Schema<INotificationLog>(
     },
     status: {
       type:    String,
-      enum:    ['pending', 'processing', 'sent_to_smtp', 'failed', 'dead_letter', 'skipped'],
+      enum:    [
+        'pending',
+        'processing',
+        'sent_to_smtp',
+        'delivered',
+        'bounced',
+        'rejected',
+        'deferred',
+        'complained',
+        'failed',
+        'dead_letter',
+        'skipped',
+      ],
       default: 'pending',
       index:   true,    // filter by status in history queries
     },
@@ -346,9 +377,21 @@ const NotificationLogSchema = new Schema<INotificationLog>(
     },
     channel: {
       type:    String,
-      enum:    ['email', 'web_push', 'android_push'],
+      enum:    ['email', 'web_push', 'android_push', 'push_in_app'],
       default: 'email',
       index:   true,
+    },
+    channelOutcomes: {
+      type: [
+        {
+          channel:   { type: String, enum: ['push_in_app', 'email'], required: true },
+          status:    { type: String, enum: ['sent', 'delivered', 'failed', 'skipped', 'pending', 'retrying'], required: true },
+          detail:    { type: String, default: null, maxlength: 300 },
+          timestamp: { type: Date, default: () => new Date() },
+        },
+      ],
+      default: [],
+      _id: false,
     },
     providerResponse: {
       type:      String,
@@ -394,6 +437,17 @@ const NotificationLogSchema = new Schema<INotificationLog>(
       default:   null,
       maxlength: 2000,
     },
+    provider: {
+      type:      String,
+      default:   null,
+      maxlength: 64,
+    },
+    providerMessageId: {
+      type:      String,
+      default:   null,
+      maxlength: 256,
+      index:     true,
+    },
     errorMessage: {
       type:    String,
       default: null,
@@ -426,8 +480,9 @@ const NotificationLogSchema = new Schema<INotificationLog>(
 // Global unique key — duplicate inserts throw E11000, which callers catch.
 NotificationLogSchema.index({ key: 1 }, { unique: true })
 
-// Compound index for history queries by user, ordered by scheduled time.
+// Compound index for history queries by user, ordered by scheduled time (+ _id for cursor pagination).
 NotificationLogSchema.index({ userId: 1, scheduledAt: -1 })
+NotificationLogSchema.index({ userId: 1, scheduledAt: -1, _id: -1 })
 
 // Compound index for per-entity Money Tracking notification status queries.
 NotificationLogSchema.index({ userId: 1, relatedEntityId: 1, scheduledAt: -1 }, { sparse: true })

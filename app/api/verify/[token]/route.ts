@@ -70,6 +70,12 @@ export async function GET(
       } | null>()
 
     if (!tokenDoc || !isTokenValid(tokenDoc)) {
+      if (tokenDoc && !tokenDoc.consumed && !tokenDoc.revoked && tokenDoc.expiresAt <= new Date()) {
+        await VerificationRequest.updateOne(
+          { _id: tokenDoc.requestId, status: { $nin: ['submitted_pending_review', 'under_review', 'verified', 'rejected', 'revoked'] } },
+          { $set: { status: 'expired', expiredAt: new Date() } },
+        ).catch(() => undefined)
+      }
       // All invalid conditions return the same 404 — no detail revealed
       return NextResponse.json({ code: 'TOKEN_INVALID' }, { status: 404 })
     }

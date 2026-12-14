@@ -10,6 +10,10 @@ export const signupSchema = z
       .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
       .regex(/[0-9]/, 'Password must contain at least one number'),
     confirmPassword: z.string(),
+    acceptLegal: z.literal(true, {
+      error: 'You must read and agree to the Terms & Conditions and Privacy Policy.',
+    }),
+    signupSource: z.enum(['web', 'windows', 'android']).optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'Passwords do not match',
@@ -25,6 +29,7 @@ export const loginSchema = z.object({
       'Invalid email address or Staff Login ID',
     ),
   password: z.string().min(1, 'Password is required'),
+  rememberMe: z.boolean().optional(),
 })
 
 // ─── Password reset ───────────────────────────────────────────────────────────
@@ -42,6 +47,10 @@ export const resetPasswordSchema = z
       .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
       .regex(/[0-9]/, 'Password must contain at least one number'),
     confirmPassword: z.string(),
+    acceptLegal: z.literal(true, {
+      error: 'You must read and agree to the Terms & Conditions and Privacy Policy.',
+    }),
+    signupSource: z.enum(['web', 'windows', 'android']).optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'Passwords do not match',

@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
 import { RecordPaymentModal } from './RecordPaymentModal'
 import { AddAmountModal } from './AddAmountModal'
+import { SendMoneyEmailModal } from './SendMoneyEmailModal'
 import { EditPersonModal } from '@/components/people/EditPersonModal'
 import {
   formatPaiseDisplay, statusLabel, statusColor, statusBg,
@@ -37,34 +38,8 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
 
   const [paymentModalOpen, setPaymentModalOpen]   = useState(false)
   const [addAmountModalOpen, setAddAmountModalOpen] = useState(false)
-  const [sendingEmail, setSendingEmail]             = useState(false)
+  const [sendEmailOpen, setSendEmailOpen]           = useState(false)
   const [editRecordOpen, setEditRecordOpen]       = useState(false)
-
-  const handleSendEmail = async () => {
-    if (sendingEmail) return
-    setSendingEmail(true)
-    const idempotencyKey =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `money-record-${record._id}-${Date.now()}`
-    try {
-      const res = await fetch(`/api/money-records/${record._id}/send-email`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idempotencyKey }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || data.sent === false) {
-        error(data.error || 'Failed to send email')
-        return
-      }
-      success('Money Tracker report sent to your verified email')
-    } catch {
-      error('Network error while sending email')
-    } finally {
-      setSendingEmail(false)
-    }
-  }
   const [editPersonOpen, setEditPersonOpen]       = useState(false)
   const [editPersonId, setEditPersonId]           = useState<string>(initialRecord.personId ?? '')
   const [editReason, setEditReason]               = useState(initialRecord.reason)
@@ -468,18 +443,22 @@ export function MoneyRecordDetail({ record: initialRecord, onBack, onRecordUpdat
             </GlassButton>
           )}
 
-          {/* Send Email — automatically send Money Tracker report to verified account email */}
+          {/* Send Email — opens transaction email preview before sending */}
           <GlassButton
             variant="secondary"
-            loading={sendingEmail}
-            disabled={sendingEmail}
-            onClick={() => void handleSendEmail()}
+            onClick={() => setSendEmailOpen(true)}
           >
             <Mail size={14} />
             Send Email
           </GlassButton>
         </div>
       </GlassCard>
+
+      <SendMoneyEmailModal
+        isOpen={sendEmailOpen}
+        onClose={() => setSendEmailOpen(false)}
+        record={record}
+      />
 
       {/* ── Amount History ── */}
       <GlassCard padding="md">

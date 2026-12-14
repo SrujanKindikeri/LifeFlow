@@ -40,6 +40,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB }   from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import NotificationLog from '@/models/NotificationLog'
@@ -104,7 +105,49 @@ const TYPE_MODULE: Record<string, string> = {
   SUBSCRIPTION_RENEWAL:       'subscriptions',
 }
 
-function serializeLog(entry: {
+function sanitizeFailureReason(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  return raw
+    .replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
+    .replace(/smtp:\/\/[^\s]+/gi, '[SMTP_URL]')
+    .slice(0, 220)
+}
+
+function mapNormalizedStatus(
+  status: string,
+  channel: 'push_in_app' | 'email',
+  attempts = 0,
+  maxAttempts = 5,
+  nextRetryAt: Date | null = null,
+): {
+  deliveryStatus: 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
+  deliveryStatusLabel: string
+} {
+  if (status === 'delivered') {
+    return { deliveryStatus: 'delivered', deliveryStatusLabel: 'Delivered' }
+  }
+  if (status === 'sent' || status === 'sent_to_smtp') {
+    return {
+      deliveryStatus: 'sent',
+      deliveryStatusLabel: channel === 'email' ? 'Sent (SMTP accepted)' : 'Sent (Provider accepted)',
+    }
+  }
+  if (status === 'retrying' || (status === 'failed' && attempts < maxAttempts && nextRetryAt)) {
+    return { deliveryStatus: 'retrying', deliveryStatusLabel: 'Retrying' }
+  }
+  if (status === 'failed' || status === 'dead_letter') {
+    return {
+      deliveryStatus: 'failed',
+      deliveryStatusLabel: status === 'dead_letter' ? 'Failed (max retries)' : 'Failed',
+    }
+  }
+  if (status === 'skipped') {
+    return { deliveryStatus: 'skipped', deliveryStatusLabel: 'Skipped' }
+  }
+  return { deliveryStatus: 'pending', deliveryStatusLabel: 'Pending' }
+}
+
+function expandLogToChannelEntries(entry: {
   _id:               { toString(): string }
   type:              string
   scheduledAt:       Date
@@ -116,22 +159,80 @@ function serializeLog(entry: {
   forDate:           string
   createdAt:         Date
   skipReason?:       string | null
+  errorMessage?:     string | null
+  attempts?:         number
+  maxAttempts?:      number
+  nextRetryAt?:      Date | null
+  channel?:          string
+  channelOutcomes?:  Array<{
+    channel: 'push_in_app' | 'email'
+    status: string
+    detail?: string | null
+    timestamp?: Date
+  }>
 }) {
-  return {
-    _id:               entry._id.toString(),
+  const base = {
     type:              entry.type,
     typeLabel:         TYPE_LABELS[entry.type] ?? entry.type,
     module:            TYPE_MODULE[entry.type] ?? 'general',
     scheduledAt:       entry.scheduledAt.toISOString(),
     sentAt:            entry.sentAt ? entry.sentAt.toISOString() : null,
-    status:            entry.status,
     contentPreview:    entry.contentPreview || '',
-    emailSubject:      entry.emailSubject   ?? null,
+    emailSubject:      entry.emailSubject ?? null,
     emailBodySnapshot: entry.emailBodySnapshot ?? null,
     forDate:           entry.forDate,
     createdAt:         entry.createdAt.toISOString(),
-    skipReason:        entry.skipReason ?? null,
   }
+
+  if (Array.isArray(entry.channelOutcomes) && entry.channelOutcomes.length > 0) {
+    return entry.channelOutcomes.map((co, idx) => {
+      const norm = mapNormalizedStatus(
+        co.status,
+        co.channel,
+        entry.attempts ?? 0,
+        entry.maxAttempts ?? 5,
+        entry.nextRetryAt ?? null,
+      )
+      return {
+        ...base,
+        _id: `${entry._id.toString()}:${co.channel}:${idx}`,
+        channel: co.channel,
+        status: co.status === 'sent' && co.channel === 'email' ? 'sent_to_smtp' : co.status,
+        deliveryStatus: norm.deliveryStatus,
+        deliveryStatusLabel: norm.deliveryStatusLabel,
+        sentAt: co.timestamp ? new Date(co.timestamp).toISOString() : base.sentAt,
+        skipReason: norm.deliveryStatus === 'skipped' ? (co.detail || entry.skipReason || null) : null,
+        failureReason: norm.deliveryStatus === 'failed' || norm.deliveryStatus === 'retrying'
+          ? sanitizeFailureReason(co.detail || entry.errorMessage)
+          : null,
+      }
+    })
+  }
+
+  const inferredChannel: 'push_in_app' | 'email' =
+    entry.emailSubject || entry.channel === 'email' ? 'email' : 'push_in_app'
+  const norm = mapNormalizedStatus(
+    entry.status,
+    inferredChannel,
+    entry.attempts ?? 0,
+    entry.maxAttempts ?? 5,
+    entry.nextRetryAt ?? null,
+  )
+
+  return [
+    {
+      ...base,
+      _id: entry._id.toString(),
+      channel: inferredChannel,
+      status: entry.status,
+      deliveryStatus: norm.deliveryStatus,
+      deliveryStatusLabel: norm.deliveryStatusLabel,
+      skipReason: norm.deliveryStatus === 'skipped' ? (entry.skipReason ?? null) : null,
+      failureReason: norm.deliveryStatus === 'failed' || norm.deliveryStatus === 'retrying'
+        ? sanitizeFailureReason(entry.errorMessage)
+        : null,
+    },
+  ]
 }
 
 export async function GET(req: NextRequest) {
@@ -141,12 +242,13 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url)
 
-    // ── Pagination ───────────────────────────────────────────────────────────
+    // ── Pagination (cursor-based preferred, page fallback preserved) ─────────
     const rawPage  = parseInt(searchParams.get('page')  ?? '1',  10)
-    const rawLimit = parseInt(searchParams.get('limit') ?? '25', 10)
+    const rawLimit = parseInt(searchParams.get('limit') ?? '20', 10)
     const page     = Math.max(1, isNaN(rawPage)  ? 1  : rawPage)
-    const limit    = Math.min(100, Math.max(1, isNaN(rawLimit) ? 25 : rawLimit))
-    const skip     = (page - 1) * limit
+    const limit    = Math.min(100, Math.max(1, isNaN(rawLimit) ? 20 : rawLimit))
+    const cursorParam = searchParams.get('cursor')?.trim() ?? ''
+    const skip     = cursorParam ? 0 : (page - 1) * limit
 
     // ── Filters ──────────────────────────────────────────────────────────────
     const type    = searchParams.get('type')
@@ -156,21 +258,47 @@ export async function GET(req: NextRequest) {
     const moduleFilter = searchParams.get('module')
 
     // Build query — always scoped to authenticated user
-    const query: Record<string, unknown> = { userId }
-    if (type)   query.type   = type
-    if (status) query.status = status
+    const baseQuery: Record<string, unknown> = { userId }
+    if (type)   baseQuery.type   = type
+    if (status === 'failed') {
+      baseQuery.$or = [
+        { status: { $in: ['failed', 'dead_letter'] } },
+        { 'channelOutcomes.status': { $in: ['failed', 'retrying'] } },
+      ]
+    } else if (status) {
+      baseQuery.$or = [
+        { status },
+        { 'channelOutcomes.status': status },
+      ]
+    }
     if (since) {
       const sinceDate = new Date(since)
       if (!isNaN(sinceDate.getTime())) {
-        query.scheduledAt = { $gte: sinceDate }
+        baseQuery.scheduledAt = { $gte: sinceDate }
       }
     }
-    // channel=email → only entries that have an emailSubject stored
     if (channel === 'email') {
-      query.emailSubject = { $ne: null }
+      baseQuery.$and = [
+        ...(Array.isArray(baseQuery.$and) ? (baseQuery.$and as Record<string, unknown>[]) : []),
+        {
+          $or: [
+            { 'channelOutcomes.channel': 'email' },
+            { emailSubject: { $ne: null } },
+            { channel: 'email' },
+          ],
+        },
+      ]
+    } else if (channel === 'push_in_app') {
+      baseQuery.$and = [
+        ...(Array.isArray(baseQuery.$and) ? (baseQuery.$and as Record<string, unknown>[]) : []),
+        {
+          $or: [
+            { 'channelOutcomes.channel': 'push_in_app' },
+            { channel: { $in: ['web_push', 'android_push', 'push_in_app'] } },
+          ],
+        },
+      ]
     }
-    // module=notes|tasks|habits|projects|expenses|subscriptions|general|security
-    // Translate module name to the set of type values it covers
     if (moduleFilter) {
       const moduleTypeMap: Record<string, string[]> = {
         tasks:         ['TASK_DUE_SOON', 'TASK_INCOMPLETE_TODAY', 'TASK_TOMORROW'],
@@ -201,27 +329,63 @@ export async function GET(req: NextRequest) {
       }
       const types = moduleTypeMap[moduleFilter.toLowerCase()]
       if (types && types.length > 0) {
-        query.type = { $in: types }
+        baseQuery.type = { $in: types }
       }
     }
 
-    // ── Run count + page fetch in parallel ───────────────────────────────────
-    const [total, entries] = await Promise.all([
-      NotificationLog.countDocuments(query),
-      NotificationLog.find(query)
-        .select('type scheduledAt sentAt status contentPreview emailSubject emailBodySnapshot forDate createdAt skipReason')
-        .sort({ scheduledAt: -1 })
+    const pageQuery: Record<string, unknown> = { ...baseQuery }
+    if (cursorParam) {
+      const [isoPart, idPart] = cursorParam.split('::')
+      const cursorDate = isoPart ? new Date(isoPart) : null
+      if (cursorDate && !isNaN(cursorDate.getTime()) && idPart && mongoose.Types.ObjectId.isValid(idPart)) {
+        const cursorOid = new mongoose.Types.ObjectId(idPart)
+        pageQuery.$and = [
+          ...(Array.isArray(pageQuery.$and) ? (pageQuery.$and as Record<string, unknown>[]) : []),
+          {
+            $or: [
+              { scheduledAt: { $lt: cursorDate } },
+              { scheduledAt: cursorDate, _id: { $lt: cursorOid } },
+            ],
+          },
+        ]
+      }
+    }
+
+    const [total, rawEntries] = await Promise.all([
+      NotificationLog.countDocuments(baseQuery),
+      NotificationLog.find(pageQuery)
+        .select('type scheduledAt sentAt status contentPreview emailSubject emailBodySnapshot forDate createdAt skipReason errorMessage attempts maxAttempts nextRetryAt channel channelOutcomes')
+        .sort({ scheduledAt: -1, _id: -1 })
         .skip(skip)
-        .limit(limit)
+        .limit(limit + 1)
         .lean(),
     ])
 
+    const hasMore = rawEntries.length > limit
+    const entries = hasMore ? rawEntries.slice(0, limit) : rawEntries
+    const lastEntry = entries[entries.length - 1]
+    const nextCursor =
+      hasMore && lastEntry
+        ? `${new Date(lastEntry.scheduledAt).toISOString()}::${String(lastEntry._id)}`
+        : null
+
+    let expanded = entries.flatMap(expandLogToChannelEntries)
+    if (channel === 'email' || channel === 'push_in_app') {
+      expanded = expanded.filter((item) => item.channel === channel)
+    }
+    if (status === 'failed') {
+      expanded = expanded.filter((item) => item.deliveryStatus === 'failed' || item.deliveryStatus === 'retrying')
+    } else if (status === 'skipped') {
+      expanded = expanded.filter((item) => item.deliveryStatus === 'skipped')
+    }
+
     return NextResponse.json({
-      history: entries.map(serializeLog),
+      history: expanded,
       total,
       page,
       limit,
-      hasMore: skip + entries.length < total,
+      hasMore,
+      nextCursor,
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

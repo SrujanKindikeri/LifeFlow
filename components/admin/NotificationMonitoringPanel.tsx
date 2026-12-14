@@ -29,8 +29,13 @@ interface NotificationRow {
   userEmail: string | null
   accountStatus: string
   notificationType: string
+  triggeringEvent?: string
+  emailSubject?: string | null
   channel: string
+  provider?: string | null
+  providerMessageId?: string | null
   status: string
+  canRetry?: boolean
   failureReason: string | null
   errorCategory: string | null
   providerResponse: string | null
@@ -47,7 +52,11 @@ interface NotificationRow {
 interface MonitoringPayload {
   summary: {
     total: number
+    acceptedByProvider?: number
     delivered: number
+    bounced?: number
+    complained?: number
+    deferred?: number
     failed: number
     pending: number
     retrying: number
@@ -59,9 +68,14 @@ interface MonitoringPayload {
 }
 
 const STATUS_BADGE: Record<string, string> = {
-  sent_to_smtp: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  sent_to_smtp: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+  delivered: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   pending: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
   processing: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+  deferred: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  bounced: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+  rejected: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+  complained: 'bg-red-700/20 text-red-700 dark:text-red-400',
   failed: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
   dead_letter: 'bg-red-700/20 text-red-700 dark:text-red-400',
   skipped: 'bg-zinc-500/15 text-zinc-500',
@@ -159,14 +173,15 @@ export function NotificationMonitoringPanel({
   return (
     <div className="space-y-4">
       {data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
           <StatCard label="Total Notifications" value={data.summary.total} icon={<Bell size={14} />} />
-          <StatCard label="Delivered" value={data.summary.delivered} icon={<CheckCircle2 size={14} />} color="success" />
+          <StatCard label="Accepted by Provider" value={data.summary.acceptedByProvider ?? 0} icon={<CheckCircle2 size={14} />} color="info" />
+          <StatCard label="Confirmed Delivered" value={data.summary.delivered} icon={<CheckCircle2 size={14} />} color="success" />
+          <StatCard label="Bounced / Complained" value={(data.summary.bounced ?? 0) + (data.summary.complained ?? 0)} icon={<XOctagon size={14} />} color={(data.summary.bounced ?? 0) + (data.summary.complained ?? 0) > 0 ? 'danger' : 'default'} />
           <StatCard label="Failed" value={data.summary.failed} icon={<AlertTriangle size={14} />} color={data.summary.failed > 0 ? 'warning' : 'default'} />
           <StatCard label="Pending" value={data.summary.pending} icon={<Clock size={14} />} />
           <StatCard label="Retrying" value={data.summary.retrying} icon={<RefreshCw size={14} />} color="info" />
           <StatCard label="Dead Letter" value={data.summary.deadLetter} icon={<XOctagon size={14} />} color={data.summary.deadLetter > 0 ? 'danger' : 'default'} />
-          <StatCard label="Success Rate" value={`${data.summary.deliverySuccessPct}%`} color="success" />
         </div>
       )}
 

@@ -44,6 +44,9 @@ export interface User {
     quietHoursStart?: string
     quietHoursEnd?: string
     summaryDeliveryTime?: string
+    pushAndInAppEnabled?: boolean
+    endOfDayTaskReminderEnabled?: boolean
+    endOfDayTaskReminderTime?: string
   }
   /**
    * Per-category email notification preferences.
@@ -358,6 +361,15 @@ export interface NotificationHistoryEntry {
   /** ISO string of when it was handed to SMTP. Null if not yet sent. */
   sentAt: string | null
   status: NotificationDeliveryStatus
+  /** Delivery channel for this row */
+  channel?: 'push_in_app' | 'email'
+  /** Normalized delivery status label */
+  deliveryStatus?: 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
+  /** Human-readable status label (distinguishes SMTP/provider acceptance from confirmed delivery) */
+  deliveryStatusLabel?: string
+  /** Safe failure or skip reason when applicable */
+  failureReason?: string | null
+  skipReason?: string | null
   /** Short preview text, ≤200 chars */
   contentPreview: string
   /** The email subject that was sent. Null for pre-history records. */

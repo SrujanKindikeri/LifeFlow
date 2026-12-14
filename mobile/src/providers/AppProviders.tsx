@@ -20,8 +20,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { navigateToRoute } from '../navigation/navigationRef'
-import { ApiAuthError, ApiNetworkError, setOnSessionExpiredListener } from '../api/client'
-import { activityApi, authApi, commandCenterApi, profileApi } from '../api/domain'
+import {
+  ApiAuthError,
+  ApiNetworkError,
+  setOnConsentRequiredListener,
+  setOnSessionExpiredListener,
+} from '../api/client'
+import { activityApi, authApi, commandCenterApi, legalApi, profileApi } from '../api/domain'
+import { LegalConsentModal } from '../components/LegalConsentModal'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
   registerAndroidPushNotifications,
@@ -171,6 +177,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [biometricSupported, setBiometricSupported] = useState(false)
   const [biometricEnabled, setBiometricEnabledState] = useState(false)
   const [biometricLocked, setBiometricLocked] = useState(false)
+  const [needsLegalConsent, setNeedsLegalConsent] = useState(false)
+  const [consentVersions, setConsentVersions] = useState({ terms: '1.0.0', privacy: '1.0.0' })
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [db, setDb] = useState<MobileOfflineDatabase | null>(null)
   const [syncState, setSyncState] = useState<SyncState>({
@@ -235,6 +243,19 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     await secureStorage.setUserSummary(summary)
   }, [])
 
+  const refreshConsentStatus = useCallback(async (isAdmin: boolean) => {
+    try {
+      const state = isAdmin ? await legalApi.getAdminConsent() : await legalApi.getConsent()
+      setConsentVersions({
+        terms: state.currentTermsVersion || '1.0.0',
+        privacy: state.currentPrivacyVersion || '1.0.0',
+      })
+      setNeedsLegalConsent(Boolean(state.needsReacceptance))
+    } catch {
+      // Offline or unreachable — keep existing state; API 403 LEGAL_CONSENT_REQUIRED will trigger if needed
+    }
+  }, [])
+
   const syncNow = useCallback(async (): Promise<SyncState | null> => {
     const engine = syncEngineRef.current
     const uid = userIdRef.current
@@ -258,6 +279,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       setAssistantOpen(false)
       setStatus('unauthenticated')
       queryClient.clear()
+      setNeedsLegalConsent(false)
       if (reasonMessage) {
         showToast(reasonMessage, 'warning')
       }
@@ -309,13 +331,14 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       }
       setBiometricLocked(false)
       setStatus('authenticated')
+      void refreshConsentStatus(false)
       await registerAndroidPushNotifications().catch(() => undefined)
       if (uid) {
         void activityApi.sendHeartbeat('expenses', buildMobileHeartbeatSessionId(uid)).catch(() => undefined)
       }
       void syncNow()
     },
-    [refreshProfile, syncNow, userSummary],
+    [refreshConsentStatus, refreshProfile, syncNow, userSummary],
   )
 
   const completeAdminLogin = useCallback(
@@ -328,8 +351,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       setBiometricLocked(false)
       setAdminUser(admin)
       setStatus('admin_authenticated')
+      void refreshConsentStatus(true)
     },
-    [],
+    [refreshConsentStatus],
   )
 
   const unlockWithBiometrics = useCallback(async (): Promise<boolean> => {
@@ -379,6 +403,10 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       void signOut(msg)
     })
 
+    setOnConsentRequiredListener(() => {
+      if (mounted) setNeedsLegalConsent(true)
+    })
+
     ;(async () => {
       try {
         const savedTheme = await secureStorage.getThemePreference()
@@ -404,18 +432,26 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           }
         })
 
-        const [token, summary, adminToken, storedAdmin] = await Promise.all([
+        const [token, summary, adminToken, storedAdmin, keepSignedIn] = await Promise.all([
           secureStorage.getSessionToken(),
           secureStorage.getUserSummary(),
           secureStorage.getAdminSessionToken(),
           secureStorage.getAdminUser(),
+          secureStorage.getKeepSignedIn(),
         ])
+
+        if (!keepSignedIn && (token || adminToken)) {
+          await secureStorage.clearAuthCredentials()
+          if (mounted) setStatus('unauthenticated')
+          return
+        }
 
         if (adminToken && storedAdmin && !token) {
           if (mounted) {
             setAdminUser(storedAdmin)
             setStatus('admin_authenticated')
           }
+          void refreshConsentStatus(true)
           commandCenterApi
             .getAdminMe()
             .then((res) => {
@@ -449,7 +485,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           setStatus('authenticated')
         }
 
-        // Refresh profile & sync when online without blocking offline launch
+        // Refresh profile, consent & sync when online without blocking offline launch
+        void refreshConsentStatus(false)
         void refreshProfile()
         void engine.syncNow(summary.userId)
         void registerAndroidPushNotifications().catch(() => undefined)
@@ -476,8 +513,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       unsubSync?.()
       unsubNet?.()
       setOnSessionExpiredListener(null)
+      setOnConsentRequiredListener(null)
     }
-  }, [refreshProfile, signOut])
+  }, [refreshConsentStatus, refreshProfile, signOut])
 
   // Keep-alive & foreground biometric lock + auto-sync
   useEffect(() => {
@@ -498,14 +536,32 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       }
     })
 
+    const sendAndroidHeartbeat = () => {
+      const uid = userIdRef.current
+      if (!uid || appStateRef.current !== 'active' || !syncState.isOnline) return
+      const s = syncEngineRef.current?.getState(uid)
+      void activityApi
+        .sendHeartbeat(
+          'general',
+          buildMobileHeartbeatSessionId(uid),
+          s
+            ? {
+                lastSyncAt: s.lastSyncedAt,
+                pendingCount: s.pendingCount,
+                failedCount: s.conflictCount,
+                lastError: s.lastError,
+              }
+            : undefined,
+        )
+        .catch(() => undefined)
+    }
+
     const heartbeat = setInterval(() => {
       if (userIdRef.current && appStateRef.current === 'active' && syncState.isOnline) {
         void authApi.sessionKeepAlive().catch(() => undefined)
-        void activityApi
-          .sendHeartbeat('expenses', buildMobileHeartbeatSessionId(userIdRef.current))
-          .catch(() => undefined)
+        sendAndroidHeartbeat()
       }
-    }, 4 * 60 * 1000)
+    }, 60 * 1000)
 
     return () => {
       sub.remove()
@@ -591,6 +647,26 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
                     onSignOut={() => void signOut()}
                   />
                 ) : null}
+
+                <LegalConsentModal
+                  visible={
+                    (status === 'authenticated' || status === 'admin_authenticated') &&
+                    !biometricLocked &&
+                    needsLegalConsent
+                  }
+                  palette={palette}
+                  currentTermsVersion={consentVersions.terms}
+                  currentPrivacyVersion={consentVersions.privacy}
+                  isAdminAccount={status === 'admin_authenticated'}
+                  onAccepted={async () => {
+                    setNeedsLegalConsent(false)
+                    if (status === 'authenticated') {
+                      void refreshProfile()
+                      void syncNow()
+                    }
+                  }}
+                  onSignOut={() => signOut()}
+                />
 
                 {toast ? (
                   <View pointerEvents="none" style={styles.toastWrap}>

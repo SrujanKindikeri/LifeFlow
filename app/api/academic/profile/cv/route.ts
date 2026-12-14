@@ -22,6 +22,7 @@ import {
   readEncryptedVaultBlob,
   writeEncryptedVaultBlob,
 } from '@/lib/vault/storage'
+import { assertStudentUploadAllowed } from '@/lib/academic/submission-lock'
 import AcademicProfile from '@/models/AcademicProfile'
 import VaultDocument from '@/models/VaultDocument'
 import VaultFolder from '@/models/VaultFolder'
@@ -151,6 +152,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const profile = await AcademicProfile.findOne({ userId: auth.userId })
     if (!profile) {
       return NextResponse.json({ error: 'Save your Academic Profile before uploading a CV.' }, { status: 404 })
+    }
+    const lock = await assertStudentUploadAllowed(profile)
+    if (!lock.allowed) {
+      return NextResponse.json({ error: lock.reason, code: 'SUBMISSION_LOCKED' }, { status: 403 })
     }
 
     const folder = await getOrCreateCvFolder(auth.userId, auth.lifeFlowId)

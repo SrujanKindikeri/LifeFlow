@@ -15,6 +15,7 @@ export default function SignupScreen() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [acceptLegal, setAcceptLegal] = useState(false)
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
@@ -31,6 +32,10 @@ export default function SignupScreen() {
       setErrorMsg('Passwords do not match.')
       return
     }
+    if (!acceptLegal) {
+      setErrorMsg('You must read and agree to the Terms & Conditions and Privacy Policy.')
+      return
+    }
 
     setErrorMsg(null)
     setLoading(true)
@@ -41,6 +46,8 @@ export default function SignupScreen() {
         email: cleanEmail,
         password,
         confirmPassword,
+        acceptLegal: true,
+        signupSource: 'android',
       })
       showToast('Verification email sent!', 'success')
       router.replace({
@@ -93,13 +100,52 @@ export default function SignupScreen() {
           autoCapitalize="none"
         />
 
+        <View style={styles.consentRow}>
+          <TouchableOpacity
+            onPress={() => setAcceptLegal((v) => !v)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: acceptLegal }}
+            style={[
+              styles.checkbox,
+              {
+                borderColor: acceptLegal ? palette.accent : palette.border,
+                backgroundColor: acceptLegal ? palette.accent : 'transparent',
+              },
+            ]}
+          >
+            {acceptLegal ? <Ionicons name="checkmark" size={14} color="#fff" /> : null}
+          </TouchableOpacity>
+          <Text style={[styles.consentText, { color: palette.textMuted }]}>
+            I have read and agree to the{' '}
+            <Text
+              onPress={() => router.push({ pathname: '/legal', params: { docKey: 'terms' } })}
+              style={{ color: palette.accent, fontWeight: '700', textDecorationLine: 'underline' }}
+            >
+              Terms &amp; Conditions
+            </Text>{' '}
+            and{' '}
+            <Text
+              onPress={() => router.push({ pathname: '/legal', params: { docKey: 'privacy' } })}
+              style={{ color: palette.accent, fontWeight: '700', textDecorationLine: 'underline' }}
+            >
+              Privacy Policy
+            </Text>
+            .
+          </Text>
+        </View>
+
         {errorMsg ? (
           <View style={[styles.errorBox, { backgroundColor: palette.dangerSoft }]}>
             <Text style={[styles.errorText, { color: palette.danger }]}>{errorMsg}</Text>
           </View>
         ) : null}
 
-        <Button title="Create LifeFlow Account" onPress={handleSignup} loading={loading} />
+        <Button
+          title="Create LifeFlow Account"
+          onPress={handleSignup}
+          loading={loading}
+          disabled={!acceptLegal}
+        />
       </GlassCard>
     </Screen>
   )
@@ -113,4 +159,15 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 14, marginTop: 6, marginBottom: 20, lineHeight: 20 },
   errorBox: { padding: 12, borderRadius: 12, marginBottom: 14 },
   errorText: { fontSize: 13, fontWeight: '500' },
+  consentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 14 },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  consentText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
 })

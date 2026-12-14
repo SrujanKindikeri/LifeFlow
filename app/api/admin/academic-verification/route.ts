@@ -6,10 +6,15 @@ import { calculateWeightedGpa } from '@/lib/academic/engine'
 import { buildSignedDocumentUrl } from '@/lib/academic/document-links'
 import { createEmailReplyToken, recordOutboundVerificationMessage } from '@/lib/academic/verification-messages'
 import { syncLatestSubmissionOnAdminReview } from '@/lib/academic/submission-records'
+import { evaluateProfileChecklistFromDb } from '@/lib/academic/document-matching'
 import { decryptVaultBuffer, unwrapDocumentDek } from '@/lib/vault/crypto'
-import { readEncryptedVaultBlob } from '@/lib/vault/storage'
+import { deleteEncryptedVaultBlob, readEncryptedVaultBlob } from '@/lib/vault/storage'
+import { getStorageService } from '@/lib/storage'
 import AcademicVerificationMessage from '@/models/AcademicVerificationMessage'
 import {
+  buildAcademicApprovedEmail,
+  buildAcademicRejectionEmail,
+  buildAcademicReverificationEmail,
   buildChangesRequestedEmail,
   buildSecureCorrectionLoginLink,
   createCorrectionAccessToken,
@@ -41,6 +46,74 @@ const BLOCKING_DOC_STATUSES = new Set<DocumentReviewStatus>([
   'missing',
   'correction_required',
 ])
+
+function detachActiveDocumentFromProfile(
+  profile: InstanceType<typeof AcademicProfile>,
+  docKey: string,
+  vaultDocumentId: string | null,
+  filename: string,
+  now: Date,
+): string | null {
+  let removedVaultDocId: string | null = vaultDocumentId
+
+  if (docKey === 'profile_photo' || docKey === 'photo') {
+    if (profile.profilePhotoDocId) {
+      removedVaultDocId = removedVaultDocId || String(profile.profilePhotoDocId)
+      profile.profilePhotoVersionHistory = [
+        ...(profile.profilePhotoVersionHistory ?? []),
+        {
+          vaultDocumentId: new mongoose.Types.ObjectId(String(profile.profilePhotoDocId)),
+          filename: filename || 'profile-photo',
+          uploadedAt: profile.updatedAt || now,
+        },
+      ]
+      profile.profilePhotoDocId = null
+    }
+  } else if (docKey === 'resume') {
+    if (profile.cvVaultDocId) {
+      removedVaultDocId = removedVaultDocId || String(profile.cvVaultDocId)
+      profile.cvVersionHistory = [
+        ...(profile.cvVersionHistory ?? []),
+        {
+          vaultDocumentId: new mongoose.Types.ObjectId(String(profile.cvVaultDocId)),
+          filename: filename || 'resume.pdf',
+          uploadedAt: profile.updatedAt || now,
+        },
+      ]
+      profile.cvVaultDocId = null
+    }
+  } else if (docKey === 'id_card_front' || docKey === 'id_front') {
+    if (profile.idCardFrontDocId) {
+      removedVaultDocId = removedVaultDocId || String(profile.idCardFrontDocId)
+      profile.idCardFrontDocId = null
+    }
+  } else if (docKey === 'id_card_back' || docKey === 'id_back') {
+    if (profile.idCardBackDocId) {
+      removedVaultDocId = removedVaultDocId || String(profile.idCardBackDocId)
+      profile.idCardBackDocId = null
+    }
+  } else if (docKey.startsWith('supporting:')) {
+    const sid = docKey.slice('supporting:'.length)
+    const docs = profile.supportingDocuments ?? []
+    const target = docs.find(
+      (d) => d.id === sid || (vaultDocumentId && String(d.vaultDocumentId) === vaultDocumentId),
+    )
+    if (target) {
+      removedVaultDocId = removedVaultDocId || String(target.vaultDocumentId)
+      profile.supportingDocuments = docs.filter((d) => d.id !== target.id)
+    }
+  } else if (vaultDocumentId) {
+    if (String(profile.profilePhotoDocId) === vaultDocumentId) profile.profilePhotoDocId = null
+    if (String(profile.cvVaultDocId) === vaultDocumentId) profile.cvVaultDocId = null
+    if (String(profile.idCardFrontDocId) === vaultDocumentId) profile.idCardFrontDocId = null
+    if (String(profile.idCardBackDocId) === vaultDocumentId) profile.idCardBackDocId = null
+    profile.supportingDocuments = (profile.supportingDocuments ?? []).filter(
+      (d) => String(d.vaultDocumentId) !== vaultDocumentId,
+    )
+  }
+
+  return removedVaultDocId
+}
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
@@ -863,23 +936,30 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       | 'mark_under_review'
       | 'review_document'
       | 'revoke_document'
+      | 'delete_document'
       | 'update_checklist'
       | 'approve'
       | 'reject'
       | 'request_changes'
       | 'revoke'
       | 'request_reverification'
+      | 'lock_profile'
+      | 'unlock_profile'
 
     const requiredAction =
       action === 'approve'
         ? 'approve'
-        : action === 'reject' ||
-            action === 'request_changes' ||
-            action === 'revoke' ||
-            action === 'request_reverification' ||
-            action === 'revoke_document'
-          ? 'reject'
-          : 'view'
+        : action === 'delete_document'
+          ? 'delete'
+          : action === 'reject' ||
+              action === 'request_changes' ||
+              action === 'revoke' ||
+              action === 'request_reverification' ||
+              action === 'revoke_document' ||
+              action === 'lock_profile' ||
+              action === 'unlock_profile'
+            ? 'reject'
+            : 'view'
 
     const admin = await requirePermission('academic_verification', requiredAction)
 
@@ -996,12 +1076,20 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       }
 
       const prevStatus = profile.verificationStatus
-      const reviews = profile.documentReviews ?? []
       const docLabel = String(body?.label || docKey)
+      const resolvedVaultDocId = detachActiveDocumentFromProfile(
+        profile,
+        docKey,
+        body?.vaultDocumentId ? String(body.vaultDocumentId) : null,
+        docLabel,
+        now,
+      )
+      const reviews = profile.documentReviews ?? []
       const idx = reviews.findIndex((r) => r.docKey === docKey)
       if (idx >= 0) {
         reviews[idx].status = 'invalid'
         reviews[idx].reason = reason
+        reviews[idx].vaultDocumentId = resolvedVaultDocId ?? reviews[idx].vaultDocumentId ?? null
         reviews[idx].reviewedByAdminId = admin.adminId
         reviews[idx].reviewedByAdminName = admin.name
         reviews[idx].reviewedAt = now
@@ -1010,7 +1098,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
           docKey,
           docType: (body?.docType as AcademicDocType) || 'other',
           label: docLabel,
-          vaultDocumentId: body?.vaultDocumentId ? String(body.vaultDocumentId) : null,
+          vaultDocumentId: resolvedVaultDocId,
           status: 'invalid',
           reason,
           reviewedByAdminId: admin.adminId,
@@ -1109,10 +1197,240 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
 
       return NextResponse.json({
         ok: true,
+        revoked: true,
+        docKey,
         verificationStatus: profile.verificationStatus,
         documentReviews: profile.documentReviews,
         correctionItems: profile.correctionItems,
         emailDelivery,
+      })
+    }
+
+    // ── Permanent Document Delete ─────────────────────────────────────────────
+    if (action === 'delete_document') {
+      const docKey = String(body?.docKey ?? '').trim()
+      const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 600) : ''
+      const confirmDelete = Boolean(body?.confirmDelete)
+      const allowVerifiedDelete = Boolean(body?.allowVerifiedDelete)
+      const docSource = String(body?.docSource ?? 'vault').trim()
+      const docLabel = String(body?.label || docKey)
+      let targetVaultDocId = body?.vaultDocumentId ? String(body.vaultDocumentId).trim() : null
+
+      if (!docKey || !confirmDelete || !isMeaningfulText(reason)) {
+        return NextResponse.json(
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message:
+                'Explicit confirmation, docKey, and a clear reason (at least 3 alphanumeric characters) are required to permanently delete a document.',
+            },
+          },
+          { status: 400 },
+        )
+      }
+
+      const prevStatus = profile.verificationStatus
+      if (prevStatus === 'verified' && !allowVerifiedDelete) {
+        return NextResponse.json(
+          {
+            error: {
+              code: 'RETENTION_POLICY_BLOCKED',
+              message:
+                'This student is currently verified. Retention policy blocks permanent deletion of verified documents unless you revoke the document first or explicitly override retention.',
+            },
+          },
+          { status: 409 },
+        )
+      }
+
+      let deletedFilename = docLabel
+      if (docSource === 'verification_upload' || docKey.startsWith('verification_upload:')) {
+        const uploadDocType = docKey.startsWith('verification_upload:')
+          ? docKey.slice('verification_upload:'.length)
+          : docKey
+        const uploadDoc =
+          targetVaultDocId && mongoose.isValidObjectId(targetVaultDocId)
+            ? await VerificationUpload.findOne({ _id: targetVaultDocId, userId: profile.userId })
+            : await VerificationUpload.findOne({ userId: profile.userId, docType: uploadDocType }).sort({
+                uploadedAt: -1,
+              })
+
+        if (!uploadDoc) {
+          return NextResponse.json(
+            { error: { code: 'DOCUMENT_NOT_FOUND', message: 'Verification upload record could not be found.' } },
+            { status: 404 },
+          )
+        }
+
+        deletedFilename = uploadDoc.documentType || docLabel
+        try {
+          const storage = await getStorageService()
+          await storage.delete(uploadDoc.storagePath)
+        } catch (storageErr) {
+          return NextResponse.json(
+            {
+              error: {
+                code: 'STORAGE_DELETE_FAILED',
+                message:
+                  storageErr instanceof Error
+                    ? `Storage deletion failed: ${storageErr.message}. Database record was preserved so you can retry.`
+                    : 'Storage deletion failed. Database record was preserved so you can retry.',
+              },
+            },
+            { status: 502 },
+          )
+        }
+
+        await VerificationUpload.deleteOne({ _id: uploadDoc._id })
+      } else {
+        if (!targetVaultDocId) {
+          if (docKey === 'profile_photo' || docKey === 'photo') {
+            targetVaultDocId = profile.profilePhotoDocId ? String(profile.profilePhotoDocId) : null
+          } else if (docKey === 'resume') {
+            targetVaultDocId = profile.cvVaultDocId ? String(profile.cvVaultDocId) : null
+          } else if (docKey === 'id_card_front' || docKey === 'id_front') {
+            targetVaultDocId = profile.idCardFrontDocId ? String(profile.idCardFrontDocId) : null
+          } else if (docKey === 'id_card_back' || docKey === 'id_back') {
+            targetVaultDocId = profile.idCardBackDocId ? String(profile.idCardBackDocId) : null
+          } else if (docKey.startsWith('supporting:')) {
+            const sid = docKey.slice('supporting:'.length)
+            const sd = (profile.supportingDocuments ?? []).find((d) => d.id === sid)
+            targetVaultDocId = sd?.vaultDocumentId ? String(sd.vaultDocumentId) : null
+          }
+        }
+
+        if (!targetVaultDocId || !mongoose.isValidObjectId(targetVaultDocId)) {
+          return NextResponse.json(
+            { error: { code: 'DOCUMENT_NOT_FOUND', message: 'Document ID could not be resolved for deletion.' } },
+            { status: 404 },
+          )
+        }
+
+        const vaultDoc = await VaultDocument.findOne({ _id: targetVaultDocId, userId: profile.userId })
+        if (!vaultDoc || vaultDoc.deleted) {
+          return NextResponse.json(
+            { error: { code: 'DOCUMENT_NOT_FOUND', message: 'Document does not exist or has already been deleted.' } },
+            { status: 404 },
+          )
+        }
+
+        deletedFilename = vaultDoc.originalFilename || docLabel
+        try {
+          await deleteEncryptedVaultBlob({
+            userId: String(profile.userId),
+            storageKey: vaultDoc.storageKey,
+            provider: vaultDoc.storageProvider,
+            strict: true,
+          })
+        } catch (storageErr) {
+          return NextResponse.json(
+            {
+              error: {
+                code: 'STORAGE_DELETE_FAILED',
+                message:
+                  storageErr instanceof Error
+                    ? `Storage deletion failed: ${storageErr.message}. Database record was preserved so you can retry.`
+                    : 'Storage deletion failed. Database record was preserved so you can retry.',
+              },
+            },
+            { status: 502 },
+          )
+        }
+
+        vaultDoc.deleted = true
+        vaultDoc.deletedAt = now
+        await vaultDoc.save()
+      }
+
+      detachActiveDocumentFromProfile(profile, docKey, targetVaultDocId, deletedFilename, now)
+
+      const reviews = profile.documentReviews ?? []
+      const idx = reviews.findIndex((r) => r.docKey === docKey)
+      if (idx >= 0) {
+        reviews[idx].status = 'missing'
+        reviews[idx].reason = `Permanently deleted: ${reason}`
+        reviews[idx].vaultDocumentId = null
+        reviews[idx].reviewedByAdminId = admin.adminId
+        reviews[idx].reviewedByAdminName = admin.name
+        reviews[idx].reviewedAt = now
+      } else {
+        reviews.push({
+          docKey,
+          docType: (body?.docType as AcademicDocType) || 'other',
+          label: docLabel,
+          vaultDocumentId: null,
+          status: 'missing',
+          reason: `Permanently deleted: ${reason}`,
+          reviewedByAdminId: admin.adminId,
+          reviewedByAdminName: admin.name,
+          reviewedAt: now,
+        })
+      }
+      profile.documentReviews = reviews
+
+      if (prevStatus === 'verified' || MANDATORY_DOC_KEYS.has(docKey)) {
+        profile.verificationStatus = 'changes_requested'
+        profile.verifiedVersion = null
+      }
+      profile.reviewedAt = now
+      profile.reviewedByAdminId = admin.adminId
+      profile.assignedReviewerId = admin.adminId
+      profile.assignedReviewerName = admin.name
+      profile.verificationHistory = [
+        ...(profile.verificationHistory ?? []),
+        {
+          status: profile.verificationStatus,
+          previousStatus: prevStatus,
+          profileVersion: profile.submissionVersion || 1,
+          actionByRole: 'admin',
+          actorId: admin.adminId,
+          actorName: admin.name,
+          reason: `Permanently deleted document "${deletedFilename}" (${docKey}): ${reason}`,
+          correctionsRequired: profile.correctionsRequired,
+          at: now,
+        },
+      ]
+      profile.serverRevision += 1
+      await profile.save()
+
+      await syncLatestSubmissionOnAdminReview({
+        profile,
+        adminId: admin.adminId,
+        adminName: admin.name,
+        previousStatus: prevStatus,
+        newStatus: profile.verificationStatus,
+        remarks: `Document "${deletedFilename}" permanently deleted: ${reason}`,
+        correctionsRequired: profile.correctionsRequired,
+        now,
+      })
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'academic_document_deleted',
+        module: 'academic_verification',
+        result: 'success',
+        target: { type: 'academic_profile', id: String(profile._id) },
+        metadata: {
+          lifeFlowId: profile.lifeFlowId,
+          docKey,
+          docLabel,
+          filename: deletedFilename,
+          vaultDocumentId: targetVaultDocId,
+          docSource,
+          previousStatus: prevStatus,
+          newStatus: profile.verificationStatus,
+          reason,
+        },
+      })
+
+      return NextResponse.json({
+        ok: true,
+        deleted: true,
+        docKey,
+        vaultDocumentId: targetVaultDocId,
+        filename: deletedFilename,
+        verificationStatus: profile.verificationStatus,
+        documentReviews: profile.documentReviews,
       })
     }
 
@@ -1136,6 +1454,66 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({
         ok: true,
         verificationChecklist: profile.verificationChecklist,
+      })
+    }
+
+    // ── Admin Profile Access: Lock / Unlock Profile ──────────────────────────
+    if (action === 'lock_profile' || action === 'unlock_profile') {
+      const lockReason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 500) : ''
+      if (action === 'lock_profile') {
+        profile.profileLocked = true
+        profile.profileLockedAt = now
+        profile.profileLockedByAdminId = admin.adminId
+        profile.profileLockedByAdminName = admin.name
+        profile.profileLockReason = lockReason || 'Locked by administrator'
+      } else {
+        profile.profileLocked = false
+        profile.profileUnlockedAt = now
+        profile.profileUnlockedByAdminId = admin.adminId
+        profile.profileUnlockedByAdminName = admin.name
+        profile.profileLockReason = lockReason || 'Unlocked by administrator'
+      }
+
+      profile.verificationHistory = [
+        ...(profile.verificationHistory ?? []),
+        {
+          status: profile.verificationStatus || 'not_submitted',
+          previousStatus: profile.verificationStatus || 'not_submitted',
+          profileVersion: profile.submissionVersion ?? 0,
+          actionByRole: 'admin',
+          actorId: admin.adminId,
+          actorName: admin.name,
+          reason:
+            action === 'lock_profile'
+              ? `Academic profile locked${lockReason ? `: ${lockReason}` : ''}`
+              : `Academic profile unlocked${lockReason ? `: ${lockReason}` : ''}`,
+          at: now,
+        },
+      ]
+      profile.serverRevision += 1
+      await profile.save()
+
+      await writeAuditLog({
+        actor: admin,
+        action: action === 'lock_profile' ? 'academic_profile_locked' : 'academic_profile_unlocked',
+        module: 'academic_verification',
+        result: 'success',
+        target: { type: 'academic_profile', id: String(profile._id) },
+        metadata: {
+          lifeFlowId: profile.lifeFlowId,
+          reason: lockReason || null,
+          profileLocked: profile.profileLocked,
+        },
+      })
+
+      return NextResponse.json({
+        ok: true,
+        profileLocked: profile.profileLocked,
+        profileLockedAt: profile.profileLockedAt ? profile.profileLockedAt.toISOString() : null,
+        profileLockedByAdminName: profile.profileLockedByAdminName ?? null,
+        profileLockReason: profile.profileLockReason ?? null,
+        profileUnlockedAt: profile.profileUnlockedAt ? profile.profileUnlockedAt.toISOString() : null,
+        profileUnlockedByAdminName: profile.profileUnlockedByAdminName ?? null,
       })
     }
 
@@ -1203,42 +1581,17 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
 
     // ── Checklist & Document-level gate before final approval ─────────────────
     if (action === 'approve') {
-      const blockingItems: string[] = []
-      const checklist = profile.verificationChecklist ?? { profileInfoReviewed: false, academicDetailsReviewed: false }
-      if (!checklist.profileInfoReviewed) blockingItems.push('Profile information reviewed')
-      if (!checklist.academicDetailsReviewed) blockingItems.push('Academic details reviewed')
+      const evalResult = await evaluateProfileChecklistFromDb(profile)
 
-      const snap = profile.submittedSnapshot
-      const supDocs = (snap ? snap.supportingDocuments : profile.supportingDocuments) ?? []
-      const mandatoryKeys = new Set<string>()
-      if (snap ? snap.cvVaultDocId : profile.cvVaultDocId) mandatoryKeys.add('resume')
-      if (snap ? snap.idCardFrontDocId : profile.idCardFrontDocId) mandatoryKeys.add('id_card_front')
-      if (snap ? snap.idCardBackDocId : profile.idCardBackDocId) mandatoryKeys.add('id_card_back')
-      for (const sd of supDocs) {
-        if (sd.isMandatory) mandatoryKeys.add(`supporting:${sd.id}`)
-      }
-
-      const reviewMap = new Map((profile.documentReviews ?? []).map((r) => [r.docKey, r]))
-      for (const mKey of mandatoryKeys) {
-        const rev = reviewMap.get(mKey)
-        if (!rev || rev.status !== 'verified') {
-          blockingItems.push(`${rev?.label || mKey} (${rev?.status ?? 'not_reviewed'})`)
-        }
-      }
-      for (const rev of profile.documentReviews ?? []) {
-        if (!mandatoryKeys.has(rev.docKey) && BLOCKING_DOC_STATUSES.has(rev.status)) {
-          blockingItems.push(`${rev.label} (${rev.status})`)
-        }
-      }
-
-      if (blockingItems.length > 0 && !body?.bypassChecklistForLegacy) {
+      if (!evalResult.canApprove && !body?.bypassChecklistForLegacy) {
         return NextResponse.json(
           {
             error: {
               code: 'CHECKLIST_INCOMPLETE',
-              message: `Complete the verification checklist and mandatory document reviews before approving: ${blockingItems.join(', ')}.`,
+              message: `Complete the verification checklist and mandatory document reviews before approving: ${evalResult.blockingItems.join(', ')}.`,
             },
-            blockingItems,
+            blockingItems: evalResult.blockingItems,
+            checklistSummary: evalResult.checklistSummary,
           },
           { status: 400 },
         )
@@ -1331,23 +1684,49 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       if (reason) profile.verificationReason = reason
 
       // Sync document-level review statuses for any requested document corrections
+      const rawItems = Array.isArray(body?.correctionItems) ? (body.correctionItems as Array<Record<string, unknown>>) : []
       const reviews = profile.documentReviews ?? []
       for (const ci of enrichedItems) {
-        const isDocField = MANDATORY_DOC_KEYS.has(ci.field) || ci.field.startsWith('supporting:')
+        const isDocField =
+          MANDATORY_DOC_KEYS.has(ci.field) ||
+          ci.field.startsWith('supporting:') ||
+          ci.field.startsWith('verification_upload:')
         if (isDocField) {
+          const rawMatch = rawItems.find((item) => String(item?.field ?? '') === ci.field)
+          let resolvedDocId = rawMatch?.vaultDocumentId ? String(rawMatch.vaultDocumentId) : null
+          if (!resolvedDocId) {
+            if (ci.field === 'profile_photo' && profile.profilePhotoDocId) resolvedDocId = String(profile.profilePhotoDocId)
+            else if (ci.field === 'resume' && profile.cvVaultDocId) resolvedDocId = String(profile.cvVaultDocId)
+            else if (ci.field === 'id_card_front' && profile.idCardFrontDocId) resolvedDocId = String(profile.idCardFrontDocId)
+            else if (ci.field === 'id_card_back' && profile.idCardBackDocId) resolvedDocId = String(profile.idCardBackDocId)
+            else if (ci.field.startsWith('supporting:')) {
+              const sid = ci.field.slice('supporting:'.length)
+              const sd = (profile.supportingDocuments ?? []).find((x) => x.id === sid)
+              if (sd?.vaultDocumentId) resolvedDocId = String(sd.vaultDocumentId)
+            }
+          }
+          const resolvedDocType = (
+            rawMatch?.docType
+              ? String(rawMatch.docType)
+              : MANDATORY_DOC_KEYS.has(ci.field)
+                ? ci.field
+                : 'other'
+          ) as AcademicDocType
+
           const idx = reviews.findIndex((r) => r.docKey === ci.field)
           if (idx >= 0) {
             reviews[idx].status = 'correction_required'
             reviews[idx].reason = ci.reason
+            if (resolvedDocId) reviews[idx].vaultDocumentId = resolvedDocId
             reviews[idx].reviewedByAdminId = admin.adminId
             reviews[idx].reviewedByAdminName = admin.name
             reviews[idx].reviewedAt = now
           } else {
             reviews.push({
               docKey: ci.field,
-              docType: (MANDATORY_DOC_KEYS.has(ci.field) ? ci.field : 'other') as AcademicDocType,
+              docType: resolvedDocType,
               label: ci.label,
-              vaultDocumentId: null,
+              vaultDocumentId: resolvedDocId,
               status: 'correction_required',
               reason: ci.reason,
               reviewedByAdminId: admin.adminId,
@@ -1480,41 +1859,61 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
         }).catch(() => {})
       } else if (action === 'approve') {
         const msg = 'Your Academic Profile has been verified. Protected Academic and Placement features are now unlocked.'
+        const emailContent = buildAcademicApprovedEmail({
+          studentName: profile.fullName || studentUser?.name || 'Student',
+          verifiedAtLabel: now.toLocaleDateString('en-IN', {
+            dateStyle: 'medium',
+            timeZone: 'Asia/Kolkata',
+          }),
+          academicHubUrl: loginLink,
+        })
         emailDelivery = await dispatchVerificationEmailAndInApp({
           userId: String(profile.userId),
           lifeFlowId: profile.lifeFlowId,
           logType: 'ACADEMIC_VERIFICATION_APPROVED',
           eventKey: `v${version}:${now.getTime()}`,
-          title: 'Academic Profile Verified',
+          title: emailContent.subject,
           message: msg,
-          emailText: `Hello ${profile.fullName},\n\n${msg}\n\nSign in to LifeFlow: ${loginLink}`,
-          emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>Academic Profile Verified</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${msg}</p><p><a href="${loginLink}">Open LifeFlow Academic</a></p></div>`,
+          emailText: emailContent.text,
+          emailHtml: emailContent.html,
         })
       } else if (action === 'request_reverification') {
-        const title = 'Academic Profile Re-Verification Initiated'
         const msg = `An administrator placed your Academic Profile under re-verification: ${reason}`
+        const emailContent = buildAcademicReverificationEmail({
+          studentName: profile.fullName || studentUser?.name || 'Student',
+          reason,
+          academicHubUrl: loginLink,
+        })
         emailDelivery = await dispatchVerificationEmailAndInApp({
           userId: String(profile.userId),
           lifeFlowId: profile.lifeFlowId,
           logType: 'ACADEMIC_VERIFICATION_CHANGES_REQUESTED',
           eventKey: `reverify:v${version}:${now.getTime()}`,
-          title,
+          title: emailContent.subject,
           message: msg,
-          emailText: `Hello ${profile.fullName},\n\n${msg}\n\nSign in to LifeFlow: ${loginLink}`,
-          emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>${title}</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${msg}</p></div>`,
+          emailText: emailContent.text,
+          emailHtml: emailContent.html,
         })
       } else {
-        const title = action === 'revoke' ? 'Academic Verification Revoked' : 'Academic Profile Verification Rejected'
+        const flaggedDocs = (profile.documentReviews ?? [])
+          .filter((d) => BLOCKING_DOC_STATUSES.has(d.status))
+          .map((d) => d.label || d.docKey)
+        const emailContent = buildAcademicRejectionEmail({
+          studentName: profile.fullName || studentUser?.name || 'Student',
+          rejectionReason: reason,
+          documentsRequiringCorrection: flaggedDocs,
+          academicHubUrl: loginLink,
+        })
         const msg = `Your Academic Profile verification was ${action === 'revoke' ? 'revoked' : 'not approved'}: ${reason}. Sign in to review and resubmit.`
         emailDelivery = await dispatchVerificationEmailAndInApp({
           userId: String(profile.userId),
           lifeFlowId: profile.lifeFlowId,
           logType: 'ACADEMIC_VERIFICATION_REJECTED',
           eventKey: `v${version}:${now.getTime()}`,
-          title,
+          title: emailContent.subject,
           message: msg,
-          emailText: `Hello ${profile.fullName},\n\n${msg}\n\nSign in to LifeFlow to update and resubmit: ${loginLink}`,
-          emailHtml: `<div style="font-family:sans-serif;line-height:1.5"><h2>${title}</h2><p>Hello <strong>${profile.fullName}</strong>,</p><p>${msg}</p><p><a href="${loginLink}">Sign In &amp; Update Profile</a></p></div>`,
+          emailText: emailContent.text,
+          emailHtml: emailContent.html,
         })
       }
     }

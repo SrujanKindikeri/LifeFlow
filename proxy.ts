@@ -60,6 +60,7 @@ import {
   getAbsoluteTimeoutMs,
   resolvePublicOrigin,
   shouldUseSecureCookie,
+  unsealSessionToken,
 } from '@/lib/session'
 import { applyCorsHeaders } from '@/lib/cors'
 import type { AdminSessionData } from '@/lib/admin-auth'
@@ -137,6 +138,105 @@ async function hasValidAdminSession(req: NextRequest, response: NextResponse): P
   } catch {
     return false
   }
+}
+
+const CONSENT_EXEMPT_API_PREFIXES = [
+  '/api/auth/',
+  '/api/legal/',
+  '/api/admin/auth/',
+  '/api/admin/legal/',
+  '/api/health',
+  '/api/public/',
+]
+
+async function checkApiLegalConsent(req: NextRequest): Promise<NextResponse | null> {
+  const { pathname } = req.nextUrl
+  if (!pathname.startsWith('/api/') || CONSENT_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p))) {
+    return null
+  }
+
+  try {
+    if (pathname.startsWith('/api/admin/')) {
+      const probe = NextResponse.next()
+      const opts = getAdminSessionOptions(req, probe)
+      if (opts.password.length < 32) return null
+      const adminSession = await getIronSession<AdminSessionData>(req, probe, opts)
+      if (!adminSession.isAdminLoggedIn || !adminSession.adminId) return null
+
+      const [{ connectDB }, { default: AdminUserModel }, { computeNeedsReacceptance }] = await Promise.all([
+        import('@/lib/db'),
+        import('@/models/AdminUser'),
+        import('@/lib/legal/consent'),
+      ])
+      await connectDB()
+      const admin = await AdminUserModel.findById(adminSession.adminId)
+        .select('acceptedTermsVersion acceptedPrivacyVersion')
+        .lean<{ acceptedTermsVersion?: string | null; acceptedPrivacyVersion?: string | null } | null>()
+      if (admin && computeNeedsReacceptance(admin.acceptedTermsVersion ?? null, admin.acceptedPrivacyVersion ?? null)) {
+        return applyCorsHeaders(
+          req,
+          NextResponse.json(
+            {
+              error: {
+                code: 'LEGAL_CONSENT_REQUIRED',
+                message: 'You must accept the current Terms & Conditions and Privacy Policy to continue.',
+              },
+            },
+            { status: 403 },
+          ),
+        )
+      }
+      return null
+    }
+
+    let userId: string | undefined
+    const authHeader = req.headers.get('authorization') ?? ''
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      const token = authHeader.slice(7).trim()
+      if (token) {
+        const bearerData = await unsealSessionToken(token).catch(() => null)
+        if (bearerData?.isLoggedIn && bearerData.userId) {
+          userId = bearerData.userId
+        }
+      }
+    }
+
+    if (!userId) {
+      const probe = NextResponse.next()
+      const userSession = await getIronSession<SessionData>(req, probe, getSessionOptions(req.headers))
+      if (userSession.isLoggedIn && userSession.userId) {
+        userId = userSession.userId
+      }
+    }
+
+    if (!userId) return null
+
+    const [{ connectDB }, { default: UserModel }, { computeNeedsReacceptance }] = await Promise.all([
+      import('@/lib/db'),
+      import('@/models/User'),
+      import('@/lib/legal/consent'),
+    ])
+    await connectDB()
+    const user = await UserModel.findById(userId)
+      .select('acceptedTermsVersion acceptedPrivacyVersion')
+      .lean<{ acceptedTermsVersion?: string | null; acceptedPrivacyVersion?: string | null } | null>()
+    if (user && computeNeedsReacceptance(user.acceptedTermsVersion ?? null, user.acceptedPrivacyVersion ?? null)) {
+      return applyCorsHeaders(
+        req,
+        NextResponse.json(
+          {
+            error: 'You must accept the current Terms & Conditions and Privacy Policy to continue.',
+            code: 'LEGAL_CONSENT_REQUIRED',
+          },
+          { status: 403 },
+        ),
+      )
+    }
+  } catch {
+    // Non-fatal in proxy — route handler requireAuth/requireAdmin also enforces consent
+  }
+
+  return null
 }
 
 const LEGACY_WEB_API_MATCH_PREFIXES = [
@@ -227,6 +327,11 @@ export async function proxy(req: NextRequest) {
     return NextResponse.next()
   }
 
+  if (pathname.startsWith('/api/')) {
+    const consentBlocked = await checkApiLegalConsent(req)
+    if (consentBlocked) return consentBlocked
+  }
+
   // In normal web mode, leave non-matched API routes completely untouched.
   if (
     pathname.startsWith('/api/') &&
@@ -289,8 +394,10 @@ export async function proxy(req: NextRequest) {
   if (isVerified && pathname.startsWith('/app')) {
     const now = Date.now()
 
+    const rememberMe = Boolean(session.rememberMe)
+
     // ── Inactivity check ──────────────────────────────────────────────────
-    const idleTimeoutMs = getIdleTimeoutMs()
+    const idleTimeoutMs = getIdleTimeoutMs(rememberMe)
     if (idleTimeoutMs > 0 && session.lastActiveAt) {
       const idleMs = now - session.lastActiveAt
       if (idleMs > idleTimeoutMs) {
@@ -302,7 +409,7 @@ export async function proxy(req: NextRequest) {
 
     // ── Absolute expiry check ─────────────────────────────────────────────
     // Hard deadline from the moment of login — activity cannot extend it.
-    const absoluteTimeoutMs = getAbsoluteTimeoutMs()
+    const absoluteTimeoutMs = getAbsoluteTimeoutMs(rememberMe)
     if (absoluteTimeoutMs > 0 && session.loginAt) {
       const ageMs = now - session.loginAt
       if (ageMs > absoluteTimeoutMs) {

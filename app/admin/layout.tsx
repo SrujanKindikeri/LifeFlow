@@ -7,7 +7,11 @@
  */
 import { redirect } from 'next/navigation'
 import { requireAdmin } from '@/lib/admin-auth'
+import { connectDB } from '@/lib/db'
+import { getUserConsentState } from '@/lib/legal/consent'
+import { isDesktopShellMode } from '@/lib/desktopBridge'
 import { AdminSidebar } from '@/components/admin/AdminSidebar'
+import { UpdatedTermsBanner } from '@/components/legal/UpdatedTermsBanner'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
@@ -46,7 +50,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
 
   let admin
   try {
-    admin = await requireAdmin({ skipActivityUpdate: true })
+    admin = await requireAdmin({ skipActivityUpdate: true, allowMissingConsent: true })
   } catch (err) {
     const msg = err instanceof Error ? err.message : ''
     if (
@@ -57,6 +61,23 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       redirect('/admin/login')
     }
     throw err
+  }
+
+  if (!isDesktopShellMode()) {
+    await connectDB()
+    const consentState = await getUserConsentState(admin.adminId, 'admin')
+    if (consentState.needsReacceptance) {
+      return (
+        <div className="min-h-screen w-full" style={{ background: 'var(--bg-base)' }}>
+          <UpdatedTermsBanner
+            initialConsentState={consentState}
+            apiEndpoint="/api/admin/legal/consent"
+            logoutEndpoint="/api/admin/auth/logout"
+            loginRedirect="/admin/login"
+          />
+        </div>
+      )
+    }
   }
 
   return (

@@ -16,6 +16,7 @@ import {
   previousAcademicRecordSchema,
 } from '@/lib/academic/validations'
 import AcademicInstitution from '@/models/AcademicInstitution'
+import { assertStudentUploadAllowed, isProfileLocked } from '@/lib/academic/submission-lock'
 import AcademicProfile, { type IAcademicProfile } from '@/models/AcademicProfile'
 import AcademicSemester from '@/models/AcademicSemester'
 import IndianInstitution from '@/models/IndianInstitution'
@@ -183,7 +184,15 @@ export async function GET() {
       AcademicSemester.findOne({ userId, isActive: true }).lean(),
     ])
 
-    const serializedProfile = profileDoc ? sanitizeStudentProfileView(serializeDoc(profileDoc)) : null
+    const serializedProfile = profileDoc
+      ? {
+          ...sanitizeStudentProfileView(serializeDoc(profileDoc)),
+          profileLocked:
+            typeof profileDoc.profileLocked === 'boolean'
+              ? profileDoc.profileLocked
+              : (profileDoc.verificationStatus || 'not_submitted') !== 'not_submitted',
+        }
+      : null
     const idCards = await resolveIdCardMeta(userId, serializedProfile)
 
     return NextResponse.json({
@@ -244,6 +253,12 @@ export async function PUT(req: NextRequest) {
     }
 
     const existing = await AcademicProfile.findOne({ userId })
+    if (existing && isProfileLocked(existing)) {
+      return NextResponse.json(
+        { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+        { status: 403 },
+      )
+    }
     const now = new Date()
 
     const updateFields: Record<string, unknown> = {
@@ -266,6 +281,11 @@ export async function PUT(req: NextRequest) {
     delete updateFields.correctionItems
     delete updateFields.assignedReviewerId
     delete updateFields.assignedReviewerName
+    delete updateFields.profileLocked
+    delete updateFields.profileLockedAt
+    delete updateFields.profileLockedByAdminId
+    delete updateFields.profileLockedByAdminName
+    delete updateFields.profileLockReason
 
     if (
       existing &&
@@ -340,6 +360,10 @@ export async function PATCH(req: NextRequest) {
           { status: 409 },
         )
       }
+      const lock = await assertStudentUploadAllowed(profile)
+      if (!lock.allowed) {
+        return NextResponse.json({ error: lock.reason, code: 'SUBMISSION_LOCKED' }, { status: 403 })
+      }
 
       const missingFields: string[] = []
       if (!profile.fullName?.trim()) missingFields.push('Full Name')
@@ -409,6 +433,28 @@ export async function PATCH(req: NextRequest) {
             },
             { status: 400 },
           )
+        }
+      }
+
+      if (profile.reuploadRequest && !profile.reuploadRequest.fulfilledAt) {
+        const missingReuploads: string[] = []
+        const keys = profile.reuploadRequest.requiredDocKeys ?? []
+        if (keys.includes('photo') && !profile.profilePhotoDocId) missingReuploads.push('Profile Photograph')
+        if (keys.includes('resume') && !profile.cvVaultDocId) missingReuploads.push('CV / Resume')
+        if (keys.includes('id_front') && !profile.idCardFrontDocId) missingReuploads.push('Student ID Card (Front)')
+        if (keys.includes('id_back') && !profile.idCardBackDocId) missingReuploads.push('Student ID Card (Back)')
+        if (missingReuploads.length > 0) {
+          return NextResponse.json(
+            {
+              error: `Please upload all requested replacement documents before resubmitting: ${missingReuploads.join(', ')}.`,
+              unaddressedItems: missingReuploads,
+            },
+            { status: 400 },
+          )
+        }
+        profile.reuploadRequest = {
+          ...profile.reuploadRequest,
+          fulfilledAt: now,
         }
       }
 
@@ -523,6 +569,9 @@ export async function PATCH(req: NextRequest) {
           at: now,
         },
       ]
+      profile.profileLocked = true
+      profile.profileLockedAt = now
+      profile.profileLockReason = 'Locked after academic verification submission'
       profile.serverRevision += 1
       await profile.save()
       await createSubmissionRecordFromProfile({
@@ -563,6 +612,12 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'update_details') {
+      if (isProfileLocked(profile)) {
+        return NextResponse.json(
+          { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+          { status: 403 },
+        )
+      }
       const parsed = academicProfileDraftSchema.partial().safeParse(body.data)
       if (!parsed.success) {
         return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
@@ -617,6 +672,12 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'change_institution') {
+      if (isProfileLocked(profile)) {
+        return NextResponse.json(
+          { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+          { status: 403 },
+        )
+      }
       if (!body.confirmChange) {
         return NextResponse.json({ error: 'Institution change confirmation is required' }, { status: 400 })
       }
@@ -716,6 +777,12 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'mark_graduated') {
+      if (isProfileLocked(profile)) {
+        return NextResponse.json(
+          { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+          { status: 403 },
+        )
+      }
       profile.studentStatus = 'graduated'
       profile.serverRevision += 1
       await profile.save()

@@ -25,16 +25,20 @@ const notificationPreferencesUpdateSchema = z.object({
   habitReminders:      z.boolean().optional(),
   spendingAlerts:      z.boolean().optional(),
   dailySummary:        z.boolean().optional(),
+  weeklySummary:       z.boolean().optional(),
   monthlySummary:      z.boolean().optional(),
   savingsAlerts:       z.boolean().optional(),
   inAppEnabled:        z.boolean().optional(),
   browserPushEnabled:  z.boolean().optional(),
   desktopPushEnabled:  z.boolean().optional(),
   androidPushEnabled:  z.boolean().optional(),
+  pushAndInAppEnabled: z.boolean().optional(),
   quietHoursEnabled:   z.boolean().optional(),
   quietHoursStart:     z.string().regex(hhmmRegex, 'Invalid HH:MM quietHoursStart').optional(),
   quietHoursEnd:       z.string().regex(hhmmRegex, 'Invalid HH:MM quietHoursEnd').optional(),
   summaryDeliveryTime: z.string().regex(hhmmRegex, 'Invalid HH:MM summaryDeliveryTime').optional(),
+  endOfDayTaskReminderEnabled: z.boolean().optional(),
+  endOfDayTaskReminderTime:    z.string().regex(hhmmRegex, 'Invalid HH:MM endOfDayTaskReminderTime').optional(),
 }).strict()
 
 const emailNotificationsUpdateSchema = z.object({
@@ -142,9 +146,10 @@ export async function GET() {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
     }
 
+    const rememberMe = Boolean(session.rememberMe)
     if (
-      isAbsolutelyExpired(session.loginAt, getAbsoluteTimeoutMs()) ||
-      isIdleExpired(session.lastActiveAt, getIdleTimeoutMs())
+      isAbsolutelyExpired(session.loginAt, getAbsoluteTimeoutMs(rememberMe)) ||
+      isIdleExpired(session.lastActiveAt, getIdleTimeoutMs(rememberMe))
     ) {
       return NextResponse.json({ error: 'Session expired' }, { status: 401 })
     }
@@ -220,6 +225,17 @@ export async function PATCH(req: NextRequest) {
         for (const [k, v] of Object.entries(parsedPrefs.data)) {
           if (v !== undefined) setPayload[`notificationPreferences.${k}`] = v
         }
+        // Master Push & In-app toggle controls all push + in-app sub-flags uniformly
+        if (parsedPrefs.data.pushAndInAppEnabled !== undefined) {
+          const masterPush = parsedPrefs.data.pushAndInAppEnabled
+          setPayload['notificationPreferences.inAppEnabled'] = masterPush
+          setPayload['notificationPreferences.browserPushEnabled'] = masterPush
+          setPayload['notificationPreferences.desktopPushEnabled'] = masterPush
+          setPayload['notificationPreferences.androidPushEnabled'] = masterPush
+        }
+      }
+      if (typeof body.timezone === 'string' && body.timezone.trim().length > 0 && body.timezone.trim().length <= 64) {
+        setPayload.timezone = body.timezone.trim()
       }
       if (body.emailNotifications !== undefined) {
         const parsedEmail = emailNotificationsUpdateSchema.safeParse(body.emailNotifications)

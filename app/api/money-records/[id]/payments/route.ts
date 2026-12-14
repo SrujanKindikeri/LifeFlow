@@ -32,7 +32,6 @@ import {
 } from '@/lib/moneyCalculator'
 import { resolveLivePersonMap, type LivePersonInfo } from '@/lib/peopleResolver'
 import {
-  dispatchMoneyEventNotification,
   getLatestMoneyNotificationStatuses,
   type EntityNotificationStatus,
 } from '@/lib/moneyNotifications'
@@ -245,26 +244,7 @@ export async function POST(
       console.error('[payments POST] notification error', notifErr)
     }
 
-    let notification = null
-    if (record.personId) {
-      notification = await dispatchMoneyEventNotification({
-        senderUserId: userId,
-        senderLifeFlowId: lifeFlowId,
-        senderName,
-        recipientPersonId: record.personId,
-        eventType: newStatus === 'paid' ? 'payment_paid' : 'expense_updated',
-        entityType: 'money_record',
-        entityId: recordId,
-        description: record.reason,
-        amountFormatted: amountStr,
-        currency: record.currency,
-        paymentStatusLabel: newStatus === 'paid' ? 'Paid' : `Partially Paid (${remainingStr} left)`,
-        detailNote: note || (newStatus === 'paid' ? 'Balance fully settled.' : `Remaining balance: ${remainingStr}.`),
-        dedupKey: `${userId}:MONEY_PMT:${recordId}:${idempotencyKey ?? payment._id.toString()}`,
-        targetPath: '/app/money',
-      }).catch(() => null)
-    }
-
+    // Emails are strictly user-controlled; never send automatically when recording a payment.
     const notifMap = await getLatestMoneyNotificationStatuses(userId, [recordId])
 
     return NextResponse.json(
@@ -276,7 +256,7 @@ export async function POST(
           liveMap,
           notifMap,
         ),
-        notification,
+        notification: null,
       },
       { status: 201 }
     )

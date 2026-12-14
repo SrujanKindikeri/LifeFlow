@@ -43,11 +43,11 @@ export interface IVerificationUpload extends Document {
    */
   documentType: string
 
-  /**
-   * Opaque storage key returned by getStorageService().upload().
-   * Used to retrieve the file bytes via getStorageService().getSignedUrl() or .download().
-   */
+  /** Opaque storage key returned by getStorageService().upload() */
   storagePath: string
+
+  /** Original filename supplied at upload time */
+  originalFilename?: string
 
   /** MIME type of the uploaded file, e.g. 'application/pdf', 'image/jpeg' */
   mimeType: string
@@ -96,6 +96,11 @@ const VerificationUploadSchema = new Schema<IVerificationUpload>(
       type:      String,
       required:  true,
       maxlength: 500,
+    },
+
+    originalFilename: {
+      type:      String,
+      maxlength: 255,
     },
 
     mimeType: {

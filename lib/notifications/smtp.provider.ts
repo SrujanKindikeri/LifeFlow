@@ -240,12 +240,17 @@ export class SmtpProvider implements NotificationProvider {
       try {
         const transporter = createSmtpTransport(cfg)
 
+        const returnPath = cleanEnvValue(process.env.SMTP_RETURN_PATH)
         const info: SentMessageInfo = await transporter.sendMail({
           from: message.from ?? cfg.from,
           to: message.to.trim(),
           subject: message.subject,
           text: message.text,
           html: message.html,
+          ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+          ...(returnPath && !isGmailHost(cfg.host)
+            ? { envelope: { from: returnPath, to: message.to.trim() } }
+            : {}),
           ...(message.headers ? { headers: message.headers } : {}),
         })
 
@@ -256,7 +261,7 @@ export class SmtpProvider implements NotificationProvider {
           messageId: info.messageId,
         })
 
-        return { ok: true, messageId: info.messageId }
+        return { ok: true, messageId: info.messageId, provider: 'smtp' }
       } catch (err) {
         const classified = classifySmtpError(err)
         const errorCode =
@@ -281,8 +286,18 @@ export class SmtpProvider implements NotificationProvider {
           errorCode,
         })
 
+        if (classified.category === 'permanent') {
+          const { recordEmailSuppression } = await import('@/lib/email/suppression')
+          await recordEmailSuppression({
+            email: message.to,
+            reason: 'hard_bounce',
+            detail: classified.safeMessage,
+          }).catch(() => undefined)
+        }
+
         return {
           ok: false,
+          provider: 'smtp',
           error: classified.safeMessage,
           errorCategory: classified.category,
         }

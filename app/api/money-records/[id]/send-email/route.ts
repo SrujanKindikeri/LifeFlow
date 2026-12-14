@@ -5,14 +5,16 @@ import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { checkRateLimit } from '@/lib/auth/rate-limit'
 import { getClientIpTrusted } from '@/lib/ip'
-import { sendAccountMoneyReportEmail } from '@/lib/moneyEmailReport'
+import { sendSingleMoneyRecordEmail } from '@/lib/moneyEmailReport'
 
 export const dynamic = 'force-dynamic'
 
 const bodySchema = z
   .object({
-    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    recipientEmail: z.string().trim().email().max(200).optional(),
+    subject: z.string().trim().max(200).optional(),
+    message: z.string().trim().max(4000).optional(),
+    includeNotes: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(128).optional(),
   })
   .optional()
@@ -55,11 +57,13 @@ export async function POST(
     }
 
     await connectDB()
-    const res = await sendAccountMoneyReportEmail({
+    const res = await sendSingleMoneyRecordEmail({
       userId: auth.userId,
       recordId: id,
-      startDate: parsed.data?.startDate,
-      endDate: parsed.data?.endDate,
+      recipientEmail: parsed.data?.recipientEmail,
+      subject: parsed.data?.subject,
+      message: parsed.data?.message,
+      includeNotes: parsed.data?.includeNotes,
       idempotencyKey: parsed.data?.idempotencyKey,
     })
 

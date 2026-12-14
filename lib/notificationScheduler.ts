@@ -800,10 +800,26 @@ export interface NotifPrefs {
   browserPushEnabled?: boolean
   desktopPushEnabled?: boolean
   androidPushEnabled?: boolean
+  pushAndInAppEnabled?: boolean
   quietHoursEnabled?:  boolean
   quietHoursStart?:    string
   quietHoursEnd?:      string
   summaryDeliveryTime?: string
+  endOfDayTaskReminderEnabled?: boolean
+  endOfDayTaskReminderTime?:    string
+}
+
+export function isPushAndInAppMasterEnabled(prefs: NotifPrefs): boolean {
+  if (prefs.pushAndInAppEnabled === false) return false
+  if (
+    prefs.inAppEnabled === false &&
+    prefs.browserPushEnabled === false &&
+    prefs.desktopPushEnabled === false &&
+    prefs.androidPushEnabled === false
+  ) {
+    return false
+  }
+  return true
 }
 
 export interface EmailNotifPrefs {
@@ -935,36 +951,71 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
 
   if (prefs[prefKey] === false) return // user has this category disabled
 
+  const masterPushInApp = isPushAndInAppMasterEnabled(prefs)
+  const channelOutcomes: Array<{
+    channel: 'push_in_app' | 'email'
+    status: 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
+    detail?: string | null
+    timestamp: Date
+  }> = []
+
   let emailOk = false
   let emailAttempted = false
+  let pushInAppSent = false
 
-  // ── In-app ─────────────────────────────────────────────────────────────────
-  if (prefs.inAppEnabled !== false) {
-    await Notification.create({
-      userId,
-      lifeFlowId,
-      title:   inApp.title,
-      message: inApp.message,
-      type:    inApp.type,
-      ...(inApp.relatedEntityId ? { relatedEntityId: inApp.relatedEntityId } : {}),
-    }).catch((err: unknown) => {
-      logger.warn('[notifScheduler] In-app creation failed', {
-        userId: userId.toString(),
-        errorMessage: err instanceof Error ? err.message : String(err),
+  // ── In-app + Push (controlled by single Push & In-app master toggle) ───────
+  if (masterPushInApp) {
+    let inAppOk = false
+    if (prefs.inAppEnabled !== false) {
+      await Notification.create({
+        userId,
+        lifeFlowId,
+        title:   inApp.title,
+        message: inApp.message,
+        type:    inApp.type,
+        ...(inApp.relatedEntityId ? { relatedEntityId: inApp.relatedEntityId } : {}),
       })
+        .then(() => {
+          inAppOk = true
+        })
+        .catch((err: unknown) => {
+          logger.warn('[notifScheduler] In-app creation failed', {
+            userId: userId.toString(),
+            errorMessage: err instanceof Error ? err.message : String(err),
+          })
+        })
+    }
+
+    let pushDetail = inAppOk ? 'In-app feed created' : null
+    if (
+      push &&
+      (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false)
+    ) {
+      await sendPushToUser(userId, push)
+        .then(() => {
+          pushDetail = inAppOk ? 'In-app feed & push provider accepted' : 'Push provider accepted'
+        })
+        .catch((err: unknown) => {
+          logger.warn('[notifScheduler] Push delivery failed', {
+            userId: userId.toString(),
+            errorMessage: err instanceof Error ? err.message : String(err),
+          })
+        })
+    }
+
+    pushInAppSent = inAppOk || Boolean(pushDetail)
+    channelOutcomes.push({
+      channel: 'push_in_app',
+      status: pushInAppSent ? 'sent' : 'failed',
+      detail: pushDetail ?? 'Push & in-app delivery failed',
+      timestamp: new Date(),
     })
-  }
-
-  // ── Push ───────────────────────────────────────────────────────────────────
-  if (
-    push &&
-    (prefs.browserPushEnabled !== false || prefs.androidPushEnabled !== false)
-  ) {
-    await sendPushToUser(userId, push).catch((err: unknown) => {
-      logger.warn('[notifScheduler] Push delivery failed', {
-        userId: userId.toString(),
-        errorMessage: err instanceof Error ? err.message : String(err),
-      })
+  } else {
+    channelOutcomes.push({
+      channel: 'push_in_app',
+      status: 'skipped',
+      detail: 'Push & In-app notifications disabled by user',
+      timestamp: new Date(),
     })
   }
 
@@ -997,11 +1048,23 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
 
       if (result.ok) {
         emailOk = true
+        channelOutcomes.push({
+          channel: 'email',
+          status: 'sent',
+          detail: result.messageId ? `SMTP accepted (${result.messageId})` : 'SMTP accepted',
+          timestamp: new Date(),
+        })
         logger.info('[EMAIL] sent successfully', {
           notificationType: emailPrefKey,
           messageId:        result.messageId,
         })
       } else {
+        channelOutcomes.push({
+          channel: 'email',
+          status: 'failed',
+          detail: result.error ?? 'provider returned non-ok',
+          timestamp: new Date(),
+        })
         logger.warn('[EMAIL] delivery failed', {
           notificationType: emailPrefKey,
           error:            result.error ?? 'provider returned non-ok',
@@ -1012,6 +1075,10 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
           result.error ?? 'provider returned non-ok',
           result.errorCategory
         )
+        await NotificationLog.updateOne(
+          { key: buildKey(userId, notifType, forDate, extraDiscriminator ?? '') },
+          { $set: { channelOutcomes } },
+        ).catch(() => undefined)
         return
       }
     } catch (err: unknown) {
@@ -1019,6 +1086,12 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
         ? err.message.replace(/pass(word)?[=:\s]+\S+/gi, '[REDACTED]')
         : 'unexpected error'
 
+      channelOutcomes.push({
+        channel: 'email',
+        status: 'failed',
+        detail: sanitisedError,
+        timestamp: new Date(),
+      })
       logger.warn('[EMAIL] delivery failed', {
         notificationType: emailPrefKey,
         error:            sanitisedError,
@@ -1026,8 +1099,39 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
       await markNotificationFailed(
         userId, notifType, forDate, extraDiscriminator ?? '', sanitisedError, 'transient'
       )
+      await NotificationLog.updateOne(
+        { key: buildKey(userId, notifType, forDate, extraDiscriminator ?? '') },
+        { $set: { channelOutcomes } },
+      ).catch(() => undefined)
       return
     }
+  } else if (email) {
+    const reason = !emailVerified
+      ? 'Email address not verified'
+      : !emailPrefs.enabled
+        ? 'Email notifications disabled by user'
+        : 'Email category disabled'
+    channelOutcomes.push({
+      channel: 'email',
+      status: 'skipped',
+      detail: reason,
+      timestamp: new Date(),
+    })
+  }
+
+  const logKey = buildKey(userId, notifType, forDate, extraDiscriminator ?? '')
+  if (!pushInAppSent && !emailOk) {
+    await NotificationLog.updateOne(
+      { key: logKey },
+      {
+        $set: {
+          status: 'skipped',
+          skipReason: 'All notification channels disabled or skipped',
+          channelOutcomes,
+        },
+      },
+    ).catch(() => undefined)
+    return
   }
 
   if (!emailAttempted || emailOk) {
@@ -1036,6 +1140,10 @@ async function deliver(opts: DeliveryOptions): Promise<void> {
       emailOk && email ? email.subject   : undefined,
       emailOk && email ? email.html      : undefined,
     )
+    await NotificationLog.updateOne(
+      { key: logKey },
+      { $set: { channelOutcomes, channel: emailOk ? 'email' : 'push_in_app' } },
+    ).catch(() => undefined)
   }
 }
 
@@ -1273,19 +1381,30 @@ async function processMorningBrief(
 // Target UTC = localTimeToUtc('19:00', userTimezone).
 // Grace window: when called by precise scheduler = 90s, by hourly = 3600s.
 
-async function processIncompleteTasks(
+function resolveEndOfDayTaskReminderTime(candidate: string | undefined): string {
+  if (!candidate) return '20:00'
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.trim()) ? candidate.trim() : '20:00'
+}
+
+export async function processIncompleteTasks(
   user: UserRecord,
   now: Date,
   appUrl: string,
   graceSeconds = 3600
 ): Promise<{ sent: boolean }> {
   const prefs = user.notificationPreferences
-  if (!prefs.taskReminders) return { sent: false }
+  if (prefs.endOfDayTaskReminderEnabled === false || !prefs.taskReminders) {
+    return { sent: false }
+  }
 
   const tz    = user.timezone
   const today = dateInTimezone(now, tz)
 
-  const targetUtc = localTimeToUtc(today, '19:00', tz)
+  const targetUtc = localTimeToUtc(
+    today,
+    resolveEndOfDayTaskReminderTime(prefs.endOfDayTaskReminderTime),
+    tz,
+  )
   if (!targetUtc) return { sent: false }
 
   if (!isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: false }
@@ -1482,8 +1601,8 @@ async function processTomorrowPreview(
 // Not sent if there is nothing to report.
 
 function resolveSummaryDeliveryTime(candidate: string | undefined): string {
-  if (!candidate) return '23:55'
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.trim()) ? candidate.trim() : '23:55'
+  if (!candidate) return '21:00'
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(candidate.trim()) ? candidate.trim() : '21:00'
 }
 
 export async function processDailySummary(

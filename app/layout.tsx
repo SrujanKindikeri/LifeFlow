@@ -1,5 +1,4 @@
 import type { Metadata, Viewport } from 'next'
-import Script from 'next/script'
 import './globals.css'
 import { ToastProvider } from '@/components/ui/Toast'
 import { ThemeProvider } from '@/components/providers/ThemeProvider'
@@ -98,15 +97,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" suppressHydrationWarning>
       <head>
         {/*
-          Inline theme initialisation script powered by next/script beforeInteractive:
-          Runs synchronously before React hydration, setting data-theme and data-night-shift
-          on <html>. Managed via Next.js <Script> with id="theme-init" to eliminate the
-          React 19 "Encountered a script tag while rendering React component" warning.
-          suppressHydrationWarning on <html> handles the attribute mismatch.
+          Synchronous theme initialisation script in <head> (Server Component):
+          Runs before first paint to set data-theme and data-night-shift on <html>,
+          preventing flash of wrong theme without client <Script> tag warnings.
         */}
-        <Script
+        <script
           id="theme-init"
-          strategy="beforeInteractive"
           dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
         />
       </head>

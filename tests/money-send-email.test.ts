@@ -22,6 +22,7 @@ import {
 import { resetRateLimitsForTests } from '@/lib/auth/rate-limit'
 import { POST as sendMoneySummaryEmailPost } from '@/app/api/money-records/send-email/route'
 import { POST as sendMoneyRecordEmailPost } from '@/app/api/money-records/[id]/send-email/route'
+import { POST as sendExpenseEmailPost } from '@/app/api/expenses/[id]/send-email/route'
 
 let mongod: MongoMemoryServer
 let userA: { id: string; lifeFlowId: string; name: string; email: string }
@@ -123,58 +124,36 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('Money Tracker — Automatic Verified-Account Send Email', () => {
-  it('renders Send Email button in MoneyRecordDetail and MoneyPageClient without manual recipient forms', () => {
+describe('Money Tracker — User-Controlled Send Email & Single-Transaction Preview', () => {
+  it('renders Send Email preview modal in MoneyRecordDetail and MoneyPageClient without auto-sending', () => {
     const detailSrc = fs.readFileSync(
       path.join(process.cwd(), 'components', 'money', 'MoneyRecordDetail.tsx'),
       'utf8',
     )
     expect(detailSrc).toContain('Send Email')
-    expect(detailSrc).not.toContain('SendMoneyEmailModal')
-    expect(detailSrc).not.toContain('recipientEmail')
+    expect(detailSrc).toContain('SendMoneyEmailModal')
 
     const pageSrc = fs.readFileSync(
       path.join(process.cwd(), 'components', 'money', 'MoneyPageClient.tsx'),
       'utf8',
     )
     expect(pageSrc).toContain('Send Email')
-    expect(pageSrc).toContain('/api/money-records/send-email')
-    expect(pageSrc).not.toContain('recipientEmail')
+    expect(pageSrc).toContain('SendMoneyEmailModal')
   })
 
-  it('sends Money Tracker summary & record reports to verified DB account email and ignores client-supplied recipientEmail', async () => {
+  it('sends ONLY the selected transaction details (without entire history) and supports recipient + includeNotes', async () => {
     mockRequireAuth.mockResolvedValue({ userId: userA.id, lifeFlowId: userA.lifeFlowId, name: userA.name })
-    const sendSpy = vi.fn().mockResolvedValue({ ok: true, messageId: '<money-auto-1@smtp.test>' })
+    const sendSpy = vi.fn().mockResolvedValue({ ok: true, messageId: '<money-single-1@smtp.test>' })
     setNotificationServiceForTesting({ send: sendSpy })
 
-    const summaryReq = new NextRequest('http://localhost/api/money-records/send-email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipientEmail: 'attacker@evil.test',
-        startDate: '2026-12-01',
-        endDate: '2026-12-10',
-        idempotencyKey: 'idem-summary-1',
-      }),
-    })
-    const summaryRes = await sendMoneySummaryEmailPost(summaryReq)
-    expect(summaryRes.status).toBe(200)
-    const summaryJson = await summaryRes.json()
-    expect(summaryJson.sent).toBe(true)
-    expect(sendSpy).toHaveBeenCalledTimes(1)
-    expect(sendSpy.mock.calls[0][0].to).toBe(userA.email)
-    expect(sendSpy.mock.calls[0][0].text).toContain('Date Range: 2026-12-01 to 2026-12-10')
-    expect(sendSpy.mock.calls[0][0].text).toContain('Income Summary: ₹5,000')
-    expect(sendSpy.mock.calls[0][0].text).toContain('Expense Summary: ₹1,200')
-    expect(sendSpy.mock.calls[0][0].text).toContain('Groceries')
+    await MoneyRecord.updateOne({ _id: recordId }, { $set: { note: 'Private flight note' } })
 
     const recordReq = new NextRequest(`http://localhost/api/money-records/${recordId}/send-email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        recipientEmail: 'attacker@evil.test',
-        startDate: '2026-12-01',
-        endDate: '2026-12-10',
+        recipientEmail: 'rohan@example.com',
+        includeNotes: false,
         idempotencyKey: 'idem-record-1',
       }),
     })
@@ -182,10 +161,47 @@ describe('Money Tracker — Automatic Verified-Account Send Email', () => {
     expect(recordRes.status).toBe(200)
     const recordJson = await recordRes.json()
     expect(recordJson.sent).toBe(true)
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(sendSpy.mock.calls[0][0].to).toBe('rohan@example.com')
+    expect(sendSpy.mock.calls[0][0].text).toContain('Trip advance')
+    expect(sendSpy.mock.calls[0][0].text).toContain('INR')
+    expect(sendSpy.mock.calls[0][0].text).toContain('2026-12-01')
+    expect(sendSpy.mock.calls[0][0].text).not.toContain('Groceries')
+    expect(sendSpy.mock.calls[0][0].text).not.toContain('Income Summary')
+    expect(sendSpy.mock.calls[0][0].text).not.toContain('Private flight note')
+
+    // When includeNotes: true, user-provided notes are included
+    const withNotesReq = new NextRequest(`http://localhost/api/money-records/${recordId}/send-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipientEmail: 'rohan@example.com',
+        includeNotes: true,
+        idempotencyKey: 'idem-record-notes-1',
+      }),
+    })
+    const withNotesRes = await sendMoneyRecordEmailPost(withNotesReq, { params: Promise.resolve({ id: recordId }) })
+    expect(withNotesRes.status).toBe(200)
     expect(sendSpy).toHaveBeenCalledTimes(2)
-    expect(sendSpy.mock.calls[1][0].to).toBe(userA.email)
-    expect(sendSpy.mock.calls[1][0].text).toContain('Focused Record (Money Lent): Rohan')
-    expect(sendSpy.mock.calls[1][0].text).toContain('Remaining: ₹1,000')
+    expect(sendSpy.mock.calls[1][0].text).toContain('Private flight note')
+
+    // Single Expense transaction email endpoint
+    const exp = await Expense.findOne({ userId: new mongoose.Types.ObjectId(userA.id), category: 'food' }).lean()
+    const expReq = new NextRequest(`http://localhost/api/expenses/${exp!._id}/send-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipientEmail: 'alice@money.test',
+        idempotencyKey: 'idem-exp-1',
+      }),
+    })
+    const expRes = await sendExpenseEmailPost(expReq, { params: Promise.resolve({ id: String(exp!._id) }) })
+    expect(expRes.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledTimes(3)
+    expect(sendSpy.mock.calls[2][0].text).toContain('Groceries')
+    expect(sendSpy.mock.calls[2][0].text).toContain('food')
+    expect(sendSpy.mock.calls[2][0].text).toContain('upi')
+    expect(sendSpy.mock.calls[2][0].text).not.toContain('Monthly stipend')
   })
 
   it('rejects users without a linked or verified email and never calls SMTP', async () => {

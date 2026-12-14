@@ -21,12 +21,17 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react'
+import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
 
 interface OpportunityDetail {
   _id: string
   companyName: string
   companyLogoUrl?: string
+  companyWebsite?: string
+  companyDescription?: string
+  industry?: string
+  openingsCount?: number | null
   title: string
   description: string
   responsibilities?: string[]
@@ -47,9 +52,11 @@ interface OpportunityDetail {
   selectionProcess: string[]
   applicationDeadline?: string | null
   driveDate?: string | null
+  applicationMethod?: 'external' | 'internal' | 'email'
   applicationUrl?: string
+  applicationEmail?: string
   contactInfo?: string
-  supportingDocuments?: { title: string; url: string }[]
+  supportingDocuments?: { id?: string; title?: string; name?: string; url: string; type?: string }[]
   announcements?: { id: string; title: string; message: string; createdAt: string; createdBy: string }[]
   status: string
 }
@@ -77,6 +84,12 @@ function isSafeHttpUrl(url?: string): boolean {
   }
 }
 
+function isSafeAssetUrl(url?: string): boolean {
+  if (!url) return false
+  if (url.startsWith('/api/academic/placement/files/')) return true
+  return isSafeHttpUrl(url)
+}
+
 export function OpportunityDetailsClient({
   placementId,
   isPreview,
@@ -97,6 +110,7 @@ export function OpportunityDetailsClient({
   const [application, setApplication] = useState<{ status: string; saved: boolean; appliedAt?: string | null } | null>(null)
   const [personalDrive, setPersonalDrive] = useState<{ _id: string; status: string } | null>(null)
   const [externalOpened, setExternalOpened] = useState(false)
+  const [externalConfirmOpen, setExternalConfirmOpen] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
 
   const loadDetails = useCallback(async () => {
@@ -168,10 +182,27 @@ export function OpportunityDetailsClient({
   const handleOpenExternalApply = () => {
     if (!opp) return
     if (isSafeHttpUrl(opp.applicationUrl)) {
-      window.open(opp.applicationUrl, '_blank', 'noopener,noreferrer')
+      setExternalConfirmOpen(true)
+    } else if (opp.applicationMethod === 'email' && opp.applicationEmail) {
+      window.location.href = `mailto:${encodeURIComponent(opp.applicationEmail)}?subject=${encodeURIComponent(`Application: ${opp.title}`)}`
       setExternalOpened(true)
     } else {
       void handleAction('apply')
+    }
+  }
+
+  const confirmAndLaunchExternalUrl = async () => {
+    if (!opp || !isSafeHttpUrl(opp.applicationUrl)) return
+    setBusyAction('track-click')
+    try {
+      await fetch(`/api/academic/placement/${opp._id}/track-click`, {
+        method: 'POST',
+      }).catch(() => null)
+      window.open(opp.applicationUrl, '_blank', 'noopener,noreferrer')
+      setExternalOpened(true)
+      setExternalConfirmOpen(false)
+    } finally {
+      setBusyAction(null)
     }
   }
 
@@ -225,7 +256,8 @@ export function OpportunityDetailsClient({
     )
   }
 
-  const isClosed = opp.status === 'closed' || (opp.applicationDeadline ? new Date(opp.applicationDeadline) < new Date() : false)
+  const isRemovedOrArchived = opp.status === 'archived' || opp.status === 'deleted'
+  const isClosed = isRemovedOrArchived || opp.status === 'closed' || (opp.applicationDeadline ? new Date(opp.applicationDeadline) < new Date() : false)
   const hasApplied = Boolean(application && !['not_applied', 'interested', 'withdrawn'].includes(application.status))
   const isSaved = Boolean(application?.saved)
   const hasExternalUrl = isSafeHttpUrl(opp.applicationUrl)
@@ -253,7 +285,16 @@ export function OpportunityDetailsClient({
           </div>
         )}
 
-        {isClosed && (
+        {isRemovedOrArchived && (
+          <div className="mb-4 flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>
+              This placement has been {opp.status === 'deleted' ? 'removed from active listings' : 'archived'}. Your historical application record is preserved below and in Drive Tracking.
+            </span>
+          </div>
+        )}
+
+        {!isRemovedOrArchived && isClosed && (
           <div className="mb-4 flex items-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             <span>Applications for this opportunity are closed or the deadline has passed.</span>
@@ -264,12 +305,12 @@ export function OpportunityDetailsClient({
         <div className="rounded-2xl border border-border/70 bg-card p-6 shadow-sm">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex items-start gap-4">
-              {isSafeHttpUrl(opp.companyLogoUrl) ? (
+              {isSafeAssetUrl(opp.companyLogoUrl) ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={opp.companyLogoUrl}
                   alt={opp.companyName}
-                  className="h-14 w-14 rounded-2xl border border-border/60 object-cover bg-white"
+                  className="h-14 w-14 rounded-2xl border border-border/60 object-contain bg-white p-1"
                 />
               ) : (
                 <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-lg font-bold text-primary">
@@ -519,29 +560,87 @@ export function OpportunityDetailsClient({
                   <p className="mt-2 text-xs text-muted-foreground">Contact: {opp.contactInfo}</p>
                 )}
                 {opp.supportingDocuments && opp.supportingDocuments.length > 0 && (
-                  <ul className="mt-2.5 space-y-1.5">
+                  <ul className="mt-2.5 space-y-2">
                     {opp.supportingDocuments.map((doc, idx) =>
-                      isSafeHttpUrl(doc.url) ? (
-                        <li key={idx}>
+                      isSafeAssetUrl(doc.url) ? (
+                        <li key={doc.id || idx} className="flex items-center justify-between gap-2">
                           <a
                             href={doc.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline truncate"
                           >
-                            {doc.title}
-                            <ExternalLink className="h-3 w-3" />
+                            {doc.name || doc.title || `Attachment ${idx + 1}`}
+                            <ExternalLink className="h-3 w-3 shrink-0" />
                           </a>
+                          {doc.url.startsWith('/api/academic/placement/files/') && (
+                            <a
+                              href={`${doc.url}?download=1`}
+                              className="text-[11px] font-medium text-muted-foreground hover:text-foreground shrink-0"
+                            >
+                              Download
+                            </a>
+                          )}
                         </li>
                       ) : null,
                     )}
                   </ul>
+                )}
+                {isSafeHttpUrl(opp.companyWebsite) && (
+                  <p className="mt-2.5 text-xs">
+                    <a
+                      href={opp.companyWebsite}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                    >
+                      Company Website <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </p>
                 )}
               </section>
             )}
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={externalConfirmOpen}
+        onClose={() => setExternalConfirmOpen(false)}
+        title={`Open External Application — ${opp.companyName}`}
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            You are leaving LifeFlow to visit the employer&apos;s external application portal for{' '}
+            <strong className="text-foreground">{opp.title}</strong>.
+          </p>
+          <div className="rounded-xl bg-muted/60 px-3 py-2 text-[11px] font-mono break-all text-foreground">
+            {opp.applicationUrl}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Opening this link records your visit for placement analytics, but does not automatically mark your application as submitted.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setExternalConfirmOpen(false)}
+              className="rounded-xl border border-border px-3.5 py-2 text-xs font-medium hover:bg-muted/60"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busyAction === 'track-click'}
+              onClick={() => void confirmAndLaunchExternalUrl()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {busyAction === 'track-click' ? 'Opening...' : 'Continue to External Portal'}
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

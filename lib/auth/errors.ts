@@ -27,6 +27,15 @@ export function handleApiAuthError(err: unknown): NextResponse {
         { status: 403 },
       )
     }
+    if (err.message === 'ConsentRequired') {
+      return NextResponse.json(
+        {
+          error: 'You must accept the current Terms & Conditions and Privacy Policy to continue.',
+          code: 'LEGAL_CONSENT_REQUIRED',
+        },
+        { status: 403 },
+      )
+    }
     if (err.message === 'UserNotFound') {
       return NextResponse.json({ error: 'Session invalid' }, { status: 401 })
     }

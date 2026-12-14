@@ -48,17 +48,24 @@ export interface LoginResponse {
 }
 
 export const authApi = {
-  login(email: string, password: string) {
+  login(email: string, password: string, rememberMe = false) {
     return apiRequest<LoginResponse>('/api/auth/login', {
       method: 'POST',
-      body: { email, password },
+      body: { email, password, rememberMe },
       skipAuthVerificationOn401: true,
     })
   },
-  signup(input: { name: string; email: string; password: string; confirmPassword: string }) {
-    return apiRequest<{ message: string; email?: string }>('/api/auth/signup', {
+  signup(input: {
+    name: string
+    email: string
+    password: string
+    confirmPassword: string
+    acceptLegal: boolean
+    signupSource?: 'android'
+  }) {
+    return apiRequest<{ message: string; email?: string; consentRecordId?: string }>('/api/auth/signup', {
       method: 'POST',
-      body: input,
+      body: { ...input, signupSource: input.signupSource ?? 'android' },
       skipAuthVerificationOn401: true,
     })
   },
@@ -221,6 +228,21 @@ export const moneyApi = {
   deleteTransaction(id: string) {
     return apiRequest<{ message?: string }>(`/api/expenses/${id}`, { method: 'DELETE' })
   },
+  sendTransactionEmail(
+    id: string,
+    payload: {
+      recipientEmail?: string
+      subject?: string
+      message?: string
+      includeNotes?: boolean
+      idempotencyKey?: string
+    },
+  ) {
+    return apiRequest<{ sent: boolean; deduplicated?: boolean; error?: string }>(`/api/expenses/${id}/send-email`, {
+      method: 'POST',
+      body: payload,
+    })
+  },
   listBudgets(month: string) {
     return apiRequest<{ budgets: BudgetSummary[]; month: string }>(`/api/budgets?month=${month}`, {
       method: 'GET',
@@ -305,10 +327,26 @@ export const activityApi = {
       { method: 'GET' },
     )
   },
-  sendHeartbeat(module: 'notes' | 'tasks' | 'habits' | 'projects' | 'expenses' | 'subscriptions', sessionId: string) {
+  sendHeartbeat(
+    module: 'notes' | 'tasks' | 'habits' | 'projects' | 'expenses' | 'subscriptions' | 'general',
+    sessionId: string,
+    syncStatus?: {
+      lastSyncAt?: string | null
+      pendingCount?: number
+      failedCount?: number
+      lastError?: string | null
+    },
+  ) {
     return apiRequest<void>('/api/module-heartbeat', {
       method: 'POST',
-      body: { module, sessionId, userActive: true, platform: 'android', appVersion: '1.0.0' },
+      body: {
+        module,
+        sessionId,
+        userActive: true,
+        platform: 'android',
+        appVersion: '1.0.0',
+        ...(syncStatus ? { syncStatus } : {}),
+      },
     })
   },
 }
@@ -337,9 +375,18 @@ export const notificationsApi = {
       method: 'DELETE',
     })
   },
-  history(page = 1, limit = 25) {
-    return apiRequest<{ history?: NotificationLogEntry[]; logs?: NotificationLogEntry[]; total: number }>(
-      `/api/notifications/history?page=${page}&limit=${limit}`,
+  history(page = 1, limit = 20, cursor?: string | null) {
+    const qs = new URLSearchParams({ limit: String(limit) })
+    if (cursor) qs.set('cursor', cursor)
+    else qs.set('page', String(page))
+    return apiRequest<{
+      history?: NotificationLogEntry[]
+      logs?: NotificationLogEntry[]
+      total: number
+      hasMore?: boolean
+      nextCursor?: string | null
+    }>(
+      `/api/notifications/history?${qs.toString()}`,
       { method: 'GET' },
     )
   },
@@ -691,6 +738,113 @@ export const aiAssistantApi = {
     return apiRequest<{ cleared: boolean; messages: AiChatMessageItem[] }>('/api/ai-assistant', {
       method: 'DELETE',
     })
+  },
+}
+
+export type MobileLearningModeId =
+  | 'learn_from_scratch'
+  | 'study_notes'
+  | 'explain_concepts'
+  | 'study_timetable'
+  | 'memory_techniques'
+  | 'practice_questions'
+  | 'exam_prep'
+  | 'find_weak_areas'
+  | 'active_recall'
+  | 'quick_revision'
+
+export type MobileWordLimitOption = 300 | 500 | 1000 | 2000 | 'unlimited'
+
+export interface MobileLearningSession {
+  _id: string
+  title: string
+  mode: MobileLearningModeId
+  topic: string
+  subject: string
+  difficulty: 'beginner' | 'intermediate' | 'advanced'
+  studyGoal: string
+  availableHoursPerDay: number | null
+  examDate: string | null
+  wordLimit: MobileWordLimitOption
+  sourceLabel: string | null
+  hasUploadedMaterial: boolean
+  messageCount?: number
+  messages?: Array<{
+    role: 'user' | 'assistant'
+    content: string
+    wordCount: number
+    truncated: boolean
+    groundedInUpload: boolean
+    createdAt: string
+  }>
+  quizState: {
+    activeQuestion: {
+      id: string
+      question: string
+      topicTag: string
+      difficulty: 'beginner' | 'intermediate' | 'advanced'
+    } | null
+    questionsAsked: number
+    correctCount: number
+    weakTopics: Array<{ topic: string; misses: number }>
+    strongTopics: string[]
+  }
+  lastActiveAt: string
+}
+
+export const aiLearningApi = {
+  getOverview(sessionId?: string) {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+    return apiRequest<{
+      wordLimitPreference: MobileWordLimitOption
+      subjects: Array<{ _id: string; name: string; code: string }>
+      sessions: MobileLearningSession[]
+      activeSession: MobileLearningSession | null
+      progress: {
+        totalSessions: number
+        totalQuestions: number
+        totalCorrect: number
+        accuracyPct: number | null
+        weakTopics: Array<{ topic: string; misses: number }>
+      }
+    }>(`/api/ai-assistant/learning${qs}`, { method: 'GET' })
+  },
+  postJson(body: Record<string, unknown>) {
+    return apiRequest<{
+      ok?: boolean
+      wordLimitPreference?: MobileWordLimitOption
+      session?: MobileLearningSession
+      evaluation?: { isCorrect: boolean; topicTag: string }
+    }>('/api/ai-assistant/learning', {
+      method: 'POST',
+      body,
+    })
+  },
+  postForm(formData: FormData) {
+    return apiMultipartUpload<{ session: MobileLearningSession }>(
+      '/api/ai-assistant/learning',
+      formData,
+    )
+  },
+  deleteSession(sessionId: string) {
+    return apiRequest<{ ok: boolean }>(
+      `/api/ai-assistant/learning?sessionId=${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    )
+  },
+  integrate(body: {
+    action: 'save_note' | 'create_task' | 'create_habit' | 'schedule_revision' | 'create_reminder'
+    confirmed: boolean
+    title: string
+    content: string
+    topic?: string
+    subject?: string
+    dueDate?: string
+  }) {
+    return apiRequest<{ ok: boolean; action: string; recordId: string; message: string }>(
+      '/api/ai-assistant/learning/integrate',
+      { method: 'POST', body },
+    )
   },
 }
 
@@ -1056,7 +1210,7 @@ export const academicApi = {
       method: 'GET',
     })
   },
-  placementAction(opportunityId: string, action: 'save' | 'unsave' | 'apply' | 'withdraw') {
+  placementAction(opportunityId: string, action: 'save' | 'unsave' | 'apply' | 'withdraw' | 'track') {
     return apiRequest<Record<string, unknown>>('/api/academic/placement', {
       method: 'POST',
       body: { opportunityId, action },
@@ -1099,5 +1253,91 @@ export const academicApi = {
   },
   downloadSignedDocument(signedPath: string) {
     return apiDownloadBase64(signedPath, undefined, false)
+  },
+}
+
+export interface MobileLegalDoc {
+  key: 'terms' | 'privacy' | 'cookies' | 'retention'
+  title: string
+  shortTitle: string
+  version: string
+  effectiveDate: string
+  draftNotice: string
+  summary: string
+  sections: Array<{
+    id: string
+    heading: string
+    paragraphs: string[]
+    bullets?: string[]
+  }>
+}
+
+export const legalApi = {
+  getDocuments(key?: 'terms' | 'privacy' | 'cookies' | 'retention') {
+    const qs = key ? `?key=${encodeURIComponent(key)}` : ''
+    return apiRequest<{
+      versions?: Record<string, string>
+      documents?: MobileLegalDoc[]
+      document?: MobileLegalDoc
+      versionHistory?: Array<{
+        docKey: string
+        version: string
+        effectiveDate: string
+        requiresReacceptance: boolean
+        changeSummary: string
+      }>
+    }>(`/api/legal/documents${qs}`, {
+      method: 'GET',
+      skipAuthVerificationOn401: true,
+    })
+  },
+  getConsent() {
+    return apiRequest<{
+      currentTermsVersion: string
+      currentPrivacyVersion: string
+      acceptedTermsVersion: string | null
+      acceptedPrivacyVersion: string | null
+      latestConsentAt: string | null
+      latestConsentId: string | null
+      needsReacceptance: boolean
+      consentHistory: Array<{
+        consentRecordId: string
+        termsVersion: string
+        privacyVersion: string
+        acceptedAt: string
+        consentStatus: string
+        signupSource: string
+        eventType: string
+      }>
+    }>('/api/legal/consent', { method: 'GET' })
+  },
+  acceptConsent() {
+    return apiRequest<{ ok: boolean; consentRecordId: string; needsReacceptance: boolean }>(
+      '/api/legal/consent',
+      {
+        method: 'POST',
+        body: { acceptLegal: true, signupSource: 'android' },
+      },
+    )
+  },
+  getAdminConsent() {
+    return adminApiRequest<{
+      currentTermsVersion: string
+      currentPrivacyVersion: string
+      acceptedTermsVersion: string | null
+      acceptedPrivacyVersion: string | null
+      latestConsentAt: string | null
+      latestConsentId: string | null
+      needsReacceptance: boolean
+    }>('/api/admin/legal/consent', { method: 'GET' })
+  },
+  acceptAdminConsent() {
+    return adminApiRequest<{ ok: boolean; consentRecordId: string; needsReacceptance: boolean }>(
+      '/api/admin/legal/consent',
+      {
+        method: 'POST',
+        body: { acceptLegal: true, signupSource: 'android' },
+      },
+    )
   },
 }

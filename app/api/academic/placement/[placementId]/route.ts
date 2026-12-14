@@ -51,14 +51,47 @@ export async function GET(
     const unverified = await requireVerifiedAcademicProfile(auth.userId)
     if (unverified) return unverified
 
-    const opp = await PlacementOpportunity.findById(placementId).lean()
-    if (!opp || !['published', 'closed'].includes(opp.status)) {
+    const opp = await PlacementOpportunity.findOneAndUpdate(
+      { _id: placementId, status: { $in: ['published', 'closed'] } },
+      { $inc: { viewCount: 1 } },
+      { returnDocument: 'after' },
+    ).lean()
+    if (!opp) {
+      const anyOpp = await PlacementOpportunity.findById(placementId).lean()
+      if (anyOpp && ['archived', 'deleted'].includes(anyOpp.status)) {
+        const existingApp = await PlacementApplication.findOne({
+          userId: auth.userId,
+          opportunityId: anyOpp._id,
+          status: { $ne: 'not_applied' },
+        }).lean()
+        if (existingApp) {
+          return NextResponse.json({
+            opportunity: serializeDoc(anyOpp),
+            eligibility: { status: 'eligible', reasons: ['Historical application record'] },
+            application: serializeDoc(existingApp),
+            personalDrive: null,
+            isRemovedOrArchived: true,
+          })
+        }
+      }
       return NextResponse.json({ error: 'Placement opportunity not found' }, { status: 404 })
     }
 
     const [studentProfile, app, personalDrive] = await Promise.all([
       buildStudentEligibilityProfile(auth.userId),
-      PlacementApplication.findOne({ userId: auth.userId, opportunityId: opp._id }).lean(),
+      PlacementApplication.findOneAndUpdate(
+        { userId: auth.userId, opportunityId: opp._id },
+        {
+          $set: { viewedAt: new Date() },
+          $setOnInsert: {
+            lifeFlowId: auth.lifeFlowId,
+            status: 'not_applied',
+            saved: false,
+            history: [],
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      ).lean(),
       PersonalPlacementDrive.findOne({ userId: auth.userId, sourceOpportunityId: opp._id }).lean(),
     ])
 

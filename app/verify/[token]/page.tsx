@@ -52,8 +52,11 @@ export const metadata: Metadata = {
 
 export interface VerificationPageData {
   requestId:            string
+  requestReference:     string
   expiresAt:            string
+  expiresAtDisplay:     string
   studentName:          string
+  lifeFlowId:           string
   universityName:       string
   degree:               string
   department:           string
@@ -136,6 +139,7 @@ async function loadVerificationData(
 
   let profile: {
     fullName:               string
+    lifeFlowId?:            string
     universityName:         string
     degree:                 string
     department:             string
@@ -148,9 +152,10 @@ async function loadVerificationData(
 
   try {
     profile = await AcademicProfile.findById(verRequest.profileId)
-      .select('fullName universityName degree department enrollmentNumber admissionYear expectedGraduationYear currentSemester userId')
+      .select('fullName lifeFlowId universityName degree department enrollmentNumber admissionYear expectedGraduationYear currentSemester userId')
       .lean<{
         fullName:               string
+        lifeFlowId?:            string
         universityName:         string
         degree:                 string
         department:             string
@@ -197,10 +202,20 @@ async function loadVerificationData(
     currentProfileValues[field] = (profile as Record<string, unknown>)[field] ?? null
   }
 
+  const expiresAtDisplay =
+    new Intl.DateTimeFormat('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Asia/Kolkata',
+    }).format(tokenDoc.expiresAt) + ' IST'
+
   return {
     requestId:            String(verRequest._id),
+    requestReference:     `REQ-${String(verRequest._id).slice(-6).toUpperCase()}`,
     expiresAt:            tokenDoc.expiresAt.toISOString(),
+    expiresAtDisplay,
     studentName,
+    lifeFlowId:           profile.lifeFlowId ?? '',
     universityName:       profile.universityName,
     degree:               profile.degree,
     department:           profile.department,
@@ -225,7 +240,7 @@ export default async function VerifyTokenPage({
   return (
     <div
       className="min-h-screen flex flex-col items-center justify-start px-4 py-10"
-      style={{ background: 'var(--bg-base, #F4F5FA)' }}
+      style={{ background: '#FFFFFF' }}
     >
       {/* ── Brand header ───────────────────────────────────────────────── */}
       <header className="mb-8 flex flex-col items-center gap-2">
@@ -259,10 +274,10 @@ export default async function VerifyTokenPage({
       <main
         className="w-full rounded-2xl overflow-hidden"
         style={{
-          maxWidth: 600,
-          background: 'rgba(255,255,255,0.92)',
-          border: '1px solid rgba(0,0,0,0.08)',
-          boxShadow: '0 4px 24px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04)',
+          maxWidth: 620,
+          background: '#FFFFFF',
+          border: '1px solid #E5E7EB',
+          boxShadow: '0 4px 20px rgba(15, 23, 42, 0.06)',
         }}
       >
         {data
@@ -305,7 +320,7 @@ function TokenExpiredPage() {
       </div>
 
       <p style={{ fontSize: 12, color: '#9ca3af', margin: 0, maxWidth: 360, lineHeight: 1.6 }}>
-        Academic verification links expire after 24 hours for your security.
+        Academic verification links are single-use and time-limited (default 6 hours) for your security.
       </p>
     </div>
   )

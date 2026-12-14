@@ -33,6 +33,7 @@ export interface IPlacementApplication extends Document {
   adminRemarks?: string
   linkedCalendarEventId?: string | null
   history: IApplicationHistoryEntry[]
+  viewedAt?: Date | null
   appliedAt?: Date | null
   createdAt: Date
   updatedAt: Date
@@ -81,6 +82,7 @@ const PlacementApplicationSchema = new Schema<IPlacementApplication>(
       ],
       default: [],
     },
+    viewedAt: { type: Date, default: null },
     appliedAt: { type: Date, default: null },
   },
   { timestamps: true },

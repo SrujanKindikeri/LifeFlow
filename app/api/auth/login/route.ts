@@ -5,6 +5,7 @@ import {
   getSession,
   initializeAuthenticatedSession,
   isMobileClientRequest,
+  saveSessionWithPolicy,
   sealSessionData,
   setPendingTwoFactorSession,
 } from '@/lib/session'
@@ -33,6 +34,7 @@ async function issueMandatoryLoginOtpChallenge(params: {
   accountType: 'user' | 'admin'
   name: string
   email: string
+  rememberMe?: boolean
   req: NextRequest
 }): Promise<NextResponse> {
   const { userId, accountType, name, email, req } = params
@@ -106,6 +108,7 @@ async function issueMandatoryLoginOtpChallenge(params: {
   setPendingTwoFactorSession(session, userId, now.getTime(), {
     challengeId,
     accountType,
+    rememberMe: Boolean(params.rememberMe),
   })
   await session.save()
 
@@ -168,6 +171,7 @@ export async function POST(req: NextRequest) {
       normalizedEmail = parsed.data.email.toLowerCase()
       password = parsed.data.password
     }
+    const rememberMe = Boolean(body?.rememberMe === true)
 
     // ── Rate limiting by IP and account ──────────────────────────────────────
     const rateResult = checkLoginLimit(ip, normalizedEmail)
@@ -274,6 +278,7 @@ export async function POST(req: NextRequest) {
           accountType: 'admin',
           name: adminCandidate.name,
           email: adminCandidate.email,
+          rememberMe,
           req,
         })
       }
@@ -385,6 +390,7 @@ export async function POST(req: NextRequest) {
         accountType: 'user',
         name: user.name,
         email: user.email,
+        rememberMe,
         req,
       })
     }
@@ -395,8 +401,9 @@ export async function POST(req: NextRequest) {
       name: user.name,
       email: user.email,
       emailVerified: true,
+      rememberMe,
     })
-    await session.save()
+    await saveSessionWithPolicy(session, req.headers)
 
     void recordSecurityEvent({
       userId: user._id.toString(),

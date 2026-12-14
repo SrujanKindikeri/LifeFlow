@@ -30,6 +30,7 @@ import AcademicScreen from '../app/academic'
 import VaultScreen from '../app/vault'
 import AssistantScreen from '../app/assistant'
 import CommandCenterScreen from '../app/command-center'
+import LegalScreen from '../app/legal'
 
 import { AppProviders, useAppTheme, useAuthSync } from './providers/AppProviders'
 import { FloatingAssistant } from './components/FloatingAssistant'
@@ -49,6 +50,7 @@ type NavRootParamList = {
   Vault: undefined
   Assistant: undefined
   CommandCenter: undefined
+  Legal: { docKey?: 'terms' | 'privacy' | 'cookies' | 'retention' } | undefined
 }
 
 const RootStack = createNativeStackNavigator<NavRootParamList>()
@@ -284,6 +286,11 @@ function RootNavigationGate() {
           ) : (
             <RootStack.Screen name="Auth" component={AuthNavigator} />
           )}
+          <RootStack.Screen
+            name="Legal"
+            component={LegalScreen}
+            options={{ presentation: 'modal', headerShown: false }}
+          />
         </RootStack.Navigator>
       </NavigationContainer>
       {status === 'authenticated' ? <FloatingAssistant /> : null}

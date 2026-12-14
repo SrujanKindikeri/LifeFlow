@@ -2,7 +2,7 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type PlacementWorkMode = 'onsite' | 'hybrid' | 'remote'
 export type PlacementEmploymentType = 'full_time' | 'internship' | 'intern_to_fte' | 'part_time' | 'contract'
-export type PlacementOpportunityStatus = 'draft' | 'scheduled' | 'published' | 'closed' | 'archived'
+export type PlacementOpportunityStatus = 'draft' | 'scheduled' | 'published' | 'closed' | 'archived' | 'deleted'
 
 export interface IPlacementAnnouncement {
   id: string
@@ -46,12 +46,26 @@ export interface IPlacementOpportunity extends Document {
   applicationOpenAt?: Date | null
   applicationDeadline?: Date | null
   driveDate?: Date | null
+  applicationMethod: 'external' | 'internal' | 'email'
   applicationUrl?: string
+  applicationEmail?: string
   internalApplyEnabled: boolean
+  companyWebsite?: string
+  companyDescription?: string
+  industry?: string
+  openingsCount?: number | null
+  viewCount: number
+  applyClickCount: number
   contactInfo?: string
   supportingDocuments: IPlacementSupportingDoc[]
   announcements: IPlacementAnnouncement[]
   status: PlacementOpportunityStatus
+  previousStatus?: 'draft' | 'scheduled' | 'published' | 'closed' | null
+  archivedAt?: Date | null
+  archivedByAdminId?: string
+  deletedAt?: Date | null
+  deletedByAdminId?: string
+  deletionReason?: string
   publishedAt?: Date | null
   createdByAdminId: string
   updatedByAdminId?: string
@@ -91,8 +105,20 @@ const PlacementOpportunitySchema = new Schema<IPlacementOpportunity>(
     applicationOpenAt: { type: Date, default: null },
     applicationDeadline: { type: Date, default: null, index: true },
     driveDate: { type: Date, default: null },
+    applicationMethod: {
+      type: String,
+      enum: ['external', 'internal', 'email'],
+      default: 'internal',
+    },
     applicationUrl: { type: String, trim: true, maxlength: 500 },
+    applicationEmail: { type: String, trim: true, maxlength: 200 },
     internalApplyEnabled: { type: Boolean, default: true },
+    companyWebsite: { type: String, trim: true, maxlength: 300 },
+    companyDescription: { type: String, trim: true, maxlength: 2000 },
+    industry: { type: String, trim: true, maxlength: 120 },
+    openingsCount: { type: Number, min: 1, default: null },
+    viewCount: { type: Number, default: 0, min: 0 },
+    applyClickCount: { type: Number, default: 0, min: 0 },
     contactInfo: { type: String, trim: true, maxlength: 300 },
     supportingDocuments: {
       type: [
@@ -124,10 +150,20 @@ const PlacementOpportunitySchema = new Schema<IPlacementOpportunity>(
     },
     status: {
       type: String,
-      enum: ['draft', 'scheduled', 'published', 'closed', 'archived'],
+      enum: ['draft', 'scheduled', 'published', 'closed', 'archived', 'deleted'],
       default: 'draft',
       index: true,
     },
+    previousStatus: {
+      type: String,
+      enum: ['draft', 'scheduled', 'published', 'closed'],
+      default: null,
+    },
+    archivedAt: { type: Date, default: null },
+    archivedByAdminId: { type: String },
+    deletedAt: { type: Date, default: null },
+    deletedByAdminId: { type: String },
+    deletionReason: { type: String, trim: true, maxlength: 500 },
     publishedAt: { type: Date, default: null },
     createdByAdminId: { type: String, required: true },
     updatedByAdminId: { type: String },

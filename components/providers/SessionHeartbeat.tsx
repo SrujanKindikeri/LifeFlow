@@ -21,13 +21,24 @@ const PATH_TO_MODULE: Array<[string, ModuleName]> = [
   ['/app/subscriptions', 'subscriptions'],
 ]
 
-function resolveModule(pathname: string): ModuleName | null {
+function resolveModule(pathname: string): ModuleName | 'general' {
   for (const [prefix, mod] of PATH_TO_MODULE) {
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
       return mod
     }
   }
-  return null
+  return 'general'
+}
+
+function detectClientPlatform(): { platform: 'web' | 'desktop'; appVersion: string | null } {
+  if (typeof window === 'undefined') return { platform: 'web', appVersion: null }
+  const ua = navigator.userAgent || ''
+  const deskMatch = ua.match(/LifeFlowDesktop\/([0-9.]+)/i)
+  const hasDeskBridge = Boolean((window as unknown as Record<string, unknown>).lifeflowDesktop)
+  if (deskMatch || hasDeskBridge) {
+    return { platform: 'desktop', appVersion: deskMatch?.[1] ?? null }
+  }
+  return { platform: 'web', appVersion: null }
 }
 
 function getOrCreateTabSessionId(): string | null {
@@ -71,20 +82,23 @@ export function SessionHeartbeat() {
   }, [])
 
   useEffect(() => {
-    if (!moduleName || revokedRef.current) return
+    if (!pathname.startsWith('/app') || revokedRef.current) return
     const sessionId = getOrCreateTabSessionId()
     if (!sessionId) return
     const activeSessionId: string = sessionId
 
     let cancelled = false
+    let inFlight = false
     const controller = new AbortController()
 
     async function sendHeartbeat() {
-      if (cancelled || revokedRef.current) return
+      if (cancelled || revokedRef.current || inFlight) return
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
 
+      inFlight = true
       const userActive = Date.now() - lastInteractionAtRef.current <= ACTIVE_INTERACTION_WINDOW_MS
+      const client = detectClientPlatform()
 
       try {
         const res = await fetch('/api/module-heartbeat', {
@@ -92,7 +106,14 @@ export function SessionHeartbeat() {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
           signal: controller.signal,
-          body: JSON.stringify({ module: moduleName, sessionId: activeSessionId, userActive }),
+          body: JSON.stringify({
+            module: moduleName,
+            currentRoute: pathname,
+            sessionId: activeSessionId,
+            userActive,
+            platform: client.platform,
+            appVersion: client.appVersion,
+          }),
         })
 
         if (res.status === 410 && !revokedRef.current) {
@@ -117,6 +138,8 @@ export function SessionHeartbeat() {
         }
       } catch {
         // Non-fatal network error or abort — retry on next interval
+      } finally {
+        inFlight = false
       }
     }
 
@@ -133,7 +156,7 @@ export function SessionHeartbeat() {
         intervalRef.current = null
       }
     }
-  }, [moduleName, warning])
+  }, [moduleName, pathname, warning])
 
   return null
 }

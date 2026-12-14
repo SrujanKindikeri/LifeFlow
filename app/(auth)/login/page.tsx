@@ -10,6 +10,7 @@ import { Mail, Lock, Eye, EyeOff, ShieldCheck, KeyRound } from 'lucide-react'
 import { loginSchema, type LoginInput } from '@/lib/validations'
 import { GlassInput } from '@/components/ui/GlassInput'
 import { GlassButton } from '@/components/ui/GlassButton'
+import { LegalFooter } from '@/components/legal/LegalFooter'
 import { OtpInput } from '@/components/ui/OtpInput'
 import { useToast } from '@/components/ui/Toast'
 
@@ -109,6 +110,7 @@ function LoginPageContent() {
 
   const { register, handleSubmit, formState: { errors } } = useForm<LoginInput>({
     resolver: zodResolver(loginSchema),
+    defaultValues: { rememberMe: false },
   })
 
   // ── Step 1: credentials ────────────────────────────────────────────────────
@@ -467,7 +469,15 @@ function LoginPageContent() {
                   {...register('password')}
                 />
 
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label className="flex items-center gap-2 text-[12.5px] cursor-pointer select-none" style={{ color: 'var(--text-muted)' }}>
+                    <input
+                      type="checkbox"
+                      className="rounded border-gray-300"
+                      {...register('rememberMe')}
+                    />
+                    <span>Keep me signed in</span>
+                  </label>
                   <Link
                     href="/forgot-password"
                     className="text-[12px] font-medium transition-colors"
@@ -887,6 +897,7 @@ function LoginPageContent() {
           )}
         </AnimatePresence>
       </div>
+      <LegalFooter className="mt-5" />
     </motion.div>
   )
 }

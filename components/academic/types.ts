@@ -6,7 +6,8 @@ export type AcademicModuleKey =
   | 'exams'
   | 'gpa'
   | 'study'
-  | 'career'
+  | 'jobs'
+  | 'drive_tracking'
   | 'flashcards'
   | 'profile'
 
@@ -264,6 +265,8 @@ export interface AcademicProfileItem {
   gradingSystem: 'cgpa_10' | 'cgpa_4' | 'percentage' | 'letter_grade' | 'custom'
   maxGpaScale: number
   verificationStatus?: 'not_submitted' | 'pending' | 'pending_verification' | 'under_review' | 'changes_requested' | 'resubmitted' | 'verified' | 'rejected'
+  profileLocked?: boolean
+  profileLockReason?: string | null
   submissionVersion?: number
   verifiedVersion?: number | null
   submittedAt?: string | null
@@ -271,6 +274,15 @@ export interface AcademicProfileItem {
   verificationStatusUpdatedAt?: string | null
   verificationReason?: string | null
   correctionsRequired?: string | null
+  reuploadRequest?: {
+    mode: 'full' | 'selected'
+    reason: string
+    requiredDocuments: string[]
+    requiredDocKeys: string[]
+    requestedAt: string
+    requestedByAdminName: string
+    fulfilledAt?: string | null
+  } | null
   correctionItems?: Array<{
     field: string
     label: string

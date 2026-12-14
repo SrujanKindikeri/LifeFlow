@@ -16,6 +16,7 @@ import {
 import { detectVaultPlatform, recordVaultAccess } from '@/lib/vault/service'
 import { readEncryptedVaultBlob, writeEncryptedVaultBlob } from '@/lib/vault/storage'
 import { sniffVerificationMimeType } from '@/lib/academic/verification-file-sniff'
+import { assertStudentUploadAllowed } from '@/lib/academic/submission-lock'
 import AcademicProfile, { type AcademicDocType } from '@/models/AcademicProfile'
 import VaultDocument from '@/models/VaultDocument'
 import VaultFolder from '@/models/VaultFolder'
@@ -165,6 +166,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const profile = await AcademicProfile.findOne({ userId: auth.userId })
     if (!profile) {
       return NextResponse.json({ error: 'Create your Academic Profile before uploading documents.' }, { status: 404 })
+    }
+    const lock = await assertStudentUploadAllowed(profile)
+    if (!lock.allowed) {
+      return NextResponse.json({ error: lock.reason, code: 'SUBMISSION_LOCKED' }, { status: 403 })
     }
 
     const buffer = Buffer.from(await file.arrayBuffer())

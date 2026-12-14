@@ -93,10 +93,10 @@ export async function POST(
       { $set: { revoked: true } },
     )
 
-    // Mark request as expired
+    // Mark request as revoked
     await VerificationRequest.updateOne(
       { _id: verRequest._id },
-      { $set: { status: 'expired', expiredAt: new Date() } },
+      { $set: { status: 'revoked', revokedAt: new Date() } },
     )
 
     // Audit log

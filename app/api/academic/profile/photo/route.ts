@@ -23,6 +23,7 @@ import {
   readEncryptedVaultBlob,
   writeEncryptedVaultBlob,
 } from '@/lib/vault/storage'
+import { isProfileLocked } from '@/lib/academic/submission-lock'
 import AcademicProfile from '@/models/AcademicProfile'
 import VaultDocument from '@/models/VaultDocument'
 import VaultFolder from '@/models/VaultFolder'
@@ -157,13 +158,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (!profile) {
       return NextResponse.json({ error: 'Academic profile not found.' }, { status: 404 })
     }
+    if (isProfileLocked(profile)) {
+      return NextResponse.json(
+        { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+        { status: 403 },
+      )
+    }
 
     const folder = await getOrCreatePhotoFolder(auth.userId, auth.lifeFlowId)
     const dek = generateDocumentDek()
     const encryptedEnvelope = encryptVaultBuffer(buffer, dek)
     const wrappedDek = wrapDocumentDek(dek)
     const checksumSha256 = crypto.createHash('sha256').update(buffer).digest('hex')
-    const storageKey = `vault/${auth.userId}/academic-photo/${crypto.randomUUID()}.enc`
+    const storageKey = `academic-photo-${crypto.randomUUID()}`
 
     const storageProvider = await writeEncryptedVaultBlob({
       userId: auth.userId,
@@ -202,23 +209,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
     ]
 
-    if (profile.verificationStatus === 'verified') {
-      profile.verificationStatus = 'pending'
-      profile.verifiedVersion = null
-      profile.verificationHistory = [
-        ...(profile.verificationHistory ?? []),
-        {
-          status: 'pending',
-          previousStatus: 'verified',
-          profileVersion: profile.submissionVersion ?? 1,
-          actionByRole: 'student',
-          actorId: auth.userId,
-          actorName: profile.fullName,
-          reason: 'Profile photograph updated; re-verification required',
-          at: now,
-        },
-      ]
-    }
     profile.serverRevision += 1
     await profile.save()
 
@@ -239,6 +229,32 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
       { status: 201 },
     )
+  } catch (err) {
+    return handleApiAuthError(err)
+  }
+}
+
+export async function DELETE(): Promise<NextResponse> {
+  try {
+    const auth = await requireAuth()
+    await connectDB()
+
+    const profile = await AcademicProfile.findOne({ userId: auth.userId })
+    if (!profile) {
+      return NextResponse.json({ error: 'Academic profile not found.' }, { status: 404 })
+    }
+    if (isProfileLocked(profile)) {
+      return NextResponse.json(
+        { error: 'Your academic profile is locked. Changes require administrator approval.', code: 'PROFILE_LOCKED' },
+        { status: 403 },
+      )
+    }
+
+    profile.profilePhotoDocId = null
+    profile.serverRevision += 1
+    await profile.save()
+
+    return NextResponse.json({ ok: true, profilePhotoDocId: null })
   } catch (err) {
     return handleApiAuthError(err)
   }
