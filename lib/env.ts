@@ -92,6 +92,24 @@ const PUBLIC_VARS = [
  *
  * @throws {Error} with a clear list of missing/invalid variables.
  */
+export function getSessionSecret(): string {
+  if (typeof window !== 'undefined') {
+    throw new Error('[LifeFlow] getSessionSecret() must only be called on the server.')
+  }
+  const secret = process.env.SESSION_SECRET?.trim() ?? ''
+  if (!secret) {
+    throw new Error(
+      '[LifeFlow] Missing required environment variable:\n  - SESSION_SECRET\n\nCopy .env.example to .env.local and fill in the values.',
+    )
+  }
+  if (secret.length < 32) {
+    throw new Error(
+      '[LifeFlow] SESSION_SECRET must be at least 32 characters long.\nGenerate a secure value with: openssl rand -base64 32',
+    )
+  }
+  return secret
+}
+
 export function getServerEnv() {
   // Guard: only valid on the server
   if (typeof window !== 'undefined') {

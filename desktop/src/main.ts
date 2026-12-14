@@ -44,6 +44,7 @@ import {
 } from './security'
 import { DesktopSqliteStore } from './sqliteStore'
 import {
+  checkBackendHealth,
   findStandaloneDir,
   startStandaloneNextServer,
   type StandaloneServerHandle,
@@ -56,6 +57,59 @@ const ALLOWED_PERMISSIONS = new Set([
   'clipboard-sanitized-write',
   'notifications',
 ])
+
+const MAX_DESKTOP_LOG_BYTES = 2 * 1024 * 1024
+
+function sanitizeLogUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl)
+    return `${u.origin}${u.pathname}`
+  } catch {
+    return rawUrl.split('?')[0] || rawUrl
+  }
+}
+
+function writeDesktopLog(
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  meta?: Record<string, unknown>,
+): void {
+  try {
+    const logsDir = path.join(app.getPath('userData'), 'logs')
+    fs.mkdirSync(logsDir, { recursive: true })
+    const logPath = path.join(logsDir, 'desktop.log')
+    try {
+      if (fs.existsSync(logPath) && fs.statSync(logPath).size > MAX_DESKTOP_LOG_BYTES) {
+        const oldPath = path.join(logsDir, 'desktop.old.log')
+        if (fs.existsSync(oldPath)) fs.rmSync(oldPath, { force: true })
+        fs.renameSync(logPath, oldPath)
+      }
+    } catch {
+      // ignore rotation failure
+    }
+    const entry = JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level,
+      message,
+      ...(meta ? { meta } : {}),
+    })
+    fs.appendFileSync(logPath, entry + '\n', 'utf8')
+  } catch {
+    // Never throw from logger
+  }
+}
+
+process.on('uncaughtException', (err) => {
+  writeDesktopLog('error', 'Main process uncaughtException', {
+    error: err instanceof Error ? err.message : String(err),
+  })
+})
+
+process.on('unhandledRejection', (reason) => {
+  writeDesktopLog('error', 'Main process unhandledRejection', {
+    error: reason instanceof Error ? reason.message : String(reason),
+  })
+})
 
 let mainWindow: BrowserWindow | null = null
 let activeConfig: ResolvedDesktopConfig | null = null
@@ -172,6 +226,27 @@ function setupSessionSecurityAndDownloads(uiOrigin: string): void {
       if (state === 'interrupted' || state === 'cancelled') {
         console.warn(`[LifeFlow Desktop] Download ${state}: ${item.getFilename()}`)
       }
+    })
+  })
+
+  persistentSession.webRequest.onCompleted((details) => {
+    if (details.statusCode >= 500) {
+      writeDesktopLog('error', 'HTTP 5xx response', {
+        statusCode: details.statusCode,
+        method: details.method,
+        url: sanitizeLogUrl(details.url),
+        resourceType: details.resourceType,
+      })
+    }
+  })
+
+  persistentSession.webRequest.onErrorOccurred((details) => {
+    if (details.error === 'net::ERR_ABORTED') return
+    writeDesktopLog('error', 'Network request failed', {
+      error: details.error,
+      method: details.method,
+      url: sanitizeLogUrl(details.url),
+      resourceType: details.resourceType,
     })
   })
 
@@ -500,12 +575,18 @@ async function checkForUpdates(manual: boolean): Promise<DesktopUpdateState> {
   return updateState
 }
 
-function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWindow {
+function createMainWindow(
+  targetUrl: string,
+  allowedOrigin: string,
+  options?: { deferLoad?: boolean },
+): BrowserWindow {
   const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png'
   const iconPath = resolveAssetPath(iconFile)
   const preloadPath = path.join(__dirname, 'preload.js')
   const offlinePath = resolveAssetPath('offline.html')
   const offlineFileUrl = getOfflineHtmlFileUrl(offlinePath)
+  const loadingPath = resolveAssetPath('loading.html')
+  const loadingFileUrl = getOfflineHtmlFileUrl(loadingPath)
 
   const win = new BrowserWindow({
     width: 1280,
@@ -528,7 +609,7 @@ function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWind
   })
 
   win.webContents.on('will-navigate', (event, navUrl) => {
-    if (isOfflinePageUrl(navUrl, offlineFileUrl)) {
+    if (isOfflinePageUrl(navUrl, offlineFileUrl) || isOfflinePageUrl(navUrl, loadingFileUrl)) {
       return
     }
 
@@ -558,17 +639,46 @@ function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWind
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame) return
       if (errorCode === -3) return
-      if (validatedURL && isOfflinePageUrl(validatedURL, offlineFileUrl)) return
+      if (
+        validatedURL &&
+        (isOfflinePageUrl(validatedURL, offlineFileUrl) ||
+          isOfflinePageUrl(validatedURL, loadingFileUrl))
+      ) {
+        return
+      }
 
       const failedUrl =
         validatedURL && validatedURL.startsWith('http') ? validatedURL : targetUrl
+      writeDesktopLog('error', 'Renderer did-fail-load', {
+        url: sanitizeLogUrl(failedUrl),
+        errorCode,
+        errorDescription,
+      })
       loadOfflineScreen(win, offlinePath, failedUrl, errorCode, errorDescription)
     },
   )
 
+  win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    // 2 = warning, 3 = error in Electron console-message
+    if (level >= 2) {
+      writeDesktopLog(level >= 3 ? 'error' : 'warn', 'Renderer console message', {
+        message: String(message).slice(0, 500),
+        line,
+        source: sanitizeLogUrl(String(sourceId || '')),
+      })
+    }
+  })
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    writeDesktopLog('error', 'Renderer process gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    })
+  })
+
   win.webContents.on('did-finish-load', () => {
     const currentUrl = win.webContents.getURL()
-    if (!isOfflinePageUrl(currentUrl, offlineFileUrl)) {
+    if (!isOfflinePageUrl(currentUrl, offlineFileUrl) && !isOfflinePageUrl(currentUrl, loadingFileUrl)) {
       lastFailedTargetUrl = null
     }
   })
@@ -586,7 +696,11 @@ function createMainWindow(targetUrl: string, allowedOrigin: string): BrowserWind
     }
   })
 
-  navigateToTarget(win, targetUrl)
+  if (options?.deferLoad && fs.existsSync(loadingPath)) {
+    void win.loadFile(loadingPath, { query: { target: targetUrl } })
+  } else {
+    navigateToTarget(win, targetUrl)
+  }
   return win
 }
 
@@ -752,7 +866,13 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
   })
   await controlServer.start()
 
-  if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
+  const shouldUseLocalStandalone =
+    Boolean(standaloneDir) &&
+    process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1' &&
+    (!app.isPackaged || process.env.LIFEFLOW_FORCE_LOCAL_BACKEND === '1') &&
+    (config.isLoopback || process.env.LIFEFLOW_FORCE_LOCAL_BACKEND === '1')
+
+  if (shouldUseLocalStandalone) {
     standaloneServer = await startLocalBackend(runtimeSettings.lanModeEnabled)
     syncWorker.start(30_000)
     startDesktopReminderTicker()
@@ -765,6 +885,12 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       allowedOrigin: standaloneServer.uiOrigin,
     }
   }
+
+  syncWorker.start(30_000)
+  startDesktopReminderTicker()
+  setTimeout(() => {
+    if (syncWorker) void syncWorker.syncNow()
+  }, 1_500)
 
   return {
     targetUrl: config.appUrl,
@@ -903,17 +1029,50 @@ if (!gotSingleInstanceLock) {
       isPackaged: app.isPackaged,
       userDataDir: app.getPath('userData'),
     })
+    activeUiUrl = activeConfig.appUrl
+    activeUiOrigin = activeConfig.appOrigin
     console.info(
       `[LifeFlow Desktop] Target backend: ${activeConfig.appUrl} (source=${activeConfig.configSource}, https=${activeConfig.isHttps})`,
     )
+    writeDesktopLog('info', 'Desktop startup', {
+      appUrl: activeConfig.appUrl,
+      configSource: activeConfig.configSource,
+      isPackaged: app.isPackaged,
+    })
+
+    // Show window immediately with LifeFlow loading screen (never block startup)
+    setupSessionSecurityAndDownloads(activeUiOrigin)
+    Menu.setApplicationMenu(createApplicationMenu(activeConfig))
+    mainWindow = createMainWindow(activeUiUrl, activeUiOrigin, { deferLoad: true })
+
     try {
       const target = await initOfflineDesktopServices(activeConfig)
       activeUiUrl = target.targetUrl
       activeUiOrigin = target.allowedOrigin
 
-      setupSessionSecurityAndDownloads(activeUiOrigin)
-      Menu.setApplicationMenu(createApplicationMenu(activeConfig))
-      mainWindow = createMainWindow(activeUiUrl, activeUiOrigin)
+      // Short async health check (4s + 1 quick retry) before navigating
+      let healthy = await checkBackendHealth(activeUiUrl, 4_000)
+      if (!healthy) {
+        await new Promise((r) => setTimeout(r, 1_000))
+        healthy = await checkBackendHealth(activeUiUrl, 3_500)
+      }
+
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (healthy) {
+          navigateToTarget(mainWindow, activeUiUrl)
+        } else {
+          writeDesktopLog('warn', 'Remote backend unreachable at startup', {
+            url: activeUiUrl,
+          })
+          loadOfflineScreen(
+            mainWindow,
+            resolveAssetPath('offline.html'),
+            activeUiUrl,
+            -106,
+            'LifeFlow server is temporarily unreachable. Check your internet connection and click Retry.',
+          )
+        }
+      }
 
       if (app.isPackaged) {
         setTimeout(() => {
@@ -922,11 +1081,18 @@ if (!gotSingleInstanceLock) {
       }
     } catch (err) {
       console.error('[LifeFlow Desktop] Startup failed:', err)
-      await dialog.showErrorBox(
-        'LifeFlow Startup Error',
-        err instanceof Error ? err.message : String(err),
-      )
-      app.quit()
+      writeDesktopLog('error', 'Startup failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        loadOfflineScreen(
+          mainWindow,
+          resolveAssetPath('offline.html'),
+          activeUiUrl,
+          -1,
+          err instanceof Error ? err.message : String(err),
+        )
+      }
     }
 
     app.on('activate', () => {

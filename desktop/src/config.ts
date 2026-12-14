@@ -6,7 +6,9 @@ import { parseAllowedHttpUrl } from './security'
 export const GITHUB_REPO_OWNER = 'SrujanKindikeri'
 export const GITHUB_REPO_NAME = 'LifeFlow'
 export const DEFAULT_LOCAL_BACKEND_PORT = 43921
-export const DEFAULT_LOCAL_APP_URL = `http://127.0.0.1:${DEFAULT_LOCAL_BACKEND_PORT}`
+export const DEFAULT_LOCAL_APP_URL = 'http://localhost:3000'
+export const DEFAULT_PRODUCTION_APP_URL = 'http://172.198.128.166'
+export const DEFAULT_DEV_TUNNEL_URL = 'https://45s898db-3000.inc1.devtunnels.ms'
 
 export type DesktopCandidateLabel = 'override' | 'localhost' | 'lan' | 'dev-tunnel' | 'aws'
 
@@ -127,20 +129,34 @@ export function resolveDesktopConfig(
   const runtimeOverrideUrl = readRuntimeServerOverride(options?.userDataDir)
   const bundledUrl = bundled?.appUrl?.trim() || ''
 
-  let rawUrl = DEFAULT_LOCAL_APP_URL
+  const allowLocalhostInProd = process.env.LIFEFLOW_ALLOW_LOCALHOST === '1'
+
+  let rawUrl = isProduction ? DEFAULT_PRODUCTION_APP_URL : DEFAULT_LOCAL_APP_URL
   let configSource: ResolvedDesktopConfig['configSource'] = 'default'
 
-  if (envUrl) {
+  const isValidForMode = (candidate: string): boolean => {
+    try {
+      const u = parseAllowedHttpUrl(candidate)
+      if (isProduction && !allowLocalhostInProd && isLoopbackHostname(u.hostname)) {
+        return false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  if (envUrl && isValidForMode(envUrl)) {
     rawUrl = envUrl
     configSource = 'env'
-  } else if (runtimeOverrideUrl) {
+  } else if (runtimeOverrideUrl && isValidForMode(runtimeOverrideUrl)) {
     rawUrl = runtimeOverrideUrl
     configSource = 'runtime-file'
-  } else if (bundledUrl && isLoopbackHostname(new URL(bundledUrl).hostname)) {
+  } else if (bundledUrl && isValidForMode(bundledUrl)) {
     rawUrl = bundledUrl
     configSource = 'build-config'
   } else {
-    rawUrl = DEFAULT_LOCAL_APP_URL
+    rawUrl = isProduction ? DEFAULT_PRODUCTION_APP_URL : DEFAULT_LOCAL_APP_URL
     configSource = 'default'
   }
 
@@ -237,19 +253,22 @@ export function resolveDesktopBackendCandidates(
   }
 
   if (resolved.configSource === 'env' || resolved.configSource === 'runtime-file') {
-    pushCandidate(resolved.appOrigin, 'override', 3500)
-  } else if (resolved.configSource === 'build-config' && !resolved.isLoopback) {
-    pushCandidate(resolved.appOrigin, 'aws', 3500)
+    pushCandidate(resolved.appOrigin, 'override', 4000)
+  } else if (options?.isPackaged && resolved.configSource === 'build-config' && !resolved.isLoopback) {
+    pushCandidate(resolved.appOrigin, 'aws', 4000)
   }
 
-  pushCandidate(`http://127.0.0.1:${port}`, 'localhost', 2000)
-  pushCandidate('http://localhost:3000', 'localhost', 2000)
-
-  if (options?.includeLanCandidates) {
-    for (const lanUrl of discoverLocalLanAppUrls(port)) {
-      pushCandidate(lanUrl, 'lan', 2000)
+  if (!options?.isPackaged) {
+    pushCandidate(DEFAULT_LOCAL_APP_URL, 'localhost', 2000)
+    if (options?.includeLanCandidates) {
+      for (const lanUrl of discoverLocalLanAppUrls(port)) {
+        pushCandidate(lanUrl, 'lan', 2000)
+      }
     }
+    pushCandidate(DEFAULT_DEV_TUNNEL_URL, 'dev-tunnel', 3000)
   }
+
+  pushCandidate(DEFAULT_PRODUCTION_APP_URL, 'aws', 4000)
 
   return rawList
 }

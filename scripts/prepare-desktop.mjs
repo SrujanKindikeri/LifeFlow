@@ -7,16 +7,22 @@ const desktopDir = path.join(rootDir, 'desktop')
 const assetsDir = path.join(desktopDir, 'assets')
 const standaloneStageDir = path.join(desktopDir, 'standalone')
 
-const DEFAULT_LOCAL_APP_URL = 'http://127.0.0.1:43921'
+const DEFAULT_PRODUCTION_APP_URL = 'http://172.198.128.166'
 
 function resolveTargetAppUrl() {
   const raw =
     process.env.LIFEFLOW_DESKTOP_URL?.trim() ||
-    DEFAULT_LOCAL_APP_URL
+    DEFAULT_PRODUCTION_APP_URL
 
   const parsed = new URL(raw)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Invalid LifeFlow Desktop URL scheme: ${parsed.protocol}`)
+  }
+  if (
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1') &&
+    process.env.LIFEFLOW_ALLOW_LOCALHOST !== '1'
+  ) {
+    throw new Error(`Refusing to build production desktop package with loopback URL: ${raw}`)
   }
 
   return parsed.toString().replace(/\/$/, '')

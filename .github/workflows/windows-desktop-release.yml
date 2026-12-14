@@ -48,8 +48,8 @@ jobs:
             $url = "${{ vars.LIFEFLOW_APP_URL }}"
           }
           if ([string]::IsNullOrWhiteSpace($url)) {
-            Write-Warning "LIFEFLOW_APP_URL repository variable is not set; defaulting to http://20.124.80.67."
-            $url = "http://20.124.80.67"
+            Write-Warning "LIFEFLOW_APP_URL repository variable is not set; defaulting to http://172.198.128.166."
+            $url = "http://172.198.128.166"
           }
           "app_url=$url" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 

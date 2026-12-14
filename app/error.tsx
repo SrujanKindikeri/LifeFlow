@@ -26,7 +26,7 @@
  *    there produces an infinite error loop with no user-visible recovery path.
  */
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
 interface ErrorPageProps {
   error: Error & { digest?: string }
@@ -58,31 +58,94 @@ function IconHome() {
   )
 }
 
-// ── DB / network hint (dev only) ─────────────────────────────────────────────
-
-function getDevHint(msg: string): string | null {
-  if (!msg) return null
-  if (msg.includes('IP') || msg.includes('whitelist') || msg.includes('Atlas'))
-    return 'MongoDB Atlas is rejecting the connection. Add your current IP to the Atlas cluster IP Allowlist.'
-  if (msg.includes('ECONNREFUSED') || msg.includes('ENOTFOUND'))
-    return 'Cannot reach the database server. Check that MONGODB_URI in .env.local is correct.'
-  if (msg.includes('Authentication failed') || msg.includes('bad auth'))
-    return 'MongoDB authentication failed. Verify the username and password in MONGODB_URI.'
-  if (msg.includes('Unauthorized') || msg.includes('session'))
-    return 'Session is missing or invalid. Try logging in again.'
-  return null
+function classifySafeError(msg: string): {
+  category: string
+  safeSummary: string
+  hint: string | null
+  isLocalConfigIssue: boolean
+} {
+  const lower = (msg || '').toLowerCase()
+  if (lower.includes('mongodb_uri') || lower.includes('missing required environment')) {
+    return {
+      category: 'Database Configuration',
+      safeSummary: 'The local LifeFlow backend is missing its database connection configuration (MONGODB_URI).',
+      hint: 'Open Desktop Setup to configure your MongoDB URI or connect to a remote LifeFlow server.',
+      isLocalConfigIssue: true,
+    }
+  }
+  if (lower.includes('ip') || lower.includes('whitelist') || lower.includes('atlas')) {
+    return {
+      category: 'Database Connectivity',
+      safeSummary: 'Database cluster rejected the connection.',
+      hint: 'Verify your network IP allowlist or database connection settings.',
+      isLocalConfigIssue: false,
+    }
+  }
+  if (lower.includes('econnrefused') || lower.includes('enotfound') || lower.includes('fetch') || lower.includes('network')) {
+    return {
+      category: 'Network / Backend Connectivity',
+      safeSummary: 'Unable to reach the LifeFlow backend or database service.',
+      hint: 'Check your internet connection and verify the server is running.',
+      isLocalConfigIssue: false,
+    }
+  }
+  if (lower.includes('unauthorized') || lower.includes('session')) {
+    return {
+      category: 'Authentication / Session',
+      safeSummary: 'Your session is missing or has expired.',
+      hint: 'Please sign in again to continue.',
+      isLocalConfigIssue: false,
+    }
+  }
+  return {
+    category: 'Application Runtime',
+    safeSummary: 'An unexpected application error occurred while rendering this view.',
+    hint: 'Try again, or return to Sign In / Dashboard.',
+    isLocalConfigIssue: false,
+  }
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function ErrorPage({ error, reset }: ErrorPageProps) {
+  const [copied, setCopied] = useState(false)
+  const [isLoopbackHost, setIsLoopbackHost] = useState(false)
+
   useEffect(() => {
-    // Log without re-throwing — a throw inside useEffect would recurse
-    try { console.error('[app error]', error) } catch { /* ignore */ }
+    try {
+      console.error('[app error]', error)
+      if (typeof window !== 'undefined') {
+        const h = window.location.hostname
+        setIsLoopbackHost(h === '127.0.0.1' || h === 'localhost')
+      }
+    } catch { /* ignore */ }
   }, [error])
 
   const isDev = process.env.NODE_ENV === 'development'
-  const hint  = isDev ? getDevHint(error?.message ?? '') : null
+  const info = classifySafeError(error?.message ?? '')
+  const hint = info.hint
+  const refId = error?.digest || 'LF-ERR-RUNTIME'
+
+  const handleCopyDiagnostics = async () => {
+    try {
+      const payload = JSON.stringify(
+        {
+          timestamp: new Date().toISOString(),
+          category: info.category,
+          referenceId: refId,
+          pathname: typeof window !== 'undefined' ? window.location.pathname : 'unknown',
+          summary: info.safeSummary,
+        },
+        null,
+        2,
+      )
+      await navigator.clipboard.writeText(payload)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   return (
     <div style={{
@@ -125,11 +188,11 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
           fontWeight: 700,
           letterSpacing: '0.1em',
           textTransform: 'uppercase',
-          color: 'rgba(239,68,68,0.65)',
-          marginBottom: '0.75rem',
-          margin: '0 0 0.75rem',
+          color: 'rgba(239,68,68,0.75)',
+          marginBottom: '0.5rem',
+          margin: '0 0 0.5rem',
         }}>
-          Something went wrong
+          {info.category}
         </p>
 
         <h1 style={{
@@ -139,16 +202,40 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
           margin: '0 0 0.75rem',
           letterSpacing: '-0.02em',
         }}>
-          Unexpected error
+          Unable to load this view
         </h1>
 
         <p style={{
           fontSize: '0.8125rem',
-          color: '#6b7280',
-          margin: '0 0 1.75rem',
+          color: '#4b5563',
+          margin: '0 0 0.75rem',
           lineHeight: 1.6,
         }}>
-          An unexpected error occurred. Please try again, or contact support if the problem persists.
+          {info.safeSummary}
+        </p>
+
+        {hint && (
+          <p style={{
+            fontSize: '0.75rem',
+            color: '#92400e',
+            background: 'rgba(245,158,11,0.08)',
+            border: '1px solid rgba(245,158,11,0.20)',
+            borderRadius: '0.625rem',
+            padding: '0.625rem 0.875rem',
+            margin: '0 0 1.25rem',
+            lineHeight: 1.5,
+          }}>
+            {hint}
+          </p>
+        )}
+
+        <p style={{
+          fontSize: '0.6875rem',
+          color: '#9ca3af',
+          fontFamily: '"SF Mono", "Fira Code", Consolas, monospace',
+          margin: '0 0 1.5rem',
+        }}>
+          Reference ID: {refId}
         </p>
 
         {/* Dev-only error details */}
@@ -246,12 +333,54 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
           </button>
 
           <a
+            href="/login"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.75rem 1.25rem',
+              borderRadius: '0.75rem',
+              background: 'rgba(0,0,0,0.04)',
+              color: '#374151',
+              border: '1px solid rgba(0,0,0,0.08)',
+              fontSize: '0.875rem',
+              fontWeight: 600,
+              textDecoration: 'none',
+              cursor: 'pointer',
+            }}
+          >
+            Sign In
+          </a>
+
+          {isLoopbackHost && (
+            <a
+              href="/app/settings/desktop"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                padding: '0.75rem 1.25rem',
+                borderRadius: '0.75rem',
+                background: 'rgba(0,0,0,0.04)',
+                color: '#374151',
+                border: '1px solid rgba(0,0,0,0.08)',
+                fontSize: '0.875rem',
+                fontWeight: 600,
+                textDecoration: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              Desktop Setup
+            </a>
+          )}
+
+          <a
             href="/app/dashboard"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '0.5rem',
-              padding: '0.75rem 1.375rem',
+              padding: '0.75rem 1.25rem',
               borderRadius: '0.75rem',
               background: 'rgba(0,0,0,0.04)',
               color: '#374151',
@@ -265,6 +394,26 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
             <IconHome />
             Go to Dashboard
           </a>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyDiagnostics()}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.75rem 1.25rem',
+              borderRadius: '0.75rem',
+              background: 'transparent',
+              color: '#6b7280',
+              border: '1px solid rgba(0,0,0,0.08)',
+              fontSize: '0.8125rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {copied ? 'Copied diagnostics' : 'Copy diagnostic info'}
+          </button>
         </div>
       </div>
     </div>

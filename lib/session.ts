@@ -1,6 +1,6 @@
 import { getIronSession, IronSession, SessionOptions, sealData, unsealData } from 'iron-session'
 import { cookies, headers } from 'next/headers'
-import { getServerEnv, serverEnv } from '@/lib/env'
+import { getServerEnv, getSessionSecret, serverEnv } from '@/lib/env'
 import { connectDB } from '@/lib/db'
 import logger from '@/lib/logger'
 
@@ -398,7 +398,7 @@ export function getSessionOptions(requestHeaders?: Pick<Headers, 'get'>): Sessio
   const maxAge = absHours > 0 ? absHours * 60 * 60 : 7 * 24 * 60 * 60
 
   return {
-    password: getServerEnv().SESSION_SECRET,
+    password: getSessionSecret(),
     cookieName: 'lifeflow_session',
     cookieOptions: {
       path: '/',
