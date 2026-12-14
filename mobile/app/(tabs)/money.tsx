@@ -83,7 +83,7 @@ export default function MoneyScreen() {
   const [sendingTxEmail, setSendingTxEmail] = useState(false)
 
   const openEmailPreview = (tx: TransactionRecord) => {
-    const id = tx._id || tx.id
+    const id = tx._id
     if (!id || String(id).startsWith('local_')) {
       showToast('Sync this transaction online before sending an email.', 'warning')
       return
@@ -99,7 +99,7 @@ export default function MoneyScreen() {
 
   const handleConfirmSendEmail = async () => {
     if (!emailTx || sendingTxEmail) return
-    const id = String(emailTx._id || emailTx.id)
+    const id = String(emailTx._id)
     const cleanEmail = emailRecipient.trim()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       showToast('Please enter a valid recipient email address.', 'warning')
@@ -726,7 +726,7 @@ export default function MoneyScreen() {
         <View style={styles.modalBackdrop}>
           <GlassCard style={[styles.modalSheet, { backgroundColor: palette.surface }]}>
             <ScrollView showsVerticalScrollIndicator={false}>
-              <View style={styles.modalHead}>
+              <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: palette.text }]}>Email Preview</Text>
                 <TouchableOpacity onPress={() => { if (!sendingTxEmail) setEmailTx(null) }}>
                   <Ionicons name="close" size={22} color={palette.textMuted} />

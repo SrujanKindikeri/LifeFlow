@@ -80,13 +80,39 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
   const [activeModule, setActiveModule] = useState<AcademicModuleKey>(initialTab)
   const [unreadJobsCount, setUnreadJobsCount] = useState(0)
 
+  const selectModule = (key: AcademicModuleKey) => {
+    setActiveModule(key)
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem('lifeflow_academic_tab', key)
+        const url = new URL(window.location.href)
+        url.searchParams.set('tab', key)
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+      } catch {
+        // ignore storage/history errors
+      }
+    }
+  }
+
   useEffect(() => {
     if (typeof window === 'undefined') return
     const rawTab = new URLSearchParams(window.location.search).get('tab')
     const mapped = rawTab === 'career' ? 'jobs' : rawTab
+    const validTabs: AcademicModuleKey[] = [
+      'overview', 'manager', 'attendance', 'assignments', 'exams', 'gpa', 'study', 'jobs', 'drive_tracking', 'flashcards', 'profile',
+    ]
     const tab = mapped as AcademicModuleKey | null
-    if (tab && ['overview', 'manager', 'attendance', 'assignments', 'exams', 'gpa', 'study', 'jobs', 'drive_tracking', 'flashcards', 'profile'].includes(tab)) {
+    if (tab && validTabs.includes(tab)) {
       setActiveModule(tab)
+      return
+    }
+    try {
+      const saved = window.sessionStorage.getItem('lifeflow_academic_tab') as AcademicModuleKey | null
+      if (saved && validTabs.includes(saved)) {
+        setActiveModule(saved)
+      }
+    } catch {
+      // ignore storage errors
     }
   }, [])
   const [selectedSemesterId, setSelectedSemesterId] = useState('')
@@ -311,7 +337,7 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
             <button
               key={key}
               type="button"
-              onClick={() => setActiveModule(key)}
+              onClick={() => selectModule(key)}
               className={cn(
                 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all',
                 active ? 'bg-indigo-500 text-white shadow-sm' : 'hover:bg-black/[0.04]',
@@ -447,7 +473,7 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
                     <h3 className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
                       Today&apos;s Classes &amp; Timetable
                     </h3>
-                    <button type="button" onClick={() => setActiveModule('manager')} className="text-xs text-indigo-500 hover:underline">
+                    <button type="button" onClick={() => selectModule('manager')} className="text-xs text-indigo-500 hover:underline">
                       Timetable
                     </button>
                   </div>
