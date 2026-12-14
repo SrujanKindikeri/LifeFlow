@@ -9,6 +9,7 @@ import {
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassInput } from '@/components/ui/GlassInput'
 import { useToast } from '@/components/ui/Toast'
+import { ActiveSessionsCard } from '@/components/settings/ActiveSessionsCard'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -648,6 +649,8 @@ export function SecurityClient() {
         )}
 
       </AnimatePresence>
+
+      <ActiveSessionsCard />
     </div>
   )
 }

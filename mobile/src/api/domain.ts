@@ -146,12 +146,40 @@ export const authApi = {
       { method: 'POST', body: { userActive: true }, skipAuthVerificationOn401: true },
     )
   },
-  logout() {
+  logout(refreshToken?: string | null) {
     return apiRequest<{ message?: string }>('/api/auth/logout', {
       method: 'POST',
-      body: {},
+      body: refreshToken ? { refreshToken } : {},
       skipAuthVerificationOn401: true,
     })
+  },
+  logoutAll(keepCurrent = false) {
+    return apiRequest<{ ok: boolean; revokedCount: number; message: string }>('/api/auth/logout-all', {
+      method: 'POST',
+      body: { keepCurrent },
+    })
+  },
+  getSessions() {
+    return apiRequest<{
+      sessions: Array<{
+        id: string
+        deviceName: string
+        platform: string
+        browser: string
+        os: string
+        persistent: boolean
+        lastActiveAt: string
+        createdAt: string
+        expiresAt: string
+        isCurrent: boolean
+      }>
+    }>('/api/auth/sessions', { method: 'GET' })
+  },
+  revokeSession(id: string) {
+    return apiRequest<{ ok: boolean; revokedCurrent?: boolean; message: string }>(
+      `/api/auth/sessions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    )
   },
   getMe() {
     return apiRequest<{ user: MobileUser }>('/api/auth/me', { method: 'GET' })

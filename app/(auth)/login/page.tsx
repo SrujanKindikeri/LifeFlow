@@ -22,17 +22,43 @@ function LoginPageContent() {
   const searchParams = useSearchParams()
   const { success, error, info, warning } = useToast()
 
-  // Show a one-time banner when the user is redirected here after session expiry or revocation
+  // Show a one-time banner when the user is redirected here after session expiry or revocation,
+  // or silently restore a persistent session if a valid HttpOnly refresh cookie is present.
   useEffect(() => {
     const reason = searchParams.get('reason')
     if (reason === 'inactivity_expired') {
       warning('Your session expired due to inactivity. Please log in again.')
+      return
     } else if (reason === 'absolute_expired') {
       warning('Your session reached its maximum duration. Please log in again.')
+      return
     } else if (reason === 'session_expired') {
       warning('Your session has expired. Please log in again.')
+      return
     } else if (reason === 'session_revoked') {
       warning('Your session was revoked. Please log in again.')
+      return
+    }
+
+    if (reason === 'logged_out' || reason === 'manual') return
+
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        if (res.ok && !cancelled) {
+          router.replace('/app/dashboard')
+        }
+      } catch {
+        // Not signed in or offline — stay on login page
+      }
+    })()
+    return () => {
+      cancelled = true
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

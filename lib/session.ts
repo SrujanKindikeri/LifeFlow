@@ -134,6 +134,8 @@ export interface SessionData {
   twoFactorPendingAt?: number
   /** Server-side session tracking identifier (used for revocation & Bearer idle tracking). */
   sessionId?: string
+  /** Server-side AuthSession familyId for refresh-token binding & revocation. */
+  authFamilyId?: string
   /** Internal marker indicating the session was loaded from a Bearer token. */
   isBearer?: boolean
   /** True when user selected "Keep me signed in". */
@@ -577,6 +579,7 @@ export function initializeAuthenticatedSession(
     email: string
     emailVerified?: boolean
     rememberMe?: boolean
+    authFamilyId?: string
   },
   now = Date.now(),
 ): void {
@@ -592,6 +595,7 @@ export function initializeAuthenticatedSession(
   session.twoFactorPendingAt = undefined
   session.rememberMe = Boolean(user.rememberMe)
   session.pendingRememberMe = undefined
+  session.authFamilyId = user.authFamilyId
   session.lastActiveAt = now
   session.loginAt = now
   if (!session.sessionId) {
@@ -865,6 +869,19 @@ export async function requireAuth(
     const { computeNeedsReacceptance } = await import('@/lib/legal/consent')
     if (computeNeedsReacceptance(user.acceptedTermsVersion ?? null, user.acceptedPrivacyVersion ?? null)) {
       throw new Error('ConsentRequired')
+    }
+  }
+
+  if (session.authFamilyId) {
+    const { default: AuthSession } = await import('@/models/AuthSession')
+    const authSess = await AuthSession.findOne({
+      familyId: session.authFamilyId,
+      userId: session.userId,
+    })
+      .select('revokedAt absoluteExpiresAt')
+      .lean<{ revokedAt?: Date | null; absoluteExpiresAt?: Date } | null>()
+    if (authSess && (authSess.revokedAt || (authSess.absoluteExpiresAt && Date.now() > authSess.absoluteExpiresAt.getTime()))) {
+      throw new Error('SessionExpired')
     }
   }
 

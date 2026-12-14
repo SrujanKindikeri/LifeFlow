@@ -270,7 +270,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       if (adminToken) {
         await commandCenterApi.logoutAdmin().catch(() => undefined)
       }
-      await authApi.logout().catch(() => undefined)
+      const refreshToken = await secureStorage.getRefreshToken().catch(() => null)
+      await authApi.logout(refreshToken).catch(() => undefined)
       await secureStorage.clearAuthCredentials()
       setUser(null)
       setAdminUser(null)

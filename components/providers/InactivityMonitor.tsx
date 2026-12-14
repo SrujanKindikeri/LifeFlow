@@ -31,6 +31,8 @@ const WARNING_BEFORE_EXPIRY_MS = 5 * 60 * 1000 // 5 minutes
 const LOCAL_ACTIVITY_THROTTLE_MS = 1_000 // 1 second
 const TAB_ACTIVITY_BROADCAST_THROTTLE_MS = 5_000 // 5 seconds
 const MAX_RETRY_BACKOFF_MS = 60_000 // 1 minute
+/** Safe 32-bit signed int ceiling for setTimeout (~24.8 days) to prevent overflow firing at 1ms. */
+const MAX_TIMEOUT_MS = 2_147_483_000
 
 const ACTIVITY_EVENTS: (keyof DocumentEventMap)[] = [
   'pointermove',
@@ -66,7 +68,27 @@ export function InactivityMonitor() {
   const lastServerPingAtRef = useRef<number>(0)
   const lastTabBroadcastAtRef = useRef<number>(0)
   const pingInFlightRef = useRef<boolean>(false)
+  const refreshInFlightRef = useRef<Promise<boolean> | null>(null)
   const consecutiveFailuresRef = useRef<number>(0)
+
+  const tryBackgroundRefresh = useCallback(async (): Promise<boolean> => {
+    if (refreshInFlightRef.current) return refreshInFlightRef.current
+    refreshInFlightRef.current = (async () => {
+      try {
+        const res = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        return res.ok
+      } catch {
+        return false
+      } finally {
+        refreshInFlightRef.current = null
+      }
+    })()
+    return refreshInFlightRef.current
+  }, [])
 
   const clearAllTimers = useCallback(() => {
     if (logoutTimerRef.current) clearTimeout(logoutTimerRef.current)
@@ -129,35 +151,62 @@ export function InactivityMonitor() {
   )
 
   const scheduleAbsoluteWarning = useCallback(
-    (msUntilDeadline: number) => {
+    (msUntilDeadline: number, syncFn: () => void) => {
       if (warningTimerRef.current) clearTimeout(warningTimerRef.current)
       if (warningShownRef.current) return
 
       const msUntilWarning = msUntilDeadline - WARNING_BEFORE_EXPIRY_MS
       if (msUntilWarning <= 0) {
-        warningShownRef.current = true
-        warning(
-          `Your session will expire in ${Math.max(1, Math.ceil(msUntilDeadline / 60_000))} minute(s). ` +
-            'Please save your work and log in again soon.',
-        )
+        void (async () => {
+          const refreshed = await tryBackgroundRefresh()
+          if (refreshed && mountedRef.current && !loggingOutRef.current) {
+            warningShownRef.current = false
+            syncFn()
+            return
+          }
+          if (!mountedRef.current || loggingOutRef.current || warningShownRef.current) return
+          warningShownRef.current = true
+          warning(
+            `Your session will expire in ${Math.max(1, Math.ceil(msUntilDeadline / 60_000))} minute(s). ` +
+              'Please save your work and log in again soon.',
+          )
+        })()
+        return
+      }
+
+      if (msUntilWarning > MAX_TIMEOUT_MS) {
+        warningTimerRef.current = setTimeout(() => {
+          if (!loggingOutRef.current && mountedRef.current) {
+            syncFn()
+          }
+        }, MAX_TIMEOUT_MS)
         return
       }
 
       warningTimerRef.current = setTimeout(() => {
         if (!loggingOutRef.current && mountedRef.current && !warningShownRef.current) {
-          warningShownRef.current = true
-          const now = Date.now()
-          const absoluteDeadline = absoluteDeadlineRef.current
-          const remaining = absoluteDeadline ? Math.max(0, absoluteDeadline - now) : 0
-          const remainMins = Math.max(1, Math.ceil(remaining / 60_000))
-          warning(
-            `Your session will expire in ${remainMins} minute(s). ` +
-              'Please save your work and log in again soon.',
-          )
+          void (async () => {
+            const refreshed = await tryBackgroundRefresh()
+            if (refreshed && mountedRef.current && !loggingOutRef.current) {
+              warningShownRef.current = false
+              syncFn()
+              return
+            }
+            if (!mountedRef.current || loggingOutRef.current || warningShownRef.current) return
+            warningShownRef.current = true
+            const now = Date.now()
+            const absoluteDeadline = absoluteDeadlineRef.current
+            const remaining = absoluteDeadline ? Math.max(0, absoluteDeadline - now) : 0
+            const remainMins = Math.max(1, Math.ceil(remaining / 60_000))
+            warning(
+              `Your session will expire in ${remainMins} minute(s). ` +
+                'Please save your work and log in again soon.',
+            )
+          })()
         }
       }, msUntilWarning)
     },
-    [warning],
+    [tryBackgroundRefresh, warning],
   )
 
   const scheduleLogoutTimer = useCallback((delayMs: number, syncFn: () => void) => {
@@ -169,7 +218,7 @@ export function InactivityMonitor() {
       return
     }
 
-    logoutTimerRef.current = setTimeout(syncFn, delayMs)
+    logoutTimerRef.current = setTimeout(syncFn, Math.min(delayMs, MAX_TIMEOUT_MS))
   }, [])
 
   const applyActivePayload = useCallback(
@@ -192,7 +241,7 @@ export function InactivityMonitor() {
         ) {
           absoluteDeadlineRef.current = newDeadline
         }
-        scheduleAbsoluteWarning(data.msUntilAbsoluteExpiry)
+        scheduleAbsoluteWarning(data.msUntilAbsoluteExpiry, syncFn)
       } else {
         absoluteDeadlineRef.current = null
       }
@@ -238,16 +287,34 @@ export function InactivityMonitor() {
 
         const decision = classifySessionStatusResponse(res.ok, res.status, data)
 
-        if (decision.action === 'logout_inactivity') {
-          await performLogout('inactivity')
-          return
-        }
-        if (decision.action === 'logout_absolute') {
-          await performLogout('absolute')
-          return
-        }
-        if (decision.action === 'redirect_unauthenticated') {
-          await performLogout('unauthenticated')
+        if (
+          decision.action === 'logout_inactivity' ||
+          decision.action === 'logout_absolute' ||
+          decision.action === 'redirect_unauthenticated'
+        ) {
+          const refreshed = await tryBackgroundRefresh()
+          if (refreshed && mountedRef.current && !loggingOutRef.current) {
+            const retryRes = await fetch('/api/auth/session-status', {
+              credentials: 'same-origin',
+              cache: 'no-store',
+            })
+            if (retryRes.ok) {
+              const retryData = (await retryRes.json()) as SessionStatusPayload
+              const retryDecision = classifySessionStatusResponse(retryRes.ok, retryRes.status, retryData)
+              if (retryDecision.action === 'active') {
+                warningShownRef.current = false
+                applyActivePayload(retryData, () => void syncWithServerRef.current())
+                return
+              }
+            }
+          }
+          if (decision.action === 'logout_inactivity') {
+            await performLogout('inactivity')
+          } else if (decision.action === 'logout_absolute') {
+            await performLogout('absolute')
+          } else {
+            await performLogout('unauthenticated')
+          }
           return
         }
         if (decision.action === 'transient_error' || !data) {

@@ -22,6 +22,12 @@ import logger from '@/lib/logger'
 import { resolveClientIp, isValidIp } from '@/lib/ip'
 import { parseUserAgent } from '@/lib/useragent'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
+import {
+  clearRefreshCookie,
+  extractRefreshTokenFromRequest,
+  revokeAuthSessionByFamilyId,
+  revokeAuthSessionByToken,
+} from '@/lib/auth/refresh-sessions'
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,20 +37,29 @@ export async function POST(req: NextRequest) {
     const userId = session.userId ?? null
     const isLoggedIn = session.isLoggedIn === true
     const sessionId = session.sessionId
+    const authFamilyId = session.authFamilyId
     const isBearer = session.isBearer === true
+    const body = await req.json().catch(() => null)
+    const rawRefreshToken = extractRefreshTokenFromRequest(req, body?.refreshToken)
 
     await session.destroy()
 
-    if (userId && isLoggedIn) {
+    if ((userId && isLoggedIn) || rawRefreshToken) {
       const { connectDB } = await import('@/lib/db')
       await connectDB()
-      if (sessionId) {
+      if (authFamilyId && userId) {
+        await revokeAuthSessionByFamilyId(authFamilyId, userId, 'logout').catch(() => undefined)
+      }
+      if (rawRefreshToken) {
+        await revokeAuthSessionByToken(rawRefreshToken, 'logout').catch(() => undefined)
+      }
+      if (sessionId && userId) {
         const { default: UserSession } = await import('@/models/UserSession')
         await UserSession.updateOne(
           { sessionId, userId },
           { $set: { status: 'logged_out', revokedAt: new Date() } },
         ).catch(() => undefined)
-      } else if (isBearer) {
+      } else if (isBearer && userId) {
         const { default: User } = await import('@/models/User')
         await User.updateOne(
           { _id: userId },
@@ -70,10 +85,12 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       message:  'Logged out successfully',
       userId,   // client uses this to query its own IndexedDB outbox count
     })
+    clearRefreshCookie(res, req.headers)
+    return res
   } catch (error) {
     logger.error('[logout]', {
       errorMessage: error instanceof Error ? error.message : String(error),

@@ -11,6 +11,7 @@ import { hashToken } from '@/lib/auth/crypto'
 import { getSession } from '@/lib/session'
 import { getAdminSession } from '@/lib/admin-auth'
 import { checkPasswordResetAttemptLimit } from '@/lib/auth/rate-limit'
+import { revokeAllUserAuthSessions } from '@/lib/auth/refresh-sessions'
 import logger from '@/lib/logger'
 
 const resetBodySchema = z
@@ -117,6 +118,7 @@ export async function POST(req: NextRequest) {
           { userId: challenge.userId, revokedAt: null },
           { $set: { revokedAt: now } }
         ).catch(() => null)
+        await revokeAllUserAuthSessions(String(challenge.userId), 'password_reset').catch(() => 0)
       }
 
       try {
@@ -176,6 +178,7 @@ export async function POST(req: NextRequest) {
       { userId: user._id, revokedAt: null },
       { $set: { revokedAt: now } }
     ).catch(() => null)
+    await revokeAllUserAuthSessions(String(user._id), 'password_reset').catch(() => 0)
 
     try {
       const session = await getSession()

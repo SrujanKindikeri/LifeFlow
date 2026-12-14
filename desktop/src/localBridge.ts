@@ -298,6 +298,7 @@ export class DesktopLocalBridge {
       // ── 2. Remote authentication endpoints (must proxy online) ──────────────
       if (
         pathname === '/api/auth/login' ||
+        pathname === '/api/auth/refresh' ||
         pathname === '/api/auth/signup' ||
         pathname === '/api/auth/verify-email' ||
         pathname === '/api/auth/resend-verification' ||
@@ -802,6 +803,7 @@ export class DesktopLocalBridge {
     const forwardHeaders: Record<string, string> = {
       'Content-Type': String(req.headers['content-type'] ?? 'application/json'),
       Accept: 'application/json',
+      'X-LifeFlow-Client': 'desktop',
     }
     if (initialCookieHeader) {
       forwardHeaders.Cookie = initialCookieHeader
@@ -902,8 +904,11 @@ export class DesktopLocalBridge {
           user: sessionUser,
           remoteCookieHeader: mergedRemoteCookie,
         })
+        const isPersistent = parsedJson?.persistent !== false
         outSetCookies.push(
-          `${DESKTOP_SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${14 * 24 * 60 * 60}`,
+          isPersistent
+            ? `${DESKTOP_SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 60 * 60}`
+            : `${DESKTOP_SID_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax`,
         )
         void this.syncWorker.syncNow(sid)
       }

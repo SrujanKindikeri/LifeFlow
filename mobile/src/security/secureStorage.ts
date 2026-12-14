@@ -16,6 +16,7 @@ export interface StoredAdminUser {
 
 const KEYS = {
   SESSION_TOKEN: 'lifeflow_session_token',
+  REFRESH_TOKEN: 'lifeflow_refresh_token',
   PENDING_AUTH_TOKEN: 'lifeflow_pending_auth_token',
   USER_SUMMARY: 'lifeflow_user_summary',
   ADMIN_TOKEN: 'lifeflow_admin_token',
@@ -175,6 +176,18 @@ export const secureStorage = {
     await setItem(KEYS.KEEP_SIGNED_IN, enabled ? '1' : '0')
   },
 
+  async setRefreshToken(token: string): Promise<void> {
+    await setItem(KEYS.REFRESH_TOKEN, token)
+  },
+
+  async getRefreshToken(): Promise<string | null> {
+    return getItem(KEYS.REFRESH_TOKEN)
+  },
+
+  async clearRefreshToken(): Promise<void> {
+    await deleteItem(KEYS.REFRESH_TOKEN)
+  },
+
   async getKeepSignedIn(): Promise<boolean> {
     const val = await getItem(KEYS.KEEP_SIGNED_IN)
     return val === '1'
@@ -183,6 +196,7 @@ export const secureStorage = {
   async clearAuthCredentials(): Promise<void> {
     await Promise.all([
       deleteItem(KEYS.SESSION_TOKEN),
+      deleteItem(KEYS.REFRESH_TOKEN),
       deleteItem(KEYS.PENDING_AUTH_TOKEN),
       deleteItem(KEYS.USER_SUMMARY),
       deleteItem(KEYS.ADMIN_TOKEN),

@@ -7,6 +7,11 @@ import {
   saveSessionWithPolicy,
   sealSessionData,
 } from '@/lib/session'
+import {
+  createAuthSession,
+  detectClientPlatform,
+  setRefreshCookie,
+} from '@/lib/auth/refresh-sessions'
 import User from '@/models/User'
 import AdminUser from '@/models/AdminUser'
 import AuthOtpChallenge from '@/models/AuthOtpChallenge'
@@ -295,12 +300,21 @@ export async function POST(req: NextRequest) {
 
     const rememberMe = Boolean(session.pendingRememberMe)
 
+    const { authSession, refreshToken, familyId } = await createAuthSession({
+      userId: String(user._id),
+      publicId: user.publicId,
+      persistent: rememberMe,
+      reqHeaders: req.headers,
+      ipAddress: _securityIp,
+    })
+
     initializeAuthenticatedSession(session, {
       userId: String(user._id),
       name: user.name,
       email: user.email,
       emailVerified: true,
       rememberMe,
+      authFamilyId: familyId,
     })
     await saveSessionWithPolicy(session, req.headers)
 
@@ -313,9 +327,11 @@ export async function POST(req: NextRequest) {
       ipSource: _securityIpSource,
       deviceCategory: _parsedUa.deviceCategory,
       browser: _parsedUa.browser,
-      metadata: { method: 'email_otp' },
+      metadata: { method: 'email_otp', persistent: rememberMe },
     })
 
+    const clientPlatform = detectClientPlatform(req.headers)
+    const isNativeClient = isMobileClientRequest(req.headers) || clientPlatform === 'desktop'
     const sessionToken = isMobileClientRequest(req.headers)
       ? await sealSessionData(session, req.headers)
       : undefined
@@ -324,12 +340,17 @@ export async function POST(req: NextRequest) {
       userId: String(user._id),
     })
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       message: 'Verified and signed in successfully',
       redirectTo: '/app/dashboard',
       user: { name: user.name, email: user.email },
+      persistent: rememberMe,
+      sessionId: String(authSession._id),
       ...(sessionToken ? { sessionToken } : {}),
+      ...(isNativeClient ? { refreshToken } : {}),
     })
+    setRefreshCookie(res, refreshToken, rememberMe, authSession.expiresAt, req.headers)
+    return res
   } catch (error) {
     logger.error('[2FA login-verify]', {
       errorMessage: error instanceof Error ? error.message : String(error),

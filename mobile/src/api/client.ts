@@ -131,6 +131,7 @@ export interface ApiRequestOptions {
   usePendingToken?: boolean
   skipAuthVerificationOn401?: boolean
   retries?: number
+  _retriedAfterRefresh?: boolean
 }
 
 function sleep(ms: number): Promise<void> {
@@ -184,7 +185,7 @@ export async function apiRequest<T = Record<string, unknown>>(
         }
       }
 
-      // Persist opaque refreshed/created session tokens in SecureStore automatically
+      // Persist opaque refreshed/created session & refresh tokens in SecureStore automatically
       if (res.ok && typeof data.sessionToken === 'string' && data.sessionToken) {
         if (data.twoFactorRequired) {
           await secureStorage.setPendingAuthToken(data.sessionToken)
@@ -193,8 +194,17 @@ export async function apiRequest<T = Record<string, unknown>>(
           await secureStorage.clearPendingAuthToken()
         }
       }
+      if (res.ok && !data.twoFactorRequired && typeof data.refreshToken === 'string' && data.refreshToken) {
+        await secureStorage.setRefreshToken(data.refreshToken)
+      }
 
       if (res.status === 401) {
+        if (!options.skipAuthVerificationOn401 && !options.usePendingToken && !options._retriedAfterRefresh) {
+          const refreshed = await tryRefreshMobileSession()
+          if (refreshed) {
+            return apiRequest<T>(path, { ...options, _retriedAfterRefresh: true })
+          }
+        }
         const msg = String(data.error ?? 'Session expired. Please sign in again.')
         if (!options.skipAuthVerificationOn401 && !options.usePendingToken && token) {
           await verifyRemoteSessionAndNotify()
@@ -264,6 +274,61 @@ export async function apiRequest<T = Record<string, unknown>>(
 }
 
 let verifying401InFlight: Promise<void> | null = null
+let refreshingInFlight: Promise<boolean> | null = null
+
+export async function tryRefreshMobileSession(): Promise<boolean> {
+  if (refreshingInFlight) return refreshingInFlight
+  refreshingInFlight = (async () => {
+    try {
+      const refreshToken = await secureStorage.getRefreshToken()
+      if (!refreshToken) return false
+      const baseUrl = await getConfiguredApiBaseUrl()
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 12_000)
+      try {
+        const res = await fetch(`${baseUrl}/api/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'X-LifeFlow-Client': 'mobile',
+          },
+          body: JSON.stringify({ refreshToken }),
+          signal: controller.signal,
+        })
+        clearTimeout(timer)
+        const raw = await res.text()
+        let data: Record<string, unknown> = {}
+        if (raw) {
+          try {
+            data = JSON.parse(raw) as Record<string, unknown>
+          } catch {
+            data = {}
+          }
+        }
+        if (res.ok) {
+          if (typeof data.sessionToken === 'string' && data.sessionToken) {
+            await secureStorage.setSessionToken(data.sessionToken)
+          }
+          if (typeof data.refreshToken === 'string' && data.refreshToken) {
+            await secureStorage.setRefreshToken(data.refreshToken)
+          }
+          return true
+        }
+        if (res.status === 401) {
+          await secureStorage.clearRefreshToken()
+        }
+        return false
+      } catch {
+        clearTimeout(timer)
+        return false
+      }
+    } finally {
+      refreshingInFlight = null
+    }
+  })()
+  return refreshingInFlight
+}
 
 async function verifyRemoteSessionAndNotify(): Promise<void> {
   if (verifying401InFlight) return verifying401InFlight
