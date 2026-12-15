@@ -623,7 +623,7 @@ function createMainWindow(
     minHeight: 600,
     title: 'LifeFlow',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    backgroundColor: '#F4F5FA',
+    backgroundColor: '#FFFFFF',
     autoHideMenuBar: true,
     show: true,
     webPreferences: getBrowserWindowWebPreferences(preloadPath),
@@ -725,7 +725,7 @@ function createMainWindow(
   })
 
   if (options?.deferLoad && fs.existsSync(loadingPath)) {
-    void win.loadFile(loadingPath, { query: { target: targetUrl } })
+    void win.loadFile(loadingPath)
   } else {
     navigateToTarget(win, targetUrl)
   }

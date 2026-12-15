@@ -148,7 +148,6 @@
       Changes are not saved offline, so please reconnect to Wi-Fi or your network and retry.
     </p>
     <div class="notice" id="error-box" role="alert"></div>
-    <div class="meta" id="target-box"></div>
     <div class="actions">
       <button type="button" id="retry-btn">Retry Connection</button>
     </div>
@@ -163,13 +162,9 @@
       var reason = params.get('reason') || 'Unable to reach the LifeFlow server.';
 
       var errorBox = document.getElementById('error-box');
-      var targetBox = document.getElementById('target-box');
       var retryBtn = document.getElementById('retry-btn');
 
       errorBox.textContent = code ? reason + ' (' + code + ')' : reason;
-      if (target) {
-        targetBox.textContent = 'Server: ' + target;
-      }
 
       retryBtn.addEventListener('click', function () {
         if (target && /^https?:\/\//i.test(target)) {
