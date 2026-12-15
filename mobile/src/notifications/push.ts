@@ -78,6 +78,32 @@ function getNativeNotifications(): NativeNotificationsBridge | null {
   return mod ?? null
 }
 
+export type AndroidPermissionState =
+  | 'granted'
+  | 'not_requested'
+  | 'denied'
+  | 'os_disabled'
+  | 'unavailable'
+
+export async function getAndroidNotificationPermissionState(): Promise<AndroidPermissionState> {
+  try {
+    const nativeNotif = getNativeNotifications()
+    if (!nativeNotif) return 'unavailable'
+    const sdkVersion = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version) || 0
+    if (sdkVersion >= 33) {
+      const hasRuntime = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
+      if (!hasRuntime) {
+        const osEnabled = await nativeNotif.areNotificationsEnabledAsync()
+        return osEnabled ? 'not_requested' : 'not_requested'
+      }
+    }
+    const osEnabled = await nativeNotif.areNotificationsEnabledAsync()
+    return osEnabled ? 'granted' : 'os_disabled'
+  } catch {
+    return 'unavailable'
+  }
+}
+
 export async function registerAndroidPushNotifications(): Promise<PushSetupResult> {
   try {
     const nativeNotif = getNativeNotifications()

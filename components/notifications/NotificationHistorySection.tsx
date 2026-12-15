@@ -117,9 +117,9 @@ function StatusPill({ entry }: { entry: NotificationHistoryEntry }) {
   }
   if (ds === 'sent' || entry.status === 'sent_to_smtp') {
     return (
-      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600">
-        <CheckCircle2 size={10} />
-        {label || 'Sent'}
+      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-600">
+        <MailCheck size={10} />
+        {label || 'Accepted by provider'}
       </span>
     )
   }

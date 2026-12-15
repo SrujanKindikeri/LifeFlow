@@ -2,7 +2,11 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { ProfileClient } from '@/components/profile/ProfileClient'
 
-export default async function ProfilePage() {
+export default async function ProfilePage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string | string[] }>
+}) {
   let initialUser: { name: string; email: string; publicId: string }
 
   try {
@@ -21,7 +25,10 @@ export default async function ProfilePage() {
     )
   }
 
+  const resolvedParams = searchParams ? await searchParams : undefined
+  const rawTab = Array.isArray(resolvedParams?.tab) ? resolvedParams?.tab[0] : resolvedParams?.tab
+
   // requireAuth() throws on failure so TypeScript needs the assertion here.
   // The redirect() above ensures we never reach this line without a valid user.
-  return <ProfileClient initialUser={initialUser!} />
+  return <ProfileClient initialUser={initialUser!} initialTab={rawTab} />
 }

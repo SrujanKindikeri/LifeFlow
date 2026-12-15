@@ -44,6 +44,8 @@ import mongoose from 'mongoose'
 import { connectDB }   from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import NotificationLog from '@/models/NotificationLog'
+import NotificationDelivery from '@/models/NotificationDelivery'
+import Notification from '@/models/Notification'
 
 /** Human-readable label for each notification type. */
 const TYPE_LABELS: Record<string, string> = {
@@ -123,13 +125,24 @@ function mapNormalizedStatus(
   deliveryStatus: 'sent' | 'delivered' | 'failed' | 'skipped' | 'pending' | 'retrying'
   deliveryStatusLabel: string
 } {
-  if (status === 'delivered') {
-    return { deliveryStatus: 'delivered', deliveryStatusLabel: 'Delivered' }
+  if (status === 'delivered' || status === 'displayed' || status === 'clicked') {
+    return {
+      deliveryStatus: 'delivered',
+      deliveryStatusLabel:
+        status === 'clicked'
+          ? 'Delivered (Clicked on device)'
+          : status === 'displayed'
+            ? 'Delivered (Displayed on OS)'
+            : 'Delivered',
+    }
   }
-  if (status === 'sent' || status === 'sent_to_smtp') {
+  if (status === 'sent' || status === 'sent_to_smtp' || status === 'provider_accepted' || status === 'sent_to_provider') {
     return {
       deliveryStatus: 'sent',
-      deliveryStatusLabel: channel === 'email' ? 'Sent (SMTP accepted)' : 'Sent (Provider accepted)',
+      deliveryStatusLabel:
+        channel === 'email'
+          ? 'SMTP accepted (awaiting inbox)'
+          : 'Push provider accepted (awaiting OS display)',
     }
   }
   if (status === 'retrying' || (status === 'failed' && attempts < maxAttempts && nextRetryAt)) {
@@ -372,6 +385,85 @@ export async function GET(req: NextRequest) {
     let expanded = entries.flatMap(expandLogToChannelEntries)
     if (channel === 'email' || channel === 'push_in_app') {
       expanded = expanded.filter((item) => item.channel === channel)
+    }
+
+    // Include real-time per-device push/OS deliveries on initial page load
+    if (!cursorParam && page === 1 && channel !== 'email' && status !== 'skipped') {
+      const deliveryQuery: Record<string, unknown> = { userId }
+      if (status === 'failed') {
+        deliveryQuery.status = { $in: ['failed', 'dead_lettered'] }
+      }
+      const rawDeliveries = await NotificationDelivery.find(deliveryQuery)
+        .sort({ updatedAt: -1 })
+        .limit(20)
+        .lean()
+      if (rawDeliveries.length > 0) {
+        const notifIds = Array.from(new Set(rawDeliveries.map((d) => d.notificationId.toString())))
+        const notifs = await Notification.find({ _id: { $in: notifIds }, userId })
+          .select('title message type category createdAt')
+          .lean()
+        const notifMap = new Map(notifs.map((n) => [n._id.toString(), n]))
+
+        const pushEntries = rawDeliveries.map((d) => {
+          const n = notifMap.get(d.notificationId.toString())
+          const dStatus = d.status
+          const mapped =
+            dStatus === 'displayed' || dStatus === 'clicked' || dStatus === 'device_received'
+              ? {
+                  deliveryStatus: 'delivered' as const,
+                  deliveryStatusLabel:
+                    dStatus === 'clicked'
+                      ? `Delivered (${d.platform} · Clicked)`
+                      : dStatus === 'displayed'
+                        ? `Delivered (${d.platform} · Displayed on OS)`
+                        : `Delivered (${d.platform} · Received by device)`,
+                }
+              : dStatus === 'provider_accepted' || dStatus === 'sent_to_provider'
+                ? {
+                    deliveryStatus: 'sent' as const,
+                    deliveryStatusLabel: `Provider accepted (${d.platform}/${d.provider} · awaiting OS display)`,
+                  }
+                : dStatus === 'retrying'
+                  ? { deliveryStatus: 'retrying' as const, deliveryStatusLabel: `Retrying (${d.platform}/${d.provider})` }
+                  : dStatus === 'failed' || dStatus === 'dead_lettered'
+                    ? {
+                        deliveryStatus: 'failed' as const,
+                        deliveryStatusLabel:
+                          dStatus === 'dead_lettered'
+                            ? `Failed (${d.platform} · max retries)`
+                            : `Failed (${d.platform}/${d.provider})`,
+                      }
+                    : {
+                        deliveryStatus: 'pending' as const,
+                        deliveryStatusLabel: `Queued for ${d.platform} (${d.provider})`,
+                      }
+
+          const ts = (d.clickedAt ?? d.displayedAt ?? d.deviceReceivedAt ?? d.providerAcceptedAt ?? d.lastAttemptAt ?? d.createdAt) as Date
+          return {
+            _id: `delivery:${d._id.toString()}`,
+            type: n?.type ? `PUSH_${String(n.type).toUpperCase()}` : 'PUSH_NOTIFICATION',
+            typeLabel: n?.title ? `${n.title} (${d.platform.toUpperCase()})` : `OS Notification (${d.platform.toUpperCase()})`,
+            module: n?.category || n?.type || 'general',
+            scheduledAt: new Date(d.createdAt).toISOString(),
+            sentAt: ts ? new Date(ts).toISOString() : null,
+            contentPreview: n?.message || `Platform: ${d.platform} · Provider: ${d.provider}`,
+            emailSubject: null,
+            emailBodySnapshot: null,
+            forDate: new Date(d.createdAt).toISOString().slice(0, 10),
+            createdAt: new Date(d.createdAt).toISOString(),
+            channel: 'push_in_app' as const,
+            status: dStatus,
+            deliveryStatus: mapped.deliveryStatus,
+            deliveryStatusLabel: mapped.deliveryStatusLabel,
+            skipReason: null,
+            failureReason: d.failureReason ? sanitizeFailureReason(d.failureReason) : null,
+          }
+        })
+
+        expanded = [...pushEntries, ...expanded].sort(
+          (a, b) => new Date(b.scheduledAt).getTime() - new Date(a.scheduledAt).getTime(),
+        )
+      }
     }
     if (status === 'failed') {
       expanded = expanded.filter((item) => item.deliveryStatus === 'failed' || item.deliveryStatus === 'retrying')

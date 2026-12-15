@@ -7,6 +7,7 @@ import Task from '@/models/Task'
 import Habit from '@/models/Habit'
 import StudySession from '@/models/StudySession'
 import Notification from '@/models/Notification'
+import { sendPushToUser } from '@/lib/pushSender'
 
 export const dynamic = 'force-dynamic'
 
@@ -131,14 +132,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
 
       case 'create_reminder': {
+        const notifTitle = title.slice(0, 100)
+        const notifMsg = (content || `Study reminder for ${body.topic || title}`).slice(0, 500)
         const notif = await Notification.create({
           userId: auth.userId,
           lifeFlowId: auth.lifeFlowId,
-          title: title.slice(0, 100),
-          message: (content || `Study reminder for ${body.topic || title}`).slice(0, 500),
+          title: notifTitle,
+          message: notifMsg,
           type: 'reminder',
+          category: 'academic',
+          target: { module: 'academic', action: 'open' },
+          deepLink: '/app/academic',
           read: false,
         })
+        void sendPushToUser(auth.userId, {
+          notificationId: notif._id.toString(),
+          type: 'reminder',
+          title: notifTitle,
+          body: notifMsg,
+          target: { module: 'academic', action: 'open' },
+          deepLink: '/app/academic',
+          tag: `lifeflow-academic-${notif._id.toString()}`,
+        }).catch(() => undefined)
         return NextResponse.json({
           ok: true,
           action: 'create_reminder',

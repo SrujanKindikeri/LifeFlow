@@ -102,17 +102,28 @@ const PROFILE_TABS = [
 
 type ProfileTabKey = (typeof PROFILE_TABS)[number]['id']
 
-function resolveTabFromUrl(): ProfileTabKey {
-  if (typeof window === 'undefined') return 'personal'
-  const t = new URLSearchParams(window.location.search).get('tab')
-  return PROFILE_TABS.some((item) => item.id === t) ? (t as ProfileTabKey) : 'personal'
+function resolveValidTab(rawTab?: string | null): ProfileTabKey {
+  return PROFILE_TABS.some((item) => item.id === rawTab) ? (rawTab as ProfileTabKey) : 'personal'
 }
 
-export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
+function resolveTabFromUrl(): ProfileTabKey {
+  if (typeof window === 'undefined') return 'personal'
+  return resolveValidTab(new URLSearchParams(window.location.search).get('tab'))
+}
+
+export function ProfileClient({
+  initialUser,
+  initialTab,
+}: {
+  initialUser: InitialUser
+  initialTab?: string
+}) {
   const router = useRouter()
   const { success, error: toastError, info } = useToast()
   const { applyAppearance, setTimezone } = useAppearance()
-  const [activeTab, setActiveTab] = useState<ProfileTabKey>(resolveTabFromUrl)
+  const [activeTab, setActiveTab] = useState<ProfileTabKey>(() => resolveValidTab(initialTab))
+  const [hydrated, setHydrated] = useState(false)
+  const [isDesktopClient, setIsDesktopClient] = useState(false)
   const featureState = useFeaturePermissionsState(activeTab === 'features' || activeTab === 'ai-permissions')
   const [copiedHeroId, setCopiedHeroId] = useState(false)
 
@@ -139,6 +150,20 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   )
 
   useEffect(() => {
+    setHydrated(true)
+    setIsDesktopClient(navigator.userAgent.includes('LifeFlowDesktop'))
+    const urlTab = resolveTabFromUrl()
+    setActiveTab((prev) => (prev === urlTab ? prev : urlTab))
+    try {
+      const storedNotif = window.localStorage.getItem('lf_notif_section_open')
+      if (storedNotif !== null) setNotifOpen(storedNotif !== 'false')
+      const storedHist = window.localStorage.getItem('lf_notif_history_open')
+      if (storedHist !== null) setHistoryOpen(storedHist === 'true')
+      const storedSync = window.localStorage.getItem('lf_datasync_section_open')
+      if (storedSync !== null) setDataSyncOpen(storedSync !== 'false')
+    } catch {
+      /* ignore */
+    }
     const onPopState = () => {
       setActiveTab(resolveTabFromUrl())
     }
@@ -171,15 +196,7 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   const [avatarModalOpen, setAvatarModalOpen] = useState(false)
 
   // ── Notifications section open/closed state (persisted) ───────────────────
-  const [notifOpen, setNotifOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true
-    try {
-      const stored = window.localStorage.getItem('lf_notif_section_open')
-      return stored === null ? true : stored !== 'false'
-    } catch {
-      return true
-    }
-  })
+  const [notifOpen, setNotifOpen] = useState<boolean>(true)
 
   function toggleNotifSection() {
     setNotifOpen((prev) => {
@@ -190,15 +207,7 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   }
 
   // ── Notification history section open/closed state (persisted) ───────────
-  const [historyOpen, setHistoryOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false
-    try {
-      const stored = window.localStorage.getItem('lf_notif_history_open')
-      return stored === 'true'
-    } catch {
-      return false
-    }
-  })
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false)
 
   function toggleHistorySection() {
     setHistoryOpen((prev) => {
@@ -209,15 +218,7 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   }
 
   // ── Data Sync section open/closed state (persisted) ───────────────────────
-  const [dataSyncOpen, setDataSyncOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true
-    try {
-      const stored = window.localStorage.getItem('lf_datasync_section_open')
-      return stored === null ? true : stored !== 'false'
-    } catch {
-      return true
-    }
-  })
+  const [dataSyncOpen, setDataSyncOpen] = useState<boolean>(true)
 
   function toggleDataSyncSection() {
     setDataSyncOpen((prev) => {
@@ -230,6 +231,113 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
   // ── Push notification state ───────────────────────────────────────────────
   const [pushStatus,  setPushStatus]  = useState<PushStatus>('checking')
   const [pushLoading, setPushLoading] = useState(false)
+  const [browserPerm, setBrowserPerm] = useState<string>('checking')
+  const [desktopBridgeStatus, setDesktopBridgeStatus] = useState<{
+    supported: boolean
+    osStatus: string
+    deviceRegistered: boolean
+  } | null>(null)
+  const [registeredDevices, setRegisteredDevices] = useState<Array<{
+    id: string
+    platform: string
+    provider: string
+    deviceName: string | null
+    status: string
+    lastSeenAt: string | null
+    lastSuccessfulDeliveryAt?: string | null
+    lastFailureReason?: string | null
+  }>>([])
+  const [lastPushSuccessAt, setLastPushSuccessAt] = useState<string | null>(null)
+  const [hasPushFailure, setHasPushFailure] = useState(false)
+  const [testingPush, setTestingPush] = useState(false)
+  const testingPushRef = useRef(false)
+  const [pushCooldownSeconds, setPushCooldownSeconds] = useState(0)
+  const [latestDeliveryByPlatform, setLatestDeliveryByPlatform] = useState<
+    Record<string, { status: string; provider: string; at: string; failureReason: string | null }>
+  >({})
+
+  async function triggerTestOsPush(target: 'all' | 'web' | 'windows' | 'android') {
+    if (testingPushRef.current || testingPush || pushCooldownSeconds > 0) return
+    testingPushRef.current = true
+    setTestingPush(true)
+    try {
+      const res = await fetch('/api/notifications/test-push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: target }),
+      })
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string
+        code?: string
+        retryAfterSeconds?: number
+        targetPlatform?: string
+        registeredDevices?: number
+        byPlatform?: { web: number; windows: number; android: number }
+        pushSummary?: { sent: number; queued?: number; failed: number; removed: number }
+        vapidConfigured?: boolean
+        fcmConfigured?: boolean
+      }
+      if (res.status === 429) {
+        const waitSec =
+          typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
+            ? Math.ceil(data.retryAfterSeconds)
+            : 15
+        setPushCooldownSeconds(waitSec)
+        toastError(data.error || `Please wait ${waitSec}s before sending another test notification.`)
+        return
+      }
+      if (!res.ok) throw new Error(data.error || 'Failed to dispatch test notification')
+      setPushCooldownSeconds(15)
+
+      if ((target === 'windows' || target === 'all') && isDesktopClient) {
+        await fetch('/api/desktop/bridge/notifications', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'sync-now' }),
+        }).catch(() => undefined)
+      }
+
+      const sent = data.pushSummary?.sent ?? 0
+      const queued = data.pushSummary?.queued ?? 0
+      const failed = data.pushSummary?.failed ?? 0
+      if (failed > 0) {
+        toastError(`Test created, but ${failed} push delivery attempt(s) failed.`)
+      } else if (sent > 0) {
+        success(`Provider accepted test notification for ${sent} push subscription(s).`)
+      } else if (queued > 0) {
+        success(
+          target === 'windows' && isDesktopClient
+            ? 'Windows Desktop test notification triggered.'
+            : `Test notification queued for ${queued} native device(s).`,
+        )
+      } else {
+        toastError(
+          `Notification saved, but 0 active ${target === 'all' ? '' : `${target} `}devices are registered.`,
+        )
+      }
+      const refreshRes = await fetch('/api/push-subscription')
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json()
+        if (Array.isArray(refreshed.devices)) setRegisteredDevices(refreshed.devices)
+        if (refreshed.latestDeliveryByPlatform) setLatestDeliveryByPlatform(refreshed.latestDeliveryByPlatform)
+        setLastPushSuccessAt(refreshed.lastSuccessfulDeliveryAt ?? null)
+        setHasPushFailure(Boolean(refreshed.hasDeliveryFailure))
+      }
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Test notification failed')
+    } finally {
+      testingPushRef.current = false
+      setTestingPush(false)
+    }
+  }
+
+  useEffect(() => {
+    if (pushCooldownSeconds <= 0) return
+    const timer = window.setInterval(() => {
+      setPushCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [pushCooldownSeconds])
 
   // ── Test notification state ───────────────────────────────────────────────
   const [testingEmail,    setTestingEmail]    = useState(false)
@@ -274,6 +382,50 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
     const hasPushManager   = 'PushManager' in window
     const hasNotification  = 'Notification' in window
     const isSecureContext  = window.isSecureContext
+
+    setBrowserPerm(hasNotification ? Notification.permission : 'unsupported')
+
+    // Fetch registered notification devices regardless of browser PushManager support
+    fetch('/api/push-subscription')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: {
+        lastSuccessfulDeliveryAt?: string | null
+        hasDeliveryFailure?: boolean
+        latestDeliveryByPlatform?: Record<string, { status: string; provider: string; at: string; failureReason: string | null }>
+        devices?: Array<{
+          id: string
+          platform: string
+          provider: string
+          deviceName: string | null
+          status: string
+          lastSeenAt: string | null
+          lastSuccessfulDeliveryAt?: string | null
+          lastFailureReason?: string | null
+        }>
+      } | null) => {
+        if (d) {
+          if (Array.isArray(d.devices)) setRegisteredDevices(d.devices)
+          if (d.latestDeliveryByPlatform) setLatestDeliveryByPlatform(d.latestDeliveryByPlatform)
+          setLastPushSuccessAt(d.lastSuccessfulDeliveryAt ?? null)
+          setHasPushFailure(Boolean(d.hasDeliveryFailure))
+        }
+      })
+      .catch(() => undefined)
+
+    if (navigator.userAgent.includes('LifeFlowDesktop')) {
+      fetch('/api/desktop/bridge/notifications')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { supported?: boolean; osStatus?: string; deviceRegistered?: boolean } | null) => {
+          if (d) {
+            setDesktopBridgeStatus({
+              supported: Boolean(d.supported),
+              osStatus: d.osStatus ?? (d.supported ? 'granted' : 'unsupported'),
+              deviceRegistered: Boolean(d.deviceRegistered),
+            })
+          }
+        })
+        .catch(() => undefined)
+    }
 
     if (!hasServiceWorker || !hasPushManager || !hasNotification || !isSecureContext) {
       setPushStatus('unsupported')
@@ -370,6 +522,13 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
 
       // 6. Update UI only after confirmed success
       setPushStatus('subscribed')
+      setBrowserPerm('granted')
+      fetch('/api/push-subscription')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { devices?: Array<{ id: string; platform: string; provider: string; deviceName: string | null; status: string; lastSeenAt: string | null }> } | null) => {
+          if (d && Array.isArray(d.devices)) setRegisteredDevices(d.devices)
+        })
+        .catch(() => undefined)
       success('Push notifications enabled')
     } catch (e) {
       toastError(e instanceof Error ? e.message : 'Failed to enable push notifications')
@@ -1260,6 +1419,231 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
                     saveNotifPrefs({ notificationPreferences: updated })
                   }}
                 />
+              </div>
+
+              <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                      Notification Permissions &amp; Registered Devices ({registeredDevices.length})
+                    </p>
+                    <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      {lastPushSuccessAt
+                        ? `Last successful delivery: ${new Date(lastPushSuccessAt).toLocaleString()}`
+                        : 'Last successful delivery: None recorded yet'}
+                      {hasPushFailure ? ' · Push delivery failed on one or more devices' : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      loading={testingPush}
+                      disabled={testingPush || pushCooldownSeconds > 0}
+                      onClick={() => void triggerTestOsPush('web')}
+                    >
+                      <Bell size={12} />
+                      {pushCooldownSeconds > 0
+                        ? `Wait ${pushCooldownSeconds}s`
+                        : 'Send Website Test Notification'}
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      loading={testingPush}
+                      disabled={testingPush || pushCooldownSeconds > 0}
+                      onClick={() => void triggerTestOsPush('windows')}
+                    >
+                      <Monitor size={12} />
+                      {pushCooldownSeconds > 0
+                        ? `Wait ${pushCooldownSeconds}s`
+                        : 'Send Windows Desktop Test Notification'}
+                    </GlassButton>
+                  </div>
+                </div>
+
+                {(() => {
+                  const hasWindowsReg = registeredDevices.some((d) => d.platform === 'windows' && d.status === 'active')
+                  const hasAndroidReg = registeredDevices.some((d) => d.platform === 'android' && d.status === 'active')
+                  const hasExpoFcm = registeredDevices.some((d) => (d.provider === 'fcm' || d.provider === 'expo') && d.status === 'active')
+                  const webFailed = registeredDevices.some((d) => d.platform === 'web' && d.lastFailureReason)
+                  const androidFailed = registeredDevices.some((d) => d.platform === 'android' && d.lastFailureReason)
+                  const formatDeliveryState = (plat: 'web' | 'windows' | 'android'): string => {
+                    const entry = latestDeliveryByPlatform[plat]
+                    if (!entry) return 'No deliveries yet'
+                    if (entry.status === 'provider_accepted') return 'Provider accepted'
+                    if (entry.status === 'displayed' || entry.status === 'clicked') return 'Displayed on OS'
+                    if (entry.status === 'device_received') return 'Received by device'
+                    if (entry.status === 'queued') return 'Queued for sync'
+                    if (entry.status === 'retrying') return 'Retrying'
+                    if (entry.status === 'failed' || entry.status === 'dead_lettered') {
+                      return entry.failureReason ? `Delivery failed (${entry.failureReason})` : 'Delivery failed'
+                    }
+                    return entry.status
+                  }
+                  const webPermLabel =
+                    browserPerm === 'granted'
+                      ? 'Permission granted'
+                      : browserPerm === 'denied'
+                        ? 'Permission denied'
+                        : browserPerm === 'default'
+                          ? 'Permission not requested'
+                          : 'OS notifications disabled'
+                  const webSubLabel = webFailed
+                    ? 'Delivery failed'
+                    : pushStatus === 'subscribed'
+                      ? 'Device registered'
+                      : pushStatus === 'unavailable'
+                        ? 'Push subscription inactive (VAPID unconfigured)'
+                        : 'Push subscription inactive'
+                  const winPermLabel = desktopBridgeStatus
+                    ? desktopBridgeStatus.supported
+                      ? 'Permission granted'
+                      : 'OS notifications disabled'
+                    : hasWindowsReg
+                      ? 'Permission granted'
+                      : 'Permission not requested'
+                  const winRegLabel =
+                    desktopBridgeStatus?.deviceRegistered || hasWindowsReg
+                      ? 'Device registered'
+                      : 'Push subscription inactive'
+                  const androidPermLabel = hasAndroidReg ? 'Device registered' : 'Permission not requested'
+                  const androidFcmLabel = androidFailed
+                    ? 'Delivery failed'
+                    : hasExpoFcm
+                      ? 'FCM/Expo token registered'
+                      : hasAndroidReg
+                        ? 'Sync relay active (FCM unconfigured)'
+                        : 'Push subscription inactive'
+
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="rounded-lg border p-2.5 text-[11px] space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Website</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Permission: {webPermLabel}</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Status: {webSubLabel}</p>
+                        <p style={{ color: 'var(--text-faint)' }}>Delivery: {formatDeliveryState('web')}</p>
+                        {hydrated && !isDesktopClient && (
+                          <button
+                            type="button"
+                            disabled={pushLoading || pushStatus === 'unavailable' || pushStatus === 'unsupported' || pushStatus === 'denied'}
+                            onClick={pushStatus === 'subscribed' ? disablePushNotifications : enablePushNotifications}
+                            className="mt-1 px-2.5 py-1 rounded-md text-[10px] font-semibold border disabled:opacity-50"
+                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                          >
+                            {pushStatus === 'subscribed' ? 'Disable Website Push' : 'Enable Website Push'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="rounded-lg border p-2.5 text-[11px] space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Windows Desktop</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Permission: {winPermLabel}</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Status: {winRegLabel}</p>
+                        <p style={{ color: 'var(--text-faint)' }}>Delivery: {formatDeliveryState('windows')}</p>
+                        {hydrated && isDesktopClient ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch('/api/desktop/bridge/notifications', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ action: 'opt-in' }),
+                                })
+                                const data = await res.json()
+                                if (!data.supported) {
+                                  toastError('Windows notifications are disabled in OS settings.')
+                                  return
+                                }
+                                if (!data.deviceRegistered) {
+                                  toastError('Could not register Windows device with backend.')
+                                  return
+                                }
+                                setDesktopBridgeStatus({
+                                  supported: true,
+                                  osStatus: 'granted',
+                                  deviceRegistered: true,
+                                })
+                                const r = await fetch('/api/push-subscription')
+                                if (r.ok) {
+                                  const d = await r.json()
+                                  if (Array.isArray(d.devices)) setRegisteredDevices(d.devices)
+                                  if (d.latestDeliveryByPlatform) setLatestDeliveryByPlatform(d.latestDeliveryByPlatform)
+                                }
+                                success('Windows Desktop registered for notifications')
+                              } catch {
+                                toastError('Failed to register Windows Desktop')
+                              }
+                            }}
+                            className="mt-1 px-2.5 py-1 rounded-md text-[10px] font-semibold border"
+                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                          >
+                            {winRegLabel === 'Device registered' ? 'Re-verify Windows PC' : 'Enable Windows Notifications'}
+                          </button>
+                        ) : (
+                          <p className="text-[10px]" style={{ color: 'var(--text-faint)' }}>
+                            Open LifeFlow Windows Desktop to register this PC.
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-lg border p-2.5 text-[11px] space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Android APK</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Device: {androidPermLabel}</p>
+                        <p style={{ color: 'var(--text-muted)' }}>Push: {androidFcmLabel}</p>
+                        <p style={{ color: 'var(--text-faint)' }}>Delivery: {formatDeliveryState('android')}</p>
+                        <p className="text-[10px]" style={{ color: 'var(--text-faint)' }}>
+                          Manage runtime permission in LifeFlow Android APK → Profile.
+                        </p>
+                      </div>
+                    </div>
+                  )
+                })()}
+                {registeredDevices.length === 0 ? (
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    No active notification devices registered yet. Enable browser push or sign in on Windows Desktop / Android APK.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {registeredDevices.map((dev) => (
+                      <div
+                        key={dev.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">
+                            {dev.deviceName || dev.platform.toUpperCase()} ({dev.provider})
+                          </p>
+                          <p className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {dev.status}
+                            {dev.lastFailureReason ? ` · ${dev.lastFailureReason}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const r = await fetch('/api/push-subscription', {
+                                method: 'DELETE',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ id: dev.id }),
+                              })
+                              if (!r.ok) throw new Error()
+                              setRegisteredDevices((prev) => prev.filter((item) => item.id !== dev.id))
+                              success('Device unregistered')
+                            } catch {
+                              toastError('Failed to unregister device')
+                            }
+                          }}
+                          className="text-[10px] px-2 py-0.5 rounded border flex-shrink-0"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                        >
+                          Unregister
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -3,8 +3,11 @@ import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, V
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../../src/navigation/navigationRef'
 import { getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
-import { profileApi } from '../../src/api/domain'
-import { registerAndroidPushNotifications } from '../../src/notifications/push'
+import { notificationsApi, profileApi } from '../../src/api/domain'
+import {
+  getAndroidNotificationPermissionState,
+  registerAndroidPushNotifications,
+} from '../../src/notifications/push'
 import {
   Badge,
   Button,
@@ -35,6 +38,22 @@ export default function ProfileScreen() {
 
   const [serverUrl, setServerUrl] = useState('')
   const [pushTokenStatus, setPushTokenStatus] = useState<string>('Checking...')
+
+  useEffect(() => {
+    void getAndroidNotificationPermissionState().then((perm) => {
+      if (perm === 'granted') {
+        setPushTokenStatus('Permission granted · Sync relay active (FCM not configured)')
+      } else if (perm === 'not_requested') {
+        setPushTokenStatus('Not requested · Tap to allow notifications')
+      } else if (perm === 'os_disabled') {
+        setPushTokenStatus('Operating-system notifications disabled')
+      } else if (perm === 'denied') {
+        setPushTokenStatus('Permission denied · Enable in Android App Settings')
+      } else {
+        setPushTokenStatus('Native notifications unavailable')
+      }
+    })
+  }, [])
 
   // Edit Profile modal
   const [profileModal, setProfileModal] = useState(false)
@@ -255,12 +274,24 @@ export default function ProfileScreen() {
 
   const handleTestPush = async () => {
     const res = await registerAndroidPushNotifications()
+    if (res.granted && user?._id) {
+      await notificationsApi.registerNativeDevice(`android-${user._id}`).catch(() => undefined)
+      await profileApi
+        .updateNotifications({
+          notificationPreferences: {
+            ...user.notificationPreferences,
+            pushAndInAppEnabled: true,
+            androidPushEnabled: true,
+          },
+        })
+        .catch(() => undefined)
+    }
     setPushTokenStatus(
       res.token
-        ? 'Registered for remote push'
+        ? 'Permission granted · FCM device registered'
         : res.granted
-          ? 'Local alerts active (FCM requires google-services.json)'
-          : res.error || 'Permission denied',
+          ? 'Permission granted · Sync relay active (FCM requires google-services.json)'
+          : res.error || 'Permission denied · Enable in Android App Settings',
     )
     showToast(res.granted ? 'Android notifications active' : res.error || 'Permission required', res.granted ? 'success' : 'warning')
   }

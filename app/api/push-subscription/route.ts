@@ -16,9 +16,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import PushSubscription from '@/models/PushSubscription'
+import NotificationDelivery from '@/models/NotificationDelivery'
 import logger from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -42,12 +44,22 @@ interface ExpoPushSubscriptionBody {
   appVersion?: string
 }
 
+interface FcmPushSubscriptionBody {
+  provider: 'fcm'
+  token: string
+  deviceId?: string
+  deviceName?: string
+  appVersion?: string
+  permissionStatus?: 'granted' | 'denied' | 'default' | 'unsupported'
+}
+
 interface NativeRelayDeviceBody {
   provider: 'electron-native' | 'android-local'
   platform: 'windows' | 'android'
   deviceId: string
   deviceName?: string
   appVersion?: string
+  permissionStatus?: 'granted' | 'denied' | 'default' | 'unsupported'
 }
 
 function isValidWebSubscription(body: unknown): body is PushSubscriptionBody {
@@ -69,6 +81,15 @@ function isValidNativeRelayDevice(body: unknown): body is NativeRelayDeviceBody 
   if (typeof b.deviceId !== 'string') return false
   const id = b.deviceId.trim()
   return id.length >= 6 && id.length <= 120 && /^[a-zA-Z0-9._:-]+$/.test(id)
+}
+
+function isValidFcmSubscription(body: unknown): body is FcmPushSubscriptionBody {
+  if (!body || typeof body !== 'object') return false
+  const b = body as Record<string, unknown>
+  if (b.provider !== 'fcm') return false
+  if (typeof b.token !== 'string') return false
+  const t = b.token.trim()
+  return t.length >= 32 && t.length <= 512 && !/\s/.test(t)
 }
 
 function isValidExpoSubscription(body: unknown): body is ExpoPushSubscriptionBody {
@@ -94,9 +115,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
     const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 200)
 
+    if (isValidFcmSubscription(body)) {
+      const token = body.token.trim()
+      const endpoint = `fcm://${token}`
+      const now = new Date()
+      await PushSubscription.findOneAndUpdate(
+        { userId, endpoint },
+        {
+          $set: {
+            lifeFlowId,
+            provider: 'fcm',
+            platform: 'android',
+            deviceId: typeof body.deviceId === 'string' ? body.deviceId.slice(0, 120) : undefined,
+            deviceName: typeof body.deviceName === 'string' ? body.deviceName.slice(0, 120) : 'LifeFlow Android',
+            appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : undefined,
+            permissionStatus: body.permissionStatus ?? 'granted',
+            status: 'active',
+            failureCount: 0,
+            lastSeenAt: now,
+            tokenUpdatedAt: now,
+            fcmToken: token,
+            expirationTime: null,
+            keys: { p256dh: 'fcm', auth: 'fcm' },
+            userAgent,
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      )
+      logger.info('[push-subscription] FCM token registered', { userId })
+      return NextResponse.json({ ok: true, provider: 'fcm', platform: 'android' }, { status: 201 })
+    }
+
     if (isValidNativeRelayDevice(body)) {
       const deviceId = body.deviceId.trim()
       const endpoint = `${body.platform}://${deviceId}`
+      const now = new Date()
       await PushSubscription.findOneAndUpdate(
         { userId, endpoint },
         {
@@ -107,9 +160,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             deviceId,
             deviceName: typeof body.deviceName === 'string' ? body.deviceName.slice(0, 120) : undefined,
             appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : undefined,
+            permissionStatus: body.permissionStatus ?? 'granted',
             status: 'active',
             failureCount: 0,
-            lastSeenAt: new Date(),
+            lastSeenAt: now,
+            tokenUpdatedAt: now,
             expirationTime: null,
             keys: { p256dh: body.provider, auth: body.platform },
             userAgent,
@@ -165,9 +220,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           lifeFlowId,
           provider: 'web',
           platform: 'web',
+          permissionStatus: 'granted',
           status: 'active',
           failureCount: 0,
           lastSeenAt: new Date(),
+          tokenUpdatedAt: new Date(),
           expirationTime: body.expirationTime ?? null,
           keys:           body.keys,
           userAgent,
@@ -199,7 +256,13 @@ export async function DELETE(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
 
-    if (body.provider === 'expo' && typeof body.token === 'string' && body.token.trim()) {
+    if (typeof body.id === 'string' && mongoose.Types.ObjectId.isValid(body.id)) {
+      await PushSubscription.deleteOne({ _id: body.id, userId })
+      logger.info('[push-subscription] Device unregistered by id', { userId })
+    } else if (body.provider === 'fcm' && typeof body.token === 'string' && body.token.trim()) {
+      await PushSubscription.deleteOne({ userId, endpoint: `fcm://${body.token.trim()}` })
+      logger.info('[push-subscription] FCM token removed', { userId })
+    } else if (body.provider === 'expo' && typeof body.token === 'string' && body.token.trim()) {
       await PushSubscription.deleteOne({ userId, endpoint: `expo://${body.token.trim()}` })
       logger.info('[push-subscription] Expo push token removed', { userId })
     } else if (body.endpoint && typeof body.endpoint === 'string') {
@@ -231,22 +294,56 @@ export async function GET(_req: NextRequest): Promise<NextResponse> {
     const { userId } = await requireAuth()
     await connectDB()
 
-    const subs = await PushSubscription.find({ userId, status: { $ne: 'revoked' } })
-      .select('provider platform deviceId deviceName appVersion status lastSeenAt createdAt')
-      .lean()
+    const [subs, recentDeliveries] = await Promise.all([
+      PushSubscription.find({ userId, status: { $ne: 'revoked' } })
+        .select('provider platform deviceId deviceName appVersion permissionStatus status failureCount lastSeenAt tokenUpdatedAt lastSuccessfulDeliveryAt lastFailureReason createdAt')
+        .lean(),
+      NotificationDelivery.find({ userId })
+        .sort({ updatedAt: -1 })
+        .limit(30)
+        .select('platform provider status updatedAt failureReason')
+        .lean(),
+    ])
     const devices = subs.map((s) => ({
       id: s._id.toString(),
       provider: s.provider ?? 'web',
-      platform: s.platform ?? (s.provider === 'expo' ? 'android' : 'web'),
+      platform: s.platform ?? (s.provider === 'expo' || s.provider === 'fcm' ? 'android' : 'web'),
       deviceId: s.deviceId ?? null,
       deviceName: s.deviceName ?? null,
       appVersion: s.appVersion ?? null,
+      permissionStatus: s.permissionStatus ?? 'granted',
       status: s.status ?? 'active',
+      failureCount: s.failureCount ?? 0,
       lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt).toISOString() : null,
+      tokenUpdatedAt: s.tokenUpdatedAt ? new Date(s.tokenUpdatedAt).toISOString() : null,
+      lastSuccessfulDeliveryAt: s.lastSuccessfulDeliveryAt ? new Date(s.lastSuccessfulDeliveryAt).toISOString() : null,
+      lastFailureReason: s.lastFailureReason ?? null,
     }))
+    const latestSuccess = devices
+      .map((d) => d.lastSuccessfulDeliveryAt)
+      .filter((v): v is string => Boolean(v))
+      .sort()
+      .pop() ?? null
+    const latestDeliveryByPlatform: Record<string, { status: string; provider: string; at: string; failureReason: string | null }> = {}
+    for (const del of recentDeliveries) {
+      if (!latestDeliveryByPlatform[del.platform]) {
+        latestDeliveryByPlatform[del.platform] = {
+          status: del.status,
+          provider: del.provider,
+          at: new Date((del as { updatedAt?: Date }).updatedAt ?? Date.now()).toISOString(),
+          failureReason: del.failureReason ?? null,
+        }
+      }
+    }
+    const hasDeliveryFailure =
+      devices.some((d) => d.failureCount > 0 || Boolean(d.lastFailureReason)) ||
+      Object.values(latestDeliveryByPlatform).some((v) => v.status === 'failed' || v.status === 'dead_lettered')
     return NextResponse.json({
       subscribed: devices.length > 0,
       count: devices.length,
+      lastSuccessfulDeliveryAt: latestSuccess,
+      hasDeliveryFailure,
+      latestDeliveryByPlatform,
       devices,
     })
   } catch (err) {

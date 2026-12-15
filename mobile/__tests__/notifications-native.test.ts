@@ -8,11 +8,13 @@ vi.mock('react-native', () => ({
 }))
 
 import {
+  getAndroidNotificationPermissionState,
   isAndroidNotificationCategoryEnabled,
   isAndroidWithinQuietHours,
   resolveAndroidChannelForType,
   resolveAndroidNotificationRoute,
 } from '../src/notifications/push'
+import { secureStorage } from '../src/security/secureStorage'
 
 describe('Android Native Notification Policy & Routing', () => {
   it('maps notification categories to dedicated Android notification channels', () => {
@@ -43,5 +45,14 @@ describe('Android Native Notification Policy & Routing', () => {
   it('resolves internal Android deep-link routes safely', () => {
     expect(resolveAndroidNotificationRoute({ deepLink: '/app/tasks?taskId=abc' })).toContain('tasks')
     expect(resolveAndroidNotificationRoute({ deepLink: 'https://evil.com/phish' })).toBe('/notifications')
+  })
+
+  it('persists notification onboarding choices per user and checks OS state read-only', async () => {
+    expect(await secureStorage.getNotificationOnboardingState('u-onboarding')).toBeNull()
+    await secureStorage.setNotificationOnboardingState('u-onboarding', 'dismissed')
+    expect(await secureStorage.getNotificationOnboardingState('u-onboarding')).toBe('dismissed')
+    await secureStorage.setNotificationOnboardingState('u-onboarding', 'granted')
+    expect(await secureStorage.getNotificationOnboardingState('u-onboarding')).toBe('granted')
+    expect(await getAndroidNotificationPermissionState()).toBe('unavailable')
   })
 })

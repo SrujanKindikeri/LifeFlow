@@ -3,6 +3,7 @@ import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import Notification from '@/models/Notification'
+import PushSubscription from '@/models/PushSubscription'
 import NotificationDelivery, {
   type DeliveryPlatform,
   type DeliveryProvider,
@@ -82,6 +83,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     if (body.event === 'clicked' && !notif.read) {
       await Notification.updateOne({ _id: notif._id, userId }, { $set: { read: true } }).catch(() => undefined)
+    }
+
+    if (body.event === 'displayed' || body.event === 'clicked') {
+      await PushSubscription.updateMany(
+        { userId, platform, ...(body.deviceKey ? { deviceId: body.deviceKey } : {}) },
+        { $set: { lastSuccessfulDeliveryAt: now, lastSeenAt: now, failureCount: 0, lastFailureReason: null } },
+      ).catch(() => undefined)
     }
 
     return NextResponse.json({ ok: true })

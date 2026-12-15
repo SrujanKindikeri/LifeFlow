@@ -30,6 +30,7 @@ import { activityApi, authApi, commandCenterApi, legalApi, notificationsApi, pro
 import { LegalConsentModal } from '../components/LegalConsentModal'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
+  getAndroidNotificationPermissionState,
   isAndroidNotificationCategoryEnabled,
   isAndroidWithinQuietHours,
   registerAndroidPushNotifications,
@@ -185,6 +186,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [needsLegalConsent, setNeedsLegalConsent] = useState(false)
   const [consentVersions, setConsentVersions] = useState({ terms: '1.0.0', privacy: '1.0.0' })
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [notifOnboardingVisible, setNotifOnboardingVisible] = useState(false)
+  const [notifOnboardingDenied, setNotifOnboardingDenied] = useState(false)
+  const [notifOnboardingBusy, setNotifOnboardingBusy] = useState(false)
   const [db, setDb] = useState<MobileOfflineDatabase | null>(null)
   const [syncState, setSyncState] = useState<SyncState>({
     isOnline: true,
@@ -407,9 +411,17 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       setBiometricLocked(false)
       setStatus('authenticated')
       void refreshConsentStatus(false)
-      await registerAndroidPushNotifications().catch(() => undefined)
       if (uid) {
         void activityApi.sendHeartbeat('expenses', buildMobileHeartbeatSessionId(uid)).catch(() => undefined)
+        void (async () => {
+          const seen = await secureStorage.getNotificationOnboardingState(uid)
+          const permState = await getAndroidNotificationPermissionState()
+          if (!seen && permState !== 'unavailable') {
+            setNotifOnboardingVisible(true)
+          } else if (permState === 'granted') {
+            void notificationsApi.registerNativeDevice(`android-${uid}`).catch(() => undefined)
+          }
+        })()
       }
       void syncNow()
     },
@@ -564,7 +576,15 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         void refreshConsentStatus(false)
         void refreshProfile()
         void engine.syncNow(summary.userId)
-        void registerAndroidPushNotifications().catch(() => undefined)
+        void (async () => {
+          const seen = await secureStorage.getNotificationOnboardingState(summary.userId)
+          const permState = await getAndroidNotificationPermissionState()
+          if (!seen && permState !== 'unavailable') {
+            setNotifOnboardingVisible(true)
+          } else if (permState === 'granted') {
+            void notificationsApi.registerNativeDevice(`android-${summary.userId}`).catch(() => undefined)
+          }
+        })()
       } catch {
         if (mounted) setStatus('unauthenticated')
       }
@@ -754,6 +774,93 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
                   }}
                   onSignOut={() => signOut()}
                 />
+
+                {notifOnboardingVisible &&
+                status === 'authenticated' &&
+                !biometricLocked &&
+                !needsLegalConsent ? (
+                  <View style={[styles.lockOverlay, { backgroundColor: 'rgba(15, 23, 42, 0.55)' }]}>
+                    <View
+                      style={[
+                        styles.lockCard,
+                        { backgroundColor: palette.surface, borderColor: palette.border },
+                      ]}
+                    >
+                      <View style={[styles.lockIconCircle, { backgroundColor: palette.accentSoft }]}>
+                        <Ionicons name="notifications-outline" size={30} color={palette.accent} />
+                      </View>
+                      <Text style={[styles.lockTitle, { color: palette.text, textAlign: 'center' }]}>
+                        Allow Notifications
+                      </Text>
+                      <Text style={[styles.lockSubtitle, { color: palette.textMuted }]}>
+                        Get timely task reminders, habit nudges, deadline alerts, and account security notices directly in your Android notification shade.
+                      </Text>
+                      {notifOnboardingDenied ? (
+                        <Text
+                          style={[
+                            styles.lockSubtitle,
+                            { color: palette.danger, fontSize: 12.5, marginBottom: 14 },
+                          ]}
+                        >
+                          Notifications are blocked by Android. Open Android Settings → Apps → LifeFlow → Notifications to enable them later.
+                        </Text>
+                      ) : null}
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        disabled={notifOnboardingBusy}
+                        onPress={async () => {
+                          const uid = userIdRef.current
+                          setNotifOnboardingBusy(true)
+                          try {
+                            const res = await registerAndroidPushNotifications()
+                            if (res.granted) {
+                              if (uid) {
+                                await secureStorage.setNotificationOnboardingState(uid, 'granted')
+                                await notificationsApi.registerNativeDevice(`android-${uid}`).catch(() => undefined)
+                              }
+                              await profileApi
+                                .updateNotifications({
+                                  notificationPreferences: {
+                                    ...user?.notificationPreferences,
+                                    pushAndInAppEnabled: true,
+                                    androidPushEnabled: true,
+                                  },
+                                })
+                                .catch(() => undefined)
+                              setNotifOnboardingVisible(false)
+                              showToast('Android notifications enabled', 'success')
+                            } else {
+                              if (uid) await secureStorage.setNotificationOnboardingState(uid, 'denied')
+                              setNotifOnboardingDenied(true)
+                            }
+                          } finally {
+                            setNotifOnboardingBusy(false)
+                          }
+                        }}
+                        style={[styles.lockPrimaryBtn, { backgroundColor: palette.accent }]}
+                      >
+                        {notifOnboardingBusy ? (
+                          <ActivityIndicator color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.lockPrimaryBtnText}>Allow Notifications</Text>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        disabled={notifOnboardingBusy}
+                        onPress={async () => {
+                          const uid = userIdRef.current
+                          if (uid) await secureStorage.setNotificationOnboardingState(uid, 'dismissed')
+                          setNotifOnboardingVisible(false)
+                        }}
+                        style={styles.lockSecondaryBtn}
+                      >
+                        <Text style={[styles.lockSecondaryText, { color: palette.textMuted }]}>
+                          Not Now
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
 
                 {toast ? (
                   <View pointerEvents="none" style={styles.toastWrap}>

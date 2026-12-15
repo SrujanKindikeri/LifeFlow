@@ -86,6 +86,8 @@ export interface IUserSession extends Document {
    */
   sessionId: string
 
+  /** Stable per-session identifier hash (legacy unique index compatibility). */
+  sessionHash?: string
   /** Current session status. See model header for definitions. */
   status: SessionStatus
 
@@ -177,6 +179,9 @@ const UserSessionSchema = new Schema<IUserSession>(
     sessionId: {
       type:     String,
       required: true,
+    },
+    sessionHash: {
+      type:     String,
     },
     status: {
       type:    String,
@@ -283,6 +288,15 @@ const UserSessionSchema = new Schema<IUserSession>(
 
 // One document per (userId, sessionId) — the upsert key
 UserSessionSchema.index({ userId: 1, sessionId: 1 }, { unique: true })
+
+// Partial unique index on (userId, sessionHash) — safe when legacy docs lack sessionHash
+UserSessionSchema.index(
+  { userId: 1, sessionHash: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { sessionHash: { $type: 'string' } },
+  },
+)
 
 // "All sessions for a user" — newest first
 UserSessionSchema.index({ userId: 1, lastSeenAt: -1 })

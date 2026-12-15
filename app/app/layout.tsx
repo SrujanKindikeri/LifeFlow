@@ -8,6 +8,7 @@ import { BottomNav }                 from '@/components/layout/BottomNav'
 import { AppHeader }                 from '@/components/layout/AppHeader'
 import { CommandPalette }            from '@/components/ui/CommandPalette'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
+import { NotificationPermissionOnboarding } from '@/components/notifications/NotificationPermissionOnboarding'
 import { InactivityMonitor }         from '@/components/providers/InactivityMonitor'
 import { NotificationDeepLinkListener } from '@/components/providers/NotificationDeepLinkListener'
 import { DesktopUpdateBanner }          from '@/components/desktop/DesktopUpdateBanner'
@@ -100,6 +101,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         push notifications AND app-shell caching for offline use.
       */}
       <PushRegistrar />
+      <NotificationPermissionOnboarding />
 
       {/*
         Client-side inactivity guard.  Redirects to /login with a toast if the

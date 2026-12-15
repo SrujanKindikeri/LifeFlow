@@ -26,6 +26,7 @@ export interface CreateNotificationInput {
   category?: string
   idempotencyKey?: string
   relatedEntityId?: string
+  relatedPersonId?: string
   target?: NotificationTarget
   deepLink?: string
   metadata?: Record<string, string | number | boolean>
@@ -69,6 +70,7 @@ export async function createNotificationForUser(
       category:        input.category ?? input.target?.module ?? input.type ?? 'general',
       idempotencyKey:  input.idempotencyKey,
       relatedEntityId: input.relatedEntityId ?? input.target?.entityId,
+      ...(input.relatedPersonId ? { relatedPersonId: input.relatedPersonId } : {}),
       target:          input.target,
       deepLink:        resolvedDeepLink,
       metadata:        input.metadata,

@@ -11,6 +11,7 @@
  * LifeFlow features.  They are called fire-and-forget from route handlers.
  */
 
+import crypto from 'node:crypto'
 import type { NextRequest } from 'next/server'
 import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
@@ -39,6 +40,13 @@ async function ensureConnected(): Promise<void> {
  * @returns The updated UserSession document (or null on failure), and
  *          whether the session is currently revoked.
  */
+export function computeSessionHash(sessionId: unknown): string | null {
+  if (typeof sessionId !== 'string') return null
+  const trimmed = sessionId.trim()
+  if (!trimmed) return null
+  return crypto.createHash('sha256').update(trimmed).digest('hex')
+}
+
 export async function upsertSessionFromHeartbeat(params: {
   userId:       string
   publicId:     string
@@ -56,9 +64,20 @@ export async function upsertSessionFromHeartbeat(params: {
   } | null
 }): Promise<{ revoked: boolean }> {
   try {
+    const sessionHash = computeSessionHash(params.sessionId)
+    if (!sessionHash || !mongoose.Types.ObjectId.isValid(params.userId)) {
+      const logger = (await import('@/lib/logger')).default
+      logger.warn('[session-tracking] Skipping session upsert: missing or invalid session identifier', {
+        hasValidUserId: mongoose.Types.ObjectId.isValid(params.userId),
+      })
+      return { revoked: false }
+    }
+
     await ensureConnected()
 
     const now = new Date()
+    const userObjectId = new mongoose.Types.ObjectId(params.userId)
+    const cleanSessionId = params.sessionId.trim()
 
     // ── Resolve IP (trusted-proxy-aware) ────────────────────────────────────
     const ipResult = resolveClientIp(params.req)
@@ -72,48 +91,62 @@ export async function upsertSessionFromHeartbeat(params: {
     // ── Check if session is already revoked ─────────────────────────────────
     const existing = await UserSession.findOne(
       {
-        userId: new mongoose.Types.ObjectId(params.userId),
-        sessionId: params.sessionId,
+        userId: userObjectId,
+        sessionId: cleanSessionId,
       },
-      { status: 1 },
-    ).lean<{ status: string } | null>()
+      { status: 1, sessionHash: 1 },
+    ).lean<{ status: string; sessionHash?: string | null } | null>()
 
     if (existing?.status === 'revoked') {
       // Session is revoked — don't update it, signal revocation
       return { revoked: true }
     }
 
-    // ── Upsert UserSession ─────────────────────────────────────────────────
-    await UserSession.findOneAndUpdate(
-      { userId: new mongoose.Types.ObjectId(params.userId), sessionId: params.sessionId },
-      {
-        $set: {
-          ip,
-          ipSource,
-          browser:        parsed.browser,
-          browserVersion:  parsed.browserVersion,
-          os:             parsed.os,
-          osVersion:      parsed.osVersion,
-          deviceCategory:  parsed.deviceCategory,
-          lastModule:      params.module,
-          lastSeenAt:     now,
-          ...(params.platform ? { platform: params.platform } : {}),
-          ...(params.appVersion ? { appVersion: params.appVersion } : {}),
-          ...(params.currentRoute ? { currentRoute: params.currentRoute } : {}),
-          ...(params.syncStatus ? { syncStatus: params.syncStatus } : {}),
-          // Reset to 'active' — the time-based status will be recomputed
-          // by the admin API at read time using computePresenceStatus.
-          // Only override if it was previously 'idle' or 'expired' —
-          // never override 'revoked' or 'logged_out' (those are terminal).
-          status: 'active',
+    const updateSet: Record<string, unknown> = {
+      ip,
+      ipSource,
+      browser:        parsed.browser,
+      browserVersion: parsed.browserVersion,
+      os:             parsed.os,
+      osVersion:      parsed.osVersion,
+      deviceCategory: parsed.deviceCategory,
+      lastModule:     params.module,
+      lastSeenAt:     now,
+      ...(params.platform ? { platform: params.platform } : {}),
+      ...(params.appVersion ? { appVersion: params.appVersion } : {}),
+      ...(params.currentRoute ? { currentRoute: params.currentRoute } : {}),
+      ...(params.syncStatus ? { syncStatus: params.syncStatus } : {}),
+      status: 'active',
+    }
+    if (existing && !existing.sessionHash) {
+      updateSet.sessionHash = sessionHash
+    }
+
+    // ── Upsert UserSession (with concurrent E11000 safety) ───────────────────
+    try {
+      await UserSession.findOneAndUpdate(
+        { userId: userObjectId, sessionId: cleanSessionId },
+        {
+          $set: updateSet,
+          $setOnInsert: {
+            publicId:         params.publicId,
+            sessionHash,
+            sessionStartedAt: now,
+          },
         },
-        $setOnInsert: {
-          publicId:         params.publicId,
-          sessionStartedAt: now,
-        },
-      },
-    { upsert: true, returnDocument: 'after' },
-    )
+        { upsert: true, returnDocument: 'after' },
+      )
+    } catch (upsertErr: unknown) {
+      const code = (upsertErr as { code?: number })?.code
+      if (code === 11000) {
+        await UserSession.updateOne(
+          { userId: userObjectId, sessionId: cleanSessionId },
+          { $set: updateSet },
+        ).catch(() => undefined)
+      } else {
+        throw upsertErr
+      }
+    }
 
     return { revoked: false }
   } catch (err) {

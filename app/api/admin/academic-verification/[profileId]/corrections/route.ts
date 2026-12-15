@@ -28,7 +28,7 @@ import { requireAdmin, handleAdminAuthError,
 import { connectDB }                               from '@/lib/db'
 import AcademicProfile                             from '@/models/AcademicProfile'
 import AcademicVerificationCorrection              from '@/models/AcademicVerificationCorrection'
-import Notification                                from '@/models/Notification'
+import { createNotificationForUser }              from '@/lib/createNotification'
 import User                                        from '@/models/User'
 import { sendCorrectionRequestEmail }              from '@/lib/academic/verification-email'
 import logger                                      from '@/lib/logger'
@@ -192,20 +192,17 @@ export async function POST(
 
     // ── Step 4: Create in-app notification (non-fatal) ─────────────────────
     try {
-      const user = await User.findById(profile.userId)
-        .select('publicId accountStatus')
-        .lean<{ publicId: string; accountStatus?: string } | null>()
-
-      if (user && (user.accountStatus ?? 'active') === 'active') {
-        await Notification.create({
-          userId:         profile.userId,
-          lifeFlowId:     user.publicId,
-          title:          'Action Required: Corrections Needed',
-          message:        `An admin has requested corrections to your academic profile. Please review and update the ${cleanItems.length} item(s) noted.`,
-          type:           'general',
-          relatedEntityId: String(correction._id),
-        })
-      }
+      await createNotificationForUser({
+        userId: profile.userId.toString(),
+        title: 'Action Required: Corrections Needed',
+        message: `An admin has requested corrections to your academic profile. Please review and update the ${cleanItems.length} item(s) noted.`,
+        type: 'general',
+        priority: 'high',
+        category: 'academic_verification',
+        relatedEntityId: String(correction._id),
+        target: { module: 'academic_verification', entityId: String(correction._id), action: 'review' },
+        deepLink: '/app/academic/verification',
+      })
     } catch (notifErr) {
       logger.warn('[corrections] In-app notification failed', {
         correctionId: String(correction._id),

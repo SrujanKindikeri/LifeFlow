@@ -328,6 +328,33 @@ export function checkNotificationTestLimit(ip: string | null, userId: string): R
   return checkIpLimit(ip, 'notif-test:ip', 5, 60 * 60 * 1000, daily)
 }
 
+/**
+ * Rate limit for POST /api/notifications/test-push.
+ *
+ * Separate from SMTP email test limits so admins/users can test Website,
+ * Windows Desktop, and Android adapters without hitting the 3/day email cap:
+ *   1. Per-user 15-second cooldown (prevents double-click / burst spam)
+ *   2. Per-user daily cap — 20 push tests per 24 hours
+ *   3. Per-IP hourly cap — 30 push tests per hour
+ */
+export function checkPushTestLimit(ip: string | null, userId: string): RateLimitResult {
+  const cooldown = checkRateLimit({
+    key: `push-test:cooldown:${userId}`,
+    limit: 1,
+    windowMs: 15 * 1000,
+  })
+  if (!cooldown.allowed) return cooldown
+
+  const daily = checkRateLimit({
+    key: `push-test:daily:${userId}`,
+    limit: 20,
+    windowMs: 24 * 60 * 60 * 1000,
+  })
+  if (!daily.allowed) return daily
+
+  return checkIpLimit(ip, 'push-test:ip', 30, 60 * 60 * 1000, daily)
+}
+
 // ─── Account deletion limiter ────────────────────────────────────────────────
 
 /**

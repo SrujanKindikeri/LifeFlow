@@ -61,6 +61,7 @@ import {
   buildGroupBillManualReminderEmail,
 } from '@/lib/auth/email-templates'
 import { getNotificationService }  from '@/lib/notifications'
+import { createNotificationForUser } from '@/lib/createNotification'
 import { aggregateGroupBillPeople } from '@/lib/groupBillAggregator'
 import { getAppUrl }                from '@/lib/env'
 import {
@@ -441,17 +442,20 @@ export async function POST(req: NextRequest) {
   const shouldSendApp   = (body.channel === 'app'   || body.channel === 'both') && appEnabled
   const shouldSendEmail = (body.channel === 'email' || body.channel === 'both') && emailEnabled
 
-  // 13a. In-app notification → recipient's Notification collection
+  // 13a. In-app + OS push notification → recipient's Notification collection
   if (shouldSendApp && recipientUser) {
     try {
-      await Notification.create({
-        userId:     recipientUser._id,
-        lifeFlowId: recipientUser.publicId ?? '',
-        title:      inAppTitle,
-        message:    inAppMessage,
-        type:       'reminder',
+      const createdOk = await createNotificationForUser({
+        userId: recipientUser._id.toString(),
+        title: inAppTitle,
+        message: inAppMessage,
+        type: 'reminder',
+        category: 'money',
+        target: { module: 'money', action: 'pay' },
+        deepLink: '/app/money',
       })
-      appSent = true
+      appSent = createdOk
+      if (!createdOk) appError = 'Failed to create notification'
     } catch (err: unknown) {
       appError = err instanceof Error ? err.message : 'Unknown error'
     }

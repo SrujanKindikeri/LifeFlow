@@ -67,6 +67,7 @@ export class DesktopSyncWorker {
   private remoteOrigin: string
   private readonly fetchImpl: typeof fetch
   private readonly onNetworkUnavailable?: (failedOrigin: string) => Promise<string | null>
+  private readonly onNotificationsSynced?: () => void
   private timer: ReturnType<typeof setInterval> | null = null
   private inFlightBySid = new Map<string, Promise<DesktopSyncState>>()
   private state: DesktopSyncState = {
@@ -84,11 +85,13 @@ export class DesktopSyncWorker {
     remoteOrigin: string
     fetchImpl?: typeof fetch
     onNetworkUnavailable?: (failedOrigin: string) => Promise<string | null>
+    onNotificationsSynced?: () => void
   }) {
     this.store = params.store
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.fetchImpl = params.fetchImpl ?? fetch
     this.onNetworkUnavailable = params.onNetworkUnavailable
+    this.onNotificationsSynced = params.onNotificationsSynced
   }
 
   setRemoteOrigin(origin: string): void {
@@ -583,6 +586,20 @@ export class DesktopSyncWorker {
   private registeredDeviceUsers = new Set<string>()
   private receivedAckNotifIds = new Set<string>()
 
+  isDeviceRegisteredForUser(userId: string): boolean {
+    return this.registeredDeviceUsers.has(userId)
+  }
+
+  async registerDesktopDeviceNow(): Promise<{ ok: boolean; deviceId: string | null }> {
+    const session = this.store.getActiveSession()
+    if (!session) return { ok: false, deviceId: null }
+    await this.ensureWindowsDeviceRegistered(session)
+    return {
+      ok: this.registeredDeviceUsers.has(session.userId),
+      deviceId: getDesktopDeviceId(session.userId),
+    }
+  }
+
   private async ensureWindowsDeviceRegistered(session: DesktopSessionRecord): Promise<void> {
     if (this.registeredDeviceUsers.has(session.userId)) return
     const deviceId = getDesktopDeviceId(session.userId)
@@ -643,6 +660,7 @@ export class DesktopSyncWorker {
             this.fetchImpl,
           )
         }
+        this.onNotificationsSynced?.()
       }
     } catch {
       // Non-fatal: notification relay degrades gracefully offline

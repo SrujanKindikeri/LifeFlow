@@ -25,6 +25,7 @@ const KEYS = {
   BIOMETRIC_PREFIX: 'lifeflow_biometric_',
   THEME_OVERRIDE: 'lifeflow_theme_override',
   KEEP_SIGNED_IN: 'lifeflow_keep_signed_in',
+  NOTIF_ONBOARDING_PREFIX: 'lifeflow_notif_onboarding_',
 } as const
 
 // Fallback store when running in pure Node test environments without native SecureStore
@@ -191,6 +192,19 @@ export const secureStorage = {
   async getKeepSignedIn(): Promise<boolean> {
     const val = await getItem(KEYS.KEEP_SIGNED_IN)
     return val === '1'
+  },
+
+  async getNotificationOnboardingState(userId: string): Promise<'granted' | 'dismissed' | 'denied' | null> {
+    const val = await getItem(`${KEYS.NOTIF_ONBOARDING_PREFIX}${userId}`)
+    if (val === 'granted' || val === 'dismissed' || val === 'denied') return val
+    return null
+  },
+
+  async setNotificationOnboardingState(
+    userId: string,
+    state: 'granted' | 'dismissed' | 'denied',
+  ): Promise<void> {
+    await setItem(`${KEYS.NOTIF_ONBOARDING_PREFIX}${userId}`, state)
   },
 
   async clearAuthCredentials(): Promise<void> {

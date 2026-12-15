@@ -25,7 +25,7 @@ import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
-import Notification from '@/models/Notification'
+import { createNotificationForUser } from '@/lib/createNotification'
 import Activity from '@/models/Activity'
 import { moneyAddAmountSchema } from '@/lib/validations'
 import {
@@ -244,14 +244,16 @@ export async function POST(
         updated.direction === 'given'
           ? `You gave ${personName} an additional ${amountStr}. New total: ${newTotalStr}.`
           : `You borrowed an additional ${amountStr} from ${personName}. New total: ${newTotalStr}.`
-      await Notification.create({
+      await createNotificationForUser({
         userId,
-        lifeFlowId,
         title,
         message,
         type: 'expense',
-        ...(updated.personId ? { relatedPersonId: updated.personId } : {}),
+        category: 'money',
         relatedEntityId: recordId,
+        ...(updated.personId ? { relatedPersonId: updated.personId.toString() } : {}),
+        target: { module: 'money', entityId: recordId, action: 'view' },
+        deepLink: `/app/money?recordId=${encodeURIComponent(recordId)}`,
       })
     } catch (notifErr) {
       console.error('[add-amount POST] notification error', notifErr)

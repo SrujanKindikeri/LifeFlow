@@ -13,7 +13,7 @@ export type DeliveryStatus =
   | 'dead_lettered'
 
 export type DeliveryPlatform = 'web' | 'windows' | 'android'
-export type DeliveryProvider = 'web-push' | 'expo-push' | 'electron-native' | 'android-local'
+export type DeliveryProvider = 'web-push' | 'expo-push' | 'fcm' | 'electron-native' | 'android-local'
 
 export interface INotificationDelivery extends Document {
   _id: mongoose.Types.ObjectId
@@ -62,7 +62,7 @@ const NotificationDeliverySchema = new Schema<INotificationDelivery>(
     },
     provider: {
       type: String,
-      enum: ['web-push', 'expo-push', 'electron-native', 'android-local'],
+      enum: ['web-push', 'expo-push', 'fcm', 'electron-native', 'android-local'],
       required: true,
     },
     idempotencyKey: { type: String, required: true, unique: true, maxlength: 240 },

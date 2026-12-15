@@ -5,7 +5,12 @@ import {
   type NotificationPreferencesShape,
 } from '@/lib/notifications/preferences'
 import { resolveNotificationWebPath, sanitizeInternalDeepLink } from '@/lib/notifications/deep-link'
-import { computeNextRetryDate } from '@/lib/pushSender'
+import { computeNextRetryDate, isFcmConfigured, isPushConfigured } from '@/lib/pushSender'
+import {
+  AndroidFCMAdapter,
+  ElectronNotificationAdapter,
+  WebPushAdapter,
+} from '@/lib/notifications/adapters'
 import {
   getDesktopDeviceId,
   isDesktopCategoryEnabled,
@@ -94,6 +99,8 @@ describe('Unified Native Notification Preferences & Policy', () => {
     expect(r2).not.toBeNull()
     expect(r2!.getTime()).toBeGreaterThan(r1!.getTime())
     expect(r4).toBeNull()
+    expect(typeof isFcmConfigured()).toBe('boolean')
+    expect(typeof isPushConfigured()).toBe('boolean')
   })
 
   it('enforces Windows Desktop device IDs, platform toggles, and quiet hours', () => {
@@ -124,5 +131,31 @@ describe('Unified Native Notification Preferences & Policy', () => {
         target: { module: 'security' },
       }),
     ).toBe('/app/settings/security')
+  })
+
+  it('exposes WebPushAdapter, ElectronNotificationAdapter, and AndroidFCMAdapter with honest config checks', async () => {
+    const webAdapter = new WebPushAdapter()
+    const electronAdapter = new ElectronNotificationAdapter()
+    const androidAdapter = new AndroidFCMAdapter()
+
+    expect(webAdapter.platform).toBe('web')
+    expect(electronAdapter.platform).toBe('windows')
+    expect(androidAdapter.platform).toBe('android')
+    expect(electronAdapter.isConfigured()).toBe(true)
+
+    // Empty subscription dispatches safely without throwing
+    const emptyWeb = await webAdapter.dispatch('u1', [], { title: 'T', body: 'B' })
+    expect(emptyWeb.attempted).toBe(0)
+    expect(emptyWeb.sent).toBe(0)
+
+    const winQueued = await electronAdapter.dispatch(
+      'u1',
+      [{ _id: '507f1f77bcf86cd799439011' as never, endpoint: 'windows://win-1', provider: 'electron-native' }],
+      { title: 'Win', body: 'Hello' },
+    )
+    expect(winQueued.queued).toBe(1)
+
+    const androidEmpty = await androidAdapter.dispatch('u1', [], { title: 'A', body: 'B' })
+    expect(androidEmpty.attempted).toBe(0)
   })
 })

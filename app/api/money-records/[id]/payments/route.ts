@@ -21,7 +21,7 @@ import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import MoneyRecord from '@/models/MoneyRecord'
 import MoneyPayment from '@/models/MoneyPayment'
-import Notification from '@/models/Notification'
+import { createNotificationForUser } from '@/lib/createNotification'
 import { moneyPaymentSchema } from '@/lib/validations'
 import {
   calcBalance,
@@ -211,14 +211,16 @@ export async function POST(
           record.direction === 'given'
             ? `${personName} has fully repaid ${formatPaise(newBalance.totalMinor, record.currency)}.`
             : `You have fully repaid ${formatPaise(newBalance.totalMinor, record.currency)} to ${personName}.`
-        await Notification.create({
+        await createNotificationForUser({
           userId,
-          lifeFlowId,
           title,
           message,
           type: 'expense',
-          ...(record.personId ? { relatedPersonId: record.personId } : {}),
+          category: 'money',
           relatedEntityId: recordId,
+          ...(record.personId ? { relatedPersonId: record.personId.toString() } : {}),
+          target: { module: 'money', entityId: recordId, action: 'view' },
+          deepLink: `/app/money?recordId=${encodeURIComponent(recordId)}`,
         })
       } else {
         const title =
@@ -230,14 +232,16 @@ export async function POST(
           record.direction === 'given'
             ? `${personName} paid you ${amountStr}.${noteClause} Remaining: ${remainingStr}.`
             : `You paid ${personName} ${amountStr}.${noteClause} Remaining: ${remainingStr}.`
-        await Notification.create({
+        await createNotificationForUser({
           userId,
-          lifeFlowId,
           title,
           message,
           type: 'expense',
-          ...(record.personId ? { relatedPersonId: record.personId } : {}),
+          category: 'money',
           relatedEntityId: recordId,
+          ...(record.personId ? { relatedPersonId: record.personId.toString() } : {}),
+          target: { module: 'money', entityId: recordId, action: 'view' },
+          deepLink: `/app/money?recordId=${encodeURIComponent(recordId)}`,
         })
       }
     } catch (notifErr) {

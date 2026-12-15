@@ -74,11 +74,29 @@ export interface DesktopUpdateHandlers {
   install: () => Promise<Record<string, unknown>>
 }
 
+export interface DesktopNotificationHandlers {
+  getStatus: () => {
+    supported: boolean
+    osStatus: 'granted' | 'unsupported'
+    deviceRegistered: boolean
+    deviceId: string | null
+  }
+  optIn: () => Promise<{
+    ok: boolean
+    supported: boolean
+    osStatus: 'granted' | 'unsupported'
+    deviceRegistered: boolean
+    deviceId: string | null
+  }>
+  syncNow?: () => Promise<void>
+}
+
 export class DesktopLocalBridge {
   private readonly store: DesktopSqliteStore
   private readonly syncWorker: DesktopSyncWorker
   private readonly connectionManager?: DesktopConnectionManager
   private readonly updateHandlers?: DesktopUpdateHandlers
+  private readonly notificationHandlers?: DesktopNotificationHandlers
   private remoteOrigin: string
   private readonly bridgeToken: string
   private readonly fetchImpl: typeof fetch
@@ -92,6 +110,7 @@ export class DesktopLocalBridge {
     remoteOrigin: string
     connectionManager?: DesktopConnectionManager
     updateHandlers?: DesktopUpdateHandlers
+    notificationHandlers?: DesktopNotificationHandlers
     bridgeToken?: string
     fetchImpl?: typeof fetch
   }) {
@@ -99,6 +118,7 @@ export class DesktopLocalBridge {
     this.syncWorker = params.syncWorker
     this.connectionManager = params.connectionManager
     this.updateHandlers = params.updateHandlers
+    this.notificationHandlers = params.notificationHandlers
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.bridgeToken = params.bridgeToken ?? randomTokenHex(32)
     this.fetchImpl = params.fetchImpl ?? fetch
@@ -241,6 +261,29 @@ export class DesktopLocalBridge {
           connection: this.connectionManager?.getDiagnostics() ?? null,
         })
         return
+      }
+
+      if (pathname === '/api/desktop/bridge/notifications' && this.notificationHandlers) {
+        if (method === 'GET') {
+          sendJson(res, 200, { desktopManaged: true, ...this.notificationHandlers.getStatus() })
+          return
+        }
+        if (method === 'POST') {
+          const action = String(jsonBody?.action ?? 'opt-in')
+          if (action === 'opt-in') {
+            sendJson(res, 200, { desktopManaged: true, ...(await this.notificationHandlers.optIn()) })
+            return
+          }
+          if (action === 'sync-now') {
+            if (this.notificationHandlers.syncNow) {
+              await this.notificationHandlers.syncNow()
+            }
+            sendJson(res, 200, { ok: true })
+            return
+          }
+          sendJson(res, 400, { error: 'Invalid notification action' })
+          return
+        }
       }
 
       if (pathname === '/api/desktop/updates' && this.updateHandlers) {

@@ -4,8 +4,7 @@ import { connectDB } from '@/lib/db'
 import { handleAdminAuthError, requirePermission, writeAuditLog } from '@/lib/admin-auth'
 import { sendReuploadRequestEmail } from '@/lib/academic/verification-email'
 import AcademicProfile, { type AcademicDocType } from '@/models/AcademicProfile'
-import Notification from '@/models/Notification'
-import User from '@/models/User'
+import { createNotificationForUser } from '@/lib/createNotification'
 import VaultDocument from '@/models/VaultDocument'
 
 export const dynamic = 'force-dynamic'
@@ -267,18 +266,18 @@ export async function POST(
       }
     }
 
-    // In-app notification for student
-    const user = await User.findById(profile.userId).select('publicId accountStatus').lean<{ publicId?: string; accountStatus?: string } | null>()
-    if (user && (user.accountStatus ?? 'active') === 'active') {
-      await Notification.create({
-        userId: profile.userId,
-        lifeFlowId: user.publicId || profile.lifeFlowId,
-        title: 'Action Required: Re-upload Your Academic Documents',
-        message: `Reason: ${reason}. Required: ${requiredDocuments.join(', ')}.`,
-        type: 'general',
-        relatedEntityId: profileId,
-      }).catch(() => undefined)
-    }
+    // In-app + OS push notification for student
+    await createNotificationForUser({
+      userId: profile.userId.toString(),
+      title: 'Action Required: Re-upload Your Academic Documents',
+      message: `Reason: ${reason}. Required: ${requiredDocuments.join(', ')}.`,
+      type: 'general',
+      priority: 'high',
+      category: 'academic_verification',
+      relatedEntityId: profileId,
+      target: { module: 'academic_verification', entityId: profileId, action: 'review' },
+      deepLink: '/app/academic/verification',
+    }).catch(() => undefined)
 
     await writeAuditLog({
       actor: admin,

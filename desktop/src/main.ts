@@ -776,6 +776,9 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     remoteOrigin: activeRemoteOrigin,
     onNetworkUnavailable: (failedOrigin) =>
       connectionManager ? connectionManager.handleNetworkFailure(failedOrigin) : Promise.resolve(null),
+    onNotificationsSynced: () => {
+      runDesktopNotificationTick?.()
+    },
   })
   localBridge = new DesktopLocalBridge({
     store: sqliteStore,
@@ -796,6 +799,48 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
         return { ...updateState }
       },
       install: async () => await safeQuitAndInstall(),
+    },
+    notificationHandlers: {
+      getStatus: () => {
+        const active = sqliteStore?.getActiveSession()
+        const supported = Notification.isSupported()
+        const deviceId = active ? getDesktopDeviceId(active.userId) : null
+        const deviceRegistered = Boolean(active && syncWorker?.isDeviceRegisteredForUser(active.userId))
+        return {
+          supported,
+          osStatus: supported ? 'granted' : 'unsupported',
+          deviceRegistered,
+          deviceId,
+        }
+      },
+      optIn: async () => {
+        const supported = Notification.isSupported()
+        if (!supported) {
+          return {
+            ok: false,
+            supported: false,
+            osStatus: 'unsupported',
+            deviceRegistered: false,
+            deviceId: null,
+          }
+        }
+        const res = syncWorker
+          ? await syncWorker.registerDesktopDeviceNow()
+          : { ok: false, deviceId: null }
+        return {
+          ok: res.ok,
+          supported: true,
+          osStatus: 'granted',
+          deviceRegistered: res.ok,
+          deviceId: res.deviceId,
+        }
+      },
+      syncNow: async () => {
+        if (syncWorker) {
+          await syncWorker.syncNow()
+        }
+        runDesktopNotificationTick?.()
+      },
     },
   })
 
@@ -942,7 +987,13 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
 }
 
 let reminderTicker: ReturnType<typeof setInterval> | null = null
+let runDesktopNotificationTick: (() => void) | null = null
 let pendingDeepLinkPath: string | null = null
+
+function getDesktopNotificationIcon(): string | undefined {
+  const candidate = path.join(__dirname, '..', 'assets', 'icon.png')
+  return fs.existsSync(candidate) ? candidate : undefined
+}
 
 function sanitizeDesktopDeepLink(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
@@ -1079,9 +1130,14 @@ function startDesktopReminderTicker(): void {
       const cacheKey = `desktop_os_notif:${nid}`
       if (sqliteStore.getCache(userId, cacheKey)) continue
       const notifTarget = n.target as { module?: string } | undefined
+      const notifMeta = n.metadata as { isTest?: boolean } | undefined
       const categoryKey = notifTarget?.module ?? (typeof n.type === 'string' ? n.type : 'general')
       const isSecurity = String(n.type ?? '').toLowerCase() === 'security'
-      if (!isSecurity && (inQuietHours || !isDesktopCategoryEnabled(prefs, categoryKey))) continue
+      const isTestNotif = notifMeta?.isTest === true
+      const allowDesktopPush = prefs?.pushAndInAppEnabled !== false && prefs?.desktopPushEnabled !== false
+      if (!isSecurity && (!allowDesktopPush || (!isTestNotif && (inQuietHours || !isDesktopCategoryEnabled(prefs, categoryKey))))) {
+        continue
+      }
       sqliteStore.setCache(userId, cacheKey, { shownAt: now.toISOString() })
 
       const targetPath =
@@ -1103,6 +1159,7 @@ function startDesktopReminderTicker(): void {
       const osNotif = new Notification({
         title: String(n.title ?? 'LifeFlow'),
         body: String(n.message ?? ''),
+        icon: getDesktopNotificationIcon(),
         urgency: isSecurity || n.priority === 'urgent' || n.priority === 'high' ? 'critical' : 'normal',
       })
       osNotif.on('click', () => {
@@ -1120,6 +1177,7 @@ function startDesktopReminderTicker(): void {
     }
   }
 
+  runDesktopNotificationTick = runTick
   reminderTicker = setInterval(runTick, 30_000)
   if (typeof reminderTicker.unref === 'function') reminderTicker.unref()
 }
