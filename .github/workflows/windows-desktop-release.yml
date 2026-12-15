@@ -36,6 +36,23 @@ jobs:
       - name: Install desktop runtime dependencies
         run: npm --prefix desktop ci
 
+      - name: Validate release semver tag matches desktop/package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Error "Tag '$tag' must be a stable semver tag like v0.2.1 (prerelease tags are blocked)."
+            exit 1
+          }
+          $tagVer = $tag.Substring(1)
+          $pkgVer = (Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version
+          if ($pkgVer -ne $tagVer) {
+            Write-Error "desktop/package.json version ($pkgVer) does not match tag version ($tagVer)."
+            exit 1
+          }
+          Write-Host "Verified stable release version $tagVer"
+
       - name: Run desktop security and offline-first E2E tests
         run: npx vitest run tests/windows-desktop.test.ts tests/offline-first-e2e.test.ts
 
@@ -58,12 +75,23 @@ jobs:
           LIFEFLOW_DESKTOP_URL: ${{ steps.resolve_url.outputs.app_url }}
         run: npm run desktop:dist
 
-      - name: Verify installer output
+      - name: Verify installer & update feed artifacts
         shell: pwsh
         run: |
-          $exe = "dist-desktop/LifeFlow-Setup.exe"
-          if (-not (Test-Path $exe)) {
-            Write-Error "Missing expected installer at $exe"
+          $required = @(
+            "dist-desktop/LifeFlow-Setup.exe",
+            "dist-desktop/LifeFlow-Setup.exe.blockmap",
+            "dist-desktop/latest.yml"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f) -or (Get-Item $f).Length -le 0) {
+              Write-Error "Missing or empty required release artifact: $f"
+              exit 1
+            }
+          }
+          $yml = Get-Content "dist-desktop/latest.yml" -Raw
+          if ($yml -notmatch 'sha512:') {
+            Write-Error "latest.yml is missing sha512 integrity hash"
             exit 1
           }
           Get-ChildItem dist-desktop -File | Select-Object Name, Length

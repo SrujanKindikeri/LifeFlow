@@ -67,10 +67,18 @@ function sendJson(
   res.end(payload)
 }
 
+export interface DesktopUpdateHandlers {
+  getState: () => Record<string, unknown>
+  check: () => Promise<Record<string, unknown>>
+  download: () => Promise<Record<string, unknown>>
+  install: () => Promise<Record<string, unknown>>
+}
+
 export class DesktopLocalBridge {
   private readonly store: DesktopSqliteStore
   private readonly syncWorker: DesktopSyncWorker
   private readonly connectionManager?: DesktopConnectionManager
+  private readonly updateHandlers?: DesktopUpdateHandlers
   private remoteOrigin: string
   private readonly bridgeToken: string
   private readonly fetchImpl: typeof fetch
@@ -83,12 +91,14 @@ export class DesktopLocalBridge {
     syncWorker: DesktopSyncWorker
     remoteOrigin: string
     connectionManager?: DesktopConnectionManager
+    updateHandlers?: DesktopUpdateHandlers
     bridgeToken?: string
     fetchImpl?: typeof fetch
   }) {
     this.store = params.store
     this.syncWorker = params.syncWorker
     this.connectionManager = params.connectionManager
+    this.updateHandlers = params.updateHandlers
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.bridgeToken = params.bridgeToken ?? randomTokenHex(32)
     this.fetchImpl = params.fetchImpl ?? fetch
@@ -231,6 +241,30 @@ export class DesktopLocalBridge {
           connection: this.connectionManager?.getDiagnostics() ?? null,
         })
         return
+      }
+
+      if (pathname === '/api/desktop/updates' && this.updateHandlers) {
+        if (method === 'GET') {
+          sendJson(res, 200, { desktopManaged: true, ...this.updateHandlers.getState() })
+          return
+        }
+        if (method === 'POST') {
+          const action = String(jsonBody?.action ?? '')
+          if (action === 'check') {
+            sendJson(res, 200, { desktopManaged: true, ...(await this.updateHandlers.check()) })
+            return
+          }
+          if (action === 'download') {
+            sendJson(res, 200, { desktopManaged: true, ...(await this.updateHandlers.download()) })
+            return
+          }
+          if (action === 'install') {
+            sendJson(res, 200, await this.updateHandlers.install())
+            return
+          }
+          sendJson(res, 400, { error: 'Invalid update action' })
+          return
+        }
       }
 
       if (pathname === '/api/desktop/bridge/connection') {

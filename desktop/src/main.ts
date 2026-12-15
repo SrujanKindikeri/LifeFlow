@@ -118,12 +118,31 @@ let activeUiOrigin: string | null = null
 let lastFailedTargetUrl: string | null = null
 let updaterInitialized = false
 let manualUpdateCheckInFlight = false
+let lastNotifiedUpdateVersion: string | null = null
+
+function formatDesktopUpdateError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  if (raw.includes('ENOSPC')) {
+    return 'Not enough free disk space to download the update.'
+  }
+  if (raw.includes('ERR_INTERNET_DISCONNECTED') || raw.includes('ENOTFOUND') || raw.includes('ETIMEDOUT') || raw.includes('ECONNREFUSED')) {
+    return 'Unable to reach GitHub Releases. Check your internet connection.'
+  }
+  if (raw.includes('404') || raw.includes('No published versions')) {
+    return 'No published Windows desktop release found.'
+  }
+  if (raw.toLowerCase().includes('sha512') || raw.toLowerCase().includes('checksum') || raw.toLowerCase().includes('signature')) {
+    return 'Update integrity verification failed. Download discarded.'
+  }
+  return raw.slice(0, 220) || 'Update check failed.'
+}
 
 export interface DesktopUpdateState {
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   isPackaged: boolean
   currentVersion: string
   availableVersion: string | null
+  releaseNotes: string | null
   downloadPercent: number
   bytesPerSecond: number
   transferred: number
@@ -137,6 +156,7 @@ let updateState: DesktopUpdateState = {
   isPackaged: false,
   currentVersion: '0.2.0',
   availableVersion: null,
+  releaseNotes: null,
   downloadPercent: 0,
   bytesPerSecond: 0,
   transferred: 0,
@@ -375,12 +395,28 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
   return Menu.buildFromTemplate(template)
 }
 
+function emitUpdateState(): void {
+  // Renderer polls /api/desktop/updates via authenticated loopback bridge/controlServer
+}
+
+async function safeQuitAndInstall(): Promise<{ ok: boolean; error?: string }> {
+  if (!app.isPackaged || updateState.status !== 'downloaded') {
+    return { ok: false, error: 'No downloaded update ready to install.' }
+  }
+  await shutdownDesktopServices()
+  setImmediate(() => {
+    autoUpdater.quitAndInstall(false, true)
+  })
+  return { ok: true }
+}
+
 function initAutoUpdater(): void {
   if (updaterInitialized || !app.isPackaged) return
   updaterInitialized = true
 
-  autoUpdater.autoDownload = false
+  autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.allowPrerelease = false
   autoUpdater.allowDowngrade = false
 
   autoUpdater.on('checking-for-update', () => {
@@ -392,53 +428,43 @@ function initAutoUpdater(): void {
       error: null,
       lastCheckedAt: new Date().toISOString(),
     }
+    emitUpdateState()
   })
 
-  autoUpdater.on('update-available', async (info) => {
-    const manual = manualUpdateCheckInFlight
+  autoUpdater.on('update-available', (info) => {
     manualUpdateCheckInFlight = false
+    const notes =
+      typeof info.releaseNotes === 'string'
+        ? info.releaseNotes.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)
+        : null
     updateState = {
       ...updateState,
       status: 'available',
       isPackaged: app.isPackaged,
       currentVersion: app.getVersion(),
       availableVersion: info.version,
+      releaseNotes: notes,
       downloadPercent: 0,
       error: null,
       lastCheckedAt: new Date().toISOString(),
     }
+    emitUpdateState()
 
-    const result = await dialog.showMessageBox(
-      mainWindow ?? (undefined as unknown as BrowserWindow),
-      {
-        type: 'info',
-        buttons: ['Download Update', 'Later'],
-        defaultId: 0,
-        cancelId: 1,
-        title: 'LifeFlow Update Available',
-        message: `LifeFlow v${info.version} is available (current: v${app.getVersion()}).`,
-        detail: 'Download the update in the background? Your settings and local data will be preserved.',
-      },
-    )
-
-    if (result.response === 0) {
-      try {
-        await autoUpdater.downloadUpdate()
-      } catch (err) {
-        updateState = {
-          ...updateState,
-          status: 'error',
-          error: err instanceof Error ? err.message : String(err),
-        }
-        if (manual) {
-          void dialog.showMessageBox({
-            type: 'warning',
-            title: 'Update Download Failed',
-            message: 'Unable to download the update right now.',
-            detail: err instanceof Error ? err.message : String(err),
-          })
-        }
-      }
+    if (
+      Notification.isSupported() &&
+      info.version &&
+      lastNotifiedUpdateVersion !== info.version &&
+      (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || !mainWindow.isFocused())
+    ) {
+      lastNotifiedUpdateVersion = info.version
+      const n = new Notification({
+        title: `LifeFlow v${info.version} Available`,
+        body: 'Downloading update in the background. Click to view progress.',
+      })
+      n.on('click', () => {
+        focusAndNavigateNotification('/app/settings/desktop')
+      })
+      n.show()
     }
   })
 
@@ -452,6 +478,7 @@ function initAutoUpdater(): void {
       total: progress.total,
       error: null,
     }
+    emitUpdateState()
   })
 
   autoUpdater.on('update-not-available', () => {
@@ -465,6 +492,7 @@ function initAutoUpdater(): void {
       error: null,
       lastCheckedAt: new Date().toISOString(),
     }
+    emitUpdateState()
     if (!manualUpdateCheckInFlight) return
     manualUpdateCheckInFlight = false
     void dialog.showMessageBox({
@@ -474,7 +502,7 @@ function initAutoUpdater(): void {
     })
   })
 
-  autoUpdater.on('update-downloaded', async (info) => {
+  autoUpdater.on('update-downloaded', (info) => {
     updateState = {
       ...updateState,
       status: 'downloaded',
@@ -482,34 +510,34 @@ function initAutoUpdater(): void {
       downloadPercent: 100,
       error: null,
     }
-    const result = await dialog.showMessageBox(
-      mainWindow ?? (undefined as unknown as BrowserWindow),
-      {
-        type: 'question',
-        buttons: ['Restart & Install Now', 'Install on Quit'],
-        defaultId: 0,
-        cancelId: 1,
-        title: 'Update Ready to Install',
-        message: `LifeFlow v${info.version} has finished downloading.`,
-        detail: 'You can install now or wait until you close LifeFlow. Your settings and offline data are preserved.',
-      },
-    )
-
-    if (result.response === 0) {
-      autoUpdater.quitAndInstall(false, true)
+    emitUpdateState()
+    if (
+      Notification.isSupported() &&
+      info.version &&
+      (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || !mainWindow.isFocused())
+    ) {
+      const n = new Notification({
+        title: `LifeFlow v${info.version} Ready to Install`,
+        body: 'Click to open LifeFlow and restart to apply the update.',
+      })
+      n.on('click', () => {
+        focusAndNavigateNotification('/app/settings/desktop')
+      })
+      n.show()
     }
   })
 
   autoUpdater.on('error', (err) => {
     const manual = manualUpdateCheckInFlight
     manualUpdateCheckInFlight = false
-    const msg = err?.message ?? String(err)
+    const msg = formatDesktopUpdateError(err)
     updateState = {
       ...updateState,
       status: 'error',
       error: msg,
     }
-    console.warn('[LifeFlow Updater]', msg)
+    emitUpdateState()
+    writeDesktopLog('warn', 'Desktop updater error', { errorMessage: msg })
 
     if (manual) {
       void dialog.showMessageBox({
@@ -748,6 +776,21 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     syncWorker,
     remoteOrigin: activeRemoteOrigin,
     connectionManager,
+    updateHandlers: {
+      getState: () => ({
+        ...updateState,
+        isPackaged: app.isPackaged,
+        currentVersion: app.getVersion(),
+      }),
+      check: async () => (await checkForUpdates(false)) as unknown as Record<string, unknown>,
+      download: async () => {
+        if (!app.isPackaged) return { ...updateState, error: 'Downloads only run in packaged builds.' }
+        initAutoUpdater()
+        await autoUpdater.downloadUpdate()
+        return { ...updateState }
+      },
+      install: async () => await safeQuitAndInstall(),
+    },
   })
 
   const bridgeInfo = await localBridge.start()
@@ -855,13 +898,7 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       }
     },
     onInstallUpdate: async () => {
-      if (!app.isPackaged || updateState.status !== 'downloaded') {
-        return { ok: false, error: 'No downloaded update ready to install.' }
-      }
-      setTimeout(() => {
-        autoUpdater.quitAndInstall(false, true)
-      }, 250)
-      return { ok: true }
+      return await safeQuitAndInstall()
     },
   })
   await controlServer.start()
@@ -919,17 +956,14 @@ function sanitizeDesktopDeepLink(raw: unknown): string | null {
   return candidate
 }
 
-function focusAndNavigateNotification(rawPath: string, notificationId?: string): void {
+function focusAndNavigateNotification(rawPath: string): void {
   const safePath = sanitizeDesktopDeepLink(rawPath) ?? '/app/notifications'
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore()
     if (!mainWindow.isVisible()) mainWindow.show()
     mainWindow.focus()
     if (activeUiOrigin && !mainWindow.webContents.isLoadingMainFrame()) {
-      mainWindow.webContents.send('lifeflow:notification-navigate', {
-        path: safePath,
-        notificationId,
-      })
+      navigateToTarget(mainWindow, `${activeUiOrigin}${safePath}`)
       return
     }
   }
@@ -1156,6 +1190,12 @@ if (!gotSingleInstanceLock) {
         setTimeout(() => {
           void checkForUpdates(false)
         }, 8000)
+        const periodicUpdateTimer = setInterval(() => {
+          void checkForUpdates(false)
+        }, 4 * 60 * 60 * 1000)
+        if (typeof periodicUpdateTimer.unref === 'function') {
+          periodicUpdateTimer.unref()
+        }
       }
     } catch (err) {
       console.error('[LifeFlow Desktop] Startup failed:', err)

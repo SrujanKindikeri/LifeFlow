@@ -10,7 +10,8 @@ import { CommandPalette }            from '@/components/ui/CommandPalette'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
 import { InactivityMonitor }         from '@/components/providers/InactivityMonitor'
 import { NotificationDeepLinkListener } from '@/components/providers/NotificationDeepLinkListener'
-import { SessionHeartbeat }          from '@/components/providers/SessionHeartbeat'
+import { DesktopUpdateBanner }          from '@/components/desktop/DesktopUpdateBanner'
+import { SessionHeartbeat }             from '@/components/providers/SessionHeartbeat'
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
 import { FloatingAssistant }         from '@/components/ai/FloatingAssistant'
@@ -115,6 +116,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         renders ConflictResolutionModal.
       */}
       <ClientConflictBridge />
+      <DesktopUpdateBanner />
       {isDesktopShellMode() ? <UpdatedTermsBanner /> : null}
     </SyncProvider>
   )
