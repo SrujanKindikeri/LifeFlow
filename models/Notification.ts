@@ -1,6 +1,7 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type NotificationType = 'habit' | 'task' | 'expense' | 'general' | 'reminder' | 'support' | 'project' | 'security'
+export type NotificationPriority = 'low' | 'normal' | 'high' | 'urgent'
 
 export interface NotificationTargetMeta {
   module: string
@@ -17,6 +18,9 @@ export interface INotification extends Document {
   title: string
   message: string
   type: NotificationType
+  priority?: NotificationPriority
+  category?: string
+  idempotencyKey?: string
   read: boolean
   relatedPersonId?: mongoose.Types.ObjectId
   relatedEntityId?: string
@@ -38,6 +42,13 @@ const NotificationSchema = new Schema<INotification>(
       enum: ['habit', 'task', 'expense', 'general', 'reminder', 'support', 'project', 'security'],
       default: 'general',
     },
+    priority: {
+      type: String,
+      enum: ['low', 'normal', 'high', 'urgent'],
+      default: 'normal',
+    },
+    category: { type: String, maxlength: 48 },
+    idempotencyKey: { type: String, maxlength: 160 },
     read: { type: Boolean, default: false },
     relatedPersonId: { type: Schema.Types.ObjectId, ref: 'Person' },
     relatedEntityId: { type: String, maxlength: 64 },
@@ -56,6 +67,7 @@ const NotificationSchema = new Schema<INotification>(
 NotificationSchema.index({ userId: 1, createdAt: -1 })
 NotificationSchema.index({ userId: 1, read: 1 })
 NotificationSchema.index({ userId: 1, relatedPersonId: 1 }, { sparse: true })
+NotificationSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true, sparse: true })
 
 const Notification: Model<INotification> =
   mongoose.models.Notification ||

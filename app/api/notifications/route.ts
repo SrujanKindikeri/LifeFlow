@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import Notification from '@/models/Notification'
+import { resolveNotificationWebPath } from '@/lib/notifications/deep-link'
+import { sendPushToUser } from '@/lib/pushSender'
 
 function serialize(n: {
   _id: { toString(): string }
@@ -9,6 +11,8 @@ function serialize(n: {
   title: string
   message: string
   type: string
+  priority?: string
+  category?: string
   read: boolean
   relatedEntityId?: string
   target?: { module?: string; entityType?: string; entityId?: string; action?: string }
@@ -22,6 +26,8 @@ function serialize(n: {
     title: n.title,
     message: n.message,
     type: n.type,
+    priority: n.priority ?? 'normal',
+    category: n.category ?? n.target?.module ?? n.type,
     read: n.read,
     relatedEntityId: n.relatedEntityId,
     target: n.target,
@@ -76,14 +82,53 @@ export async function POST(req: NextRequest) {
   try {
     const { userId, lifeFlowId } = await requireAuth()
     const body = await req.json()
-    const { title, message, type = 'general' } = body
+    const {
+      title,
+      message,
+      type = 'general',
+      priority = 'normal',
+      target,
+      deepLink,
+      relatedEntityId,
+      metadata,
+    } = body
 
     if (!title || !message) {
       return NextResponse.json({ error: 'title and message are required' }, { status: 400 })
     }
 
     await connectDB()
-    const notification = await Notification.create({ userId, lifeFlowId, title, message, type })
+    const resolvedDeepLink = resolveNotificationWebPath({
+      type,
+      target,
+      deepLink,
+      relatedEntityId,
+    })
+    const notification = await Notification.create({
+      userId,
+      lifeFlowId,
+      title,
+      message,
+      type,
+      priority,
+      category: target?.module ?? type,
+      relatedEntityId: relatedEntityId ?? target?.entityId,
+      target,
+      deepLink: resolvedDeepLink,
+      metadata,
+    })
+
+    void sendPushToUser(userId, {
+      notificationId: notification._id.toString(),
+      type,
+      priority,
+      title,
+      body: message,
+      target,
+      deepLink: resolvedDeepLink,
+      metadata,
+      tag: type === 'security' ? 'SECURITY_ALERT' : `lifeflow-${type}`,
+    }).catch(() => undefined)
 
     return NextResponse.json({ notification: serialize(notification) }, { status: 201 })
   } catch (error) {

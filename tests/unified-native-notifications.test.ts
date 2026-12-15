@@ -4,8 +4,15 @@ import {
   isWithinQuietHours,
   type NotificationPreferencesShape,
 } from '@/lib/notifications/preferences'
+import { resolveNotificationWebPath, sanitizeInternalDeepLink } from '@/lib/notifications/deep-link'
+import { computeNextRetryDate } from '@/lib/pushSender'
+import {
+  getDesktopDeviceId,
+  isDesktopCategoryEnabled,
+  isDesktopWithinQuietHours,
+} from '@/desktop/src/notificationPolicy'
 
-describe('Unified Native Notification Preferences', () => {
+describe('Unified Native Notification Preferences & Policy', () => {
   it('supports all 10 notification categories and master toggle', () => {
     const allEnabled: NotificationPreferencesShape = {
       pushAndInAppEnabled: true,
@@ -61,7 +68,6 @@ describe('Unified Native Notification Preferences', () => {
     }
     expect(isWithinQuietHours(new Date('2026-12-15T23:30:00Z'), 'UTC', disabled)).toBe(false)
 
-    // Same-day window 13:00 - 15:00 UTC
     const sameDay: NotificationPreferencesShape = {
       quietHoursEnabled: true,
       quietHoursStart: '13:00',
@@ -70,9 +76,6 @@ describe('Unified Native Notification Preferences', () => {
     expect(isWithinQuietHours(new Date('2026-12-15T13:30:00Z'), 'UTC', sameDay)).toBe(true)
     expect(isWithinQuietHours(new Date('2026-12-15T15:00:00Z'), 'UTC', sameDay)).toBe(false)
 
-    // Overnight window 22:00 - 07:00 in Asia/Kolkata (UTC+5:30)
-    // 17:00 UTC = 22:30 IST (inside quiet hours)
-    // 02:00 UTC = 07:30 IST (outside quiet hours)
     const overnight: NotificationPreferencesShape = {
       quietHoursEnabled: true,
       quietHoursStart: '22:00',
@@ -80,5 +83,46 @@ describe('Unified Native Notification Preferences', () => {
     }
     expect(isWithinQuietHours(new Date('2026-12-15T17:00:00Z'), 'Asia/Kolkata', overnight)).toBe(true)
     expect(isWithinQuietHours(new Date('2026-12-15T02:00:00Z'), 'Asia/Kolkata', overnight)).toBe(false)
+  })
+
+  it('computes exponential retry backoff and caps retries before dead-lettering', () => {
+    const base = new Date('2026-12-15T10:00:00Z')
+    const r1 = computeNextRetryDate(1, base)
+    const r2 = computeNextRetryDate(2, base)
+    const r4 = computeNextRetryDate(4, base)
+    expect(r1).not.toBeNull()
+    expect(r2).not.toBeNull()
+    expect(r2!.getTime()).toBeGreaterThan(r1!.getTime())
+    expect(r4).toBeNull()
+  })
+
+  it('enforces Windows Desktop device IDs, platform toggles, and quiet hours', () => {
+    const idA = getDesktopDeviceId('user-1')
+    const idB = getDesktopDeviceId('user-2')
+    expect(idA).toMatch(/^win-[0-9a-f]{24}$/)
+    expect(idA).not.toBe(idB)
+
+    expect(isDesktopCategoryEnabled({ desktopPushEnabled: false, taskReminders: true }, 'tasks')).toBe(false)
+    expect(isDesktopCategoryEnabled({ desktopPushEnabled: false, securityAlerts: true }, 'security')).toBe(true)
+    expect(
+      isDesktopWithinQuietHours(new Date('2026-12-15T17:00:00Z'), 'Asia/Kolkata', {
+        quietHoursEnabled: true,
+        quietHoursStart: '22:00',
+        quietHoursEnd: '07:00',
+      }),
+    ).toBe(true)
+  })
+
+  it('validates internal deep links and blocks arbitrary external or script URLs', () => {
+    expect(sanitizeInternalDeepLink('javascript:alert(1)')).toBeNull()
+    expect(sanitizeInternalDeepLink('//evil.example/app/tasks')).toBeNull()
+    expect(sanitizeInternalDeepLink('https://evil.example/app/tasks')).toBeNull()
+    expect(sanitizeInternalDeepLink('lifeflow://app/tasks?taskId=123')).toBe('/app/tasks?taskId=123')
+    expect(
+      resolveNotificationWebPath({
+        type: 'security',
+        target: { module: 'security' },
+      }),
+    ).toBe('/app/settings/security')
   })
 })

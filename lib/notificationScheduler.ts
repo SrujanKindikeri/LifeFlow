@@ -4638,6 +4638,15 @@ export async function runNotificationScheduler(
     )
   }
 
+  try {
+    const { processPendingPushRetries } = await import('@/lib/pushSender')
+    await processPendingPushRetries(50)
+  } catch (err: unknown) {
+    result.errors.push(
+      `Push retry queue: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+
   result.durationMs = Date.now() - t0
 
   logger.info('[notifScheduler] Run complete', {

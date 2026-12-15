@@ -15,6 +15,12 @@
 import mongoose from 'mongoose'
 import { connectDB } from '@/lib/db'
 import PushSubscription from '@/models/PushSubscription'
+import NotificationDelivery, {
+  type DeliveryPlatform,
+  type DeliveryProvider,
+  type DeliveryStatus,
+} from '@/models/NotificationDelivery'
+import Notification from '@/models/Notification'
 import User from '@/models/User'
 import logger from '@/lib/logger'
 
@@ -38,6 +44,8 @@ export interface PushPayload {
   notificationId?: string
   /** Notification type (task, habit, expense, reminder, project, security, etc.). */
   type?: string
+  /** Priority level. */
+  priority?: 'low' | 'normal' | 'high' | 'urgent'
   /** Structured target payload for cross-platform deep linking. */
   target?: NotificationTarget
   /** Validated internal deep-link path. */
@@ -76,6 +84,59 @@ function ensureVapid(): boolean {
 
 export function resetVapidInit(): void {
   vapidInitialised = false
+}
+
+const MAX_RETRY_ATTEMPTS = 4
+const RETRY_BACKOFF_MS = [30_000, 120_000, 600_000, 1_800_000]
+
+export function computeNextRetryDate(attemptCount: number, now = new Date()): Date | null {
+  if (attemptCount >= MAX_RETRY_ATTEMPTS) return null
+  const delay = RETRY_BACKOFF_MS[Math.min(attemptCount, RETRY_BACKOFF_MS.length - 1)]
+  return new Date(now.getTime() + delay)
+}
+
+async function upsertDeliveryRecord(params: {
+  notificationId?: string
+  userId: string
+  subscriptionId?: mongoose.Types.ObjectId
+  deviceKey: string
+  platform: DeliveryPlatform
+  provider: DeliveryProvider
+  status: DeliveryStatus
+  attemptCount?: number
+  nextRetryAt?: Date | null
+  providerStatusCode?: number
+  failureReason?: string
+}): Promise<void> {
+  if (!params.notificationId || !mongoose.Types.ObjectId.isValid(params.notificationId)) return
+  const idempotencyKey = `${params.notificationId}:${params.deviceKey}`
+  const now = new Date()
+  const updateSet: Record<string, unknown> = {
+    status: params.status,
+    lastAttemptAt: now,
+    nextRetryAt: params.nextRetryAt ?? null,
+  }
+  if (typeof params.attemptCount === 'number') updateSet.attemptCount = params.attemptCount
+  if (typeof params.providerStatusCode === 'number') updateSet.providerStatusCode = params.providerStatusCode
+  if (params.failureReason) updateSet.failureReason = params.failureReason.slice(0, 240)
+  if (params.status === 'provider_accepted') updateSet.providerAcceptedAt = now
+
+  await NotificationDelivery.findOneAndUpdate(
+    { idempotencyKey },
+    {
+      $setOnInsert: {
+        notificationId: new mongoose.Types.ObjectId(params.notificationId),
+        userId: new mongoose.Types.ObjectId(params.userId),
+        subscriptionId: params.subscriptionId,
+        deviceKey: params.deviceKey,
+        platform: params.platform,
+        provider: params.provider,
+        idempotencyKey,
+      },
+      $set: updateSet,
+    },
+    { upsert: true },
+  ).catch(() => undefined)
 }
 
 interface SendResult {
@@ -188,15 +249,15 @@ export async function sendPushToUser(
   try {
     await connectDB()
 
-    const [subs, userDoc] = await Promise.all([
-      PushSubscription.find({ userId }).sort({ _id: 1 }).lean(),
-      User.findById(userId)
-        .select('timezone notificationPreferences')
-        .lean<{
-          timezone?: string
-          notificationPreferences?: NotificationPreferencesShape
-        } | null>(),
-    ])
+    const subs = await PushSubscription.find({ userId, status: { $ne: 'revoked' } })
+      .sort({ _id: 1 })
+      .lean()
+    const userDoc = await User.findById(userId)
+      .select('timezone notificationPreferences')
+      .lean<{
+        timezone?: string
+        notificationPreferences?: NotificationPreferencesShape
+      } | null>()
 
     if (subs.length === 0) return summary
 
@@ -210,21 +271,62 @@ export async function sendPushToUser(
     }
 
     const allowBrowserPush = prefs?.browserPushEnabled !== false
+    const allowDesktopPush = prefs?.desktopPushEnabled !== false
     const allowAndroidPush = prefs?.androidPushEnabled !== false
 
     const webSubs = subs.filter(
       (s) =>
-        (s.provider ?? 'web') !== 'expo' &&
+        (s.provider ?? 'web') === 'web' &&
+        s.status !== 'invalid' &&
         s.endpoint.startsWith('https://') &&
         (isSecurityAlert || allowBrowserPush),
     )
     const expoSubs = subs.filter(
       (s) =>
         (s.provider === 'expo' || s.endpoint.startsWith('expo://')) &&
+        s.status !== 'invalid' &&
         (isSecurityAlert || allowAndroidPush),
-    ) as unknown as Array<{ _id: mongoose.Types.ObjectId; expoPushToken?: string; endpoint: string }>
+    ) as unknown as Array<{ _id: mongoose.Types.ObjectId; expoPushToken?: string; endpoint: string; deviceId?: string }>
+    const desktopRelaySubs = subs.filter(
+      (s) =>
+        s.provider === 'electron-native' &&
+        s.status !== 'invalid' &&
+        (isSecurityAlert || allowDesktopPush),
+    )
+    const androidLocalSubs = subs.filter(
+      (s) =>
+        s.provider === 'android-local' &&
+        s.status !== 'invalid' &&
+        (isSecurityAlert || allowAndroidPush),
+    )
 
     const allResults: SendResult[] = []
+
+    // Record queued delivery entries for Windows & Android sync-relay devices
+    for (const dSub of desktopRelaySubs) {
+      await upsertDeliveryRecord({
+        notificationId: payload.notificationId,
+        userId: uidStr,
+        subscriptionId: dSub._id,
+        deviceKey: dSub.deviceId || `windows:${dSub._id.toString()}`,
+        platform: 'windows',
+        provider: 'electron-native',
+        status: 'queued',
+        attemptCount: 1,
+      })
+    }
+    for (const aSub of androidLocalSubs) {
+      await upsertDeliveryRecord({
+        notificationId: payload.notificationId,
+        userId: uidStr,
+        subscriptionId: aSub._id,
+        deviceKey: aSub.deviceId || `android:${aSub._id.toString()}`,
+        platform: 'android',
+        provider: 'android-local',
+        status: 'queued',
+        attemptCount: 1,
+      })
+    }
 
     if (webSubs.length > 0 && ensureVapid()) {
       const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
@@ -236,6 +338,7 @@ export async function sendPushToUser(
         deepLink: resolvedUrl,
         notificationId: payload.notificationId,
         type: payload.type,
+        priority: payload.priority ?? 'normal',
         target: payload.target,
         metadata: payload.metadata,
         tag: payload.tag ?? 'lifeflow-general',
@@ -243,6 +346,17 @@ export async function sendPushToUser(
 
       const webResults = await Promise.all(
         webSubs.map(async (sub): Promise<SendResult> => {
+          const deviceKey = sub.deviceId || `web:${sub._id.toString()}`
+          await upsertDeliveryRecord({
+            notificationId: payload.notificationId,
+            userId: uidStr,
+            subscriptionId: sub._id,
+            deviceKey,
+            platform: 'web',
+            provider: 'web-push',
+            status: 'sent_to_provider',
+            attemptCount: 1,
+          })
           try {
             await webpush.sendNotification(
               {
@@ -254,14 +368,39 @@ export async function sendPushToUser(
                 },
               },
               payloadString,
+              { timeout: 8000 },
             )
+            await upsertDeliveryRecord({
+              notificationId: payload.notificationId,
+              userId: uidStr,
+              subscriptionId: sub._id,
+              deviceKey,
+              platform: 'web',
+              provider: 'web-push',
+              status: 'provider_accepted',
+              attemptCount: 1,
+              providerStatusCode: 201,
+            })
             return { ok: true }
           } catch (err: unknown) {
             const statusCode = (err as { statusCode?: number })?.statusCode
             const isGone = statusCode === 410 || statusCode === 404
+            const errMsg = err instanceof Error ? err.message : String(err)
 
             if (isGone) {
               await PushSubscription.deleteOne({ _id: sub._id }).catch(() => undefined)
+              await upsertDeliveryRecord({
+                notificationId: payload.notificationId,
+                userId: uidStr,
+                subscriptionId: sub._id,
+                deviceKey,
+                platform: 'web',
+                provider: 'web-push',
+                status: 'dead_lettered',
+                attemptCount: 1,
+                providerStatusCode: statusCode,
+                failureReason: 'Subscription expired (404/410)',
+              })
               logger.info('[pushSender] Removed stale web push subscription', {
                 userId: uidStr,
                 statusCode,
@@ -269,10 +408,24 @@ export async function sendPushToUser(
               return { ok: false, removed: true }
             }
 
+            const nextRetryAt = computeNextRetryDate(1)
+            await upsertDeliveryRecord({
+              notificationId: payload.notificationId,
+              userId: uidStr,
+              subscriptionId: sub._id,
+              deviceKey,
+              platform: 'web',
+              provider: 'web-push',
+              status: nextRetryAt ? 'retrying' : 'dead_lettered',
+              attemptCount: 1,
+              nextRetryAt,
+              providerStatusCode: statusCode,
+              failureReason: errMsg,
+            })
             logger.warn('[pushSender] Web Push delivery failed', {
               userId: uidStr,
               statusCode,
-              errorMessage: err instanceof Error ? err.message : String(err),
+              errorMessage: errMsg,
             })
             return { ok: false }
           }
@@ -283,6 +436,23 @@ export async function sendPushToUser(
 
     if (expoSubs.length > 0) {
       const expoResults = await sendExpoNotifications(uidStr, expoSubs, payload)
+      for (let i = 0; i < expoSubs.length; i += 1) {
+        const sub = expoSubs[i]
+        const res = expoResults[i]
+        const deviceKey = sub.deviceId || `expo:${sub._id.toString()}`
+        await upsertDeliveryRecord({
+          notificationId: payload.notificationId,
+          userId: uidStr,
+          subscriptionId: sub._id,
+          deviceKey,
+          platform: 'android',
+          provider: 'expo-push',
+          status: res?.ok ? 'provider_accepted' : res?.removed ? 'dead_lettered' : 'retrying',
+          attemptCount: 1,
+          nextRetryAt: res?.ok || res?.removed ? null : computeNextRetryDate(1),
+          failureReason: res?.removed ? 'DeviceNotRegistered' : res?.ok ? undefined : 'Expo push delivery failed',
+        })
+      }
       allResults.push(...expoResults)
     }
 
@@ -313,4 +483,127 @@ export function isPushConfigured(): boolean {
     process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY &&
     process.env.VAPID_PRIVATE_KEY
   )
+}
+
+/**
+ * Process due push retries with exponential backoff (called by the existing scheduler).
+ */
+export async function processPendingPushRetries(limit = 50): Promise<{
+  processed: number
+  succeeded: number
+  deadLettered: number
+}> {
+  const stats = { processed: 0, succeeded: 0, deadLettered: 0 }
+  try {
+    await connectDB()
+    const now = new Date()
+    const dueDeliveries = await NotificationDelivery.find({
+      status: 'retrying',
+      provider: { $in: ['web-push', 'expo-push'] },
+      nextRetryAt: { $lte: now },
+    })
+      .sort({ nextRetryAt: 1 })
+      .limit(limit)
+
+    for (const delivery of dueDeliveries) {
+      stats.processed += 1
+      const nextAttempt = (delivery.attemptCount ?? 1) + 1
+      const [notif, sub] = await Promise.all([
+        Notification.findOne({ _id: delivery.notificationId, userId: delivery.userId }).lean(),
+        delivery.subscriptionId ? PushSubscription.findOne({ _id: delivery.subscriptionId, userId: delivery.userId }).lean() : null,
+      ])
+
+      if (!notif || !sub || sub.status === 'invalid' || sub.status === 'revoked') {
+        delivery.status = 'dead_lettered'
+        delivery.nextRetryAt = null
+        delivery.failureReason = !notif ? 'Notification deleted' : 'Subscription unavailable'
+        await delivery.save().catch(() => undefined)
+        stats.deadLettered += 1
+        continue
+      }
+
+      const payload: PushPayload = {
+        notificationId: notif._id.toString(),
+        type: notif.type,
+        priority: notif.priority ?? 'normal',
+        title: notif.title,
+        body: notif.message,
+        target: notif.target as NotificationTarget | undefined,
+        deepLink: notif.deepLink,
+        metadata: notif.metadata,
+        tag: notif.type === 'security' ? 'SECURITY_ALERT' : `lifeflow-${notif.type ?? 'general'}`,
+      }
+
+      if (delivery.provider === 'web-push') {
+        if (!ensureVapid()) continue
+        const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
+        const resolvedUrl = resolveNotificationWebPath(payload)
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              expirationTime: sub.expirationTime ?? null,
+              keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+            },
+            JSON.stringify({ ...payload, url: resolvedUrl, deepLink: resolvedUrl }),
+            { timeout: 8000 },
+          )
+          delivery.status = 'provider_accepted'
+          delivery.attemptCount = nextAttempt
+          delivery.lastAttemptAt = now
+          delivery.providerAcceptedAt = now
+          delivery.nextRetryAt = null
+          delivery.failureReason = undefined
+          await delivery.save().catch(() => undefined)
+          stats.succeeded += 1
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode
+          const isGone = statusCode === 410 || statusCode === 404
+          const nextRetryAt = isGone ? null : computeNextRetryDate(nextAttempt, now)
+          delivery.attemptCount = nextAttempt
+          delivery.lastAttemptAt = now
+          delivery.providerStatusCode = statusCode
+          delivery.failureReason = err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240)
+          delivery.nextRetryAt = nextRetryAt
+          delivery.status = nextRetryAt ? 'retrying' : 'dead_lettered'
+          await delivery.save().catch(() => undefined)
+          if (isGone) {
+            await PushSubscription.deleteOne({ _id: sub._id }).catch(() => undefined)
+          }
+          if (delivery.status === 'dead_lettered') stats.deadLettered += 1
+        }
+      } else if (delivery.provider === 'expo-push') {
+        const res = await sendExpoNotifications(
+          delivery.userId.toString(),
+          [{ _id: sub._id, expoPushToken: sub.expoPushToken, endpoint: sub.endpoint }],
+          payload,
+        )
+        const first = res[0]
+        if (first?.ok) {
+          delivery.status = 'provider_accepted'
+          delivery.attemptCount = nextAttempt
+          delivery.lastAttemptAt = now
+          delivery.providerAcceptedAt = now
+          delivery.nextRetryAt = null
+          delivery.failureReason = undefined
+          await delivery.save().catch(() => undefined)
+          stats.succeeded += 1
+        } else {
+          const nextRetryAt = first?.removed ? null : computeNextRetryDate(nextAttempt, now)
+          delivery.attemptCount = nextAttempt
+          delivery.lastAttemptAt = now
+          delivery.nextRetryAt = nextRetryAt
+          delivery.status = nextRetryAt ? 'retrying' : 'dead_lettered'
+          delivery.failureReason = first?.removed ? 'DeviceNotRegistered' : 'Expo retry failed'
+          await delivery.save().catch(() => undefined)
+          if (delivery.status === 'dead_lettered') stats.deadLettered += 1
+        }
+      }
+    }
+  } catch (err) {
+    logger.error('[pushSender] processPendingPushRetries failed', {
+      errorMessage: err instanceof Error ? err.message : String(err),
+    })
+  }
+  return stats
 }

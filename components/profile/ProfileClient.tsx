@@ -1172,6 +1172,37 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
                 </div>
               )}
 
+              <div className="pt-2 border-t grid grid-cols-1 sm:grid-cols-3 gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                {(
+                  [
+                    ['browserPushEnabled', 'Website Push'],
+                    ['desktopPushEnabled', 'Windows Desktop'],
+                    ['androidPushEnabled', 'Android APK'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const prefsRecord = user.notificationPreferences as unknown as Record<string, unknown>
+                  const checked = prefsRecord[key] !== false
+                  return (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const updated = { ...user.notificationPreferences, [key]: e.target.checked }
+                          setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                          saveNotifPrefs({ notificationPreferences: updated })
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+
               <div className="pt-2 border-t grid grid-cols-2 sm:grid-cols-3 gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
                 {(
                   [

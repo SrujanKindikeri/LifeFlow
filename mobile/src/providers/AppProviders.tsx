@@ -30,6 +30,8 @@ import { activityApi, authApi, commandCenterApi, legalApi, notificationsApi, pro
 import { LegalConsentModal } from '../components/LegalConsentModal'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
+  isAndroidNotificationCategoryEnabled,
+  isAndroidWithinQuietHours,
   registerAndroidPushNotifications,
   resolveAndroidChannelForType,
   showLocalAndroidNotification,
@@ -290,16 +292,26 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     const nextState = await engine.syncNow(uid)
     void (async () => {
       try {
+        const deviceId = `android-${uid}`
+        void notificationsApi.registerNativeDevice(deviceId).catch(() => undefined)
         const res = await notificationsApi.list(true)
         const list = Array.isArray(res.notifications) ? res.notifications : []
+        const prefs = (user?.notificationPreferences ?? {}) as Record<string, unknown>
+        const inQuietHours = isAndroidWithinQuietHours(new Date(), user?.timezone, prefs)
         for (const n of list.slice(0, 10)) {
           if (n.read || !n._id || shownAndroidNotifIdsRef.current.has(n._id)) continue
           shownAndroidNotifIdsRef.current.add(n._id)
+          void notificationsApi.ackDelivery(n._id, 'device_received', deviceId).catch(() => undefined)
           const ext = n as typeof n & {
             deepLink?: string
             target?: { module?: string; entityId?: string }
           }
-          await showLocalAndroidNotification({
+          const isSecurity = String(n.type ?? '').toLowerCase() === 'security'
+          const catKey = ext.target?.module ?? n.type
+          if (!isSecurity && (inQuietHours || !isAndroidNotificationCategoryEnabled(prefs, catKey))) {
+            continue
+          }
+          const shown = await showLocalAndroidNotification({
             tag: `notif-${n._id}`,
             title: n.title,
             body: n.message,
@@ -314,13 +326,16 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
                   ?.lockScreenVisibility ?? 'private',
             },
           })
+          if (shown) {
+            void notificationsApi.ackDelivery(n._id, 'displayed', deviceId).catch(() => undefined)
+          }
         }
       } catch {
         // Offline or transient error
       }
     })()
     return nextState
-  }, [user?.notificationPreferences])
+  }, [user?.notificationPreferences, user?.timezone])
 
   const signOut = useCallback(
     async (reasonMessage?: string) => {
@@ -559,7 +574,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     void subscribeAndroidPushLifecycle((target) => {
       if (statusRef.current === 'authenticated' && !biometricLockedRef.current) {
         if (target.notificationId) {
+          const uid = userIdRef.current
           void notificationsApi.markRead(target.notificationId, true).catch(() => undefined)
+          if (uid) {
+            void notificationsApi.ackDelivery(target.notificationId, 'clicked', `android-${uid}`).catch(() => undefined)
+          }
         }
         try {
           navigateToRoute(target.route)

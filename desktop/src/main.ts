@@ -25,6 +25,12 @@ import {
   type ResolvedDesktopConfig,
 } from './config'
 import { DesktopConnectionManager } from './connectionManager'
+import {
+  getDesktopDeviceId,
+  isDesktopCategoryEnabled,
+  isDesktopWithinQuietHours,
+  postDesktopDeliveryAck,
+} from './notificationPolicy'
 import { loadOrCreateDesktopMasterKey } from './crypto'
 import { DesktopLocalBridge } from './localBridge'
 import {
@@ -1061,16 +1067,21 @@ function startDesktopReminderTicker(): void {
 
     // Relay unread server notifications to Windows Notification Center (deduplicated by notificationId)
     const prefs = (active.user.notificationPreferences ?? {}) as Record<string, unknown>
-    const allowDesktopOs = prefs.pushAndInAppEnabled !== false && prefs.desktopPushEnabled !== false
+    const inQuietHours = isDesktopWithinQuietHours(now, tz, prefs)
     const serverNotifs = sqliteStore.listEntities(userId, 'notification')
+    const remoteOrigin = connectionManager?.getActiveOrigin() || ''
+    const deviceId = getDesktopDeviceId(userId)
+
     for (const n of serverNotifs.slice(0, 15)) {
       if (n.read) continue
       const nid = String(n._id ?? '')
       if (!nid) continue
       const cacheKey = `desktop_os_notif:${nid}`
       if (sqliteStore.getCache(userId, cacheKey)) continue
+      const notifTarget = n.target as { module?: string } | undefined
+      const categoryKey = notifTarget?.module ?? (typeof n.type === 'string' ? n.type : 'general')
       const isSecurity = String(n.type ?? '').toLowerCase() === 'security'
-      if (!isSecurity && !allowDesktopOs) continue
+      if (!isSecurity && (inQuietHours || !isDesktopCategoryEnabled(prefs, categoryKey))) continue
       sqliteStore.setCache(userId, cacheKey, { shownAt: now.toISOString() })
 
       const targetPath =
@@ -1092,14 +1103,20 @@ function startDesktopReminderTicker(): void {
       const osNotif = new Notification({
         title: String(n.title ?? 'LifeFlow'),
         body: String(n.message ?? ''),
-        urgency: isSecurity ? 'critical' : 'normal',
+        urgency: isSecurity || n.priority === 'urgent' || n.priority === 'high' ? 'critical' : 'normal',
       })
       osNotif.on('click', () => {
+        if (remoteOrigin && active.remoteCookieHeader) {
+          void postDesktopDeliveryAck(remoteOrigin, active.remoteCookieHeader, nid, 'clicked', deviceId)
+        }
         focusAndNavigateNotification(
           `${targetPath}${targetPath.includes('?') ? '&' : '?'}notifId=${encodeURIComponent(nid)}`,
         )
       })
       osNotif.show()
+      if (remoteOrigin && active.remoteCookieHeader) {
+        void postDesktopDeliveryAck(remoteOrigin, active.remoteCookieHeader, nid, 'displayed', deviceId)
+      }
     }
   }
 

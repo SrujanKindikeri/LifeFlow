@@ -31,8 +31,22 @@ export interface IPushSubscription extends Document {
   userId: mongoose.Types.ObjectId
   /** LF-XXXXXXXX identifier, server-derived. */
   lifeFlowId: string
-  /** Delivery channel: browser Web Push or Expo mobile push. */
-  provider?: 'web' | 'expo'
+  /** Delivery channel: browser Web Push, Expo mobile push, or native local relay. */
+  provider?: 'web' | 'expo' | 'electron-native' | 'android-local'
+  /** Platform identifier for device routing. */
+  platform?: 'web' | 'windows' | 'android'
+  /** Stable per-device identifier (non-PII). */
+  deviceId?: string
+  /** Optional human-friendly device label. */
+  deviceName?: string
+  /** App or browser version. */
+  appVersion?: string
+  /** Subscription/device health status. */
+  status?: 'active' | 'invalid' | 'revoked'
+  /** Consecutive delivery failure count. */
+  failureCount?: number
+  /** Last time this device registered or checked in. */
+  lastSeenAt?: Date
   /** Expo push token when provider === 'expo'. */
   expoPushToken?: string
   /** The push endpoint URL returned by the browser's PushManager (or expo://token). */
@@ -56,7 +70,28 @@ const PushSubscriptionSchema = new Schema<IPushSubscription>(
       index: true,
     },
     lifeFlowId: { type: String, required: true, index: true },
-    provider: { type: String, enum: ['web', 'expo'], default: 'web' },
+    provider: {
+      type: String,
+      enum: ['web', 'expo', 'electron-native', 'android-local'],
+      default: 'web',
+    },
+    platform: {
+      type: String,
+      enum: ['web', 'windows', 'android'],
+      default: 'web',
+      index: true,
+    },
+    deviceId: { type: String, maxlength: 128 },
+    deviceName: { type: String, maxlength: 120 },
+    appVersion: { type: String, maxlength: 40 },
+    status: {
+      type: String,
+      enum: ['active', 'invalid', 'revoked'],
+      default: 'active',
+      index: true,
+    },
+    failureCount: { type: Number, default: 0 },
+    lastSeenAt: { type: Date, default: Date.now },
     expoPushToken: { type: String, maxlength: 255 },
     endpoint: { type: String, required: true, maxlength: 2048 },
     expirationTime: { type: Number, default: null },

@@ -430,6 +430,34 @@ export const notificationsApi = {
       body: { provider: 'expo', token },
     })
   },
+  registerNativeDevice(deviceId: string, appVersion = '1.0.0') {
+    return apiRequest<{ ok: boolean }>('/api/push-subscription', {
+      method: 'POST',
+      body: {
+        provider: 'android-local',
+        platform: 'android',
+        deviceId,
+        deviceName: 'LifeFlow Android',
+        appVersion,
+      },
+    })
+  },
+  ackDelivery(
+    notificationId: string,
+    event: 'device_received' | 'displayed' | 'clicked',
+    deviceKey: string,
+  ) {
+    return apiRequest<{ ok: boolean }>('/api/notifications/delivery', {
+      method: 'POST',
+      body: {
+        notificationId,
+        event,
+        platform: 'android',
+        provider: 'android-local',
+        deviceKey,
+      },
+    })
+  },
 }
 
 // ── Profile, Security & 2FA Settings ──────────────────────────────────────────

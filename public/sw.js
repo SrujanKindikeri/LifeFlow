@@ -294,12 +294,15 @@ self.addEventListener('push', function (event) {
   const body      = payload.body  ?? ''
   const targetUrl = resolveSafeInternalUrl(payload.deepLink || payload.url)
   const parsed    = new URL(targetUrl)
+  const dedupeTag = payload.notificationId
+    ? `lifeflow-${payload.notificationId}`
+    : (payload.tag ?? 'lifeflow-general')
 
   const options = {
     body,
     icon:      APP_ORIGIN + '/icon-192.png',
     badge:     APP_ORIGIN + '/badge-96.png',
-    tag:       payload.tag ?? 'lifeflow-general',
+    tag:       dedupeTag,
     renotify:  false,
     data: {
       url: targetUrl,
@@ -311,7 +314,24 @@ self.addEventListener('push', function (event) {
     silent:    false,
   }
 
-  event.waitUntil(self.registration.showNotification(title, options))
+  const tasks = [self.registration.showNotification(title, options)]
+  if (payload.notificationId) {
+    tasks.push(
+      fetch(APP_ORIGIN + '/api/notifications/delivery', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notificationId: payload.notificationId,
+          event: 'displayed',
+          platform: 'web',
+          provider: 'web-push',
+        }),
+      }).catch(function () { return undefined })
+    )
+  }
+
+  event.waitUntil(Promise.all(tasks))
 })
 
 // ─── Notification click ───────────────────────────────────────────────────────
@@ -324,7 +344,7 @@ self.addEventListener('notificationclick', function (event) {
   const parsed = new URL(targetUrl)
   const targetPath = parsed.pathname + parsed.search
 
-  event.waitUntil(
+  const clickTasks = [
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(function (windowClients) {
@@ -344,7 +364,50 @@ self.addEventListener('notificationclick', function (event) {
           }
         }
         if (self.clients.openWindow) return self.clients.openWindow(targetUrl)
+      }),
+  ]
+
+  if (notifData.notificationId) {
+    clickTasks.push(
+      fetch(APP_ORIGIN + '/api/notifications/delivery', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notificationId: notifData.notificationId,
+          event: 'clicked',
+          platform: 'web',
+          provider: 'web-push',
+        }),
+      }).catch(function () { return undefined })
+    )
+  }
+
+  event.waitUntil(Promise.all(clickTasks))
+})
+
+self.addEventListener('pushsubscriptionchange', function (event) {
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe(
+        event.oldSubscription && event.oldSubscription.options
+          ? event.oldSubscription.options
+          : { userVisibleOnly: true }
+      )
+      .then(function (newSub) {
+        const json = newSub.toJSON()
+        return fetch(APP_ORIGIN + '/api/push-subscription', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            expirationTime: json.expirationTime ?? null,
+            keys: json.keys,
+          }),
+        })
       })
+      .catch(function () { return undefined })
   )
 })
 

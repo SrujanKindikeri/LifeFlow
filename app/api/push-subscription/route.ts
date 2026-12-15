@@ -37,6 +37,17 @@ interface PushSubscriptionBody {
 interface ExpoPushSubscriptionBody {
   provider: 'expo'
   token: string
+  deviceId?: string
+  deviceName?: string
+  appVersion?: string
+}
+
+interface NativeRelayDeviceBody {
+  provider: 'electron-native' | 'android-local'
+  platform: 'windows' | 'android'
+  deviceId: string
+  deviceName?: string
+  appVersion?: string
 }
 
 function isValidWebSubscription(body: unknown): body is PushSubscriptionBody {
@@ -48,6 +59,16 @@ function isValidWebSubscription(body: unknown): body is PushSubscriptionBody {
   if (typeof k.p256dh !== 'string' || !k.p256dh) return false
   if (typeof k.auth !== 'string' || !k.auth) return false
   return true
+}
+
+function isValidNativeRelayDevice(body: unknown): body is NativeRelayDeviceBody {
+  if (!body || typeof body !== 'object') return false
+  const b = body as Record<string, unknown>
+  if (b.provider !== 'electron-native' && b.provider !== 'android-local') return false
+  if (b.platform !== 'windows' && b.platform !== 'android') return false
+  if (typeof b.deviceId !== 'string') return false
+  const id = b.deviceId.trim()
+  return id.length >= 6 && id.length <= 120 && /^[a-zA-Z0-9._:-]+$/.test(id)
 }
 
 function isValidExpoSubscription(body: unknown): body is ExpoPushSubscriptionBody {
@@ -73,6 +94,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
     const userAgent = (req.headers.get('user-agent') ?? '').slice(0, 200)
 
+    if (isValidNativeRelayDevice(body)) {
+      const deviceId = body.deviceId.trim()
+      const endpoint = `${body.platform}://${deviceId}`
+      await PushSubscription.findOneAndUpdate(
+        { userId, endpoint },
+        {
+          $set: {
+            lifeFlowId,
+            provider: body.provider,
+            platform: body.platform,
+            deviceId,
+            deviceName: typeof body.deviceName === 'string' ? body.deviceName.slice(0, 120) : undefined,
+            appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : undefined,
+            status: 'active',
+            failureCount: 0,
+            lastSeenAt: new Date(),
+            expirationTime: null,
+            keys: { p256dh: body.provider, auth: body.platform },
+            userAgent,
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      )
+      logger.info('[push-subscription] Native device registered', { userId, platform: body.platform })
+      return NextResponse.json({ ok: true, provider: body.provider, platform: body.platform }, { status: 201 })
+    }
+
     if (isValidExpoSubscription(body)) {
       const token = body.token.trim()
       const endpoint = `expo://${token}`
@@ -82,6 +130,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           $set: {
             lifeFlowId,
             provider: 'expo',
+            platform: 'android',
+            deviceId: typeof body.deviceId === 'string' ? body.deviceId.slice(0, 120) : undefined,
+            deviceName: typeof body.deviceName === 'string' ? body.deviceName.slice(0, 120) : undefined,
+            appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 40) : undefined,
+            status: 'active',
+            failureCount: 0,
+            lastSeenAt: new Date(),
             expoPushToken: token,
             expirationTime: null,
             keys: { p256dh: 'expo', auth: 'expo' },
@@ -109,6 +164,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         $set: {
           lifeFlowId,
           provider: 'web',
+          platform: 'web',
+          status: 'active',
+          failureCount: 0,
+          lastSeenAt: new Date(),
           expirationTime: body.expirationTime ?? null,
           keys:           body.keys,
           userAgent,
@@ -172,8 +231,24 @@ export async function GET(_req: NextRequest): Promise<NextResponse> {
     const { userId } = await requireAuth()
     await connectDB()
 
-    const count = await PushSubscription.countDocuments({ userId })
-    return NextResponse.json({ subscribed: count > 0, count })
+    const subs = await PushSubscription.find({ userId, status: { $ne: 'revoked' } })
+      .select('provider platform deviceId deviceName appVersion status lastSeenAt createdAt')
+      .lean()
+    const devices = subs.map((s) => ({
+      id: s._id.toString(),
+      provider: s.provider ?? 'web',
+      platform: s.platform ?? (s.provider === 'expo' ? 'android' : 'web'),
+      deviceId: s.deviceId ?? null,
+      deviceName: s.deviceName ?? null,
+      appVersion: s.appVersion ?? null,
+      status: s.status ?? 'active',
+      lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt).toISOString() : null,
+    }))
+    return NextResponse.json({
+      subscribed: devices.length > 0,
+      count: devices.length,
+      devices,
+    })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

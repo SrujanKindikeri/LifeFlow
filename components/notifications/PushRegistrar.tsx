@@ -83,6 +83,32 @@ export function PushRegistrar() {
         // Trigger an update check so users always get the latest SW quickly.
         registration.update().catch(() => undefined)
 
+        // If the user already granted browser notifications and has an active
+        // PushManager subscription, silently keep the backend record synced.
+        if (
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted' &&
+          'pushManager' in registration
+        ) {
+          void registration.pushManager
+            .getSubscription()
+            .then((existingSub) => {
+              if (!existingSub) return
+              const json = existingSub.toJSON()
+              if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return
+              return fetch('/api/push-subscription', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  endpoint: json.endpoint,
+                  expirationTime: json.expirationTime ?? null,
+                  keys: json.keys,
+                }),
+              })
+            })
+            .catch(() => undefined)
+        }
+
         // If an updated SW is already waiting in development, activate it immediately.
         if (process.env.NODE_ENV === 'development' && registration.waiting) {
           registration.waiting.postMessage({ type: 'SKIP_WAITING' })

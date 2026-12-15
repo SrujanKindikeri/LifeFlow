@@ -11,7 +11,7 @@
 import { connectDB } from '@/lib/db'
 import Notification from '@/models/Notification'
 import User from '@/models/User'
-import type { NotificationType } from '@/models/Notification'
+import type { NotificationPriority, NotificationType } from '@/models/Notification'
 import { resolveNotificationWebPath, type NotificationTarget } from '@/lib/notifications/deep-link'
 import { sendPushToUser } from '@/lib/pushSender'
 import logger from '@/lib/logger'
@@ -22,6 +22,9 @@ export interface CreateNotificationInput {
   title: string
   message: string
   type?: NotificationType
+  priority?: NotificationPriority
+  category?: string
+  idempotencyKey?: string
   relatedEntityId?: string
   target?: NotificationTarget
   deepLink?: string
@@ -62,6 +65,9 @@ export async function createNotificationForUser(
       title:           input.title,
       message:         input.message,
       type:            input.type ?? 'project',
+      priority:        input.priority ?? (input.type === 'security' ? 'urgent' : 'normal'),
+      category:        input.category ?? input.target?.module ?? input.type ?? 'general',
+      idempotencyKey:  input.idempotencyKey,
       relatedEntityId: input.relatedEntityId ?? input.target?.entityId,
       target:          input.target,
       deepLink:        resolvedDeepLink,
@@ -72,6 +78,7 @@ export async function createNotificationForUser(
       void sendPushToUser(input.userId, {
         notificationId: created._id.toString(),
         type: input.type ?? 'project',
+        priority: input.priority ?? (input.type === 'security' ? 'urgent' : 'normal'),
         title: input.title,
         body: input.message,
         target: input.target,
@@ -83,6 +90,15 @@ export async function createNotificationForUser(
 
     return true
   } catch (err) {
+    // Idempotency: duplicate idempotencyKey returns cleanly without double-pushing
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: number }).code === 11000
+    ) {
+      return true
+    }
     // Non-fatal: log but never throw — the caller's primary action should
     // not fail because a notification could not be created.
     logger.error('[createNotification] Failed to create notification', {

@@ -1,4 +1,5 @@
 import { extractSetCookieList, mergeCookieStrings } from './cookieUtils'
+import { getDesktopDeviceId, postDesktopDeliveryAck } from './notificationPolicy'
 import {
   DesktopSqliteStore,
   type DesktopEntityType,
@@ -579,8 +580,39 @@ export class DesktopSyncWorker {
     }
   }
 
+  private registeredDeviceUsers = new Set<string>()
+  private receivedAckNotifIds = new Set<string>()
+
+  private async ensureWindowsDeviceRegistered(session: DesktopSessionRecord): Promise<void> {
+    if (this.registeredDeviceUsers.has(session.userId)) return
+    const deviceId = getDesktopDeviceId(session.userId)
+    try {
+      const res = await this.fetchImpl(`${this.remoteOrigin}/api/push-subscription`, {
+        method: 'POST',
+        headers: {
+          Cookie: session.remoteCookieHeader,
+          'Content-Type': 'application/json',
+          'User-Agent': 'LifeFlowDesktop',
+        },
+        body: JSON.stringify({
+          provider: 'electron-native',
+          platform: 'windows',
+          deviceId,
+          deviceName: 'LifeFlow Windows Desktop',
+        }),
+        signal: AbortSignal.timeout(6_000),
+      })
+      if (res.ok) {
+        this.registeredDeviceUsers.add(session.userId)
+      }
+    } catch {
+      // Retry on next sync
+    }
+  }
+
   private async pullUnreadNotifications(session: DesktopSessionRecord): Promise<void> {
     try {
+      await this.ensureWindowsDeviceRegistered(session)
       const res = await this.fetchImpl(
         `${this.remoteOrigin}/api/notifications?unread=true&limit=20`,
         {
@@ -597,6 +629,20 @@ export class DesktopSyncWorker {
       const data = (await res.json()) as { notifications?: Array<Record<string, unknown>> }
       if (Array.isArray(data.notifications) && data.notifications.length > 0) {
         this.store.upsertSyncedEntities(session.userId, 'notification', data.notifications)
+        const deviceId = getDesktopDeviceId(session.userId)
+        for (const item of data.notifications.slice(0, 10)) {
+          const nid = typeof item._id === 'string' ? item._id : ''
+          if (!nid || this.receivedAckNotifIds.has(nid)) continue
+          this.receivedAckNotifIds.add(nid)
+          void postDesktopDeliveryAck(
+            this.remoteOrigin,
+            session.remoteCookieHeader,
+            nid,
+            'device_received',
+            deviceId,
+            this.fetchImpl,
+          )
+        }
       }
     } catch {
       // Non-fatal: notification relay degrades gracefully offline
