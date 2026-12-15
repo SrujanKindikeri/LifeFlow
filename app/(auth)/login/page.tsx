@@ -13,6 +13,7 @@ import { GlassButton } from '@/components/ui/GlassButton'
 import { LegalFooter } from '@/components/legal/LegalFooter'
 import { OtpInput } from '@/components/ui/OtpInput'
 import { useToast } from '@/components/ui/Toast'
+import { sanitizeInternalDeepLink } from '@/lib/notifications/deep-link'
 
 // ── Step types ─────────────────────────────────────────────────────────────────
 type Step = 'credentials' | 'email-not-verified' | '2fa' | '2fa-email' | 'account-deleted'
@@ -51,7 +52,7 @@ function LoginPageContent() {
           cache: 'no-store',
         })
         if (res.ok && !cancelled) {
-          router.replace('/app/dashboard')
+          router.replace(safeNextPath ?? '/app/dashboard')
         }
       } catch {
         // Not signed in or offline — stay on login page
@@ -63,6 +64,9 @@ function LoginPageContent() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const safeNextPath = sanitizeInternalDeepLink(
+    searchParams.get('next') ?? searchParams.get('redirect'),
+  )
   const [step, setStep]               = useState<Step>('credentials')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading]         = useState(false)
@@ -208,7 +212,7 @@ function LoginPageContent() {
       // be in the browser jar before the next request hits the proxy.
       // The server returns redirectTo: '/admin/dashboard' for admins, or
       // '/app/dashboard' for regular users.
-      window.location.assign(json.redirectTo ?? '/app/dashboard')
+      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -254,7 +258,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign(json.redirectTo ?? '/app/dashboard')
+      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -336,7 +340,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign(json.redirectTo ?? '/app/dashboard')
+      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
     } catch {
       setEmailOtpError('Something went wrong. Please try again.')
     } finally {

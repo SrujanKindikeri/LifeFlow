@@ -4,6 +4,7 @@ import { useFocusEffect } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../src/navigation/navigationRef'
 import { notificationsApi } from '../src/api/domain'
+import { resolveAndroidNotificationRoute } from '../src/notifications/push'
 import { Badge, Button, EmptyState, GlassCard, Screen, SegmentedControl } from '../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
 import type { NotificationItem, NotificationLogEntry } from '../src/types'
@@ -96,6 +97,19 @@ export default function NotificationsScreen() {
     }
   }
 
+  const handleOpenNotification = async (n: NotificationItem) => {
+    if (!n.read) {
+      void notificationsApi.markRead(n._id, true).catch(() => undefined)
+      setItems((prev) => prev.map((x) => (x._id === n._id ? { ...x, read: true } : x)))
+    }
+    const route = resolveAndroidNotificationRoute(n)
+    if (route === '/notifications') {
+      await handleToggleRead(n)
+    } else {
+      router.push(route)
+    }
+  }
+
   const handleDelete = async (id: string) => {
     try {
       await notificationsApi.remove(id)
@@ -143,7 +157,7 @@ export default function NotificationsScreen() {
                 key={n._id}
                 style={[styles.notifCard, !n.read ? { borderColor: palette.accent } : undefined]}
               >
-                <TouchableOpacity onPress={() => void handleToggleRead(n)}>
+                <TouchableOpacity onPress={() => void handleOpenNotification(n)}>
                   <View style={styles.notifTop}>
                     <Text style={[styles.notifTitle, { color: palette.text }]}>{n.title}</Text>
                     {!n.read ? <Badge label="Unread" tone="accent" /> : null}

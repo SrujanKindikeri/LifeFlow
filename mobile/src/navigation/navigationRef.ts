@@ -24,12 +24,24 @@ function dispatchNavigate(target: AppRouteInput, replaceMode: boolean): void {
     parsed.rootScreen === 'Academic' ||
     parsed.rootScreen === 'Vault' ||
     parsed.rootScreen === 'Assistant' ||
+    parsed.rootScreen === 'Activity' ||
+    parsed.rootScreen === 'Profile' ||
+    parsed.rootScreen === 'Projects' ||
+    parsed.rootScreen === 'Invitations' ||
+    parsed.rootScreen === 'Drafts' ||
+    parsed.rootScreen === 'Planning' ||
+    parsed.rootScreen === 'FinanceHub' ||
+    parsed.rootScreen === 'Security' ||
+    parsed.rootScreen === 'Legal' ||
     parsed.rootScreen === 'CommandCenter'
   ) {
     if (replaceMode) {
-      navigationRef.dispatch(StackActions.replace(parsed.rootScreen))
+      navigationRef.dispatch(StackActions.replace(parsed.rootScreen, parsed.params))
     } else {
-      navigationRef.navigate(parsed.rootScreen as never)
+      ;(navigationRef.navigate as (name: string, params?: unknown) => void)(
+        parsed.rootScreen,
+        parsed.params,
+      )
     }
     return
   }
@@ -62,6 +74,16 @@ export function navigateToRoute(target: AppRouteInput): void {
 
 export function replaceWithRoute(target: AppRouteInput): void {
   dispatchNavigate(target, true)
+}
+
+export const router = {
+  push: navigateToRoute,
+  replace: replaceWithRoute,
+  back: () => {
+    if (navigationRef.isReady() && navigationRef.canGoBack()) {
+      navigationRef.goBack()
+    }
+  },
 }
 
 export function useAppRouter() {

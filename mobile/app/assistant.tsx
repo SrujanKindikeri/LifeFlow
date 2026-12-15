@@ -16,7 +16,15 @@ import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProvider
 import { AiMarkdownMessage } from '../src/components/AiMarkdownMessage'
 import { LearningAssistantMobile } from '../src/components/LearningAssistantMobile'
 import { formatMoney } from '../src/theme/tokens'
-import type { AiProviderStatus, AiQueryResponse, AssistantPeriod, PersonalAiContext } from '../src/types'
+import type {
+  AiChatMessageItem,
+  AiPendingActionItem,
+  AiProviderStatus,
+  AiQueryResponse,
+  AssistantPeriod,
+  PersonalAiContext,
+  VaultPermissionRequestItem,
+} from '../src/types'
 
 const QUICK_PROMPTS = [
   'Summarize my spending and savings this period',
@@ -37,6 +45,10 @@ export default function AssistantScreen() {
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [response, setResponse] = useState<AiQueryResponse | null>(null)
+  const [messages, setMessages] = useState<AiChatMessageItem[]>([])
+  const [pendingAction, setPendingAction] = useState<AiPendingActionItem | null>(null)
+  const [vaultPermission, setVaultPermission] = useState<VaultPermissionRequestItem | null>(null)
+  const [lastVaultQ, setLastVaultQ] = useState('')
   const [refreshing, setRefreshing] = useState(false)
 
   const loadContext = useCallback(
@@ -45,6 +57,10 @@ export default function AssistantScreen() {
         const res = await aiAssistantApi.getContext(targetPeriod)
         setContext(res.context)
         setProviderStatus(res.providerStatus)
+        if (Array.isArray(res.messages)) setMessages(res.messages)
+        if (Array.isArray(res.pendingActions) && res.pendingActions.length > 0) {
+          setPendingAction(res.pendingActions[0])
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Unable to load AI context', 'danger')
       }
@@ -67,17 +83,76 @@ export default function AssistantScreen() {
   const handleAsk = async (promptText?: string) => {
     const q = (promptText ?? question).trim()
     if (!q) return
-    setQuestion(q)
+    setQuestion('')
     setAsking(true)
+    setLastVaultQ(q)
     try {
       const res = await aiAssistantApi.ask({ question: q, period })
       setResponse(res)
       setContext(res.context)
       setProviderStatus(res.providerStatus)
+      if (Array.isArray(res.messages)) setMessages(res.messages)
+      setPendingAction(res.pendingAction ?? null)
+      setVaultPermission(res.vaultPermissionRequest ?? null)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Assistant request blocked or failed', 'warning')
+      showToast(err instanceof Error ? err.message : 'Assistant request failed', 'warning')
     } finally {
       setAsking(false)
+    }
+  }
+
+  const handleConfirmPending = async (decision: 'confirm' | 'cancel') => {
+    if (!pendingAction) return
+    setAsking(true)
+    try {
+      const res = await aiAssistantApi.confirmPendingAction({
+        confirmPendingActionId: pendingAction.id,
+        decision,
+        period,
+      })
+      setResponse(res)
+      if (Array.isArray(res.messages)) setMessages(res.messages)
+      setPendingAction(res.pendingAction ?? null)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Action confirmation failed', 'danger')
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  const handleVaultDecision = async (decision: 'allow' | 'deny') => {
+    if (!vaultPermission) return
+    setAsking(true)
+    try {
+      const res = await aiAssistantApi.respondVaultPermission({
+        decision,
+        documentIds: vaultPermission.documents.map((d) => d.id),
+        operation: vaultPermission.operation,
+        purpose: vaultPermission.purpose,
+        scope: 'request',
+        originalQuestion: lastVaultQ,
+        period,
+      })
+      setResponse(res)
+      if (Array.isArray(res.messages)) setMessages(res.messages)
+      setVaultPermission(res.vaultPermissionRequest ?? null)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Vault permission failed', 'danger')
+    } finally {
+      setAsking(false)
+    }
+  }
+
+  const handleClearChat = async () => {
+    try {
+      const res = await aiAssistantApi.clearHistory()
+      setMessages(res.messages ?? [])
+      setResponse(null)
+      setPendingAction(null)
+      setVaultPermission(null)
+      showToast('Conversation cleared', 'info')
+    } catch {
+      showToast('Failed to clear chat history', 'danger')
     }
   }
 
@@ -91,9 +166,11 @@ export default function AssistantScreen() {
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: palette.text }]}>LifeFlow AI Assistant</Text>
-          <Text style={[styles.sub, { color: palette.textMuted }]}>Read-Only Personal Intelligence</Text>
+          <Text style={[styles.sub, { color: palette.textMuted }]}>Synchronized Personal Intelligence</Text>
         </View>
-        <Badge label="Read-Only" tone="accent" />
+        <TouchableOpacity onPress={() => void handleClearChat()} style={styles.iconBtn}>
+          <Ionicons name="trash-outline" size={20} color={palette.textMuted} />
+        </TouchableOpacity>
       </View>
 
       <SegmentedControl
@@ -165,7 +242,57 @@ export default function AssistantScreen() {
         />
       </GlassCard>
 
-      {response ? (
+      {pendingAction ? (
+        <GlassCard style={{ marginTop: 10, borderColor: palette.accent }}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>Confirm Action: {pendingAction.toolName}</Text>
+          <Text style={[styles.bodyText, { color: palette.textSecondary, marginTop: 4 }]}>
+            {pendingAction.summary}
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+            <Button title="Cancel" variant="secondary" onPress={() => void handleConfirmPending('cancel')} style={{ flex: 1 }} />
+            <Button title="Confirm" onPress={() => void handleConfirmPending('confirm')} loading={asking} style={{ flex: 1 }} />
+          </View>
+        </GlassCard>
+      ) : null}
+
+      {vaultPermission ? (
+        <GlassCard style={{ marginTop: 10, borderColor: palette.warning }}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>Vault Access Request</Text>
+          <Text style={[styles.bodyText, { color: palette.textSecondary, marginTop: 4 }]}>
+            {vaultPermission.purpose}
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+            <Button title="Deny" variant="secondary" onPress={() => void handleVaultDecision('deny')} style={{ flex: 1 }} />
+            <Button title="Allow Once" onPress={() => void handleVaultDecision('allow')} loading={asking} style={{ flex: 1 }} />
+          </View>
+        </GlassCard>
+      ) : null}
+
+      {messages.length > 0 ? (
+        <GlassCard style={{ marginTop: 10 }}>
+          <Text style={[styles.cardTitle, { color: palette.text, marginBottom: 8 }]}>Conversation</Text>
+          {messages.slice(-8).map((m, idx) => (
+            <View
+              key={m._id || idx}
+              style={{
+                marginBottom: 10,
+                padding: 10,
+                borderRadius: 12,
+                backgroundColor: m.role === 'user' ? palette.accentSoft : palette.surfaceMuted,
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: m.role === 'user' ? palette.accent : palette.textMuted, marginBottom: 3 }}>
+                {m.role === 'user' ? 'You' : 'LifeFlow AI'}
+              </Text>
+              {m.role === 'user' ? (
+                <Text style={{ color: palette.text, fontSize: 13.5 }}>{m.content}</Text>
+              ) : (
+                <AiMarkdownMessage content={m.content} />
+              )}
+            </View>
+          ))}
+        </GlassCard>
+      ) : response ? (
         <GlassCard>
           <View style={styles.rowBetween}>
             <Text style={[styles.cardTitle, { color: palette.text }]}>Assistant Response</Text>

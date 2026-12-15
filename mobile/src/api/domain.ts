@@ -722,6 +722,7 @@ export const aiAssistantApi = {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
       body: input,
+      timeoutMs: 65_000,
     })
   },
   confirmPendingAction(input: {
@@ -731,6 +732,7 @@ export const aiAssistantApi = {
   }) {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
+      timeoutMs: 65_000,
       body: {
         confirmPendingActionId: input.confirmPendingActionId,
         decision: input.decision,
@@ -749,6 +751,7 @@ export const aiAssistantApi = {
   }) {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
+      timeoutMs: 65_000,
       body: {
         period: input.period ?? 'monthly',
         vaultPermissionDecision: {
@@ -846,6 +849,7 @@ export const aiLearningApi = {
     }>('/api/ai-assistant/learning', {
       method: 'POST',
       body,
+      timeoutMs: 65_000,
     })
   },
   postForm(formData: FormData) {
@@ -975,6 +979,16 @@ export const tasksApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return apiRequest<{ tasks: TaskRecord[] }>(`/api/tasks${suffix}`, { method: 'GET' })
   },
+  create(input: {
+    title: string
+    description?: string
+    priority?: TaskRecord['priority']
+    dueDate?: string
+    dueTime?: string
+    projectId?: string
+  }) {
+    return apiRequest<{ task: TaskRecord }>('/api/tasks', { method: 'POST', body: input })
+  },
   update(
     id: string,
     patch: Partial<{
@@ -982,12 +996,15 @@ export const tasksApi = {
       description: string
       completed: boolean
       priority: TaskRecord['priority']
-      dueDate: string
+      dueDate: string | null
       dueTime: string
       recurring: TaskRecord['recurring']
     }>,
   ) {
     return apiRequest<{ task: TaskRecord }>(`/api/tasks/${id}`, { method: 'PATCH', body: patch })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/tasks/${id}`, { method: 'DELETE' })
   },
 }
 
@@ -1367,5 +1384,285 @@ export const legalApi = {
         body: { acceptLegal: true, signupSource: 'android' },
       },
     )
+  },
+}
+
+// ── Projects, Invitations & Drafts ────────────────────────────────────────────
+
+export interface ProjectRecord {
+  _id: string
+  title: string
+  description?: string
+  status: 'active' | 'completed' | 'archived'
+  color?: string
+  deadline?: string | null
+  taskCount?: number
+  completedTaskCount?: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export const projectsApi = {
+  list(params?: { status?: string }) {
+    const qs = params?.status ? `?status=${encodeURIComponent(params.status)}` : ''
+    return apiRequest<{ projects: ProjectRecord[] }>(`/api/projects${qs}`, { method: 'GET' })
+  },
+  get(id: string) {
+    return apiRequest<{ project: ProjectRecord; tasks?: unknown[]; members?: unknown[] }>(
+      `/api/projects/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+    )
+  },
+  create(input: { title: string; description?: string; color?: string; deadline?: string }) {
+    return apiRequest<{ project: ProjectRecord }>('/api/projects', { method: 'POST', body: input })
+  },
+  update(id: string, patch: Partial<ProjectRecord>) {
+    return apiRequest<{ project: ProjectRecord }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  listMessages(id: string) {
+    return apiRequest<{ messages: Array<{ _id: string; senderName?: string; content: string; createdAt: string }> }>(
+      `/api/projects/${encodeURIComponent(id)}/messages`,
+      { method: 'GET' },
+    )
+  },
+  sendMessage(id: string, content: string) {
+    return apiRequest<{ message: { _id: string; content: string; createdAt: string } }>(
+      `/api/projects/${encodeURIComponent(id)}/messages`,
+      { method: 'POST', body: { content } },
+    )
+  },
+  inviteMember(id: string, identifier: string, role: 'editor' | 'viewer' = 'editor') {
+    return apiRequest<{ invitation?: unknown; message?: string }>(
+      `/api/projects/${encodeURIComponent(id)}/invitations`,
+      { method: 'POST', body: { identifier, role } },
+    )
+  },
+}
+
+export interface InvitationRecord {
+  _id: string
+  projectId: string
+  projectTitle?: string
+  inviterName?: string
+  inviterPublicId?: string
+  role?: string
+  status: 'pending' | 'accepted' | 'declined' | 'expired'
+  createdAt?: string
+  expiresAt?: string
+}
+
+export const invitationsApi = {
+  list() {
+    return apiRequest<{ invitations: InvitationRecord[] }>('/api/invitations', { method: 'GET' })
+  },
+  respond(invitationId: string, action: 'accept' | 'decline') {
+    return apiRequest<{ message?: string; status?: string }>('/api/invitations/respond', {
+      method: 'POST',
+      body: { invitationId, action },
+    })
+  },
+}
+
+export interface DraftRecord {
+  _id: string
+  type: 'note' | 'task' | 'expense' | 'money' | string
+  title?: string
+  data: Record<string, unknown>
+  updatedAt?: string
+  createdAt?: string
+}
+
+export const draftsApi = {
+  list(type?: string) {
+    const qs = type ? `?type=${encodeURIComponent(type)}` : ''
+    return apiRequest<{ drafts: DraftRecord[]; total?: number }>(`/api/drafts${qs}`, { method: 'GET' })
+  },
+  create(input: { type: string; title?: string; data: Record<string, unknown> }) {
+    return apiRequest<{ draft: DraftRecord }>('/api/drafts', { method: 'POST', body: input })
+  },
+  finalize(id: string) {
+    return apiRequest<{ ok?: boolean; createdId?: string }>(`/api/drafts/${encodeURIComponent(id)}/finalize`, {
+      method: 'POST',
+      body: {},
+    })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+}
+
+export const weeklyPlanningApi = {
+  get() {
+    return apiRequest<Record<string, unknown>>('/api/weekly-planning', { method: 'GET' })
+  },
+  save(payload: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/weekly-planning', { method: 'POST', body: payload })
+  },
+}
+
+export const dailyIntelligenceApi = {
+  get(type: 'morning' | 'evening' = 'morning') {
+    return apiRequest<Record<string, unknown>>(`/api/daily-intelligence?type=${type}`, { method: 'GET' })
+  },
+  regenerate(type: 'morning' | 'evening' = 'morning') {
+    return apiRequest<Record<string, unknown>>('/api/daily-intelligence', {
+      method: 'POST',
+      body: { type },
+    })
+  },
+}
+
+// ── Subscriptions, Savings, People, Financial Review & Goals ──────────────────
+
+export interface SubscriptionRecord {
+  _id: string
+  name: string
+  amount: number
+  currency?: string
+  billingCycle: 'monthly' | 'yearly' | 'weekly' | 'quarterly' | string
+  nextBillingDate: string
+  category?: string
+  status: 'active' | 'paused' | 'cancelled'
+  autoRenew?: boolean
+}
+
+export const subscriptionsApi = {
+  list() {
+    return apiRequest<{ subscriptions: SubscriptionRecord[]; monthlyTotal?: number; yearlyTotal?: number }>(
+      '/api/subscriptions',
+      { method: 'GET' },
+    )
+  },
+  create(input: {
+    name: string
+    amount: number
+    billingCycle: string
+    nextBillingDate: string
+    category?: string
+  }) {
+    return apiRequest<{ subscription: SubscriptionRecord }>('/api/subscriptions', { method: 'POST', body: input })
+  },
+  update(id: string, patch: Partial<SubscriptionRecord>) {
+    return apiRequest<{ subscription: SubscriptionRecord }>(`/api/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+}
+
+export interface SavingsGoalRecord {
+  _id: string
+  title: string
+  targetAmount: number
+  currentAmount: number
+  deadline?: string | null
+  category?: string
+  color?: string
+}
+
+export const savingsApi = {
+  list() {
+    return apiRequest<{ goals: SavingsGoalRecord[]; totalSavedMinor?: number }>('/api/savings-goals', {
+      method: 'GET',
+    })
+  },
+  create(input: { title: string; targetAmount: number; deadline?: string; category?: string }) {
+    return apiRequest<{ goal: SavingsGoalRecord }>('/api/savings-goals', { method: 'POST', body: input })
+  },
+  contribute(id: string, input: { amount: number; note?: string; date?: string }) {
+    return apiRequest<{ goal?: SavingsGoalRecord; contribution?: unknown }>(
+      `/api/savings-goals/${encodeURIComponent(id)}/contributions`,
+      { method: 'POST', body: input },
+    )
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/savings-goals/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+}
+
+export interface PersonRecord {
+  _id: string
+  name: string
+  email?: string
+  phone?: string
+  publicId?: string
+  balance?: number
+  notes?: string
+}
+
+export const peopleApi = {
+  list() {
+    return apiRequest<{ people: PersonRecord[]; summary?: Record<string, unknown> }>('/api/people', {
+      method: 'GET',
+    })
+  },
+  create(input: { name: string; email?: string; phone?: string; notes?: string }) {
+    return apiRequest<{ person: PersonRecord }>('/api/people', { method: 'POST', body: input })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/people/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  listMoneyRecords() {
+    return apiRequest<{ records: Array<Record<string, unknown>>; summary?: Record<string, unknown> }>(
+      '/api/money-records',
+      { method: 'GET' },
+    )
+  },
+  createMoneyRecord(input: {
+    title: string
+    personName: string
+    personEmail?: string
+    direction: 'lent' | 'borrowed'
+    amount: number
+    dueDate?: string
+    notes?: string
+  }) {
+    return apiRequest<{ record: Record<string, unknown> }>('/api/money-records', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  sendMoneyRecordEmail(id: string, recipientEmail: string) {
+    return apiRequest<{ sent: boolean; message?: string }>(
+      `/api/money-records/${encodeURIComponent(id)}/send-email`,
+      { method: 'POST', body: { recipientEmail } },
+    )
+  },
+  listGroupBills() {
+    return apiRequest<{ bills: Array<Record<string, unknown>> }>('/api/group-bills', { method: 'GET' })
+  },
+}
+
+export const financialReviewApi = {
+  get(month?: string) {
+    const qs = month ? `?month=${encodeURIComponent(month)}` : ''
+    return apiRequest<Record<string, unknown>>(`/api/financial-review${qs}`, { method: 'GET' })
+  },
+}
+
+export const goalsApi = {
+  list() {
+    return apiRequest<{ goals: Array<Record<string, unknown>> }>('/api/goals', { method: 'GET' })
+  },
+  create(input: { title: string; description?: string; targetDate?: string; category?: string }) {
+    return apiRequest<{ goal: Record<string, unknown> }>('/api/goals', { method: 'POST', body: input })
+  },
+  update(id: string, patch: Record<string, unknown>) {
+    return apiRequest<{ goal: Record<string, unknown> }>(`/api/goals/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: patch,
+    })
+  },
+  remove(id: string) {
+    return apiRequest<{ message?: string }>(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 }

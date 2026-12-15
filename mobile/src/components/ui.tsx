@@ -2,7 +2,9 @@ import React, { useState } from 'react'
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -73,25 +75,179 @@ export function Screen({
 export function GlassCard({
   children,
   style,
+  variant = 'regular',
 }: {
   children: React.ReactNode
   style?: StyleProp<ViewStyle>
+  variant?: 'subtle' | 'regular' | 'elevated' | 'floating'
 }) {
   const { palette, isDark } = useAppTheme()
+  const bg =
+    variant === 'subtle'
+      ? palette.glassSubtleBg
+      : variant === 'elevated'
+        ? palette.glassElevatedBg
+        : variant === 'floating'
+          ? palette.glassFloatingBg
+          : palette.glassRegularBg
+  const borderColor =
+    variant === 'subtle'
+      ? palette.glassSubtleBorder
+      : variant === 'elevated'
+        ? palette.glassElevatedBorder
+        : variant === 'floating'
+          ? palette.glassFloatingBorder
+          : palette.glassRegularBorder
+
   return (
     <View
       style={[
         styles.card,
         {
-          backgroundColor: palette.surface,
-          borderColor: palette.border,
-          shadowOpacity: isDark ? 0.25 : 0.06,
+          backgroundColor: bg,
+          borderColor,
+          shadowOpacity: isDark ? 0.25 : variant === 'elevated' || variant === 'floating' ? 0.09 : 0.05,
         },
         style,
       ]}
     >
       {children}
     </View>
+  )
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  onBack,
+  right,
+}: {
+  title: string
+  subtitle?: string
+  onBack?: () => void
+  right?: React.ReactNode
+}) {
+  const { palette } = useAppTheme()
+  return (
+    <View style={styles.pageHeader}>
+      <View style={styles.pageHeaderLeft}>
+        {onBack ? (
+          <TouchableOpacity
+            onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            style={[styles.backBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <Ionicons name="chevron-back" size={20} color={palette.text} />
+          </TouchableOpacity>
+        ) : null}
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.pageTitle, { color: palette.text }]} numberOfLines={1}>
+            {title}
+          </Text>
+          {subtitle ? (
+            <Text style={[styles.pageSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {right ? <View style={styles.pageHeaderRight}>{right}</View> : null}
+    </View>
+  )
+}
+
+export function ErrorBanner({
+  message,
+  onRetry,
+}: {
+  message: string
+  onRetry?: () => void
+}) {
+  const { palette } = useAppTheme()
+  return (
+    <View style={[styles.errorBanner, { backgroundColor: palette.dangerSoft, borderColor: palette.danger }]}>
+      <Ionicons name="alert-circle-outline" size={18} color={palette.danger} />
+      <Text style={[styles.errorBannerText, { color: palette.danger }]}>{message}</Text>
+      {onRetry ? (
+        <TouchableOpacity onPress={onRetry} style={[styles.retryChip, { backgroundColor: palette.surface }]}>
+          <Text style={{ color: palette.danger, fontSize: 12, fontWeight: '700' }}>Retry</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  )
+}
+
+export function SkeletonCard({ lines = 3 }: { lines?: number }) {
+  const { palette } = useAppTheme()
+  return (
+    <GlassCard variant="subtle" style={{ marginBottom: 12 }}>
+      <View style={[styles.skelLine, { width: '55%', height: 14, backgroundColor: palette.surfaceMuted }]} />
+      {Array.from({ length: Math.max(1, lines - 1) }).map((_, i) => (
+        <View
+          key={i}
+          style={[
+            styles.skelLine,
+            {
+              width: i % 2 === 0 ? '85%' : '70%',
+              height: 11,
+              marginTop: 8,
+              backgroundColor: palette.surfaceMuted,
+            },
+          ]}
+        />
+      ))}
+    </GlassCard>
+  )
+}
+
+export function BottomSheetModal({
+  visible,
+  onClose,
+  title,
+  children,
+}: {
+  visible: boolean
+  onClose: () => void
+  title: string
+  children: React.ReactNode
+}) {
+  const { palette } = useAppTheme()
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <Pressable style={styles.sheetBackdrop} onPress={onClose}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={{ width: '100%' }}
+        >
+          <Pressable
+            onPress={(e) => e.stopPropagation()}
+            style={[
+              styles.sheetContainer,
+              {
+                backgroundColor: palette.glassFloatingBg,
+                borderColor: palette.glassFloatingBorder,
+              },
+            ]}
+          >
+            <View style={[styles.sheetHandle, { backgroundColor: palette.border }]} />
+            <View style={styles.sheetHeader}>
+              <Text style={[styles.sheetTitle, { color: palette.text }]}>{title}</Text>
+              <TouchableOpacity onPress={onClose} style={styles.sheetCloseBtn}>
+                <Ionicons name="close" size={20} color={palette.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={{ maxHeight: 520 }}
+            >
+              {children}
+            </ScrollView>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Pressable>
+    </Modal>
   )
 }
 
@@ -271,11 +427,12 @@ export function Badge({
   tone = 'neutral',
 }: {
   label: string
-  tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+  tone?: 'neutral' | 'accent' | 'info' | 'success' | 'warning' | 'danger'
 }) {
   const { palette } = useAppTheme()
+  const isAccent = tone === 'accent' || tone === 'info'
   const bg =
-    tone === 'accent'
+    isAccent
       ? palette.accentSoft
       : tone === 'success'
         ? palette.successSoft
@@ -285,7 +442,7 @@ export function Badge({
             ? palette.dangerSoft
             : palette.surfaceMuted
   const fg =
-    tone === 'accent'
+    isAccent
       ? palette.accent
       : tone === 'success'
         ? palette.success
@@ -307,7 +464,7 @@ export function SyncBanner({
   onSyncPress,
 }: {
   syncState: SyncState
-  onSyncPress: () => void
+  onSyncPress?: () => void
 }) {
   const { palette } = useAppTheme()
 
@@ -364,18 +521,44 @@ export function SyncBanner({
   )
 }
 
+export const SyncStatusPill = SyncBanner
+
+export function SectionHeader({
+  title,
+  actionLabel,
+  onAction,
+}: {
+  title: string
+  actionLabel?: string
+  onAction?: () => void
+}) {
+  const { palette } = useAppTheme()
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+      <Text style={{ color: palette.text, fontSize: 15.5, fontWeight: '700' }}>{title}</Text>
+      {actionLabel && onAction ? (
+        <TouchableOpacity onPress={onAction}>
+          <Text style={{ color: palette.accent, fontSize: 13, fontWeight: '600' }}>{actionLabel}</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  )
+}
+
 export function EmptyState({
   icon,
   title,
   subtitle,
   actionLabel,
   onAction,
+  action,
 }: {
   icon: IoniconsIconName
   title: string
   subtitle: string
   actionLabel?: string
   onAction?: () => void
+  action?: React.ReactNode
 }) {
   const { palette } = useAppTheme()
   return (
@@ -385,7 +568,8 @@ export function EmptyState({
       </View>
       <Text style={[styles.emptyTitle, { color: palette.text }]}>{title}</Text>
       <Text style={[styles.emptySubtitle, { color: palette.textMuted }]}>{subtitle}</Text>
-      {actionLabel && onAction ? (
+      {action ? <View style={{ marginTop: 14, width: '100%' }}>{action}</View> : null}
+      {!action && actionLabel && onAction ? (
         <Button title={actionLabel} onPress={onAction} style={{ marginTop: 14, width: '100%' }} />
       ) : null}
     </GlassCard>
@@ -517,5 +701,100 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     textAlign: 'center',
     lineHeight: 19,
+  },
+  pageHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+    gap: 10,
+  },
+  pageHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  pageHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pageTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  pageSubtitle: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  retryChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  skelLine: {
+    borderRadius: 6,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  sheetContainer: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 10,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sheetTitle: {
+    fontSize: 17.5,
+    fontWeight: '700',
+  },
+  sheetCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 })

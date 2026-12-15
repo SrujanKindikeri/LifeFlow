@@ -26,13 +26,14 @@ import {
   setOnConsentRequiredListener,
   setOnSessionExpiredListener,
 } from '../api/client'
-import { activityApi, authApi, commandCenterApi, legalApi, profileApi } from '../api/domain'
+import { activityApi, authApi, commandCenterApi, legalApi, notificationsApi, profileApi } from '../api/domain'
 import { LegalConsentModal } from '../components/LegalConsentModal'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
   registerAndroidPushNotifications,
   subscribeAndroidPushLifecycle,
   unregisterCurrentAndroidPushToken,
+  type AndroidNotificationTapTarget,
 } from '../notifications/push'
 import { authenticateWithBiometrics, getBiometricCapability } from '../security/biometricLock'
 import { secureStorage, type StoredUserSummary } from '../security/secureStorage'
@@ -195,7 +196,30 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const appStateRef = useRef(AppState.currentState)
   const userIdRef = useRef<string | null>(null)
+  const statusRef = useRef(status)
+  const biometricLockedRef = useRef(biometricLocked)
+  const pendingNotificationTargetRef = useRef<AndroidNotificationTapTarget | null>(null)
   userIdRef.current = user?._id ?? userSummary?.userId ?? null
+
+  useEffect(() => {
+    statusRef.current = status
+    biometricLockedRef.current = biometricLocked
+    if (status === 'authenticated' && !biometricLocked && pendingNotificationTargetRef.current) {
+      const pending = pendingNotificationTargetRef.current
+      pendingNotificationTargetRef.current = null
+      const timer = setTimeout(() => {
+        if (pending.notificationId) {
+          void notificationsApi.markRead(pending.notificationId, true).catch(() => undefined)
+        }
+        try {
+          navigateToRoute(pending.route)
+        } catch {
+          // ignore
+        }
+      }, 140)
+      return () => clearTimeout(timer)
+    }
+  }, [status, biometricLocked])
 
   const isDark = useMemo(() => {
     if (themePreference === 'dark') return true
@@ -497,11 +521,19 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     })()
 
     let cleanupPushLifecycle: (() => void) | null = null
-    void subscribeAndroidPushLifecycle((targetRoute) => {
-      try {
-        navigateToRoute(targetRoute)
-      } catch {
-        // Navigation may not be ready during initial render
+    void subscribeAndroidPushLifecycle((target) => {
+      if (statusRef.current === 'authenticated' && !biometricLockedRef.current) {
+        if (target.notificationId) {
+          void notificationsApi.markRead(target.notificationId, true).catch(() => undefined)
+        }
+        try {
+          navigateToRoute(target.route)
+        } catch {
+          pendingNotificationTargetRef.current = target
+        }
+      } else {
+        // Preserve across cold start, login, or biometric unlock
+        pendingNotificationTargetRef.current = target
       }
     }).then((unsub) => {
       if (mounted) cleanupPushLifecycle = unsub

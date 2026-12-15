@@ -8,7 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native'
-import { useFocusEffect, useNavigation } from '@react-navigation/native'
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { academicApi } from '../src/api/domain'
 import { StudentAcademicVerificationSection } from '../src/components/AcademicVerificationMobile'
@@ -46,6 +46,7 @@ const MODULE_TABS: Array<{ key: ModuleTab; label: string }> = [
 
 export default function AcademicScreen() {
   const navigation = useNavigation()
+  const route = useRoute()
   const { palette } = useAppTheme()
   const { user, userId, db, syncState, syncNow } = useAuthSync()
   const { showToast } = useToast()
@@ -53,7 +54,14 @@ export default function AcademicScreen() {
   const timezone = user?.timezone || 'Asia/Kolkata'
   const today = useMemo(() => formatYmdLocal(new Date(), timezone), [timezone])
 
-  const [tab, setTab] = useState<ModuleTab>('overview')
+  const paramTab = (route.params as { initialTab?: string } | undefined)?.initialTab
+  const resolvedInitialTab: ModuleTab =
+    paramTab === 'verification'
+      ? 'profile'
+      : MODULE_TABS.some((t) => t.key === paramTab)
+        ? (paramTab as ModuleTab)
+        : 'overview'
+  const [tab, setTab] = useState<ModuleTab>(resolvedInitialTab)
   const [refreshing, setRefreshing] = useState(false)
   const [profileLoaded, setProfileLoaded] = useState(false)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

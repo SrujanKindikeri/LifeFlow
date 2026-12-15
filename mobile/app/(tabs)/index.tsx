@@ -3,11 +3,11 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../../src/navigation/navigationRef'
-import { dashboardApi } from '../../src/api/domain'
+import { dashboardApi, tasksApi } from '../../src/api/domain'
 import { Badge, GlassCard, Screen, SyncBanner } from '../../src/components/ui'
 import { useAppTheme, useAuthSync } from '../../src/providers/AppProviders'
 import { EXPENSE_CATEGORY_META, formatMoney } from '../../src/theme/tokens'
-import type { DashboardPayload } from '../../src/types'
+import type { DashboardPayload, TaskRecord } from '../../src/types'
 
 export default function DashboardScreen() {
   const router = useAppRouter()
@@ -16,6 +16,7 @@ export default function DashboardScreen() {
 
   const [refreshing, setRefreshing] = useState(false)
   const [overview, setOverview] = useState<DashboardPayload | null>(null)
+  const [pendingTasks, setPendingTasks] = useState<TaskRecord[]>([])
 
   const currentMonth = useMemo(() => new Date().toISOString().slice(0, 7), [])
   const currency = user?.currency || 'INR'
@@ -94,8 +95,12 @@ export default function DashboardScreen() {
   const fetchRemote = useCallback(async () => {
     if (!userId) return
     try {
-      const payload = await dashboardApi.getOverview()
+      const [payload, tasksRes] = await Promise.all([
+        dashboardApi.getOverview(),
+        tasksApi.list({ completed: false }).catch(() => ({ tasks: [] as TaskRecord[] })),
+      ])
       setOverview(payload)
+      setPendingTasks(Array.isArray(tasksRes.tasks) ? tasksRes.tasks.slice(0, 4) : [])
       if (db) {
         db.saveDashboardCache(userId, payload)
         db.upsertSyncedTransactions(userId, payload.recentTransactions)
@@ -284,6 +289,71 @@ export default function DashboardScreen() {
           <Text style={[styles.quickLabel, { color: palette.text }]}>Document Vault</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Workspace Shortcuts */}
+      <View style={[styles.quickRow, { marginTop: -4 }]}>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/app/projects')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="folder-open-outline" size={20} color={palette.accent} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Projects</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/app/daily-intelligence')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.warningSoft }]}>
+            <Ionicons name="sunny-outline" size={20} color={palette.warning} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Briefing</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/app/subscriptions')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.successSoft }]}>
+            <Ionicons name="repeat-outline" size={20} color={palette.success} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Finance Hub</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Pending Tasks & Deadlines */}
+      <View style={styles.sectionHeader}>
+        <Text style={[styles.sectionTitle, { color: palette.text }]}>Tasks & Deadlines</Text>
+        <TouchableOpacity onPress={() => router.push('/tasks')}>
+          <Text style={[styles.sectionLink, { color: palette.accent }]}>View all</Text>
+        </TouchableOpacity>
+      </View>
+      <GlassCard style={styles.sectionCard}>
+        {pendingTasks.length === 0 ? (
+          <Text style={[styles.emptyInline, { color: palette.textMuted }]}>
+            No pending tasks. Tap Tasks below to plan your day.
+          </Text>
+        ) : (
+          pendingTasks.map((t) => (
+            <TouchableOpacity
+              key={t._id}
+              onPress={() => router.push('/tasks')}
+              style={{ paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+            >
+              <Text style={{ color: palette.text, fontSize: 13.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+                • {t.title}
+              </Text>
+              <Badge
+                label={t.priority ?? 'medium'}
+                tone={t.priority === 'high' ? 'danger' : t.priority === 'low' ? 'neutral' : 'warning'}
+              />
+            </TouchableOpacity>
+          ))
+        )}
+      </GlassCard>
 
       {/* Budgets Snapshot */}
       <View style={styles.sectionHeader}>

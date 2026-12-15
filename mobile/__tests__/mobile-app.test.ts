@@ -526,8 +526,18 @@ describe('Bare React Native Route Mapping', () => {
       nestedScreen: 'Money',
     })
     expect(parseAppRouteTarget('/(tabs)/profile')).toEqual({
+      rootScreen: 'Profile',
+    })
+    expect(parseAppRouteTarget('/app/tasks')).toEqual({
       rootScreen: 'MainTabs',
-      nestedScreen: 'Profile',
+      nestedScreen: 'Tasks',
+    })
+    expect(parseAppRouteTarget('/app/settings/security')).toEqual({
+      rootScreen: 'Security',
+    })
+    expect(parseAppRouteTarget('/app/academic/jobs')).toEqual({
+      rootScreen: 'Academic',
+      params: { initialTab: 'jobs' },
     })
     expect(parseAppRouteTarget('/notifications')).toEqual({
       rootScreen: 'Notifications',
@@ -544,6 +554,16 @@ describe('Bare React Native Route Mapping', () => {
     expect(parseAppRouteTarget('/calendar')).toEqual({
       rootScreen: 'Calendar',
     })
+  })
+
+  it('resolves structured notification payloads and blocks unsafe external URLs on Android', async () => {
+    const { resolveAndroidNotificationRoute } = await import('../src/notifications/deepLink')
+    expect(resolveAndroidNotificationRoute({ target: { module: 'tasks', entityId: 't1' } })).toBe('/app/tasks')
+    expect(resolveAndroidNotificationRoute({ target: { module: 'projects', entityId: 'p9' } })).toBe('/app/projects/p9')
+    expect(resolveAndroidNotificationRoute({ target: { module: 'jobs' } })).toBe('/app/academic/jobs')
+    expect(resolveAndroidNotificationRoute({ target: { module: 'security' } })).toBe('/app/settings/security')
+    expect(resolveAndroidNotificationRoute({ url: 'javascript:alert(1)' })).toBe('/notifications')
+    expect(resolveAndroidNotificationRoute({ deepLink: 'lifeflow://app/vault' })).toBe('/app/vault')
   })
 
   it('supports offline Calendar CRUD, recurring expansion, task integration, and deleted tombstones in SQLite', async () => {

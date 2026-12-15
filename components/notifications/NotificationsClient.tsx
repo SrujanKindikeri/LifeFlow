@@ -1,11 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Check, CheckCheck, Trash2, X, Bell, Flame, ListChecks, DollarSign, Clock, ShieldAlert } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { EmptyState, SkeletonList } from '@/components/ui/Loading'
 import { useToast } from '@/components/ui/Toast'
+import { resolveNotificationWebPath } from '@/lib/notifications/deep-link'
 import { cn, formatRelativeTime } from '@/lib/utils'
 import type { Notification } from '@/types'
 
@@ -200,6 +202,27 @@ function NotificationItem({ notification: n, onMarkRead, onDelete }: {
   onMarkRead: (id: string, current: boolean) => void
   onDelete:   (id: string) => void
 }) {
+  const router = useRouter()
+  const ext = n as Notification & {
+    relatedEntityId?: string
+    deepLink?: string
+    target?: { module: string; entityType?: string; entityId?: string; action?: string }
+  }
+  const targetPath = resolveNotificationWebPath({
+    notificationId: n._id,
+    type: n.type,
+    deepLink: ext.deepLink,
+    relatedEntityId: ext.relatedEntityId,
+    target: ext.target as never,
+  })
+
+  function handleOpen() {
+    if (!n.read) {
+      onMarkRead(n._id, false)
+    }
+    router.push(targetPath)
+  }
+
   return (
     <motion.div
       layout
@@ -207,8 +230,12 @@ function NotificationItem({ notification: n, onMarkRead, onDelete }: {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, x: -24, height: 0, marginBottom: 0 }}
       transition={{ duration: 0.2 }}
+      onClick={handleOpen}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpen() } }}
       className={cn(
-        'group rounded-xl flex items-start gap-3.5 px-4 py-3.5',
+        'group rounded-xl flex items-start gap-3.5 px-4 py-3.5 cursor-pointer',
         'transition-all duration-200',
         !n.read
           ? 'glass-elevated border-l-[3px] border-indigo-500 hover:shadow-[var(--glass-hover-shadow)]'

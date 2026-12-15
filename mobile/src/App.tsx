@@ -19,8 +19,10 @@ import VerifyEmailScreen from '../app/(auth)/verify-email'
 import ForgotPasswordScreen from '../app/(auth)/forgot-password'
 import TwoFactorScreen from '../app/(auth)/2fa'
 import DashboardScreen from '../app/(tabs)/index'
+import TasksScreen from '../app/(tabs)/tasks'
 import MoneyScreen from '../app/(tabs)/money'
 import NotesScreen from '../app/(tabs)/notes'
+import MoreMenuScreen from '../app/(tabs)/more'
 import ActivityScreen from '../app/(tabs)/activity'
 import ProfileScreen from '../app/(tabs)/profile'
 import NotificationsScreen from '../app/notifications'
@@ -29,6 +31,12 @@ import HabitsScreen from '../app/habits'
 import AcademicScreen from '../app/academic'
 import VaultScreen from '../app/vault'
 import AssistantScreen from '../app/assistant'
+import ProjectsScreen from '../app/projects'
+import InvitationsScreen from '../app/invitations'
+import DraftsScreen from '../app/drafts'
+import PlanningScreen from '../app/planning'
+import FinanceHubScreen from '../app/finance-hub'
+import SecurityScreen from '../app/security'
 import CommandCenterScreen from '../app/command-center'
 import LegalScreen from '../app/legal'
 
@@ -38,19 +46,12 @@ import { navigationRef } from './navigation/navigationRef'
 import type {
   AuthStackParamList,
   MainTabsParamList,
+  RootStackParamList,
 } from './navigation/routeMapper'
 
-type NavRootParamList = {
+type NavRootParamList = RootStackParamList & {
   Auth: NavigatorScreenParams<AuthStackParamList>
   MainTabs: NavigatorScreenParams<MainTabsParamList>
-  Notifications: undefined
-  Calendar: undefined
-  Habits: undefined
-  Academic: undefined
-  Vault: undefined
-  Assistant: undefined
-  CommandCenter: undefined
-  Legal: { docKey?: 'terms' | 'privacy' | 'cookies' | 'retention' } | undefined
 }
 
 const RootStack = createNativeStackNavigator<NavRootParamList>()
@@ -73,10 +74,10 @@ const LINKING_CONFIG: LinkingOptions<NavRootParamList> = {
       MainTabs: {
         screens: {
           Home: 'home',
+          Tasks: 'tasks',
           Money: 'money',
           Notes: 'notes',
-          Activity: 'activity',
-          Profile: 'profile',
+          More: 'more',
         },
       },
       Notifications: 'notifications',
@@ -85,6 +86,14 @@ const LINKING_CONFIG: LinkingOptions<NavRootParamList> = {
       Academic: 'academic',
       Vault: 'vault',
       Assistant: 'assistant',
+      Activity: 'activity',
+      Profile: 'profile',
+      Projects: 'projects',
+      Invitations: 'invitations',
+      Drafts: 'drafts',
+      Planning: 'planning',
+      FinanceHub: 'finance-hub',
+      Security: 'security',
       CommandCenter: 'command-center',
     },
   },
@@ -114,9 +123,9 @@ function MainTabsNavigator() {
   const { user } = useAuthSync()
   const insets = useSafeAreaInsets()
   const enabledSet = Array.isArray(user?.enabledFeatures) ? new Set(user.enabledFeatures) : null
+  const showTasks = !enabledSet || enabledSet.has('tasks')
   const showMoney = !enabledSet || enabledSet.has('money_records') || enabledSet.has('expenses')
   const showNotes = !enabledSet || enabledSet.has('notes')
-  const showActivity = !enabledSet || enabledSet.has('activity')
 
   return (
     <MainTabs.Navigator
@@ -152,6 +161,22 @@ function MainTabsNavigator() {
           ),
         }}
       />
+      {showTasks && (
+        <MainTabs.Screen
+          name="Tasks"
+          component={TasksScreen}
+          options={{
+            title: 'Tasks',
+            tabBarIcon: ({ color, focused }) => (
+              <Ionicons
+                name={focused ? 'checkbox' : 'checkbox-outline'}
+                size={22}
+                color={typeof color === 'string' ? color : palette.textMuted}
+              />
+            ),
+          }}
+        />
+      )}
       {showMoney && (
         <MainTabs.Screen
           name="Money"
@@ -184,31 +209,15 @@ function MainTabsNavigator() {
           }}
         />
       )}
-      {showActivity && (
-        <MainTabs.Screen
-          name="Activity"
-          component={ActivityScreen}
-          options={{
-            title: 'Activity',
-            tabBarIcon: ({ color, focused }) => (
-              <Ionicons
-                name={focused ? 'pulse' : 'pulse-outline'}
-                size={22}
-                color={typeof color === 'string' ? color : palette.textMuted}
-              />
-            ),
-          }}
-        />
-      )}
       <MainTabs.Screen
-        name="Profile"
-        component={ProfileScreen}
+        name="More"
+        component={MoreMenuScreen}
         options={{
-          title: 'Profile',
+          title: 'More',
           tabBarIcon: ({ color, focused }) => (
             <Ionicons
-              name={focused ? 'person-circle' : 'person-circle-outline'}
-              size={23}
+              name={focused ? 'grid' : 'grid-outline'}
+              size={22}
               color={typeof color === 'string' ? color : palette.textMuted}
             />
           ),
@@ -282,6 +291,14 @@ function RootNavigationGate() {
               <RootStack.Screen name="Academic" component={AcademicScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Vault" component={VaultScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Assistant" component={AssistantScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Activity" component={ActivityScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Profile" component={ProfileScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Projects" component={ProjectsScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Invitations" component={InvitationsScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Drafts" component={DraftsScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Planning" component={PlanningScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="FinanceHub" component={FinanceHubScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Security" component={SecurityScreen} options={{ headerShown: false }} />
             </>
           ) : (
             <RootStack.Screen name="Auth" component={AuthNavigator} />

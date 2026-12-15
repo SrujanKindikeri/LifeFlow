@@ -18,6 +18,8 @@ import PushSubscription from '@/models/PushSubscription'
 import User from '@/models/User'
 import logger from '@/lib/logger'
 
+import { resolveNotificationWebPath, type NotificationTarget } from '@/lib/notifications/deep-link'
+
 export interface PushPayload {
   /** Notification title — keep under ~50 chars for reliable OS display. */
   title: string
@@ -27,6 +29,16 @@ export interface PushPayload {
   url?: string
   /** Notification tag for grouping. */
   tag?: string
+  /** Database Notification ID for mark-as-read on click. */
+  notificationId?: string
+  /** Notification type (task, habit, expense, reminder, project, security, etc.). */
+  type?: string
+  /** Structured target payload for cross-platform deep linking. */
+  target?: NotificationTarget
+  /** Validated internal deep-link path. */
+  deepLink?: string
+  /** Optional safe metadata. */
+  metadata?: Record<string, string | number | boolean>
 }
 
 let vapidInitialised = false
@@ -84,6 +96,7 @@ async function sendExpoNotifications(
 
   if (validItems.length === 0) return []
 
+  const resolvedUrl = resolveNotificationWebPath(payload)
   const messages = validItems.map((item) => ({
     to: item.token,
     sound: 'default',
@@ -91,7 +104,12 @@ async function sendExpoNotifications(
     body: payload.body.slice(0, 180),
     channelId: payload.tag === 'SECURITY_ALERT' ? 'lifeflow-security' : 'lifeflow-default',
     data: {
-      url: payload.url ?? '/app/notifications',
+      url: resolvedUrl,
+      deepLink: resolvedUrl,
+      notificationId: payload.notificationId,
+      type: payload.type,
+      target: payload.target,
+      metadata: payload.metadata,
       tag: payload.tag ?? 'lifeflow-general',
     },
   }))
@@ -199,10 +217,16 @@ export async function sendPushToUser(
 
     if (webSubs.length > 0 && ensureVapid()) {
       const webpush = require('web-push') // eslint-disable-line @typescript-eslint/no-require-imports
+      const resolvedUrl = resolveNotificationWebPath(payload)
       const payloadString = JSON.stringify({
         title: payload.title,
         body: payload.body,
-        url: payload.url ?? '/app/notifications',
+        url: resolvedUrl,
+        deepLink: resolvedUrl,
+        notificationId: payload.notificationId,
+        type: payload.type,
+        target: payload.target,
+        metadata: payload.metadata,
         tag: payload.tag ?? 'lifeflow-general',
       })
 

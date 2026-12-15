@@ -261,8 +261,24 @@ self.addEventListener('sync', function (event) {
 // ─── Push event ───────────────────────────────────────────────────────────────
 // (Identical to the previous lib/service-worker.js push handling)
 
-const APP_ORIGIN  = self.location.origin
+const APP_ORIGIN   = self.location.origin
 const DEFAULT_PATH = '/app/notifications'
+
+function resolveSafeInternalUrl(rawTarget) {
+  if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+    return APP_ORIGIN + DEFAULT_PATH
+  }
+  try {
+    const parsed = new URL(rawTarget.trim(), APP_ORIGIN)
+    if (parsed.origin !== APP_ORIGIN) return APP_ORIGIN + DEFAULT_PATH
+    if (!parsed.pathname.startsWith('/app/') && !parsed.pathname.startsWith('/verify/')) {
+      return APP_ORIGIN + DEFAULT_PATH
+    }
+    return parsed.href
+  } catch {
+    return APP_ORIGIN + DEFAULT_PATH
+  }
+}
 
 self.addEventListener('push', function (event) {
   if (!event.data) return
@@ -276,9 +292,8 @@ self.addEventListener('push', function (event) {
 
   const title     = payload.title ?? 'LifeFlow'
   const body      = payload.body  ?? ''
-  const targetUrl = payload.url
-    ? new URL(payload.url, APP_ORIGIN).href
-    : APP_ORIGIN + DEFAULT_PATH
+  const targetUrl = resolveSafeInternalUrl(payload.deepLink || payload.url)
+  const parsed    = new URL(targetUrl)
 
   const options = {
     body,
@@ -286,7 +301,13 @@ self.addEventListener('push', function (event) {
     badge:     APP_ORIGIN + '/badge-96.png',
     tag:       payload.tag ?? 'lifeflow-general',
     renotify:  false,
-    data:      { url: targetUrl },
+    data: {
+      url: targetUrl,
+      deepLink: parsed.pathname + parsed.search,
+      notificationId: payload.notificationId || null,
+      type: payload.type || null,
+      target: payload.target || null,
+    },
     silent:    false,
   }
 
@@ -298,9 +319,10 @@ self.addEventListener('push', function (event) {
 self.addEventListener('notificationclick', function (event) {
   event.notification.close()
 
-  const targetUrl = (event.notification.data && event.notification.data.url)
-    ? event.notification.data.url
-    : APP_ORIGIN + DEFAULT_PATH
+  const notifData = event.notification.data || {}
+  const targetUrl = resolveSafeInternalUrl(notifData.deepLink || notifData.url)
+  const parsed = new URL(targetUrl)
+  const targetPath = parsed.pathname + parsed.search
 
   event.waitUntil(
     self.clients
@@ -309,7 +331,15 @@ self.addEventListener('notificationclick', function (event) {
         for (const client of windowClients) {
           if (client.url.startsWith(APP_ORIGIN) && 'focus' in client) {
             client.focus()
-            client.navigate(targetUrl)
+            if (client.url.includes('/app/')) {
+              client.postMessage({
+                type: 'NOTIFICATION_CLICK',
+                path: targetPath,
+                notificationId: notifData.notificationId || null,
+              })
+            } else if ('navigate' in client) {
+              client.navigate(targetUrl)
+            }
             return
           }
         }

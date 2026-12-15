@@ -899,6 +899,42 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
 }
 
 let reminderTicker: ReturnType<typeof setInterval> | null = null
+let pendingDeepLinkPath: string | null = null
+
+function sanitizeDesktopDeepLink(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  let candidate = raw.trim()
+  if (!candidate) return null
+  if (candidate.toLowerCase().startsWith('lifeflow://')) {
+    candidate = '/' + candidate.slice('lifeflow://'.length).replace(/^\/+/, '')
+  }
+  if (candidate.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+    return null
+  }
+  if (!candidate.startsWith('/')) candidate = '/' + candidate
+  const pathname = candidate.split('?')[0].split('#')[0]
+  if (!pathname.startsWith('/app/') && !pathname.startsWith('/verify/')) {
+    return null
+  }
+  return candidate
+}
+
+function focusAndNavigateNotification(rawPath: string, notificationId?: string): void {
+  const safePath = sanitizeDesktopDeepLink(rawPath) ?? '/app/notifications'
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    if (!mainWindow.isVisible()) mainWindow.show()
+    mainWindow.focus()
+    if (activeUiOrigin && !mainWindow.webContents.isLoadingMainFrame()) {
+      mainWindow.webContents.send('lifeflow:notification-navigate', {
+        path: safePath,
+        notificationId,
+      })
+      return
+    }
+  }
+  pendingDeepLinkPath = safePath
+}
 
 function startDesktopReminderTicker(): void {
   if (reminderTicker) return
@@ -929,10 +965,14 @@ function startDesktopReminderTicker(): void {
             const cacheKey = `desktop_rem:${ev._id}:${occ.date}:${mins}`
             if (sqliteStore.getCache(userId, cacheKey)) continue
             sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
-            new Notification({
+            const notif = new Notification({
               title: `Calendar: ${ev.title}`,
               body: `${occ.date}${ev.startTime ? ` at ${ev.startTime}` : ''}${ev.location ? ` · ${ev.location}` : ''}`,
-            }).show()
+            })
+            notif.on('click', () => {
+              focusAndNavigateNotification(`/app/calendar?eventId=${encodeURIComponent(String(ev._id))}`)
+            })
+            notif.show()
           }
         }
       }
@@ -954,10 +994,14 @@ function startDesktopReminderTicker(): void {
         const cacheKey = `desktop_habit_rem:${h._id}:${todayYmd}:${hm}`
         if (sqliteStore.getCache(userId, cacheKey)) continue
         sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
-        new Notification({
+        const notif = new Notification({
           title: `Habit: ${h.icon ?? '⭐'} ${h.name}`,
           body: h.description ? String(h.description) : `Scheduled at ${hm}`,
-        }).show()
+        })
+        notif.on('click', () => {
+          focusAndNavigateNotification(`/app/habits?habitId=${encodeURIComponent(String(h._id))}`)
+        })
+        notif.show()
       }
     }
 
@@ -970,10 +1014,14 @@ function startDesktopReminderTicker(): void {
         const cacheKey = `desktop_routine_rem:${r._id}:${todayYmd}:${hm}`
         if (sqliteStore.getCache(userId, cacheKey)) continue
         sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
-        new Notification({
+        const notif = new Notification({
           title: `${r.icon ?? '🌅'} ${r.name}`,
           body: `Time for your ${r.type} routine (${hm})`,
-        }).show()
+        })
+        notif.on('click', () => {
+          focusAndNavigateNotification('/app/habits')
+        })
+        notif.show()
       }
     }
   }
@@ -1014,13 +1062,39 @@ app.setName('LifeFlow')
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
+const startupDeepLinkArg = process.argv.find((arg) => arg.toLowerCase().startsWith('lifeflow://'))
+if (startupDeepLinkArg) {
+  const safe = sanitizeDesktopDeepLink(startupDeepLinkArg)
+  if (safe) pendingDeepLinkPath = safe
+}
+
 if (!gotSingleInstanceLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('lifeflow', process.execPath, [process.argv[1]])
+  } else {
+    app.setAsDefaultProtocolClient('lifeflow')
+  }
+
+  app.on('open-url', (event, rawUrl) => {
+    event.preventDefault()
+    const safe = sanitizeDesktopDeepLink(rawUrl)
+    if (safe) focusAndNavigateNotification(safe)
+  })
+
+  app.on('second-instance', (_event, argv) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
+      if (!mainWindow.isVisible()) mainWindow.show()
       mainWindow.focus()
+    }
+    const deepArg = Array.isArray(argv)
+      ? argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('lifeflow://'))
+      : undefined
+    if (deepArg) {
+      const safe = sanitizeDesktopDeepLink(deepArg)
+      if (safe) focusAndNavigateNotification(safe)
     }
   })
 
@@ -1059,7 +1133,11 @@ if (!gotSingleInstanceLock) {
 
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (healthy) {
-          navigateToTarget(mainWindow, activeUiUrl)
+          const initialUrl = pendingDeepLinkPath
+            ? `${activeUiOrigin}${pendingDeepLinkPath}`
+            : activeUiUrl
+          pendingDeepLinkPath = null
+          navigateToTarget(mainWindow, initialUrl)
         } else {
           writeDesktopLog('warn', 'Remote backend unreachable at startup', {
             url: activeUiUrl,

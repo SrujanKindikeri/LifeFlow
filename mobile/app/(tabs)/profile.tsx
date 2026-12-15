@@ -501,6 +501,14 @@ export default function ProfileScreen() {
         </TouchableOpacity>
 
         <TouchableOpacity
+          onPress={() => router.push('/app/settings/security')}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <Text style={[styles.settingTitle, { color: palette.text }]}>Security &amp; Active Sessions</Text>
+          <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
           onPress={handleTestPush}
           style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
         >

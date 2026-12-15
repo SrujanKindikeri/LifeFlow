@@ -12,6 +12,7 @@ import { connectDB } from '@/lib/db'
 import Notification from '@/models/Notification'
 import User from '@/models/User'
 import type { NotificationType } from '@/models/Notification'
+import { resolveNotificationWebPath, type NotificationTarget } from '@/lib/notifications/deep-link'
 import logger from '@/lib/logger'
 
 export interface CreateNotificationInput {
@@ -20,6 +21,10 @@ export interface CreateNotificationInput {
   title: string
   message: string
   type?: NotificationType
+  relatedEntityId?: string
+  target?: NotificationTarget
+  deepLink?: string
+  metadata?: Record<string, string | number | boolean>
 }
 
 /**
@@ -42,12 +47,23 @@ export async function createNotificationForUser(
       return false
     }
 
+    const resolvedDeepLink = resolveNotificationWebPath({
+      type: input.type ?? 'project',
+      target: input.target,
+      deepLink: input.deepLink,
+      relatedEntityId: input.relatedEntityId,
+    })
+
     await Notification.create({
-      userId:     input.userId,
-      lifeFlowId: user.publicId,
-      title:      input.title,
-      message:    input.message,
-      type:       input.type ?? 'project',
+      userId:          input.userId,
+      lifeFlowId:      user.publicId,
+      title:           input.title,
+      message:         input.message,
+      type:            input.type ?? 'project',
+      relatedEntityId: input.relatedEntityId ?? input.target?.entityId,
+      target:          input.target,
+      deepLink:        resolvedDeepLink,
+      metadata:        input.metadata,
     })
 
     return true

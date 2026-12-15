@@ -2,6 +2,13 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type NotificationType = 'habit' | 'task' | 'expense' | 'general' | 'reminder' | 'support' | 'project' | 'security'
 
+export interface NotificationTargetMeta {
+  module: string
+  entityType?: string
+  entityId?: string
+  action?: string
+}
+
 export interface INotification extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -13,6 +20,9 @@ export interface INotification extends Document {
   read: boolean
   relatedPersonId?: mongoose.Types.ObjectId
   relatedEntityId?: string
+  target?: NotificationTargetMeta
+  deepLink?: string
+  metadata?: Record<string, string | number | boolean>
   createdAt: Date
 }
 
@@ -31,6 +41,14 @@ const NotificationSchema = new Schema<INotification>(
     read: { type: Boolean, default: false },
     relatedPersonId: { type: Schema.Types.ObjectId, ref: 'Person' },
     relatedEntityId: { type: String, maxlength: 64 },
+    target: {
+      module: { type: String, maxlength: 48 },
+      entityType: { type: String, maxlength: 48 },
+      entityId: { type: String, maxlength: 64 },
+      action: { type: String, maxlength: 32 },
+    },
+    deepLink: { type: String, maxlength: 256 },
+    metadata: { type: Schema.Types.Mixed },
   },
   { timestamps: true }
 )

@@ -9,6 +9,7 @@ import { AppHeader }                 from '@/components/layout/AppHeader'
 import { CommandPalette }            from '@/components/ui/CommandPalette'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
 import { InactivityMonitor }         from '@/components/providers/InactivityMonitor'
+import { NotificationDeepLinkListener } from '@/components/providers/NotificationDeepLinkListener'
 import { SessionHeartbeat }          from '@/components/providers/SessionHeartbeat'
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
@@ -104,6 +105,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         user has been idle for SESSION_IDLE_TIMEOUT_MINUTES.
       */}
       <InactivityMonitor />
+      <NotificationDeepLinkListener />
       <SessionHeartbeat />
 
       {/*

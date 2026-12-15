@@ -1,5 +1,8 @@
 import { NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native'
 import { notificationsApi } from '../api/domain'
+import { resolveAndroidNotificationRoute } from './deepLink'
+
+export { resolveAndroidNotificationRoute }
 
 export interface PushSetupResult {
   granted: boolean
@@ -51,23 +54,13 @@ export function getPushInfrastructureStatus(): {
   }
 }
 
+export interface AndroidNotificationTapTarget {
+  route: string
+  notificationId?: string
+}
+
 export function mapNotificationUrlToMobileRoute(rawUrl: unknown): string {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '/notifications'
-  const url = rawUrl.trim()
-  if (url.includes('/calendar')) return '/calendar'
-  if (url.includes('/habits')) return '/habits'
-  if (url.includes('/profile')) return '/(tabs)/profile'
-  if (url.includes('/tasks') || url.includes('/projects')) return '/(tabs)/index'
-  if (
-    url.includes('/expenses') ||
-    url.includes('/budgets') ||
-    url.includes('/savings') ||
-    url.includes('/subscriptions') ||
-    url.includes('/money-tracking')
-  ) {
-    return '/(tabs)/money'
-  }
-  return '/notifications'
+  return resolveAndroidNotificationRoute(rawUrl)
 }
 
 export async function unregisterCurrentAndroidPushToken(): Promise<void> {
@@ -175,34 +168,45 @@ export async function showLocalAndroidNotification(options: {
 }
 
 export async function subscribeAndroidPushLifecycle(
-  onNavigate: (route: string) => void,
+  onNavigate: (target: AndroidNotificationTapTarget) => void,
 ): Promise<() => void> {
   const nativeNotif = getNativeNotifications()
   if (!nativeNotif) return () => undefined
 
+  let lastKey = ''
+  let lastAt = 0
+
+  function dispatchRaw(rawJson: unknown) {
+    let route = '/notifications'
+    let notificationId: string | undefined
+    if (typeof rawJson === 'string') {
+      try {
+        const data = JSON.parse(rawJson) as Record<string, unknown>
+        route = resolveAndroidNotificationRoute(data)
+        if (typeof data.notificationId === 'string' && data.notificationId) {
+          notificationId = data.notificationId
+        }
+      } catch {
+        route = '/notifications'
+      }
+    }
+    const key = `${route}:${notificationId ?? ''}`
+    const now = Date.now()
+    if (lastKey === key && now - lastAt < 1000) return
+    lastKey = key
+    lastAt = now
+    onNavigate({ route, notificationId })
+  }
+
   try {
     const emitter = new NativeEventEmitter(nativeNotif as never)
     const sub = emitter.addListener('LifeFlowNotificationTapped', (rawJson: unknown) => {
-      if (typeof rawJson === 'string') {
-        try {
-          const data = JSON.parse(rawJson) as Record<string, unknown>
-          onNavigate(mapNotificationUrlToMobileRoute(data?.url))
-          return
-        } catch {
-          // Ignore malformed payload
-        }
-      }
-      onNavigate('/notifications')
+      dispatchRaw(rawJson)
     })
 
     const initialRaw = await nativeNotif.getInitialNotificationDataAsync().catch(() => null)
     if (initialRaw) {
-      try {
-        const data = JSON.parse(initialRaw) as Record<string, unknown>
-        onNavigate(mapNotificationUrlToMobileRoute(data?.url))
-      } catch {
-        onNavigate('/notifications')
-      }
+      dispatchRaw(initialRaw)
     }
 
     return () => {
