@@ -13,6 +13,7 @@ import Notification from '@/models/Notification'
 import User from '@/models/User'
 import type { NotificationType } from '@/models/Notification'
 import { resolveNotificationWebPath, type NotificationTarget } from '@/lib/notifications/deep-link'
+import { sendPushToUser } from '@/lib/pushSender'
 import logger from '@/lib/logger'
 
 export interface CreateNotificationInput {
@@ -25,6 +26,7 @@ export interface CreateNotificationInput {
   target?: NotificationTarget
   deepLink?: string
   metadata?: Record<string, string | number | boolean>
+  skipPush?: boolean
 }
 
 /**
@@ -54,7 +56,7 @@ export async function createNotificationForUser(
       relatedEntityId: input.relatedEntityId,
     })
 
-    await Notification.create({
+    const created = await Notification.create({
       userId:          input.userId,
       lifeFlowId:      user.publicId,
       title:           input.title,
@@ -65,6 +67,19 @@ export async function createNotificationForUser(
       deepLink:        resolvedDeepLink,
       metadata:        input.metadata,
     })
+
+    if (!input.skipPush) {
+      void sendPushToUser(input.userId, {
+        notificationId: created._id.toString(),
+        type: input.type ?? 'project',
+        title: input.title,
+        body: input.message,
+        target: input.target,
+        deepLink: resolvedDeepLink,
+        metadata: input.metadata,
+        tag: input.type === 'security' ? 'SECURITY_ALERT' : `lifeflow-${input.type ?? 'general'}`,
+      }).catch(() => undefined)
+    }
 
     return true
   } catch (err) {

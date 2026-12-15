@@ -68,6 +68,14 @@ export interface IUser extends Document {
     pushAndInAppEnabled?: boolean
     endOfDayTaskReminderEnabled?: boolean
     endOfDayTaskReminderTime?: string
+    calendarReminders?: boolean
+    projectUpdates?: boolean
+    academicAlerts?: boolean
+    vaultAlerts?: boolean
+    aiAlerts?: boolean
+    securityAlerts?: boolean
+    systemUpdates?: boolean
+    lockScreenVisibility?: 'public' | 'private'
   }
   /**
    * Per-category email notification preferences.
@@ -356,6 +364,14 @@ const UserSchema = new Schema<IUser>(
       pushAndInAppEnabled: { type: Boolean, default: true },
       endOfDayTaskReminderEnabled: { type: Boolean, default: true },
       endOfDayTaskReminderTime:    { type: String,  default: '20:00' },
+      calendarReminders:           { type: Boolean, default: true },
+      projectUpdates:              { type: Boolean, default: true },
+      academicAlerts:              { type: Boolean, default: true },
+      vaultAlerts:                 { type: Boolean, default: true },
+      aiAlerts:                    { type: Boolean, default: true },
+      securityAlerts:              { type: Boolean, default: true },
+      systemUpdates:               { type: Boolean, default: true },
+      lockScreenVisibility:        { type: String, enum: ['public', 'private'], default: 'private' },
     },
 
     // ── Email notification preferences ──────────────────────────────────────

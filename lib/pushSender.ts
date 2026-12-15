@@ -19,6 +19,11 @@ import User from '@/models/User'
 import logger from '@/lib/logger'
 
 import { resolveNotificationWebPath, type NotificationTarget } from '@/lib/notifications/deep-link'
+import {
+  isNotificationCategoryEnabled,
+  isWithinQuietHours,
+  type NotificationPreferencesShape,
+} from '@/lib/notifications/preferences'
 
 export interface PushPayload {
   /** Notification title — keep under ~50 chars for reliable OS display. */
@@ -186,20 +191,26 @@ export async function sendPushToUser(
     const [subs, userDoc] = await Promise.all([
       PushSubscription.find({ userId }).sort({ _id: 1 }).lean(),
       User.findById(userId)
-        .select('notificationPreferences.browserPushEnabled notificationPreferences.androidPushEnabled')
+        .select('timezone notificationPreferences')
         .lean<{
-          notificationPreferences?: {
-            browserPushEnabled?: boolean
-            androidPushEnabled?: boolean
-          }
+          timezone?: string
+          notificationPreferences?: NotificationPreferencesShape
         } | null>(),
     ])
 
     if (subs.length === 0) return summary
 
-    const allowBrowserPush = userDoc?.notificationPreferences?.browserPushEnabled !== false
-    const allowAndroidPush = userDoc?.notificationPreferences?.androidPushEnabled !== false
-    const isSecurityAlert = payload.tag === 'SECURITY_ALERT'
+    const prefs = userDoc?.notificationPreferences
+    const isSecurityAlert = payload.tag === 'SECURITY_ALERT' || payload.type === 'security'
+    const categoryAllowed = isNotificationCategoryEnabled(prefs, payload.target?.module ?? payload.type)
+    const inQuietHours = isWithinQuietHours(new Date(), userDoc?.timezone, prefs)
+
+    if (!isSecurityAlert && (!categoryAllowed || inQuietHours)) {
+      return summary
+    }
+
+    const allowBrowserPush = prefs?.browserPushEnabled !== false
+    const allowAndroidPush = prefs?.androidPushEnabled !== false
 
     const webSubs = subs.filter(
       (s) =>

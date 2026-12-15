@@ -24,6 +24,7 @@ export type DesktopEntityType =
   | 'academicAssignment'
   | 'studySession'
   | 'flashcardDeck'
+  | 'notification'
 
 export type SyncStatus = 'synced' | 'pending' | 'sync_failed' | 'conflict'
 export type MutationOp = 'create' | 'update' | 'delete'

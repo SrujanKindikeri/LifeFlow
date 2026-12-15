@@ -10,6 +10,10 @@ function serialize(n: {
   message: string
   type: string
   read: boolean
+  relatedEntityId?: string
+  target?: { module?: string; entityType?: string; entityId?: string; action?: string }
+  deepLink?: string
+  metadata?: Record<string, unknown>
   createdAt: Date
 }) {
   return {
@@ -19,6 +23,10 @@ function serialize(n: {
     message: n.message,
     type: n.type,
     read: n.read,
+    relatedEntityId: n.relatedEntityId,
+    target: n.target,
+    deepLink: n.deepLink,
+    metadata: n.metadata,
     createdAt: n.createdAt.toISOString(),
   }
 }

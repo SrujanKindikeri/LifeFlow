@@ -1058,6 +1058,49 @@ function startDesktopReminderTicker(): void {
         notif.show()
       }
     }
+
+    // Relay unread server notifications to Windows Notification Center (deduplicated by notificationId)
+    const prefs = (active.user.notificationPreferences ?? {}) as Record<string, unknown>
+    const allowDesktopOs = prefs.pushAndInAppEnabled !== false && prefs.desktopPushEnabled !== false
+    const serverNotifs = sqliteStore.listEntities(userId, 'notification')
+    for (const n of serverNotifs.slice(0, 15)) {
+      if (n.read) continue
+      const nid = String(n._id ?? '')
+      if (!nid) continue
+      const cacheKey = `desktop_os_notif:${nid}`
+      if (sqliteStore.getCache(userId, cacheKey)) continue
+      const isSecurity = String(n.type ?? '').toLowerCase() === 'security'
+      if (!isSecurity && !allowDesktopOs) continue
+      sqliteStore.setCache(userId, cacheKey, { shownAt: now.toISOString() })
+
+      const targetPath =
+        (typeof n.deepLink === 'string' && sanitizeDesktopDeepLink(n.deepLink)) ||
+        (n.type === 'task'
+          ? '/app/tasks'
+          : n.type === 'habit'
+            ? '/app/habits'
+            : n.type === 'expense'
+              ? '/app/expenses'
+              : n.type === 'project'
+                ? '/app/projects'
+                : n.type === 'reminder'
+                  ? '/app/calendar'
+                  : n.type === 'security'
+                    ? '/app/settings/security'
+                    : '/app/notifications')
+
+      const osNotif = new Notification({
+        title: String(n.title ?? 'LifeFlow'),
+        body: String(n.message ?? ''),
+        urgency: isSecurity ? 'critical' : 'normal',
+      })
+      osNotif.on('click', () => {
+        focusAndNavigateNotification(
+          `${targetPath}${targetPath.includes('?') ? '&' : '?'}notifId=${encodeURIComponent(nid)}`,
+        )
+      })
+      osNotif.show()
+    }
   }
 
   reminderTicker = setInterval(runTick, 30_000)

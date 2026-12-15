@@ -29,6 +29,9 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
     const val EVENT_NOTIFICATION_TAPPED = "LifeFlowNotificationTapped"
     const val CHANNEL_DEFAULT = "lifeflow-default"
     const val CHANNEL_SECURITY = "lifeflow-security"
+    const val CHANNEL_TASKS = "lifeflow-tasks"
+    const val CHANNEL_REMINDERS = "lifeflow-reminders"
+    const val CHANNEL_FINANCE = "lifeflow-finance"
 
     @Volatile
     private var activeModuleRef: WeakReference<LifeFlowNotificationsModule>? = null
@@ -92,10 +95,38 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
     ).apply {
       description = "Login, 2FA, and account security notifications"
       enableVibration(true)
+      lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+    }
+
+    val tasksChannel = NotificationChannel(
+      CHANNEL_TASKS,
+      "Tasks & Academic",
+      NotificationManager.IMPORTANCE_HIGH
+    ).apply {
+      description = "Task deadlines, assignments, exams, and placement alerts"
+    }
+
+    val remindersChannel = NotificationChannel(
+      CHANNEL_REMINDERS,
+      "Habits & Calendar",
+      NotificationManager.IMPORTANCE_DEFAULT
+    ).apply {
+      description = "Habit reminders, routines, and calendar events"
+    }
+
+    val financeChannel = NotificationChannel(
+      CHANNEL_FINANCE,
+      "Money & Expenses",
+      NotificationManager.IMPORTANCE_DEFAULT
+    ).apply {
+      description = "Budget alerts, subscriptions, and payment reminders"
     }
 
     manager.createNotificationChannel(defaultChannel)
     manager.createNotificationChannel(securityChannel)
+    manager.createNotificationChannel(tasksChannel)
+    manager.createNotificationChannel(remindersChannel)
+    manager.createNotificationChannel(financeChannel)
   }
 
   private fun hasRuntimePermission(): Boolean {
@@ -145,8 +176,13 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
         promise.resolve(false)
         return
       }
-      val resolvedChannel =
-        if (channelId == CHANNEL_SECURITY) CHANNEL_SECURITY else CHANNEL_DEFAULT
+      val resolvedChannel = when (channelId) {
+        CHANNEL_SECURITY -> CHANNEL_SECURITY
+        CHANNEL_TASKS -> CHANNEL_TASKS
+        CHANNEL_REMINDERS -> CHANNEL_REMINDERS
+        CHANNEL_FINANCE -> CHANNEL_FINANCE
+        else -> CHANNEL_DEFAULT
+      }
 
       val launchIntent = Intent(reactApplicationContext, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -163,6 +199,7 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
       )
 
+      val isPublicLockscreen = dataJson?.contains("\"lockScreenVisibility\":\"public\"") == true
       val builder = NotificationCompat.Builder(reactApplicationContext, resolvedChannel)
         .setSmallIcon(R.drawable.notification_icon)
         .setColor(ContextCompat.getColor(reactApplicationContext, R.color.notification_icon_color))
@@ -170,9 +207,16 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
         .setContentText(body)
         .setStyle(NotificationCompat.BigTextStyle().bigText(body))
         .setAutoCancel(true)
+        .setVisibility(
+          if (resolvedChannel == CHANNEL_SECURITY || !isPublicLockscreen) {
+            NotificationCompat.VISIBILITY_PRIVATE
+          } else {
+            NotificationCompat.VISIBILITY_PUBLIC
+          }
+        )
         .setContentIntent(pendingIntent)
         .setPriority(
-          if (resolvedChannel == CHANNEL_SECURITY) {
+          if (resolvedChannel == CHANNEL_SECURITY || resolvedChannel == CHANNEL_TASKS) {
             NotificationCompat.PRIORITY_HIGH
           } else {
             NotificationCompat.PRIORITY_DEFAULT
@@ -214,8 +258,13 @@ class LifeFlowNotificationsModule(reactContext: ReactApplicationContext) :
         promise.resolve(false)
         return
       }
-      val resolvedChannel =
-        if (channelId == CHANNEL_SECURITY) CHANNEL_SECURITY else CHANNEL_DEFAULT
+      val resolvedChannel = when (channelId) {
+        CHANNEL_SECURITY -> CHANNEL_SECURITY
+        CHANNEL_TASKS -> CHANNEL_TASKS
+        CHANNEL_REMINDERS -> CHANNEL_REMINDERS
+        CHANNEL_FINANCE -> CHANNEL_FINANCE
+        else -> CHANNEL_DEFAULT
+      }
       CalendarReminderReceiver.scheduleAlarm(
         context = reactApplicationContext,
         id = id,

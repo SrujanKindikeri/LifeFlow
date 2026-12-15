@@ -1118,6 +1118,120 @@ export function ProfileClient({ initialUser }: { initialUser: InitialUser }) {
               )}
             </div>
 
+            {/* ── C. Categories, Quiet Hours & Lock-Screen Privacy ── */}
+            <div className="rounded-xl border p-3.5 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Quiet Hours (Do Not Disturb)
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Pause non-urgent OS notifications during your quiet window. Security alerts still deliver.
+                  </p>
+                </div>
+                <Toggle
+                  checked={user.notificationPreferences.quietHoursEnabled !== false}
+                  onChange={(v) => {
+                    const updated = { ...user.notificationPreferences, quietHoursEnabled: v }
+                    setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                    saveNotifPrefs({ notificationPreferences: updated })
+                  }}
+                />
+              </div>
+
+              {user.notificationPreferences.quietHoursEnabled !== false && (
+                <div className="flex items-center gap-3 flex-wrap pt-1">
+                  <label className="text-[11px] flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                    From
+                    <input
+                      type="time"
+                      value={user.notificationPreferences.quietHoursStart ?? '00:00'}
+                      onChange={(e) => {
+                        const updated = { ...user.notificationPreferences, quietHoursStart: e.target.value }
+                        setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                        saveNotifPrefs({ notificationPreferences: updated })
+                      }}
+                      className="rounded-lg border px-2 py-1 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                  <label className="text-[11px] flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                    To
+                    <input
+                      type="time"
+                      value={user.notificationPreferences.quietHoursEnd ?? '07:00'}
+                      onChange={(e) => {
+                        const updated = { ...user.notificationPreferences, quietHoursEnd: e.target.value }
+                        setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                        saveNotifPrefs({ notificationPreferences: updated })
+                      }}
+                      className="rounded-lg border px-2 py-1 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="pt-2 border-t grid grid-cols-2 sm:grid-cols-3 gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                {(
+                  [
+                    ['taskReminders', 'Tasks'],
+                    ['habitReminders', 'Habits'],
+                    ['calendarReminders', 'Calendar'],
+                    ['projectUpdates', 'Projects'],
+                    ['spendingAlerts', 'Expenses'],
+                    ['academicAlerts', 'Academic Hub'],
+                    ['vaultAlerts', 'Document Vault'],
+                    ['aiAlerts', 'LifeFlow AI'],
+                    ['systemUpdates', 'System Updates'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const prefsRecord = user.notificationPreferences as unknown as Record<string, unknown>
+                  const checked = prefsRecord[key] !== false
+                  return (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const updated = { ...user.notificationPreferences, [key]: e.target.checked }
+                          setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                          saveNotifPrefs({ notificationPreferences: updated })
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+
+              <div className="pt-2 border-t flex items-center justify-between gap-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div>
+                  <p className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    Hide sensitive content on lock screen
+                  </p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Mask notification previews on Android lock screens until unlocked.
+                  </p>
+                </div>
+                <Toggle
+                  checked={(user.notificationPreferences as unknown as Record<string, unknown>).lockScreenVisibility !== 'public'}
+                  onChange={(v) => {
+                    const updated = {
+                      ...user.notificationPreferences,
+                      lockScreenVisibility: v ? 'private' : 'public',
+                    }
+                    setUser((u) => (u ? { ...u, notificationPreferences: updated } : u))
+                    saveNotifPrefs({ notificationPreferences: updated })
+                  }}
+                />
+              </div>
+            </div>
+
             {/* ── C. Schedule Settings ── */}
             <div className="rounded-xl border p-3.5 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <div>

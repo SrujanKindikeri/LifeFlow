@@ -31,6 +31,8 @@ import { LegalConsentModal } from '../components/LegalConsentModal'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
   registerAndroidPushNotifications,
+  resolveAndroidChannelForType,
+  showLocalAndroidNotification,
   subscribeAndroidPushLifecycle,
   unregisterCurrentAndroidPushToken,
   type AndroidNotificationTapTarget,
@@ -199,6 +201,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const statusRef = useRef(status)
   const biometricLockedRef = useRef(biometricLocked)
   const pendingNotificationTargetRef = useRef<AndroidNotificationTapTarget | null>(null)
+  const shownAndroidNotifIdsRef = useRef<Set<string>>(new Set())
   userIdRef.current = user?._id ?? userSummary?.userId ?? null
 
   useEffect(() => {
@@ -284,8 +287,40 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     const engine = syncEngineRef.current
     const uid = userIdRef.current
     if (!engine || !uid) return null
-    return engine.syncNow(uid)
-  }, [])
+    const nextState = await engine.syncNow(uid)
+    void (async () => {
+      try {
+        const res = await notificationsApi.list(true)
+        const list = Array.isArray(res.notifications) ? res.notifications : []
+        for (const n of list.slice(0, 10)) {
+          if (n.read || !n._id || shownAndroidNotifIdsRef.current.has(n._id)) continue
+          shownAndroidNotifIdsRef.current.add(n._id)
+          const ext = n as typeof n & {
+            deepLink?: string
+            target?: { module?: string; entityId?: string }
+          }
+          await showLocalAndroidNotification({
+            tag: `notif-${n._id}`,
+            title: n.title,
+            body: n.message,
+            channelId: resolveAndroidChannelForType(n.type, ext.target?.module),
+            data: {
+              notificationId: n._id,
+              type: n.type,
+              target: ext.target,
+              deepLink: ext.deepLink,
+              lockScreenVisibility:
+                (user?.notificationPreferences as { lockScreenVisibility?: string } | undefined)
+                  ?.lockScreenVisibility ?? 'private',
+            },
+          })
+        }
+      } catch {
+        // Offline or transient error
+      }
+    })()
+    return nextState
+  }, [user?.notificationPreferences])
 
   const signOut = useCallback(
     async (reasonMessage?: string) => {

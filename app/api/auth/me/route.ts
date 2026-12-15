@@ -39,6 +39,14 @@ const notificationPreferencesUpdateSchema = z.object({
   summaryDeliveryTime: z.string().regex(hhmmRegex, 'Invalid HH:MM summaryDeliveryTime').optional(),
   endOfDayTaskReminderEnabled: z.boolean().optional(),
   endOfDayTaskReminderTime:    z.string().regex(hhmmRegex, 'Invalid HH:MM endOfDayTaskReminderTime').optional(),
+  calendarReminders:           z.boolean().optional(),
+  projectUpdates:              z.boolean().optional(),
+  academicAlerts:              z.boolean().optional(),
+  vaultAlerts:                 z.boolean().optional(),
+  aiAlerts:                    z.boolean().optional(),
+  securityAlerts:              z.boolean().optional(),
+  systemUpdates:               z.boolean().optional(),
+  lockScreenVisibility:        z.enum(['public', 'private']).optional(),
 }).strict()
 
 const emailNotificationsUpdateSchema = z.object({

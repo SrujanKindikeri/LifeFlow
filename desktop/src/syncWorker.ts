@@ -211,6 +211,7 @@ export class DesktopSyncWorker {
       // 4. Pull incremental updates + tombstones across all 13 entity types
       this.state.phase = 'pulling'
       await this.pullAllEntities(session)
+      await this.pullUnreadNotifications(session)
       if (this.store.isClosed()) return { ...this.state }
 
       this.state = {
@@ -575,6 +576,30 @@ export class DesktopSyncWorker {
         }
         hasMore = Boolean(data.hasMore)
       }
+    }
+  }
+
+  private async pullUnreadNotifications(session: DesktopSessionRecord): Promise<void> {
+    try {
+      const res = await this.fetchImpl(
+        `${this.remoteOrigin}/api/notifications?unread=true&limit=20`,
+        {
+          method: 'GET',
+          headers: {
+            Cookie: session.remoteCookieHeader,
+            Accept: 'application/json',
+            'User-Agent': 'LifeFlowDesktop',
+          },
+          signal: AbortSignal.timeout(8_000),
+        },
+      )
+      if (!res.ok) return
+      const data = (await res.json()) as { notifications?: Array<Record<string, unknown>> }
+      if (Array.isArray(data.notifications) && data.notifications.length > 0) {
+        this.store.upsertSyncedEntities(session.userId, 'notification', data.notifications)
+      }
+    } catch {
+      // Non-fatal: notification relay degrades gracefully offline
     }
   }
 }

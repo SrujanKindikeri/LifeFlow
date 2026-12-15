@@ -145,11 +145,33 @@ export async function registerAndroidPushNotifications(): Promise<PushSetupResul
   }
 }
 
+export type AndroidNotificationChannelId =
+  | 'lifeflow-default'
+  | 'lifeflow-security'
+  | 'lifeflow-tasks'
+  | 'lifeflow-reminders'
+  | 'lifeflow-finance'
+
+export function resolveAndroidChannelForType(type?: string, moduleName?: string): AndroidNotificationChannelId {
+  const key = (moduleName || type || '').toLowerCase()
+  if (key === 'security') return 'lifeflow-security'
+  if (key === 'task' || key === 'tasks' || key === 'academic' || key === 'assignments' || key === 'exams' || key === 'jobs') {
+    return 'lifeflow-tasks'
+  }
+  if (key === 'habit' || key === 'habits' || key === 'calendar' || key === 'reminder') {
+    return 'lifeflow-reminders'
+  }
+  if (key === 'expense' || key === 'expenses' || key === 'money' || key === 'budgets' || key === 'savings' || key === 'subscriptions') {
+    return 'lifeflow-finance'
+  }
+  return 'lifeflow-default'
+}
+
 export async function showLocalAndroidNotification(options: {
   tag?: string
   title: string
   body: string
-  channelId?: 'lifeflow-default' | 'lifeflow-security'
+  channelId?: AndroidNotificationChannelId
   data?: Record<string, unknown>
 }): Promise<boolean> {
   const nativeNotif = getNativeNotifications()
