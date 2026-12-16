@@ -11,6 +11,7 @@ import type { DesktopSyncState, DesktopSyncWorker } from './syncWorker'
 
 export interface IslandSnapshot {
   authenticated: boolean
+  theme: 'light' | 'dark' | 'system'
   user: {
     name: string
     email: string
@@ -189,6 +190,7 @@ export class IslandDataService {
     if (!session) {
       return {
         authenticated: false,
+        theme: 'light',
         user: null,
         todayYmd: formatYmdInTz(new Date(), 'Asia/Kolkata'),
         sync: syncState,
@@ -336,8 +338,17 @@ export class IslandDataService {
       createdAt: String(n.createdAt ?? ''),
     }))
 
+    const profileSettings = this.store.listEntities(userId, 'profileSettings')[0]
+    const appPrefs =
+      (profileSettings?.appearancePreferences as Record<string, unknown> | undefined) ??
+      session.user.appearancePreferences
+    const rawTheme = appPrefs?.theme
+    const theme: 'light' | 'dark' | 'system' =
+      rawTheme === 'dark' || rawTheme === 'system' || rawTheme === 'light' ? rawTheme : 'light'
+
     return {
       authenticated: true,
+      theme,
       user: {
         name: session.user.name,
         email: session.user.email,

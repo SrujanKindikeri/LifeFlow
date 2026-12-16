@@ -84,8 +84,8 @@ describe('LifeFlow Dynamic Island — Settings, Multi-Monitor, Security & Data I
       { x: 18, y: 16, ...ISLAND_COMPACT_SIZE },
       primary.workArea,
     )
-    expect(snapped.x).toBe(12)
-    expect(snapped.y).toBe(12)
+    expect(snapped.x).toBe(10)
+    expect(snapped.y).toBe(10)
 
     // Multi-monitor: preserves position on secondary display when present
     const onSecondary = resolveSafeIslandPosition(
@@ -231,5 +231,18 @@ describe('LifeFlow Dynamic Island — Settings, Multi-Monitor, Security & Data I
     expect(mainTs).toContain('DynamicIslandManager')
     expect(mainTs).toContain('--island-background')
     expect(mainTs).toContain('islandManager?.pushNotification')
+    expect(mainTs).toContain('hydrateSessionFromMainCookie')
+
+    const islandManagerTs = fs.readFileSync(path.join(process.cwd(), 'desktop', 'src', 'islandManager.ts'), 'utf8')
+    expect(islandManagerTs).toContain("win.on('blur'")
+    expect(islandManagerTs).toContain('setIgnoreMouseEvents')
+    expect(islandManagerTs).toContain('roundedCorners: false')
+    expect(islandManagerTs).toContain('thickFrame: false')
+
+    const islandCss = fs.readFileSync(path.join(process.cwd(), 'desktop', 'assets', 'island.css'), 'utf8')
+    expect(islandCss).not.toContain('backdrop-filter')
+    expect(islandCss).toContain('[data-theme="dark"]')
+    expect(ISLAND_COMPACT_SIZE.width).toBeLessThanOrEqual(220)
+    expect(ISLAND_COMPACT_SIZE.height).toBeLessThanOrEqual(64)
   })
 })

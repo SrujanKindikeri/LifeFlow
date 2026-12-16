@@ -727,6 +727,9 @@ function createMainWindow(
     const currentUrl = win.webContents.getURL()
     if (!isOfflinePageUrl(currentUrl, offlineFileUrl) && !isOfflinePageUrl(currentUrl, loadingFileUrl)) {
       lastFailedTargetUrl = null
+      if (currentUrl.startsWith(allowedOrigin)) {
+        void hydrateSessionFromMainCookie()
+      }
     }
   })
 
@@ -735,6 +738,7 @@ function createMainWindow(
       void connectionManager.ensureFresh({ maxAgeMs: 60_000 })
     }
     if (syncWorker) void syncWorker.syncNow()
+    void hydrateSessionFromMainCookie(true)
   })
 
   win.on('close', (event) => {
@@ -756,6 +760,55 @@ function createMainWindow(
     navigateToTarget(win, targetUrl)
   }
   return win
+}
+
+async function hydrateSessionFromMainCookie(forceRefresh = false): Promise<void> {
+  if (!sqliteStore || sqliteStore.isClosed() || !activeUiOrigin) return
+  if (!forceRefresh && sqliteStore.getActiveSession()) return
+  try {
+    const persistentSession = session.fromPartition(DESKTOP_PARTITION)
+    const cookies = await persistentSession.cookies.get({ url: activeUiOrigin })
+    if (!cookies || cookies.length === 0) return
+    const hasSessionCookie = cookies.some((c) => c.name === 'lifeflow_session' || c.name === 'lifeflow_desktop_sid')
+    if (!hasSessionCookie) return
+
+    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+    const targetOrigin = connectionManager?.getActiveOrigin() || activeUiOrigin
+    const res = await fetch(`${targetOrigin}/api/auth/me`, {
+      headers: { Cookie: cookieHeader, Accept: 'application/json' },
+    })
+    if (!res.ok) return
+    const data = (await res.json().catch(() => ({}))) as { user?: Record<string, unknown> }
+    const u = data.user
+    const userId = String(u?._id ?? u?.userId ?? '').trim()
+    if (!u || !userId) return
+
+    sqliteStore.createOrUpdateSession({
+      sid: `desktop_web_${userId}`,
+      user: {
+        userId,
+        lifeFlowId: String(u.lifeFlowId ?? ''),
+        name: String(u.name ?? 'LifeFlow User'),
+        email: String(u.email ?? ''),
+        role: typeof u.role === 'string' ? u.role : undefined,
+        currency: typeof u.currency === 'string' ? u.currency : 'INR',
+        timezone: typeof u.timezone === 'string' ? u.timezone : 'Asia/Kolkata',
+        appearancePreferences:
+          u.appearancePreferences && typeof u.appearancePreferences === 'object'
+            ? (u.appearancePreferences as Record<string, unknown>)
+            : undefined,
+        notificationPreferences:
+          u.notificationPreferences && typeof u.notificationPreferences === 'object'
+            ? (u.notificationPreferences as Record<string, unknown>)
+            : undefined,
+      },
+      remoteCookieHeader: cookieHeader,
+    })
+    islandManager?.pushStateUpdate()
+    if (syncWorker) void syncWorker.syncNow()
+  } catch {
+    // Best-effort session reuse
+  }
 }
 
 async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promise<{
@@ -829,6 +882,9 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       },
       onSyncNow: async () => {
         if (syncWorker) await syncWorker.syncNow()
+      },
+      onHydrateSession: async () => {
+        await hydrateSessionFromMainCookie()
       },
       onQuitApp: () => {
         isQuitting = true

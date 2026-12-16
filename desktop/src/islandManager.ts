@@ -8,6 +8,7 @@ import {
   Tray,
   globalShortcut,
   ipcMain,
+  nativeTheme,
   screen,
   session,
   type Display,
@@ -41,6 +42,7 @@ export interface IslandNotificationPayload {
 export interface IslandManagerCallbacks {
   onOpenMainApp: (deepLinkPath?: string) => void
   onSyncNow: () => Promise<void>
+  onHydrateSession?: () => Promise<void>
   onQuitApp: () => void
   onLog?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void
 }
@@ -129,7 +131,13 @@ export class DynamicIslandManager {
   }
 
   private getCurrentTargetSize(): { width: number; height: number } {
-    if (this.expanded) return ISLAND_EXPANDED_SIZE
+    if (this.expanded) {
+      const wa = screen.getPrimaryDisplay().workArea
+      return {
+        width: Math.min(ISLAND_EXPANDED_SIZE.width, Math.max(340, wa.width - 24)),
+        height: Math.min(ISLAND_EXPANDED_SIZE.height, Math.max(360, wa.height - 24)),
+      }
+    }
     if (this.toastActive) return ISLAND_TOAST_SIZE
     return ISLAND_COMPACT_SIZE
   }
@@ -149,13 +157,14 @@ export class DynamicIslandManager {
       height: size.height,
       frame: false,
       transparent: true,
-      backgroundColor: '#00000000',
       resizable: false,
       maximizable: false,
       minimizable: false,
       fullscreenable: false,
       skipTaskbar: true,
       hasShadow: false,
+      roundedCorners: false,
+      thickFrame: false,
       show: false,
       alwaysOnTop: this.settings.alwaysOnTop,
       webPreferences: {
@@ -196,6 +205,12 @@ export class DynamicIslandManager {
       this.pushStateUpdate()
     })
 
+    win.on('blur', () => {
+      if (this.expanded && !this.destroyed) {
+        this.setExpanded(false)
+      }
+    })
+
     win.on('closed', () => {
       if (this.islandWindow === win) {
         this.islandWindow = null
@@ -216,6 +231,9 @@ export class DynamicIslandManager {
     screen.on('display-added', handleDisplayChange)
     screen.on('display-removed', handleDisplayChange)
     screen.on('display-metrics-changed', handleDisplayChange)
+    nativeTheme.on('updated', () => {
+      this.pushStateUpdate()
+    })
   }
 
   repositionSafely(): void {
@@ -276,6 +294,7 @@ export class DynamicIslandManager {
     })
 
     if (expanded) {
+      this.islandWindow.setIgnoreMouseEvents(false)
       this.islandWindow.focus()
     }
 
@@ -335,11 +354,18 @@ export class DynamicIslandManager {
     this.setExpanded(true, mode)
   }
 
+  private resolveTheme(theme: 'light' | 'dark' | 'system'): 'light' | 'dark' {
+    if (theme === 'dark') return 'dark'
+    if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+    return 'light'
+  }
+
   pushStateUpdate(): void {
     if (!this.islandWindow || this.islandWindow.isDestroyed()) return
     const snapshot = this.dataService.getSnapshot(this.settings.hideSensitivePreviews)
     this.islandWindow.webContents.send('island:state-updated', {
       snapshot,
+      resolvedTheme: this.resolveTheme(snapshot.theme),
       settings: this.settings,
       expanded: this.expanded,
     })
@@ -573,10 +599,16 @@ export class DynamicIslandManager {
     if (this.ipcRegistered) return
     this.ipcRegistered = true
 
-    ipcMain.handle('island:get-snapshot', (event) => {
+    ipcMain.handle('island:get-snapshot', async (event) => {
       if (!this.assertIslandSender(event)) return null
+      let snapshot = this.dataService.getSnapshot(this.settings.hideSensitivePreviews)
+      if (!snapshot.authenticated && this.callbacks.onHydrateSession) {
+        await this.callbacks.onHydrateSession().catch(() => {})
+        snapshot = this.dataService.getSnapshot(this.settings.hideSensitivePreviews)
+      }
       return {
-        snapshot: this.dataService.getSnapshot(this.settings.hideSensitivePreviews),
+        snapshot,
+        resolvedTheme: this.resolveTheme(snapshot.theme),
         settings: this.settings,
         expanded: this.expanded,
       }
@@ -612,6 +644,14 @@ export class DynamicIslandManager {
       if (!this.assertIslandSender(event)) return
       const obj = (raw ?? {}) as { active?: unknown }
       this.setToastMode(Boolean(obj.active))
+    })
+
+    ipcMain.on('island:set-mouse-ignore', (event, raw: unknown) => {
+      if (!this.assertIslandSender(event)) return
+      if (!this.islandWindow || this.islandWindow.isDestroyed()) return
+      const obj = (raw ?? {}) as { ignore?: unknown }
+      const ignore = Boolean(obj.ignore) && !this.expanded
+      this.islandWindow.setIgnoreMouseEvents(ignore, { forward: true })
     })
 
     ipcMain.on('island:move-by', (event, raw: unknown) => {

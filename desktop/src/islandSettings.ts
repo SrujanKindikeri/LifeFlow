@@ -59,10 +59,10 @@ export const DEFAULT_ISLAND_SETTINGS: IslandSettings = {
   position: null,
 }
 
-export const ISLAND_COMPACT_SIZE = { width: 340, height: 64 }
-export const ISLAND_TOAST_SIZE = { width: 410, height: 84 }
-export const ISLAND_EXPANDED_SIZE = { width: 460, height: 600 }
-export const ISLAND_EDGE_MARGIN = 12
+export const ISLAND_COMPACT_SIZE = { width: 212, height: 64 }
+export const ISLAND_TOAST_SIZE = { width: 320, height: 70 }
+export const ISLAND_EXPANDED_SIZE = { width: 432, height: 484 }
+export const ISLAND_EDGE_MARGIN = 10
 
 export function getIslandSettingsPath(userDataDir: string): string {
   return path.join(userDataDir, 'desktop-island-settings.json')

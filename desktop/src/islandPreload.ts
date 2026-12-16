@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('lifeflowIsland', {
     ipcRenderer.invoke('island:set-expanded', { expanded: Boolean(expanded), mode }),
   setToastMode: (active: boolean) =>
     ipcRenderer.invoke('island:set-toast-mode', { active: Boolean(active) }),
+  setMouseIgnore: (ignore: boolean) =>
+    ipcRenderer.send('island:set-mouse-ignore', { ignore: Boolean(ignore) }),
   moveBy: (dx: number, dy: number) =>
     ipcRenderer.send('island:move-by', { dx: Number(dx) || 0, dy: Number(dy) || 0 }),
   commitPosition: () => ipcRenderer.invoke('island:commit-position'),
