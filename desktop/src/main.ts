@@ -56,6 +56,8 @@ import {
   type StandaloneServerHandle,
 } from './standaloneRunner'
 import { DesktopSyncWorker } from './syncWorker'
+import { IslandDataService } from './islandDataService'
+import { DynamicIslandManager } from './islandManager'
 
 const APP_USER_MODEL_ID = 'com.lifeflow.desktop'
 const ALLOWED_PERMISSIONS = new Set([
@@ -184,6 +186,10 @@ let runtimeSettings: DesktopRuntimeSettings = {
 }
 let crashRestartCount = 0
 let isShuttingDown = false
+let isQuitting = false
+let islandDataService: IslandDataService | null = null
+let islandManager: DynamicIslandManager | null = null
+const isBackgroundLaunch = process.argv.includes('--island-background')
 
 function resolveAssetPath(filename: string): string {
   const candidates = [
@@ -333,7 +339,14 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
           },
         },
         { type: 'separator' },
-        { role: 'quit' },
+        {
+          label: 'Quit LifeFlow',
+          accelerator: 'CmdOrCtrl+Q',
+          click: () => {
+            isQuitting = true
+            app.quit()
+          },
+        },
       ],
     },
     { role: 'editMenu' },
@@ -612,7 +625,7 @@ async function checkForUpdates(manual: boolean): Promise<DesktopUpdateState> {
 function createMainWindow(
   targetUrl: string,
   allowedOrigin: string,
-  options?: { deferLoad?: boolean },
+  options?: { deferLoad?: boolean; show?: boolean },
 ): BrowserWindow {
   const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png'
   const iconPath = resolveAssetPath(iconFile)
@@ -631,7 +644,7 @@ function createMainWindow(
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#FFFFFF',
     autoHideMenuBar: true,
-    show: true,
+    show: options?.show !== false,
     webPreferences: getBrowserWindowWebPreferences(preloadPath),
   })
 
@@ -724,6 +737,13 @@ function createMainWindow(
     if (syncWorker) void syncWorker.syncNow()
   })
 
+  win.on('close', (event) => {
+    if (!isQuitting && islandManager?.isEnabled()) {
+      event.preventDefault()
+      win.hide()
+    }
+  })
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null
@@ -778,8 +798,46 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       connectionManager ? connectionManager.handleNetworkFailure(failedOrigin) : Promise.resolve(null),
     onNotificationsSynced: () => {
       runDesktopNotificationTick?.()
+      islandManager?.pushStateUpdate()
     },
   })
+  islandDataService = new IslandDataService({
+    store: sqliteStore,
+    syncWorker,
+    remoteOrigin: activeRemoteOrigin,
+    connectionManager,
+  })
+  islandManager = new DynamicIslandManager({
+    userDataDir,
+    islandHtmlPath: resolveAssetPath('island.html'),
+    islandPreloadPath: path.join(__dirname, 'islandPreload.js'),
+    trayIconPath: resolveAssetPath(process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    dataService: islandDataService,
+    callbacks: {
+      onOpenMainApp: (deepLinkPath) => {
+        if (deepLinkPath) {
+          focusAndNavigateNotification(deepLinkPath)
+          return
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore()
+          if (!mainWindow.isVisible()) mainWindow.show()
+          mainWindow.focus()
+        } else if (activeUiUrl && activeUiOrigin) {
+          mainWindow = createMainWindow(activeUiUrl, activeUiOrigin)
+        }
+      },
+      onSyncNow: async () => {
+        if (syncWorker) await syncWorker.syncNow()
+      },
+      onQuitApp: () => {
+        isQuitting = true
+        app.quit()
+      },
+      onLog: writeDesktopLog,
+    },
+  })
+  islandManager.start()
   localBridge = new DesktopLocalBridge({
     store: sqliteStore,
     syncWorker,
@@ -1056,14 +1114,25 @@ function startDesktopReminderTicker(): void {
             const cacheKey = `desktop_rem:${ev._id}:${occ.date}:${mins}`
             if (sqliteStore.getCache(userId, cacheKey)) continue
             sqliteStore.setCache(userId, cacheKey, { firedAt: now.toISOString() })
+            const notifTitle = `Calendar: ${ev.title}`
+            const notifBody = `${occ.date}${ev.startTime ? ` at ${ev.startTime}` : ''}${ev.location ? ` · ${ev.location}` : ''}`
+            const notifLink = `/app/calendar?eventId=${encodeURIComponent(String(ev._id))}`
             const notif = new Notification({
-              title: `Calendar: ${ev.title}`,
-              body: `${occ.date}${ev.startTime ? ` at ${ev.startTime}` : ''}${ev.location ? ` · ${ev.location}` : ''}`,
+              title: notifTitle,
+              body: notifBody,
             })
             notif.on('click', () => {
-              focusAndNavigateNotification(`/app/calendar?eventId=${encodeURIComponent(String(ev._id))}`)
+              focusAndNavigateNotification(notifLink)
             })
             notif.show()
+            islandManager?.pushNotification({
+              id: cacheKey,
+              title: notifTitle,
+              message: notifBody,
+              category: 'calendar',
+              deepLink: notifLink,
+              timestamp: now.toISOString(),
+            })
           }
         }
       }
@@ -1171,6 +1240,14 @@ function startDesktopReminderTicker(): void {
         )
       })
       osNotif.show()
+      islandManager?.pushNotification({
+        id: nid,
+        title: String(n.title ?? 'LifeFlow'),
+        message: String(n.message ?? ''),
+        category: categoryKey,
+        deepLink: `${targetPath}${targetPath.includes('?') ? '&' : '?'}notifId=${encodeURIComponent(nid)}`,
+        timestamp: now.toISOString(),
+      })
       if (remoteOrigin && active.remoteCookieHeader) {
         void postDesktopDeliveryAck(remoteOrigin, active.remoteCookieHeader, nid, 'displayed', deviceId)
       }
@@ -1184,6 +1261,9 @@ function startDesktopReminderTicker(): void {
 
 async function shutdownDesktopServices(): Promise<void> {
   isShuttingDown = true
+  islandManager?.destroy()
+  islandManager = null
+  islandDataService = null
   if (reminderTicker) {
     clearInterval(reminderTicker)
     reminderTicker = null
@@ -1266,10 +1346,13 @@ if (!gotSingleInstanceLock) {
       isPackaged: app.isPackaged,
     })
 
-    // Show window immediately with LifeFlow loading screen (never block startup)
+    // Show window immediately with LifeFlow loading screen (unless launched in background startup mode)
     setupSessionSecurityAndDownloads(activeUiOrigin)
     Menu.setApplicationMenu(createApplicationMenu(activeConfig))
-    mainWindow = createMainWindow(activeUiUrl, activeUiOrigin, { deferLoad: true })
+    mainWindow = createMainWindow(activeUiUrl, activeUiOrigin, {
+      deferLoad: true,
+      show: !isBackgroundLaunch,
+    })
 
     try {
       const target = await initOfflineDesktopServices(activeConfig)
@@ -1339,11 +1422,12 @@ if (!gotSingleInstanceLock) {
   })
 
   app.on('before-quit', () => {
+    isQuitting = true
     void shutdownDesktopServices()
   })
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (process.platform !== 'darwin' && (!islandManager?.isEnabled() || isQuitting)) {
       app.quit()
     }
   })

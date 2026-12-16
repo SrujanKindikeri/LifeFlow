@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';"
+  />
+  <title>LifeFlow Dynamic Island</title>
+  <link rel="stylesheet" href="island.css" />
+</head>
+<body>
+  <div id="island-root" class="island-root state-compact">
+    <!-- COMPACT PILL -->
+    <div id="compact-pill" class="compact-pill glass-surface" role="button" tabindex="0" aria-label="LifeFlow Dynamic Island">
+      <div class="pill-drag-zone" id="pill-drag-zone" title="Drag to move · Click to expand">
+        <div class="brand-orb">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="url(#lf-grad)" />
+            <defs>
+              <linearGradient id="lf-grad" x1="2" y1="2" x2="22" y2="22">
+                <stop stop-color="#38BDF8" />
+                <stop offset="1" stop-color="#818CF8" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <span id="compact-status-dot" class="status-dot online"></span>
+        </div>
+        <div class="pill-summary">
+          <span id="compact-title" class="compact-title">LifeFlow</span>
+          <span id="compact-meta" class="compact-meta">Ready</span>
+        </div>
+      </div>
+
+      <div id="toast-content" class="toast-content hidden">
+        <div class="toast-text">
+          <div id="toast-title" class="toast-title"></div>
+          <div id="toast-body" class="toast-body"></div>
+        </div>
+        <button id="toast-open-btn" class="pill-chip-btn" type="button">Open</button>
+        <button id="toast-dismiss-btn" class="pill-icon-btn" type="button" title="Dismiss">×</button>
+      </div>
+
+      <div id="compact-actions" class="compact-actions">
+        <span id="compact-notif-badge" class="notif-badge hidden" title="Unread notifications">0</span>
+        <button id="compact-mic-btn" class="pill-icon-btn" type="button" title="Voice command">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+          </svg>
+        </button>
+        <button id="compact-ai-btn" class="pill-spark-btn" type="button" title="Open AI Command Center">
+          AI
+        </button>
+      </div>
+    </div>
+
+    <!-- EXPANDED COMMAND CENTER -->
+    <div id="expanded-card" class="expanded-card glass-surface hidden" role="dialog" aria-label="LifeFlow Command Center">
+      <!-- Top Draggable Header -->
+      <header class="card-header" id="expanded-drag-zone">
+        <div class="header-left">
+          <div class="brand-orb large">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="url(#lf-grad2)" />
+              <defs>
+                <linearGradient id="lf-grad2" x1="2" y1="2" x2="22" y2="22">
+                  <stop stop-color="#38BDF8" />
+                  <stop offset="1" stop-color="#818CF8" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <span id="expanded-status-dot" class="status-dot online"></span>
+          </div>
+          <div>
+            <div id="greeting-text" class="greeting-text">Good morning</div>
+            <div id="datetime-text" class="datetime-text">Loading...</div>
+          </div>
+        </div>
+        <div class="header-actions" id="header-buttons">
+          <button id="privacy-toggle-btn" class="icon-btn" type="button" title="Toggle sensitive preview privacy">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+          <button id="sync-now-btn" class="icon-btn" type="button" title="Sync now">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+          <button id="open-main-btn" class="icon-btn" type="button" title="Open LifeFlow App">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+            </svg>
+          </button>
+          <button id="hide-island-btn" class="icon-btn" type="button" title="Hide Island">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+          <button id="collapse-btn" class="icon-btn" type="button" title="Collapse (Esc)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="18 15 12 9 6 15"></polyline>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- AI Command Bar -->
+      <section class="ai-bar">
+        <div class="ai-input-wrap">
+          <input
+            id="ai-input"
+            type="text"
+            maxlength="1000"
+            placeholder="Ask LifeFlow AI or command (e.g. Add ₹500 food expense)..."
+            autocomplete="off"
+          />
+          <button id="voice-btn" class="voice-btn" type="button" title="Voice input">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+            </svg>
+          </button>
+          <button id="ai-send-btn" class="send-btn" type="button" title="Send">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </div>
+        <div id="voice-status" class="voice-status hidden"></div>
+
+        <!-- Quick AI / Action Chips -->
+        <div class="quick-chips">
+          <button class="chip" data-quick="summarize" type="button">Summarize day</button>
+          <button class="chip" data-quick="next" type="button">What's next?</button>
+          <button class="chip" data-open-form="note" type="button">+ Note</button>
+          <button class="chip" data-open-form="task" type="button">+ Task</button>
+          <button class="chip" data-open-form="expense" type="button">+ Expense</button>
+          <button class="chip" data-open-form="habit" type="button">+ Habit</button>
+        </div>
+
+        <!-- AI Response / Confirmation / Permission Container -->
+        <div id="ai-response-box" class="ai-response-box hidden"></div>
+      </section>
+
+      <!-- Inline Quick-Create Form Drawer -->
+      <section id="quick-form-drawer" class="quick-form-drawer hidden"></section>
+
+      <!-- Navigation Tabs -->
+      <nav class="island-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="today" role="tab" type="button">Today</button>
+        <button class="tab-btn" data-tab="tasks" role="tab" type="button">Tasks</button>
+        <button class="tab-btn" data-tab="habits" role="tab" type="button">Habits</button>
+        <button class="tab-btn" data-tab="notes" role="tab" type="button">Notes</button>
+        <button class="tab-btn" data-tab="plan" role="tab" type="button">Plan</button>
+        <button class="tab-btn" data-tab="settings" role="tab" type="button">Settings</button>
+      </nav>
+
+      <!-- Scrollable Tab Content -->
+      <main id="tab-content" class="tab-content"></main>
+    </div>
+  </div>
+
+  <script src="island.js"></script>
+</body>
+</html>
