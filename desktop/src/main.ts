@@ -969,18 +969,23 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
         const fs = focusMonitor?.getSettings()
         const ds = focusMonitor?.getDailyState()
         const tv = studyTimerManager?.getPublicView()
+        const adminDisabled = focusMonitor?.isAdminDisabled() ?? false
         return {
-          desktopFocusEnabled: fs?.desktopFocusEnabled ?? false,
-          websiteTrackingEnabled: fs?.websiteTrackingEnabled ?? false,
-          trackingPaused: fs?.trackingPaused ?? false,
-          systemHealthEnabled: islandManager?.getSettings().systemHealthEnabled ?? false,
-          currentApp: ds?.lastSampleApp ?? null,
-          currentCategory: ds?.lastSampleCategory ?? null,
-          isIdle: ds?.isIdle ?? false,
+          desktopFocusEnabled: adminDisabled ? false : (fs?.desktopFocusEnabled ?? false),
+          websiteTrackingEnabled: adminDisabled ? false : (fs?.websiteTrackingEnabled ?? false),
+          trackingPaused: adminDisabled ? true : (fs?.trackingPaused ?? false),
+          systemHealthEnabled: adminDisabled ? false : (islandManager?.getSettings().systemHealthEnabled ?? false),
+          currentApp: adminDisabled ? null : (ds?.lastSampleApp ?? null),
+          currentCategory: adminDisabled ? null : (ds?.lastSampleCategory ?? null),
+          isIdle: adminDisabled ? false : (ds?.isIdle ?? false),
           timerStatus: tv?.status ?? 'idle',
           timerSubject: tv?.subjectName ?? null,
           timerElapsedSeconds: tv?.elapsedSeconds ?? 0,
         }
+      },
+      onGlobalEnabledChange: (enabled) => {
+        focusMonitor?.setAdminDisabled(!enabled)
+        islandManager?.setDesktopIntelligenceEnabled(enabled)
       },
       executeCommand: async (cmd) => {
         const p = cmd.params || {}

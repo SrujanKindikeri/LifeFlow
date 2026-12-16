@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Save, Lock, RefreshCw, Users, Bell, Wrench, ToggleRight,
-  Tag, AlertTriangle, CheckCircle, Info,
+  Tag, AlertTriangle, CheckCircle, Info, Laptop,
 } from 'lucide-react'
 import {
   AdminCard,
@@ -40,6 +40,7 @@ interface Setting {
   valueType:     string
   readOnly:      boolean
   lastChangedBy: string | null
+  lastChangedByName?: string | null
   updatedAt:     string
 }
 
@@ -85,6 +86,12 @@ function getKeyMeta(key: string): KeyMeta {
         impact:       'Disabling this stops all scheduled notifications immediately. Pending records are preserved. No notifications will fire until you re-enable it.',
         confirmTitle: 'Disable Notification Scheduler?',
       }
+    case 'desktop_intelligence_enabled':
+      return {
+        icon:         <Laptop size={14} />,
+        impact:       'Disabling Desktop Intelligence immediately stops desktop monitoring, application usage tracking, analytics ingestion, and Dynamic Island remote commands across all users. Historical analytics and user preferences are preserved.',
+        confirmTitle: 'Disable Desktop Intelligence?',
+      }
     case 'app_version':
       return {
         icon:         <Tag size={14} />,
@@ -104,6 +111,7 @@ function needsConfirmation(key: string, newValue: string): boolean {
   if (key === 'maintenance_mode'               && newValue === 'true')  return true
   if (key === 'signup_enabled'                 && newValue === 'false') return true
   if (key === 'notification_scheduler_enabled' && newValue === 'false') return true
+  if (key === 'desktop_intelligence_enabled'   && newValue === 'false') return true
   return false
 }
 
@@ -452,6 +460,29 @@ export function SettingsClient({ adminRole }: { adminRole: AdminRole }) {
                         >
                           {s.label}
                         </p>
+                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'notification_scheduler_enabled') && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                            style={{
+                              background: currentValue === 'true' ? 'var(--success-dim)' : 'var(--danger-dim)',
+                              color: currentValue === 'true' ? 'var(--success-text)' : 'var(--danger-text)',
+                            }}
+                          >
+                            {currentValue === 'true' ? 'Enabled' : 'Disabled'}
+                          </span>
+                        )}
+                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'notification_scheduler_enabled') && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium"
+                            style={{
+                              background: 'var(--glass-subtle-bg)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-faint)',
+                            }}
+                          >
+                            Feature Control
+                          </span>
+                        )}
                         {s.readOnly && (
                           <span
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold"
@@ -620,8 +651,8 @@ export function SettingsClient({ adminRole }: { adminRole: AdminRole }) {
                     >
                       <p className="text-[10px]" style={{ color: 'var(--text-faint)' }}>
                         Last updated: {formatDate(s.updatedAt)}
-                        {s.lastChangedBy && (
-                          <span> · by <span className="font-mono">{s.lastChangedBy.slice(0, 8)}…</span></span>
+                        {(s.lastChangedByName || s.lastChangedBy) && (
+                          <span> · by <span className="font-mono">{s.lastChangedByName ?? `${s.lastChangedBy?.slice(0, 8)}…`}</span></span>
                         )}
                       </p>
                     </div>

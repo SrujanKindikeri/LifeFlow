@@ -73,6 +73,7 @@ export class DynamicIslandManager {
   private expanded = false
   private toastActive = false
   private destroyed = false
+  private desktopIntelligenceEnabled = true
   private registeredShortcuts: string[] = []
   private ipcRegistered = false
   private displayListenersAttached = false
@@ -408,6 +409,13 @@ export class DynamicIslandManager {
     this.islandWindow.webContents.send('island:timer-tick', this.studyTimer.getPublicView())
   }
 
+  setDesktopIntelligenceEnabled(enabled: boolean): void {
+    const next = Boolean(enabled)
+    if (this.desktopIntelligenceEnabled === next) return
+    this.desktopIntelligenceEnabled = next
+    this.pushStateUpdate()
+  }
+
   pushStateUpdate(): void {
     if (!this.islandWindow || this.islandWindow.isDestroyed()) return
     const snapshot = this.dataService.getSnapshot(this.settings.hideSensitivePreviews)
@@ -416,6 +424,7 @@ export class DynamicIslandManager {
       resolvedTheme: this.resolveTheme(snapshot.theme),
       settings: this.settings,
       expanded: this.expanded,
+      desktopIntelligenceEnabled: this.desktopIntelligenceEnabled,
     })
   }
 
@@ -661,6 +670,7 @@ export class DynamicIslandManager {
         resolvedTheme: this.resolveTheme(snapshot.theme),
         settings: this.settings,
         expanded: this.expanded,
+        desktopIntelligenceEnabled: this.desktopIntelligenceEnabled,
       }
     })
 
@@ -852,6 +862,9 @@ export class DynamicIslandManager {
 
     ipcMain.handle('island:update-focus-settings', async (event, raw: unknown) => {
       if (!this.assertIslandSender(event)) return null
+      if (!this.desktopIntelligenceEnabled) {
+        return { ok: false, error: 'Desktop Intelligence has been disabled by your administrator.' }
+      }
       if (!raw || typeof raw !== 'object') return null
       const updated = await this.dataService.updateFocusSettings(raw as Partial<FocusMonitorSettings>)
       this.pushStateUpdate()

@@ -62,13 +62,20 @@ export const SECURITY_EVENT_TYPES = [
   // Account
   'account_deleted',
   'account_restored',
-  // Authorization
+  // Authorization & Abuse
   'permission_denied',
+  'signup_abuse',
+  'rate_limited',
+  'csrf_blocked',
+  'upload_violation',
+  'ai_abuse',
+  'suspicious_login',
 ] as const
 
 export type SecurityEventType = (typeof SECURITY_EVENT_TYPES)[number]
 
 export type SecurityEventOutcome = 'success' | 'failure' | 'denied'
+export type SecurityEventSeverity = 'low' | 'medium' | 'high' | 'critical'
 
 // ── Document interface ───────────────────────────────────────────────────────
 
@@ -108,6 +115,14 @@ export interface ISecurityEvent extends Document {
    * { revokedBy: '<adminId>', revokeReason: '...' }.
    */
   metadata: Record<string, unknown>
+
+  /** Severity level for triage and alerting. */
+  severity: SecurityEventSeverity
+
+  /** Alert acknowledgement state (for Admin Security Dashboard). */
+  acknowledged: boolean
+  acknowledgedBy: string | null
+  acknowledgedAt: Date | null
 
   /** UTC timestamp of the event. Immutable. */
   createdAt: Date
@@ -161,6 +176,25 @@ const SecurityEventSchema = new Schema<ISecurityEvent>(
       type:    String,
       default: null,
     },
+    severity: {
+      type:    String,
+      enum:    ['low', 'medium', 'high', 'critical'] as SecurityEventSeverity[],
+      default: 'low',
+      index:   true,
+    },
+    acknowledged: {
+      type:    Boolean,
+      default: false,
+      index:   true,
+    },
+    acknowledgedBy: {
+      type:    String,
+      default: null,
+    },
+    acknowledgedAt: {
+      type:    Date,
+      default: null,
+    },
     metadata: {
       type: Schema.Types.Mixed,
       default: {},
@@ -206,11 +240,27 @@ export default SecurityEvent
  *
  * Import this lazily from route handlers to avoid circular deps.
  */
+export function inferEventSeverity(
+  eventType: SecurityEventType,
+  outcome: SecurityEventOutcome,
+): SecurityEventSeverity {
+  if (eventType === 'csrf_blocked' || eventType === 'upload_violation' || eventType === 'suspicious_login') {
+    return 'high'
+  }
+  if (eventType === 'signup_abuse' || eventType === 'ai_abuse' || eventType === 'rate_limited') {
+    return 'medium'
+  }
+  if (outcome === 'denied' || eventType === 'session_revoked') return 'medium'
+  if (outcome === 'failure') return 'medium'
+  return 'low'
+}
+
 export async function recordSecurityEvent(params: {
   userId?:      string | null
   publicId?:    string | null
   eventType:   SecurityEventType
   outcome:     SecurityEventOutcome
+  severity?:   SecurityEventSeverity
   ip?:         string | null
   ipSource?:   string | null
   deviceCategory?: string
@@ -232,6 +282,7 @@ export async function recordSecurityEvent(params: {
       publicId:      params.publicId ?? null,
       eventType:     params.eventType,
       outcome:       params.outcome,
+      severity:      params.severity ?? inferEventSeverity(params.eventType, params.outcome),
       ip:            params.ip ?? null,
       ipSource:      params.ipSource ?? null,
       deviceCategory: params.deviceCategory ?? 'unknown',

@@ -21,9 +21,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAdmin, handleAdminAuthError } from '@/lib/admin-auth'
+import mongoose from 'mongoose'
+import { requireAdmin, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { connectDB } from '@/lib/db'
-import SecurityEvent, { SECURITY_EVENT_TYPES } from '@/models/SecurityEvent'
+import SecurityEvent, { SECURITY_EVENT_TYPES, type SecurityEventSeverity } from '@/models/SecurityEvent'
 import {
   parsePagination,
   parseDateRange,
@@ -35,6 +36,7 @@ import {
 export const dynamic = 'force-dynamic'
 
 const OUTCOMES = ['success', 'failure', 'denied'] as const
+const SEVERITIES: readonly SecurityEventSeverity[] = ['low', 'medium', 'high', 'critical']
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
@@ -61,6 +63,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     if (outcomeFilter) {
       filter.outcome = outcomeFilter
     }
+
+    // Severity filter (whitelisted)
+    const severityFilter = whitelisted(req, 'severity', SEVERITIES)
+    if (severityFilter) {
+      filter.severity = severityFilter
+    }
+
+    // Acknowledged filter
+    const ackParam = sp.get('acknowledged')
+    if (ackParam === 'true') filter.acknowledged = true
+    else if (ackParam === 'false') filter.acknowledged = false
 
     // User filter (search by publicId)
     const userSearch = sp.get('user')?.trim()
@@ -95,6 +108,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       id:               e._id.toString(),
       eventType:        e.eventType,
       outcome:          e.outcome,
+      severity:         e.severity ?? 'low',
+      acknowledged:     Boolean(e.acknowledged),
+      acknowledgedBy:   e.acknowledgedBy ?? null,
+      acknowledgedAt:   e.acknowledgedAt ? e.acknowledgedAt.toISOString() : null,
       publicId:         e.publicId,
       ip:               e.ip,
       deviceCategory:   e.deviceCategory,
@@ -108,6 +125,54 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       ...buildPaginatedResponse(items, total, pagination),
       summary,
       eventTypes: SECURITY_EVENT_TYPES,
+    })
+  } catch (err) {
+    return handleAdminAuthError(err)
+  }
+}
+
+export async function PATCH(req: NextRequest): Promise<NextResponse> {
+  try {
+    const actor = await requireAdmin()
+    const body = (await req.json().catch(() => ({}))) as { eventId?: unknown }
+    const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : ''
+    if (!mongoose.Types.ObjectId.isValid(eventId)) {
+      return NextResponse.json({ error: { message: 'Valid eventId is required.' } }, { status: 400 })
+    }
+
+    await connectDB()
+    const updated = await SecurityEvent.findByIdAndUpdate(
+      eventId,
+      {
+        $set: {
+          acknowledged: true,
+          acknowledgedBy: actor.adminId,
+          acknowledgedAt: new Date(),
+        },
+      },
+      { new: true },
+    ).lean()
+
+    if (!updated) {
+      return NextResponse.json({ error: { message: 'Security event not found.' } }, { status: 404 })
+    }
+
+    await writeAuditLog({
+      actor,
+      action: 'security_alert_acknowledged',
+      result: 'success',
+      target: { type: 'security_event', id: eventId },
+      metadata: { eventType: updated.eventType, severity: updated.severity ?? 'low' },
+    })
+
+    return NextResponse.json({
+      ok: true,
+      event: {
+        id: updated._id.toString(),
+        acknowledged: Boolean(updated.acknowledged),
+        acknowledgedBy: updated.acknowledgedBy ?? null,
+        acknowledgedAt: updated.acknowledgedAt ? updated.acknowledgedAt.toISOString() : null,
+      },
     })
   } catch (err) {
     return handleAdminAuthError(err)

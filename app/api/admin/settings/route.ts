@@ -23,6 +23,8 @@ import { connectDB }                                          from '@/lib/db'
 import AppSetting, { DEFAULT_SETTINGS,
                      validateSettingValue }                   from '@/models/AppSetting'
 import { invalidateSettingsCache, countActiveUsers }          from '@/lib/settings'
+import AdminUser                                              from '@/models/AdminUser'
+import DesktopRemoteCommand                                   from '@/models/DesktopRemoteCommand'
 import { z }                                                  from 'zod'
 import logger                                                 from '@/lib/logger'
 
@@ -64,14 +66,27 @@ export async function GET(): Promise<NextResponse> {
       countActiveUsers(),
     ])
 
+    const adminIds = Array.from(
+      new Set(settings.map((s) => s.lastChangedBy).filter((id): id is string => Boolean(id)))
+    )
+    const adminDocs = adminIds.length
+      ? await AdminUser.find({ _id: { $in: adminIds } }).select('name email').lean()
+      : []
+    const adminNameById = new Map(
+      adminDocs.map((a) => [a._id.toString(), a.name || a.email || a._id.toString()])
+    )
+
     // Inject the live build version into the app_version document so the UI
     // always shows the running version, not a stale value from a previous deploy.
     const buildVersion = process.env.npm_package_version ?? '0.1.0'
     const enriched = settings.map((s) => {
+      const lastChangedByName = s.lastChangedBy
+        ? adminNameById.get(s.lastChangedBy) ?? s.lastChangedBy
+        : null
       if (s.key === 'app_version') {
-        return { ...s, value: buildVersion, readOnly: true }
+        return { ...s, value: buildVersion, readOnly: true, lastChangedByName }
       }
-      return s
+      return { ...s, lastChangedByName }
     })
 
     return NextResponse.json({
@@ -157,9 +172,17 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     await setting.save()
 
     // Immediately invalidate the in-process cache so enforcement code
-    // (proxy, signup route, notification scheduler) picks up the new value
-    // on the very next request rather than waiting for the 30-second TTL.
+    // (proxy, signup route, notification scheduler, desktop intelligence) picks up
+    // the new value on the very next request rather than waiting for the 30-second TTL.
     invalidateSettingsCache()
+
+    // When Desktop Intelligence is turned OFF, immediately expire any pending remote commands
+    if (key === 'desktop_intelligence_enabled' && setting.value === 'false') {
+      await DesktopRemoteCommand.updateMany(
+        { status: 'pending' },
+        { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } }
+      )
+    }
 
     logger.info('[settings] Setting updated', {
       key,
@@ -182,7 +205,13 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     })
 
     // Return the confirmed saved document so the UI displays the server value
-    return NextResponse.json({ ok: true, setting })
+    return NextResponse.json({
+      ok: true,
+      setting: {
+        ...setting.toObject(),
+        lastChangedByName: actor.name || actor.email || actor.adminId,
+      },
+    })
   } catch (err) {
     // Attempt an audit log entry on unexpected failure
     if (actor) {

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { isDeviceOnline } from '@/lib/desktopIntelligenceAuth'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import { requireAuth } from '@/lib/session'
 import DesktopAgentDevice from '@/models/DesktopAgentDevice'
 import DesktopDailyReportConfig from '@/models/DesktopDailyReportConfig'
@@ -22,7 +23,8 @@ export async function GET() {
       { $set: { status: 'expired' } },
     )
 
-    const [devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
+    const [globalEnabled, devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
+      isDesktopIntelligenceEnabled(),
       DesktopAgentDevice.find({ userId: auth.userId }).sort({ lastHeartbeatAt: -1 }).lean(),
       DesktopRemoteCommand.find({ userId: auth.userId }).sort({ createdAt: -1 }).limit(20).lean(),
       DesktopDailyReportConfig.findOne({ userId: auth.userId }).lean(),
@@ -31,18 +33,29 @@ export async function GET() {
     ])
 
     return NextResponse.json({
+      globalEnabled,
+      disabledMessage: globalEnabled
+        ? null
+        : 'Desktop Intelligence has been disabled by your administrator.',
       devices: devices.map((d) => ({
         deviceId: d.deviceId,
         deviceName: d.deviceName,
         platform: d.platform,
         agentVersion: d.agentVersion,
         revoked: Boolean(d.revoked),
-        connected: isDeviceOnline(d),
+        connected: globalEnabled ? isDeviceOnline(d) : false,
         lastHeartbeatAt: d.lastHeartbeatAt ? d.lastHeartbeatAt.toISOString() : null,
         lastSyncAt: d.lastSyncAt ? d.lastSyncAt.toISOString() : null,
         islandState: d.islandState,
-        monitoringState: d.monitoringState,
-        systemHealth: d.systemHealth ?? null,
+        monitoringState: globalEnabled
+          ? d.monitoringState
+          : {
+              ...d.monitoringState,
+              trackingPaused: true,
+              currentApp: null,
+              isIdle: false,
+            },
+        systemHealth: globalEnabled ? d.systemHealth ?? null : null,
       })),
       recentCommands: recentCommands.map((c) => ({
         commandId: c.commandId,

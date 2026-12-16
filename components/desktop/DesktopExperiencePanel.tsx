@@ -28,6 +28,7 @@ interface AppUsageRow {
 export function DesktopExperiencePanel() {
   const { success, error: toastError } = useToast()
   const [prefs, setPrefs] = useState<FocusPreferences | null>(null)
+  const [globalEnabled, setGlobalEnabled] = useState(true)
   const [apps, setApps] = useState<AppUsageRow[]>([])
   const [newExcl, setNewExcl] = useState('')
   const [saving, setSaving] = useState(false)
@@ -37,6 +38,7 @@ export function DesktopExperiencePanel() {
       const res = await fetch('/api/focus/desktop?days=30', { cache: 'no-store' })
       if (!res.ok) return
       const json = await res.json()
+      setGlobalEnabled(json.globalEnabled !== false)
       setPrefs(json.preferences)
       const map = new Map<string, AppUsageRow>()
       for (const s of json.summaries ?? []) {
@@ -64,6 +66,10 @@ export function DesktopExperiencePanel() {
   }, [load])
 
   async function patchPrefs(patch: Partial<FocusPreferences>, msg?: string) {
+    if (!globalEnabled) {
+      toastError('Desktop Intelligence has been disabled by your administrator.')
+      return
+    }
     setSaving(true)
     try {
       const res = await fetch('/api/focus/desktop', {
@@ -110,10 +116,31 @@ export function DesktopExperiencePanel() {
             Opt-in Windows foreground app duration &amp; idle tracking. Never captures screenshots, keystrokes, clipboard, or browser tabs.
           </p>
         </div>
-        <GlassButton size="sm" variant="danger" loading={saving} onClick={() => void clearHistory()}>
-          <Trash2 size={13} /> Clear Usage History
-        </GlassButton>
+        <div className="flex items-center gap-2">
+          {!globalEnabled && (
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300">
+              Disabled by Administrator
+            </span>
+          )}
+          <GlassButton size="sm" variant="danger" loading={saving} onClick={() => void clearHistory()}>
+            <Trash2 size={13} /> Clear Usage History
+          </GlassButton>
+        </div>
       </div>
+
+      {!globalEnabled && (
+        <div
+          className="rounded-xl p-3 border text-xs"
+          style={{ borderColor: 'rgba(239,68,68,0.28)', background: 'rgba(239,68,68,0.07)' }}
+        >
+          <p className="font-semibold text-rose-700 dark:text-rose-300">
+            Desktop Intelligence has been disabled by your administrator.
+          </p>
+          <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            Desktop monitoring and preference changes are locked while disabled. Your historical usage data and saved preferences are preserved.
+          </p>
+        </div>
+      )}
 
       {/* Core Toggles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">

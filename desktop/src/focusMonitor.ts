@@ -152,6 +152,7 @@ export class DesktopFocusMonitor {
   private pendingResolve: ((res: { appName: string; idleMs: number } | null) => void) | null = null
   private stopped = false
   private screenLockedOrSuspended = false
+  private adminDisabled = false
   private lastTickAtMs = Date.now()
 
   constructor(params: {
@@ -257,6 +258,34 @@ export class DesktopFocusMonitor {
       this.daily.lastSampleCategory = null
       this.persistDailyLocally()
     }
+  }
+
+  setAdminDisabled(disabled: boolean): void {
+    const next = Boolean(disabled)
+    if (this.adminDisabled === next) return
+    this.adminDisabled = next
+    if (next) {
+      this.daily.lastSampleApp = null
+      this.daily.lastSampleCategory = null
+      this.daily.isIdle = false
+      if (this.psProc) {
+        try {
+          this.psProc.stdin?.write('QUIT\n')
+          this.psProc.kill()
+        } catch {
+          // ignore
+        }
+        this.psProc = null
+      }
+      this.persistDailyLocally()
+    } else {
+      this.lastTickAtMs = Date.now()
+    }
+    this.onStateChange?.()
+  }
+
+  isAdminDisabled(): boolean {
+    return this.adminDisabled
   }
 
   private getTodayYmd(): string {
@@ -452,7 +481,7 @@ export class DesktopFocusMonitor {
         ? Math.max(1, Math.min(30, overrideElapsedSec))
         : Math.max(1, Math.min(30, rawDeltaSec || 10))
 
-    if (this.stopped || this.screenLockedOrSuspended) return
+    if (this.stopped || this.adminDisabled || this.screenLockedOrSuspended) return
     if (this.settings.trackingPaused) return
     if (!this.settings.desktopFocusEnabled && !this.settings.websiteTrackingEnabled) return
 
@@ -516,7 +545,7 @@ export class DesktopFocusMonitor {
   }
 
   async syncToServer(): Promise<void> {
-    if (this.store.isClosed()) return
+    if (this.store.isClosed() || this.adminDisabled) return
     const active = this.store.getActiveSession()
     if (!active?.remoteCookieHeader) return
     if (!this.settings.desktopFocusEnabled && !this.settings.websiteTrackingEnabled) return

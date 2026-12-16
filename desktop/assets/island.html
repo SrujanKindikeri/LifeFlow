@@ -16,7 +16,7 @@
     <div id="island-pill" class="island-pill" role="button" tabindex="0" aria-label="LifeFlow Dynamic Island">
       <div class="pill-left">
         <span class="lf-mark">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="url(#lf-spark)" />
             <defs>
               <linearGradient id="lf-spark" x1="2" y1="2" x2="22" y2="22">
@@ -37,12 +37,12 @@
       </div>
     </div>
 
-    <!-- EXPANDED DYNAMIC ISLAND 2.0 -->
+    <!-- EXPANDED DYNAMIC ISLAND MINI DASHBOARD -->
     <div id="island-expanded" class="island-expanded hidden" role="dialog" aria-label="LifeFlow Dynamic Island">
       <header class="exp-header" id="exp-drag-zone">
         <div class="exp-brand">
           <span class="lf-mark small">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="url(#lf-spark2)" />
               <defs>
                 <linearGradient id="lf-spark2" x1="2" y1="2" x2="22" y2="22">
@@ -56,16 +56,17 @@
           <span id="exp-status-text" class="exp-status-text">LifeFlow</span>
         </div>
         <div class="exp-header-actions">
+          <span id="exp-focus-chip" class="exp-focus-chip" title="Today's study &amp; focus time">0m</span>
           <button id="exp-signin-btn" class="mini-pill-btn hidden" type="button">Sign in</button>
-          <button id="exp-open-btn" class="exp-icon-btn" type="button" title="Open LifeFlow">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <button id="exp-open-btn" class="exp-icon-btn" type="button" title="Open LifeFlow" aria-label="Open LifeFlow">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
               <polyline points="15 3 21 3 21 9"></polyline>
               <line x1="10" y1="14" x2="21" y2="3"></line>
             </svg>
           </button>
-          <button id="exp-collapse-btn" class="exp-icon-btn" type="button" title="Collapse (Esc)">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <button id="exp-collapse-btn" class="exp-icon-btn" type="button" title="Collapse (Esc)" aria-label="Collapse">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <polyline points="18 15 12 9 6 15"></polyline>
             </svg>
           </button>
@@ -82,15 +83,15 @@
             placeholder="Ask LifeFlow AI or Study Analyst..."
             autocomplete="off"
           />
-          <button id="voice-btn" class="ai-icon-btn" type="button" title="Voice input">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <button id="voice-btn" class="ai-icon-btn" type="button" title="Voice input" aria-label="Voice input">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
               <line x1="12" y1="19" x2="12" y2="23"></line>
             </svg>
           </button>
-          <button id="ai-send-btn" class="ai-send-btn" type="button" title="Send">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <button id="ai-send-btn" class="ai-send-btn" type="button" title="Send" aria-label="Send">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
               <line x1="22" y1="2" x2="11" y2="13"></line>
               <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
             </svg>
@@ -99,15 +100,38 @@
         <div id="voice-hint" class="voice-hint hidden"></div>
       </div>
 
-      <!-- 7 Compact Sections (fits within 392px width) -->
-      <div class="quick-actions" role="tablist" aria-label="Island Sections">
-        <button class="qa-btn active" data-panel="today" role="tab" type="button">Today</button>
-        <button class="qa-btn" data-panel="focus" role="tab" type="button">Focus</button>
-        <button class="qa-btn" data-panel="tasks" role="tab" type="button">Tasks</button>
-        <button class="qa-btn" data-panel="habits" role="tab" type="button">Habits</button>
-        <button class="qa-btn" data-panel="notes" role="tab" type="button">Notes</button>
-        <button class="qa-btn" data-panel="study" role="tab" type="button">Study</button>
-        <button class="qa-btn" data-panel="ai" role="tab" type="button">AI</button>
+      <!-- 7 Compact Navigation Tabs (fits within 392px width) -->
+      <div class="quick-actions-wrap">
+        <div class="quick-actions" role="tablist" aria-label="Island Sections">
+          <button class="qa-btn active" data-panel="today" role="tab" aria-selected="true" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Today</span>
+          </button>
+          <button class="qa-btn" data-panel="focus" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            <span>Focus</span>
+          </button>
+          <button class="qa-btn" data-panel="tasks" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span>Tasks</span>
+          </button>
+          <button class="qa-btn" data-panel="habits" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+            <span>Habits</span>
+          </button>
+          <button class="qa-btn" data-panel="notes" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>Notes</span>
+          </button>
+          <button class="qa-btn" data-panel="study" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            <span>Study</span>
+          </button>
+          <button class="qa-btn" data-panel="ai" role="tab" aria-selected="false" type="button">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z"/></svg>
+            <span>AI</span>
+          </button>
+        </div>
       </div>
 
       <!-- Contextual Compact Body -->

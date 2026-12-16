@@ -61,10 +61,10 @@ const securityHeaders = [
     key: 'Content-Security-Policy',
     value: [
       "default-src 'self'",
-      // Next.js requires 'unsafe-inline' for dev HMR; inline scripts are needed
-      // for Next.js App Router hydration chunks in production.
-      // Replace with nonce-based CSP for stricter security.
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+      // Next.js dev HMR needs 'unsafe-eval'; omit it in production builds.
+      process.env.NODE_ENV === 'production'
+        ? "script-src 'self' 'unsafe-inline'"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
       "style-src 'self' 'unsafe-inline'",
       // Images: self + data URIs (for inline SVGs / recharts)
       "img-src 'self' data: blob:",

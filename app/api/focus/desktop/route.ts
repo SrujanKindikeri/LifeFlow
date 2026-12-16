@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { getTodayYmd } from '@/lib/academic/server'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import AcademicProfile from '@/models/AcademicProfile'
 import DesktopFocusSummary from '@/models/DesktopFocusSummary'
 import User from '@/models/User'
@@ -47,7 +48,8 @@ export async function GET(req: NextRequest) {
     await connectDB()
 
     const daysParam = Math.min(90, Math.max(1, Number(req.nextUrl.searchParams.get('days') || 30)))
-    const [user, profile] = await Promise.all([
+    const [globalEnabled, user, profile] = await Promise.all([
+      isDesktopIntelligenceEnabled(),
       User.findById(userId).select('timezone').lean(),
       AcademicProfile.findOne({ userId })
         .select(
@@ -84,6 +86,10 @@ export async function GET(req: NextRequest) {
     }))
 
     return NextResponse.json({
+      globalEnabled,
+      disabledMessage: globalEnabled
+        ? null
+        : 'Desktop Intelligence has been disabled by your administrator.',
       todayYmd,
       summaries: serialized,
       preferences: {
@@ -112,6 +118,12 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const { userId, lifeFlowId } = await requireAuth()
+    if (!(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
+    }
     const body = await req.json()
     const parsed = upsertSummarySchema.safeParse(body)
     if (!parsed.success) {
@@ -170,6 +182,12 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const { userId, lifeFlowId } = await requireAuth()
+    if (!(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
+    }
     const body = await req.json()
     const parsed = patchPrefsSchema.safeParse(body)
     if (!parsed.success) {

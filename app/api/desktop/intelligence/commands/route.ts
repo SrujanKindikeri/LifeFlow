@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { isDeviceOnline } from '@/lib/desktopIntelligenceAuth'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import { requireAuth } from '@/lib/session'
 import DesktopAgentDevice from '@/models/DesktopAgentDevice'
 import DesktopRemoteCommand from '@/models/DesktopRemoteCommand'
@@ -67,6 +68,12 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireAuth()
+    if (!(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
+    }
     const body = await req.json()
     const parsed = createCommandSchema.safeParse(body)
     if (!parsed.success) {

@@ -1065,3 +1065,73 @@ export function checkAdminDeletionLimit(ip: string | null, adminId: string): Rat
     windowMs: 60 * 60 * 1000,
   })
 }
+
+// ─── Signup rate limiter & progressive auth delay ─────────────────────────────
+
+/**
+ * Rate limit for POST /api/auth/signup:
+ *   - Per-IP: 8 signups per hour (allows shared NAT/campus Wi-Fi while blocking bots)
+ *   - Per-email: 3 attempts per hour
+ */
+export function checkSignupLimit(ip: string | null, email?: string | null): RateLimitResult {
+  const windowMs = 60 * 60 * 1000
+  if (ip !== null) {
+    const ipRes = checkRateLimit({ key: `signup:ip:${ip}`, limit: 8, windowMs })
+    if (!ipRes.allowed) return ipRes
+  }
+  if (email && email.trim()) {
+    const norm = email.trim().toLowerCase()
+    const emailRes = checkRateLimit({ key: `signup:email:${norm}`, limit: 3, windowMs })
+    if (!emailRes.allowed) return emailRes
+  }
+  return { allowed: true, remaining: 8, resetAt: Date.now() + windowMs }
+}
+
+/**
+ * Progressive delay (ms) after repeated authentication failures.
+ * Caps at 4000ms so legitimate users are never permanently locked out.
+ */
+export function computeAuthFailureDelayMs(failedAttempts: number): number {
+  if (!Number.isFinite(failedAttempts) || failedAttempts <= 1) return 0
+  const exp = Math.min(4, failedAttempts - 1)
+  return Math.min(4000, 250 * Math.pow(2, exp - 1))
+}
+
+/**
+ * Optional distributed rate limiter using Upstash/Redis REST when configured
+ * (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN), falling back cleanly
+ * to the process-local checkRateLimit() when Redis is not configured.
+ */
+export async function checkDistributedRateLimit(opts: RateLimitOptions): Promise<RateLimitResult> {
+  const redisUrl = process.env.UPSTASH_REDIS_REST_URL?.trim()
+  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  if (!redisUrl || !redisToken) {
+    return checkRateLimit(opts)
+  }
+
+  try {
+    const windowSec = Math.max(1, Math.ceil(opts.windowMs / 1000))
+    const bucketKey = `rl:${opts.key}`
+    const res = await fetch(`${redisUrl.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${redisToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', bucketKey],
+        ['EXPIRE', bucketKey, String(windowSec), 'NX'],
+      ]),
+    })
+    if (!res.ok) return checkRateLimit(opts)
+    const json = (await res.json()) as Array<{ result?: number }>
+    const count = Number(json?.[0]?.result ?? 1)
+    const resetAt = Date.now() + opts.windowMs
+    if (count > opts.limit) {
+      return { allowed: false, remaining: 0, resetAt }
+    }
+    return { allowed: true, remaining: Math.max(0, opts.limit - count), resetAt }
+  } catch {
+    return checkRateLimit(opts)
+  }
+}

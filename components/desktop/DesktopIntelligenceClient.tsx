@@ -120,6 +120,7 @@ export function DesktopIntelligenceClient() {
   const [commands, setCommands] = useState<RemoteCommandRow[]>([])
   const [reportConfig, setReportConfig] = useState<ReportConfig | null>(null)
   const [reportLogs, setReportLogs] = useState<ReportLogRow[]>([])
+  const [globalEnabled, setGlobalEnabled] = useState(true)
   const [loading, setLoading] = useState(true)
   const [sendingCmd, setSendingCmd] = useState<string | null>(null)
   const [sendingReport, setSendingReport] = useState(false)
@@ -129,6 +130,7 @@ export function DesktopIntelligenceClient() {
       const res = await fetch('/api/desktop/intelligence', { cache: 'no-store' })
       if (!res.ok) return
       const json = await res.json()
+      setGlobalEnabled(json.globalEnabled !== false)
       const devs: DeviceInfo[] = json.devices ?? []
       setDevices(devs)
       setSelectedDeviceId((prev) =>
@@ -149,10 +151,14 @@ export function DesktopIntelligenceClient() {
   }, [load])
 
   const activeDevice = devices.find((d) => d.deviceId === selectedDeviceId) || devices[0] || null
-  const isOnline = Boolean(activeDevice?.connected && !activeDevice?.revoked)
+  const isOnline = globalEnabled && Boolean(activeDevice?.connected && !activeDevice?.revoked)
 
   async function sendCommand(commandType: string, params: Record<string, unknown> = {}) {
     if (!activeDevice) return
+    if (!globalEnabled) {
+      toastError('Desktop Intelligence has been disabled by your administrator.')
+      return
+    }
     if (!isOnline) {
       toastError('Desktop PC is offline. Commands cannot be executed until it reconnects.')
       return
@@ -190,6 +196,10 @@ export function DesktopIntelligenceClient() {
 
   async function saveReportConfig(patch: Partial<ReportConfig>) {
     if (!reportConfig) return
+    if (!globalEnabled) {
+      toastError('Desktop Intelligence has been disabled by your administrator.')
+      return
+    }
     const next = { ...reportConfig, ...patch }
     setReportConfig(next)
     try {
@@ -208,6 +218,10 @@ export function DesktopIntelligenceClient() {
   }
 
   async function sendReportNow() {
+    if (!globalEnabled) {
+      toastError('Desktop Intelligence has been disabled by your administrator.')
+      return
+    }
     setSendingReport(true)
     try {
       const res = await fetch('/api/desktop/intelligence/report-config', { method: 'POST' })
@@ -227,9 +241,22 @@ export function DesktopIntelligenceClient() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Desktop Intelligence
-          </h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              Desktop Intelligence
+            </h1>
+            {!loading && (
+              <span
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+                style={{
+                  background: globalEnabled ? 'var(--success-dim, rgba(16,185,129,0.14))' : 'var(--danger-dim, rgba(239,68,68,0.14))',
+                  color: globalEnabled ? 'var(--success-text, #047857)' : 'var(--danger-text, #b91c1c)',
+                }}
+              >
+                {globalEnabled ? 'Enabled' : 'Disabled by Administrator'}
+              </span>
+            )}
+          </div>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
             Control your Windows Dynamic Island, live desktop monitoring, system health, and scheduled daily AI reports.
           </p>
@@ -246,6 +273,26 @@ export function DesktopIntelligenceClient() {
           </GlassButton>
         </div>
       </div>
+
+      {!loading && !globalEnabled && (
+        <div
+          className="glass rounded-2xl p-4 border flex items-start gap-3"
+          style={{
+            borderColor: 'rgba(239,68,68,0.3)',
+            background: 'rgba(239,68,68,0.08)',
+          }}
+        >
+          <AlertCircle size={18} className="text-rose-600 shrink-0 mt-0.5" />
+          <div className="text-xs leading-relaxed">
+            <p className="font-semibold text-rose-700 dark:text-rose-300">
+              Desktop Intelligence has been disabled by your administrator.
+            </p>
+            <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Desktop monitoring, application usage collection, and remote Dynamic Island controls are currently paused across LifeFlow. Your saved preferences and historical analytics remain intact and will be available again if your administrator re-enables the feature.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* A. Device Connection */}
       <div className="glass rounded-2xl p-5 flex flex-col gap-3">
@@ -299,13 +346,15 @@ export function DesktopIntelligenceClient() {
             <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-3">
               <p style={{ color: 'var(--text-muted)' }}>Live Activity</p>
               <p className="font-semibold mt-0.5 truncate">
-                {activeDevice.monitoringState.isIdle
-                  ? 'Idle'
-                  : activeDevice.monitoringState.currentApp
-                    ? `${activeDevice.monitoringState.currentApp} (${activeDevice.monitoringState.currentCategory || 'neutral'})`
-                    : activeDevice.monitoringState.trackingPaused
-                      ? 'Paused'
-                      : 'Monitoring off'}
+                {!globalEnabled
+                  ? 'Disabled by Administrator'
+                  : activeDevice.monitoringState.isIdle
+                    ? 'Idle'
+                    : activeDevice.monitoringState.currentApp
+                      ? `${activeDevice.monitoringState.currentApp} (${activeDevice.monitoringState.currentCategory || 'neutral'})`
+                      : activeDevice.monitoringState.trackingPaused
+                        ? 'Paused'
+                        : 'Monitoring off'}
               </p>
             </div>
           </div>
@@ -513,7 +562,13 @@ export function DesktopIntelligenceClient() {
                 Summarizes the completed day&apos;s study, desktop activity, tasks, habits, and AI insights via LifeFlow SMTP.
               </p>
             </div>
-            <GlassButton size="sm" variant="primary" loading={sendingReport} onClick={() => void sendReportNow()}>
+            <GlassButton
+              size="sm"
+              variant="primary"
+              loading={sendingReport}
+              disabled={!globalEnabled}
+              onClick={() => void sendReportNow()}
+            >
               Send Report Now
             </GlassButton>
           </div>
@@ -524,6 +579,7 @@ export function DesktopIntelligenceClient() {
               <input
                 type="checkbox"
                 checked={reportConfig.enabled}
+                disabled={!globalEnabled}
                 onChange={(e) => void saveReportConfig({ enabled: e.target.checked })}
               />
             </label>

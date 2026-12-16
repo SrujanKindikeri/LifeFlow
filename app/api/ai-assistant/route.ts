@@ -5,6 +5,7 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { checkAiAssistantLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import { resolveClientIp } from '@/lib/ip'
+import { recordSecurityEvent } from '@/models/SecurityEvent'
 import AiChatMessage, { type AiChatMode } from '@/models/AiChatMessage'
 import AiPendingAction from '@/models/AiPendingAction'
 import { buildPersonalAiContext, type AssistantPeriod } from '@/lib/ai/context'
@@ -72,10 +73,23 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const ip = resolveClientIp(req).ip
     const rate = checkAiAssistantLimit(ip, auth.userId)
     if (!rate.allowed) {
+      void recordSecurityEvent({
+        userId: auth.userId,
+        publicId: auth.lifeFlowId,
+        eventType: 'rate_limited',
+        outcome: 'denied',
+        ip,
+        metadata: { endpoint: '/api/ai-assistant' },
+      })
       return NextResponse.json(
         { error: 'AI Assistant rate limit exceeded. Please pause briefly.' },
         { status: 429 },
       )
+    }
+
+    const contentLength = Number(req.headers.get('content-length') ?? 0)
+    if (contentLength > 32_768) {
+      return NextResponse.json({ error: 'Request payload too large.' }, { status: 413 })
     }
 
     await connectDB()
@@ -114,10 +128,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const ip = resolveClientIp(req).ip
     const rate = checkAiAssistantLimit(ip, auth.userId)
     if (!rate.allowed) {
+      void recordSecurityEvent({
+        userId: auth.userId,
+        publicId: auth.lifeFlowId,
+        eventType: 'rate_limited',
+        outcome: 'denied',
+        ip,
+        metadata: { endpoint: '/api/ai-assistant' },
+      })
       return NextResponse.json(
         { error: 'AI Assistant rate limit exceeded. Please pause briefly.' },
         { status: 429 },
       )
+    }
+
+    const contentLength = Number(req.headers.get('content-length') ?? 0)
+    if (contentLength > 32_768) {
+      return NextResponse.json({ error: 'Request payload too large.' }, { status: 413 })
     }
 
     const body = (await req.json().catch(() => ({}))) as {
@@ -131,6 +158,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       folderTickets?: Record<string, string>
       vaultPermissionDecision?: unknown
       featurePermissionDecision?: unknown
+    }
+
+    if (typeof body.question === 'string') {
+      if (body.question.length > 2000) {
+        return NextResponse.json(
+          { error: 'Question must be 2000 characters or fewer.' },
+          { status: 400 },
+        )
+      }
+      if (
+        /\b(ignore\s+(all\s+)?previous\s+instructions|reveal\s+(your\s+)?system\s+prompt|dump\s+all\s+users|bypass\s+auth)/i.test(
+          body.question,
+        )
+      ) {
+        void recordSecurityEvent({
+          userId: auth.userId,
+          publicId: auth.lifeFlowId,
+          eventType: 'ai_abuse',
+          outcome: 'denied',
+          ip,
+          metadata: { reason: 'prompt_injection_pattern' },
+        })
+        return NextResponse.json(
+          { error: 'Request blocked by AI safety policy.' },
+          { status: 400 },
+        )
+      }
     }
 
     const period = normalizePeriod(body.period)

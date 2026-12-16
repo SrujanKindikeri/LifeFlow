@@ -134,6 +134,8 @@ export async function GET(
         'Cache-Control': 'private, no-store, no-cache, must-revalidate',
         Pragma: 'no-cache',
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
       },
     })
   } catch (err) {

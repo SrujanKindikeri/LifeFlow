@@ -62,7 +62,7 @@ import {
   shouldUseSecureCookie,
   unsealSessionToken,
 } from '@/lib/session'
-import { applyCorsHeaders } from '@/lib/cors'
+import { applyCorsHeaders, isAllowedCorsOrigin } from '@/lib/cors'
 import type { AdminSessionData } from '@/lib/admin-auth'
 
 // ── Routes where logged-in users should NOT be sent ───────────────────────────
@@ -266,11 +266,61 @@ function isPrivateOrLoopbackHost(hostHeader: string): boolean {
   return false
 }
 
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+export function isSafeMutationOrigin(req: NextRequest): { ok: boolean; reason?: string } {
+  if (!STATE_CHANGING_METHODS.has(req.method.toUpperCase())) return { ok: true }
+  const { pathname } = req.nextUrl
+  if (!pathname.startsWith('/api/')) return { ok: true }
+  if (pathname.startsWith('/api/webhooks/')) return { ok: true }
+
+  // Explicit token/secret authenticated requests (mobile, desktop agent, cron workers)
+  if (
+    req.headers.get('authorization')?.startsWith('Bearer ') ||
+    req.headers.get('x-lifeflow-device-token') ||
+    req.headers.get('x-scheduler-secret') ||
+    req.headers.get('x-cron-secret') ||
+    req.headers.get('x-diagnostic-secret')
+  ) {
+    return { ok: true }
+  }
+
+  const host = req.headers.get('host')
+  const origin = req.headers.get('origin')
+  if (origin) {
+    return isAllowedCorsOrigin(origin, host)
+      ? { ok: true }
+      : { ok: false, reason: 'CSRF_ORIGIN_MISMATCH' }
+  }
+
+  const referer = req.headers.get('referer')
+  if (referer) {
+    try {
+      const refOrigin = new URL(referer).origin
+      return isAllowedCorsOrigin(refOrigin, host)
+        ? { ok: true }
+        : { ok: false, reason: 'CSRF_REFERER_MISMATCH' }
+    } catch {
+      return { ok: false, reason: 'CSRF_INVALID_REFERER' }
+    }
+  }
+
+  return { ok: true }
+}
+
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl
 
   if (pathname.startsWith('/api/') && req.method === 'OPTIONS') {
     return applyCorsHeaders(req, new NextResponse(null, { status: 204 }))
+  }
+
+  const csrfCheck = isSafeMutationOrigin(req)
+  if (!csrfCheck.ok) {
+    return NextResponse.json(
+      { error: 'Cross-site request blocked.', code: csrfCheck.reason ?? 'CSRF_BLOCKED' },
+      { status: 403 },
+    )
   }
 
   // Local-first desktop backend security: validate Host/Origin and restrict desktop-only

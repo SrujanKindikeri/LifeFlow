@@ -13,7 +13,7 @@ import {
 import { formatRelativeTime } from '@/lib/utils'
 
 interface SecurityEventRow {
-  id: string; eventType: string; outcome: string; publicId: string | null
+  id: string; eventType: string; outcome: string; severity?: string; acknowledged?: boolean; publicId: string | null
   ip: string | null; deviceCategory: string; browser: string
   metadata: Record<string, unknown>; createdAt: string
 }
@@ -33,6 +33,9 @@ const EVENT_LABELS: Record<string, string> = {
   password_reset_completed: 'Password Reset Completed',
   account_deleted: 'Account Deleted', account_restored: 'Account Restored',
   permission_denied: 'Permission Denied',
+  signup_abuse: 'Signup Abuse', rate_limited: 'Rate Limited',
+  csrf_blocked: 'CSRF Blocked', upload_violation: 'Upload Violation',
+  ai_abuse: 'AI Abuse Blocked', suspicious_login: 'Suspicious Login',
 }
 
 function OutcomeIcon({ outcome }: { outcome: string }) {
@@ -50,6 +53,7 @@ export function SecurityAuditClient() {
   const [days, setDays]       = useState(30)
   const [typeFilter, setTypeFilter] = useState('')
   const [outcomeFilter, setOutcomeFilter] = useState('')
+  const [severityFilter, setSeverityFilter] = useState('')
   const [userSearch, setUserSearch] = useState('')
 
   const load = useCallback(async (isRefresh = false) => {
@@ -59,6 +63,7 @@ export function SecurityAuditClient() {
       const p = new URLSearchParams({ page: String(page), limit: '25', days: String(days) })
       if (typeFilter) p.set('type', typeFilter)
       if (outcomeFilter) p.set('outcome', outcomeFilter)
+      if (severityFilter) p.set('severity', severityFilter)
       if (userSearch) p.set('user', userSearch)
       const res  = await fetch(`/api/admin/security-events?${p}`)
       const json = await res.json()
@@ -66,7 +71,22 @@ export function SecurityAuditClient() {
       setData(json as SecurityData)
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed') }
     finally { setLoading(false); setRefreshing(false) }
-  }, [page, days, typeFilter, outcomeFilter, userSearch])
+  }, [page, days, typeFilter, outcomeFilter, severityFilter, userSearch])
+
+  async function acknowledgeEvent(eventId: string) {
+    try {
+      const res = await fetch('/api/admin/security-events', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId }),
+      })
+      if (res.ok) {
+        await load(true)
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   useEffect(() => { void load() }, [load])
 
@@ -110,6 +130,15 @@ export function SecurityAuditClient() {
               <option key={t} value={t}>{EVENT_LABELS[t] ?? t}</option>
             ))}
           </select>
+          <select value={severityFilter} onChange={e => { setSeverityFilter(e.target.value); setPage(1) }}
+            className="px-3 py-2 rounded-xl text-[12px] outline-none"
+            style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
+            <option value="">All severities</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
           <select value={outcomeFilter} onChange={e => { setOutcomeFilter(e.target.value); setPage(1) }}
             className="px-3 py-2 rounded-xl text-[12px] outline-none"
             style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
@@ -145,7 +174,7 @@ export function SecurityAuditClient() {
               <table className="w-full text-left">
                 <thead>
                   <tr className="border-b" style={{ borderColor: 'var(--border)' }}>
-                    {['Event', 'Outcome', 'User', 'IP', 'Device', 'Time'].map(h => (
+                    {['Event', 'Severity', 'Outcome', 'User', 'IP', 'Device', 'Time', 'Alert'].map(h => (
                       <th key={h} className="py-2 px-3 text-[10px] font-bold uppercase tracking-wider"
                         style={{ color: 'var(--text-muted)' }}>{h}</th>
                     ))}
@@ -157,6 +186,15 @@ export function SecurityAuditClient() {
                       <td className="py-2 px-3">
                         <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
                           {EVENT_LABELS[e.eventType] ?? e.eventType.replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3">
+                        <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded"
+                          style={{
+                            background: e.severity === 'high' || e.severity === 'critical' ? 'var(--danger-dim)' : 'var(--glass-subtle-bg)',
+                            color: e.severity === 'high' || e.severity === 'critical' ? 'var(--danger)' : 'var(--text-muted)',
+                          }}>
+                          {e.severity ?? 'low'}
                         </span>
                       </td>
                       <td className="py-2 px-3">
@@ -184,6 +222,22 @@ export function SecurityAuditClient() {
                         <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           {formatRelativeTime(e.createdAt)}
                         </span>
+                      </td>
+                      <td className="py-2 px-3">
+                        {e.acknowledged ? (
+                          <span className="text-[10px]" style={{ color: 'var(--success)' }}>Acked</span>
+                        ) : (e.severity === 'medium' || e.severity === 'high' || e.severity === 'critical') ? (
+                          <button
+                            type="button"
+                            onClick={() => void acknowledgeEvent(e.id)}
+                            className="text-[10px] font-semibold px-2 py-0.5 rounded"
+                            style={{ background: 'var(--accent-dim)', color: 'var(--accent-text)' }}
+                          >
+                            Acknowledge
+                          </button>
+                        ) : (
+                          <span className="text-[10px]" style={{ color: 'var(--text-faint)' }}>—</span>
+                        )}
                       </td>
                     </tr>
                   ))}

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { sendDesktopIntelligenceReportForUser } from '@/lib/desktopIntelligenceReport'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import { requireAuth } from '@/lib/session'
 import DesktopDailyReportConfig from '@/models/DesktopDailyReportConfig'
 import User from '@/models/User'
@@ -27,6 +28,12 @@ const patchConfigSchema = z.object({
 export async function PATCH(req: NextRequest) {
   try {
     const auth = await requireAuth()
+    if (!(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
+    }
     const body = await req.json()
     const parsed = patchConfigSchema.safeParse(body)
     if (!parsed.success) {
@@ -73,6 +80,12 @@ export async function PATCH(req: NextRequest) {
 export async function POST() {
   try {
     const auth = await requireAuth()
+    if (!(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
+    }
     const result = await sendDesktopIntelligenceReportForUser(auth.userId, { manual: true })
     if (!result.ok) {
       return NextResponse.json({ error: result.error || 'Failed to send report' }, { status: 400 })

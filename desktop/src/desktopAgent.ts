@@ -31,6 +31,7 @@ export interface DesktopAgentCallbacks {
   getMonitoringState: () => Record<string, unknown>
   getLastSyncAt: () => string | null
   isSystemHealthEnabled: () => boolean
+  onGlobalEnabledChange?: (enabled: boolean) => void
   executeCommand: (cmd: AgentRemoteCommand) => Promise<Record<string, unknown> | void>
 }
 
@@ -41,6 +42,7 @@ export class DesktopAgentClient {
   private healthTimer: ReturnType<typeof setInterval> | null = null
   private stopped = false
   private revoked = false
+  private globalEnabled = true
   private lastCpuTimes = os.cpus().map((c) => ({ ...c.times }))
   private cachedHealth: SystemHealthSnapshot | null = null
   private backoffMs = 5_000
@@ -58,7 +60,7 @@ export class DesktopAgentClient {
     this.scheduleNextHeartbeat(1_500)
     if (!this.healthTimer) {
       this.healthTimer = setInterval(() => {
-        if (this.callbacks.isSystemHealthEnabled()) {
+        if (this.globalEnabled && this.callbacks.isSystemHealthEnabled()) {
           void this.sampleSystemHealth()
         } else {
           this.cachedHealth = null
@@ -194,6 +196,13 @@ export class DesktopAgentClient {
         }),
       })
       if (res.status === 403) {
+        const errJson = (await res.json().catch(() => ({}))) as { code?: string }
+        if (errJson.code === 'FEATURE_DISABLED') {
+          this.globalEnabled = false
+          this.cachedHealth = null
+          this.callbacks.onGlobalEnabledChange?.(false)
+          return null
+        }
         this.revoked = true
         return null
       }
@@ -247,7 +256,7 @@ export class DesktopAgentClient {
       return
     }
 
-    if (this.callbacks.isSystemHealthEnabled() && !this.cachedHealth) {
+    if (this.globalEnabled && this.callbacks.isSystemHealthEnabled() && !this.cachedHealth) {
       await this.sampleSystemHealth()
     }
 
@@ -287,7 +296,25 @@ export class DesktopAgentClient {
       }
 
       this.backoffMs = 5_000
-      const data = (await res.json()) as { commands?: AgentRemoteCommand[] }
+      const data = (await res.json()) as {
+        globalEnabled?: boolean
+        disabledByAdmin?: boolean
+        commands?: AgentRemoteCommand[]
+      }
+
+      if (data.globalEnabled === false || data.disabledByAdmin === true) {
+        this.globalEnabled = false
+        this.cachedHealth = null
+        this.callbacks.onGlobalEnabledChange?.(false)
+        this.scheduleNextHeartbeat(15_000)
+        return
+      }
+
+      if (data.globalEnabled === true && !this.globalEnabled) {
+        this.globalEnabled = true
+        this.callbacks.onGlobalEnabledChange?.(true)
+      }
+
       const commands = Array.isArray(data.commands) ? data.commands : []
 
       for (const cmd of commands) {

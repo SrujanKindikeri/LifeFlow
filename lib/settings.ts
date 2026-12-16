@@ -57,6 +57,7 @@ export interface AppSettings {
   signup_enabled:                 boolean
   max_users:                      number   // 0 = unlimited
   notification_scheduler_enabled: boolean
+  desktop_intelligence_enabled:   boolean
   app_version:                    string
   /** ISO string of when the settings were last updated in DB, or null */
   _lastUpdatedAt:                 string | null
@@ -71,6 +72,7 @@ const SAFE_DEFAULTS: AppSettings = {
   signup_enabled:                 false,  // fail closed
   max_users:                      0,
   notification_scheduler_enabled: false,  // fail safe
+  desktop_intelligence_enabled:   false,  // fail safe
   app_version:                    process.env.npm_package_version ?? '0.1.0',
   _lastUpdatedAt:                 null,
   _lastChangedBy:                 null,
@@ -79,10 +81,11 @@ const SAFE_DEFAULTS: AppSettings = {
 // ── Module-level cache ────────────────────────────────────────────────────────
 
 interface SettingsCache {
-  snapshot:    AppSettings
-  fetchedAt:   number   // Date.now() at fetch time
+  snapshot:       AppSettings
+  fetchedAt:      number   // Date.now() at fetch time
   /** true while a refresh is in-flight (prevents concurrent DB hits) */
-  refreshing:  boolean
+  refreshing:     boolean
+  refreshPromise: Promise<AppSettings> | null
 }
 
 // Attach to global to survive Next.js hot-reloads in dev without losing the
@@ -94,9 +97,10 @@ const globalWithCache = global as typeof globalThis & {
 function getCache(): SettingsCache {
   if (!globalWithCache._lifeflowSettingsCache) {
     globalWithCache._lifeflowSettingsCache = {
-      snapshot:   { ...SAFE_DEFAULTS },
-      fetchedAt:  0,   // force a real fetch on first use
-      refreshing: false,
+      snapshot:       { ...SAFE_DEFAULTS },
+      fetchedAt:      0,   // force a real fetch on first use
+      refreshing:     false,
+      refreshPromise: null,
     }
   }
   return globalWithCache._lifeflowSettingsCache
@@ -118,6 +122,7 @@ async function fetchFromDB(): Promise<AppSettings> {
         'signup_enabled',
         'max_users',
         'notification_scheduler_enabled',
+        'desktop_intelligence_enabled',
         'app_version',
       ],
     },
@@ -160,6 +165,7 @@ async function fetchFromDB(): Promise<AppSettings> {
     signup_enabled:                 bool('signup_enabled',                 true),   // DB default is true
     max_users:                      int ('max_users',                      0),
     notification_scheduler_enabled: bool('notification_scheduler_enabled', true),   // DB default is true
+    desktop_intelligence_enabled:   bool('desktop_intelligence_enabled',   true),   // DB default is true
     app_version:                    str ('app_version',                    SAFE_DEFAULTS.app_version),
     _lastUpdatedAt:                 latestUpdatedAt?.toISOString() ?? null,
     _lastChangedBy:                 latestChangedBy,
@@ -186,28 +192,33 @@ export async function getAppSettings(forceRefresh = false): Promise<AppSettings>
     return cache.snapshot
   }
 
-  // If a refresh is already in flight, return the stale snapshot rather than
-  // queuing duplicate DB reads.
-  if (cache.refreshing) {
-    return cache.snapshot
+  // If a refresh is already in flight, share the single in-flight DB query so
+  // concurrent callers after cache invalidation receive the fresh snapshot.
+  if (cache.refreshing && cache.refreshPromise) {
+    return cache.refreshPromise
   }
 
   cache.refreshing = true
-  try {
-    const fresh    = await fetchFromDB()
-    cache.snapshot  = fresh
-    cache.fetchedAt = Date.now()
-    return fresh
-  } catch (err) {
-    // DB unavailable — keep the stale value (or safe defaults if first fetch)
-    logger.warn('[settings] Failed to refresh settings from DB — using stale/default values', {
-      errorMessage: err instanceof Error ? err.message : String(err),
-    })
-    // Don't update fetchedAt so the next request retries quickly
-    return cache.snapshot
-  } finally {
-    cache.refreshing = false
-  }
+  cache.refreshPromise = (async () => {
+    try {
+      const fresh    = await fetchFromDB()
+      cache.snapshot  = fresh
+      cache.fetchedAt = Date.now()
+      return fresh
+    } catch (err) {
+      // DB unavailable — keep the stale value (or safe defaults if first fetch)
+      logger.warn('[settings] Failed to refresh settings from DB — using stale/default values', {
+        errorMessage: err instanceof Error ? err.message : String(err),
+      })
+      // Don't update fetchedAt so the next request retries quickly
+      return cache.snapshot
+    } finally {
+      cache.refreshing = false
+      cache.refreshPromise = null
+    }
+  })()
+
+  return cache.refreshPromise
 }
 
 /**
@@ -244,6 +255,12 @@ export async function getMaxUsers(): Promise<number> {
 export async function isNotificationSchedulerEnabled(): Promise<boolean> {
   const s = await getAppSettings()
   return s.notification_scheduler_enabled
+}
+
+/** Is Desktop Intelligence globally enabled by admins? */
+export async function isDesktopIntelligenceEnabled(): Promise<boolean> {
+  const s = await getAppSettings()
+  return s.desktop_intelligence_enabled
 }
 
 /**

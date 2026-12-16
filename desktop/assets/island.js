@@ -6,10 +6,13 @@
     snapshot: null,
     resolvedTheme: 'light',
     settings: null,
+    desktopIntelligenceEnabled: true,
     expanded: false,
-    activePanel: 'today',
+    activePanel: (() => {
+      try { return localStorage.getItem('lf_island_active_tab') || 'today' } catch { return 'today' }
+    })(),
     tasksSubTab: 'list',
-    studySubTab: 'overview',
+    studySubTab: 'analytics',
     focusSubTab: 'timer',
     notesSubTab: 'list',
     academicCache: null,
@@ -20,7 +23,11 @@
     dragging: false,
     aiBusy: false,
     aiResult: null,
+    aiHistory: [],
     analystResult: null,
+    breakSeconds: 0,
+    breakRunning: false,
+    breakTimer: null,
     lastQuestion: '',
     selectedExpenseCategory: 'Food',
     selectedSubjectIdx: 0,
@@ -55,6 +62,7 @@
     expDragZone: document.getElementById('exp-drag-zone'),
     expDot: document.getElementById('exp-dot'),
     expStatusText: document.getElementById('exp-status-text'),
+    expFocusChip: document.getElementById('exp-focus-chip'),
     expSigninBtn: document.getElementById('exp-signin-btn'),
     expOpenBtn: document.getElementById('exp-open-btn'),
     expCollapseBtn: document.getElementById('exp-collapse-btn'),
@@ -293,20 +301,33 @@
     const snap = state.snapshot
     if (!snap || !snap.authenticated) {
       els.expStatusText.textContent = 'LifeFlow · Not signed in'
+      if (els.expFocusChip) els.expFocusChip.textContent = 'Offline'
       els.expSigninBtn.classList.remove('hidden')
       return
     }
     els.expSigninBtn.classList.add('hidden')
-    const first = snap.user?.name ? snap.user.name.split(' ')[0] : 'LifeFlow'
+    const first = snap.user?.name ? snap.user.name.split(' ')[0] : 'there'
     const studyMin = snap.focus?.todayStudyMinutes ?? 0
-    els.expStatusText.textContent = `${getGreeting()}, ${first} · ${studyMin}m study`
+    const df = snap.focus?.dailyFocus
+    const desktopMin = df ? Math.round((df.studySeconds + df.productiveSeconds) / 60) : 0
+    els.expStatusText.textContent = `${getGreeting()}, ${first}`
+    if (els.expFocusChip) {
+      if (state.timerView && state.timerView.status !== 'idle') {
+        els.expFocusChip.textContent = `● ${fmtMmSs(state.timerView.elapsedSeconds)}`
+      } else {
+        els.expFocusChip.textContent = `${studyMin + desktopMin}m focus`
+      }
+    }
   }
 
   function setActivePanel(panel) {
     state.activePanel = panel
     state.actionFeedback = null
+    try { localStorage.setItem('lf_island_active_tab', panel) } catch { /* ignore */ }
     document.querySelectorAll('.qa-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-panel') === panel)
+      const active = btn.getAttribute('data-panel') === panel
+      btn.classList.toggle('active', active)
+      btn.setAttribute('aria-selected', active ? 'true' : 'false')
     })
     if (panel === 'study' || panel === 'focus') void ensureAcademicLoaded()
     renderExpandedBody()
@@ -380,10 +401,12 @@
     state.lastQuestion = q
     state.aiBusy = true
     state.aiResult = { loading: true }
+    els.aiSendBtn.classList.add('loading')
     setActivePanel('ai')
     renderPill()
     const reply = await api.sendAiCommand({ question: q, period: 'daily' })
     state.aiBusy = false
+    els.aiSendBtn.classList.remove('loading')
     state.aiResult = reply
     renderPill()
     renderExpandedBody()
@@ -392,10 +415,12 @@
   async function runStudyAnalyst(question, period = 'weekly') {
     state.aiBusy = true
     state.analystResult = { loading: true }
+    els.aiSendBtn.classList.add('loading')
     setActivePanel('ai')
     renderPill()
     const reply = await api.runStudyAnalyst({ question, period })
     state.aiBusy = false
+    els.aiSendBtn.classList.remove('loading')
     state.analystResult = reply
     renderPill()
     renderExpandedBody()
@@ -453,41 +478,62 @@
       const ov = snap.overview
       const focus = snap.focus?.dailyFocus
       const desktopMin = focus ? Math.round((focus.studySeconds + focus.productiveSeconds) / 60) : 0
-      const notifs = snap.notifications.slice(0, 2)
+      const priorityTask = (snap.tasks || []).find((t) => !t.completed && t.overdue)
+        || (snap.tasks || []).find((t) => !t.completed && t.priority === 'high')
+        || (snap.tasks || []).find((t) => !t.completed)
+      const topNotif = snap.notifications?.[0] || null
+
       els.expBody.innerHTML = `
         ${fb}
         <div class="mini-grid">
           <div class="mini-stat" data-jump="tasks" style="cursor:pointer">
-            <div class="mini-stat-val">${ov.tasksRemaining}</div>
-            <div class="mini-stat-lbl">Tasks left${ov.overdueTasks ? ` (${ov.overdueTasks} overdue)` : ''}</div>
+            <div class="mini-stat-top">
+              <div class="mini-stat-val">${ov.tasksRemaining}</div>
+              ${ov.overdueTasks ? `<span class="mini-stat-tag warn">${ov.overdueTasks} overdue</span>` : '<span class="mini-stat-tag">Tasks</span>'}
+            </div>
+            <div class="mini-stat-lbl">Remaining today</div>
           </div>
           <div class="mini-stat" data-jump="habits" style="cursor:pointer">
-            <div class="mini-stat-val">${ov.habitsCompleted}/${ov.habitsTotal}</div>
-            <div class="mini-stat-lbl">Habits done</div>
+            <div class="mini-stat-top">
+              <div class="mini-stat-val">${ov.habitsCompleted}/${ov.habitsTotal}</div>
+              <span class="mini-stat-tag">Habits</span>
+            </div>
+            <div class="mini-stat-lbl">Completed today</div>
           </div>
           <div class="mini-stat" data-jump="focus" style="cursor:pointer">
-            <div class="mini-stat-val">${snap.focus?.todayStudyMinutes ?? 0}m</div>
-            <div class="mini-stat-lbl">Study · ${desktopMin}m focus</div>
+            <div class="mini-stat-top">
+              <div class="mini-stat-val">${snap.focus?.todayStudyMinutes ?? 0}m</div>
+              <span class="mini-stat-tag">${desktopMin}m focus</span>
+            </div>
+            <div class="mini-stat-lbl">Study &amp; focus</div>
           </div>
           <div class="mini-stat" id="today-quick-note" style="cursor:pointer">
-            <div class="mini-stat-val">+ Note</div>
-            <div class="mini-stat-lbl">${snap.notes.length} recent notes</div>
+            <div class="mini-stat-top">
+              <div class="mini-stat-val">${snap.notes.length}</div>
+              <span class="mini-stat-tag">+ New</span>
+            </div>
+            <div class="mini-stat-lbl">Recent notes</div>
           </div>
         </div>
         ${
-          notifs.length
-            ? notifs
-                .map(
-                  (n) => `
-          <div class="compact-row" data-link="${escapeHtml(n.deepLink || '/app/notifications')}">
+          priorityTask
+            ? `
+          <div class="compact-row priority-row" data-jump="tasks">
             <div class="compact-row-main">
-              <div class="compact-row-title">${escapeHtml(n.title)}</div>
-              <div class="compact-row-sub">${escapeHtml(n.message)}</div>
+              <div class="compact-row-title">${priorityTask.overdue ? 'Overdue Priority: ' : 'Next Priority: '}${escapeHtml(priorityTask.title)}</div>
+              <div class="compact-row-sub">${escapeHtml(priorityTask.dueDate || 'Today')} · ${escapeHtml(priorityTask.priority)} priority</div>
             </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No unread reminders</div>'
+            <span class="mini-stat-tag">${priorityTask.overdue ? 'Due' : 'Focus'}</span>
+          </div>`
+            : topNotif
+              ? `
+          <div class="compact-row priority-row" data-link="${escapeHtml(topNotif.deepLink || '/app/notifications')}">
+            <div class="compact-row-main">
+              <div class="compact-row-title">${escapeHtml(topNotif.title)}</div>
+              <div class="compact-row-sub">${escapeHtml(topNotif.message)}</div>
+            </div>
+          </div>`
+              : '<div class="muted-note">All caught up for today</div>'
         }
       `
       els.expBody.querySelectorAll('[data-jump]').forEach((el) => {
@@ -894,10 +940,17 @@
               }
             </div>
             <form class="compact-form" id="t-start-form">
-              <input id="t-goal" class="compact-input" type="number" min="5" max="240" value="25" style="max-width:68px" title="Target minutes" />
+              <input id="t-goal" class="compact-input" type="number" min="5" max="240" value="25" style="max-width:60px" title="Target minutes" />
               <input id="t-topic" class="compact-input" placeholder="Topic (optional)..." />
               <button class="btn-accent" type="submit">Start</button>
             </form>
+            <div class="compact-row">
+              <div class="compact-row-main">
+                <div class="compact-row-title">${state.breakRunning ? `Break: ${fmtMmSs(state.breakSeconds)}` : `Today's Focus: ${snap.focus?.todayStudyMinutes ?? 0}m`}</div>
+                <div class="compact-row-sub">${state.breakRunning ? 'Rest your eyes — timer counting down' : 'Take a 5m break between focus blocks'}</div>
+              </div>
+              <button id="t-break-btn" class="btn-muted" type="button">${state.breakRunning ? 'Stop Break' : '5m Break'}</button>
+            </div>
           `
             : state.focusSubTab === 'monitor'
               ? `
@@ -919,24 +972,25 @@
                 <div class="mini-stat-lbl">Idle time</div>
               </div>
             </div>
-            <div class="compact-row-sub">Active app: ${escapeHtml(df?.lastSampleApp || (df?.isIdle ? 'Idle' : 'Not tracking'))}</div>
+            <div class="compact-row-sub">${state.desktopIntelligenceEnabled === false ? 'Desktop Intelligence has been disabled by your administrator.' : `Active app: ${escapeHtml(df?.lastSampleApp || (df?.isIdle ? 'Idle' : 'Not tracking'))}`}</div>
           `
               : `
+            ${state.desktopIntelligenceEnabled === false ? '<div class="compact-row-sub" style="color:#dc2626;margin-bottom:6px;">Desktop Intelligence has been disabled by your administrator.</div>' : ''}
             <label class="toggle-row">
               <span>Desktop focus monitoring (opt-in)</span>
-              <input id="f-opt-desktop" type="checkbox" ${fset.desktopFocusEnabled ? 'checked' : ''} />
+              <input id="f-opt-desktop" type="checkbox" ${fset.desktopFocusEnabled ? 'checked' : ''} ${state.desktopIntelligenceEnabled === false ? 'disabled' : ''} />
             </label>
             <label class="toggle-row">
               <span>LifeFlow website tracking</span>
-              <input id="f-opt-web" type="checkbox" ${fset.websiteTrackingEnabled ? 'checked' : ''} />
+              <input id="f-opt-web" type="checkbox" ${fset.websiteTrackingEnabled ? 'checked' : ''} ${state.desktopIntelligenceEnabled === false ? 'disabled' : ''} />
             </label>
             <label class="toggle-row">
               <span>Pause all monitoring</span>
-              <input id="f-opt-pause" type="checkbox" ${fset.trackingPaused ? 'checked' : ''} />
+              <input id="f-opt-pause" type="checkbox" ${fset.trackingPaused ? 'checked' : ''} ${state.desktopIntelligenceEnabled === false ? 'disabled' : ''} />
             </label>
             <form class="compact-form" id="f-excl-form">
-              <input id="f-excl-inp" class="compact-input" placeholder="Excluded apps (comma-sep)..." value="${escapeHtml((fset.excludedApps || []).join(', '))}" />
-              <button class="btn-muted" type="submit">Save</button>
+              <input id="f-excl-inp" class="compact-input" placeholder="Excluded apps (comma-sep)..." value="${escapeHtml((fset.excludedApps || []).join(', '))}" ${state.desktopIntelligenceEnabled === false ? 'disabled' : ''} />
+              <button class="btn-muted" type="submit" ${state.desktopIntelligenceEnabled === false ? 'disabled' : ''}>Save</button>
               <button id="f-clear-btn" class="btn-danger" type="button">Clear</button>
             </form>
           `
@@ -968,6 +1022,30 @@
         })
         if (res?.timer) state.timerView = res.timer
         renderPill()
+        renderExpandedBody()
+      })
+      document.getElementById('t-break-btn')?.addEventListener('click', () => {
+        if (state.breakRunning) {
+          state.breakRunning = false
+          state.breakSeconds = 0
+          if (state.breakTimer) clearInterval(state.breakTimer)
+          state.breakTimer = null
+        } else {
+          state.breakRunning = true
+          state.breakSeconds = 300
+          if (state.breakTimer) clearInterval(state.breakTimer)
+          state.breakTimer = setInterval(() => {
+            if (!state.breakRunning) return
+            state.breakSeconds = Math.max(0, state.breakSeconds - 1)
+            if (state.breakSeconds <= 0) {
+              state.breakRunning = false
+              clearInterval(state.breakTimer)
+              state.breakTimer = null
+              showActivity('Break complete — ready to focus', { durationMs: 4000 })
+            }
+            if (state.expanded && state.activePanel === 'focus') renderExpandedBody()
+          }, 1000)
+        }
         renderExpandedBody()
       })
       document.getElementById('t-pause')?.addEventListener('click', async () => {
@@ -1015,10 +1093,18 @@
       const activeSem = semesters.find((s) => s.isActive) || semesters[0]
       const assignments = (ac?.assignments ?? []).filter((a) => a.status !== 'submitted' && a.status !== 'evaluated')
       const exams = ac?.exams ?? []
+      const subjects = ac?.subjects ?? []
+      const studyToday = snap.focus?.todayStudyMinutes ?? 0
+      const df = snap.focus?.dailyFocus
+      const focusMin = df ? Math.round((df.studySeconds + df.productiveSeconds) / 60) : 0
+      const activeMin = df ? Math.round((df.totalActiveSeconds || 0) / 60) : 0
+      const idleMin = df ? Math.round((df.idleSeconds || 0) / 60) : 0
+      const monEnabled = Boolean(snap.focus?.focusSettings?.desktopFocusEnabled) && state.desktopIntelligenceEnabled !== false
 
       els.expBody.innerHTML = `
         ${fb}
         <div class="sub-tabs">
+          <button class="cat-chip ${state.studySubTab === 'analytics' ? 'active' : ''}" data-stab="analytics" type="button">Analytics</button>
           <button class="cat-chip ${state.studySubTab === 'overview' ? 'active' : ''}" data-stab="overview" type="button">Deadlines</button>
           <button class="cat-chip ${state.studySubTab === 'assign' ? 'active' : ''}" data-stab="assign" type="button">+ Assign</button>
           <button class="cat-chip ${state.studySubTab === 'exam' ? 'active' : ''}" data-stab="exam" type="button">+ Exam</button>
@@ -1026,7 +1112,35 @@
           <button class="cat-chip ${state.studySubTab === 'goal' ? 'active' : ''}" data-stab="goal" type="button">Goal</button>
         </div>
         ${
-          state.studySubTab === 'overview'
+          state.studySubTab === 'analytics'
+            ? `
+          <div class="mini-grid">
+            <div class="mini-stat">
+              <div class="mini-stat-top">
+                <div class="mini-stat-val">${studyToday}m</div>
+                <span class="mini-stat-tag">${focusMin}m focus</span>
+              </div>
+              <div class="mini-stat-lbl">Today's study duration</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-top">
+                <div class="mini-stat-val">${subjects.length}</div>
+                <span class="mini-stat-tag">${assignments.length} due</span>
+              </div>
+              <div class="mini-stat-lbl">Subjects &amp; work</div>
+            </div>
+          </div>
+          ${
+            monEnabled
+              ? `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop Activity: ${activeMin}m active · ${idleMin}m idle</div><div class="compact-row-sub">App usage is tracked separately and does not prove studying alone.</div></div></div>`
+              : `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop monitoring is off</div><div class="compact-row-sub">Enable in Focus → Desktop Focus to compare active vs idle time.</div></div></div>`
+          }
+          <div class="compact-form">
+            <button id="study-ai-btn" class="btn-accent" style="flex:1" type="button">✦ AI Study Analysis</button>
+            <button class="btn-muted" data-link="/app/academic" type="button">Open Analytics</button>
+          </div>
+        `
+            : state.studySubTab === 'overview'
             ? assignments.length
               ? assignments
                   .slice(0, 4)
@@ -1079,6 +1193,9 @@
           state.studySubTab = b.getAttribute('data-stab')
           renderExpandedBody()
         }
+      })
+      document.getElementById('study-ai-btn')?.addEventListener('click', () => {
+        void runStudyAnalyst('Analyse my study progress today and this week.', 'weekly')
       })
       els.expBody.querySelectorAll('[data-complete-assign]').forEach((b) => {
         b.onclick = async () => {
@@ -1270,6 +1387,7 @@
     if (!payload) return
     state.snapshot = payload.snapshot
     state.settings = payload.settings
+    state.desktopIntelligenceEnabled = payload.desktopIntelligenceEnabled !== false
     state.timerView = payload.snapshot?.focus?.timer ?? state.timerView
     applyTheme(payload.resolvedTheme || payload.snapshot?.theme || 'light')
     const vis = Array.isArray(payload.settings?.visibleSections)
@@ -1331,7 +1449,13 @@
     if (!payload) return
     state.snapshot = payload.snapshot
     state.settings = payload.settings
+    state.desktopIntelligenceEnabled = payload.desktopIntelligenceEnabled !== false
     state.timerView = payload.snapshot?.focus?.timer ?? null
+    document.querySelectorAll('.qa-btn').forEach((btn) => {
+      const active = btn.getAttribute('data-panel') === state.activePanel
+      btn.classList.toggle('active', active)
+      btn.setAttribute('aria-selected', active ? 'true' : 'false')
+    })
     applyTheme(payload.resolvedTheme || payload.snapshot?.theme || 'light')
     applyMode(Boolean(payload.expanded))
   })

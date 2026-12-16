@@ -54,6 +54,9 @@ import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
 import { publicEnv } from '@/lib/env'
 import { signupSchema } from '@/lib/validations'
+import { checkSignupLimit } from '@/lib/auth/rate-limit'
+import { resolveClientIp } from '@/lib/ip'
+import { recordSecurityEvent } from '@/models/SecurityEvent'
 import User, { generatePublicId } from '@/models/User'
 import { generateVerificationToken } from '@/lib/auth/crypto'
 import { detectSignupSource, recordUserConsent } from '@/lib/legal/consent'
@@ -100,12 +103,32 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // ── 2. Input validation ─────────────────────────────────────────────────────
+  // ── 2. Request size & bot/rate-limit protection ─────────────────────────────
+  const contentLength = Number(req.headers.get('content-length') ?? 0)
+  if (contentLength > 16_384) {
+    return NextResponse.json({ error: 'Request payload too large.' }, { status: 413 })
+  }
+
   let body: unknown
   try {
     body = await req.json()
   } catch {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 })
+  }
+
+  const clientIp = resolveClientIp(req).ip
+  const rawObj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
+  if (
+    (typeof rawObj.website === 'string' && rawObj.website.trim().length > 0) ||
+    (typeof rawObj.company === 'string' && rawObj.company.trim().length > 0)
+  ) {
+    void recordSecurityEvent({
+      eventType: 'signup_abuse',
+      outcome: 'denied',
+      ip: clientIp,
+      metadata: { reason: 'honeypot_triggered' },
+    })
+    return NextResponse.json({ error: 'Unable to process registration.' }, { status: 400 })
   }
 
   const parsed = signupSchema.safeParse(body)
@@ -118,6 +141,20 @@ export async function POST(req: NextRequest) {
 
   const { name, email, password, signupSource } = parsed.data
   const normalizedEmail = email.toLowerCase()
+
+  const signupRate = checkSignupLimit(clientIp, normalizedEmail)
+  if (!signupRate.allowed) {
+    void recordSecurityEvent({
+      eventType: 'rate_limited',
+      outcome: 'denied',
+      ip: clientIp,
+      metadata: { endpoint: '/api/auth/signup' },
+    })
+    return NextResponse.json(
+      { error: 'Too many registration attempts. Please try again later.' },
+      { status: 429 },
+    )
+  }
   const resolvedSource = detectSignupSource(req.headers, signupSource)
 
   await connectDB()

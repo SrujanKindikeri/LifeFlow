@@ -128,6 +128,15 @@ export const DEFAULT_SETTINGS: Omit<IAppSetting, '_id' | 'createdAt' | 'updatedA
     lastChangedBy: null,
   },
   {
+    key: 'desktop_intelligence_enabled',
+    label: 'Desktop Intelligence',
+    description: 'Enable or disable desktop monitoring, analytics and Dynamic Island integration across LifeFlow.',
+    value: 'true',
+    valueType: 'boolean',
+    readOnly: false,
+    lastChangedBy: null,
+  },
+  {
     key: 'app_version',
     label: 'Application Version',
     description: 'The currently running application version, derived from package.json at build time. This is read-only and cannot be changed through the settings form.',

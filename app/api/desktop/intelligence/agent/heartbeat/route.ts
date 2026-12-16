@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { authenticateDesktopAgentRequest } from '@/lib/desktopIntelligenceAuth'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import DesktopRemoteCommand from '@/models/DesktopRemoteCommand'
 
 export const dynamic = 'force-dynamic'
@@ -11,6 +12,39 @@ export async function POST(req: NextRequest) {
   }
 
   const device = authRes.device
+  const now = new Date()
+  const globalEnabled = await isDesktopIntelligenceEnabled()
+
+  if (!globalEnabled) {
+    // Immediately signal connected desktop clients to stop monitoring & clear transient live state
+    device.monitoringState = {
+      ...device.monitoringState,
+      trackingPaused: true,
+      currentApp: null,
+      isIdle: false,
+    }
+    device.systemHealth = null
+    await device.save()
+
+    await DesktopRemoteCommand.updateMany(
+      {
+        userId: device.userId,
+        deviceId: device.deviceId,
+        status: 'pending',
+      },
+      { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } },
+    )
+
+    return NextResponse.json({
+      ok: true,
+      globalEnabled: false,
+      disabledByAdmin: true,
+      message: 'Desktop Intelligence has been disabled by your administrator.',
+      serverTime: now.toISOString(),
+      commands: [],
+    })
+  }
+
   const body = (await req.json().catch(() => ({}))) as {
     agentVersion?: string
     lastSyncAt?: string | null
@@ -19,7 +53,6 @@ export async function POST(req: NextRequest) {
     systemHealth?: Record<string, unknown> | null
   }
 
-  const now = new Date()
   device.lastHeartbeatAt = now
   if (typeof body.agentVersion === 'string' && body.agentVersion.trim()) {
     device.agentVersion = body.agentVersion.trim().slice(0, 32)
@@ -73,6 +106,8 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
+    globalEnabled: true,
+    disabledByAdmin: false,
     serverTime: now.toISOString(),
     commands: outCommands,
   })

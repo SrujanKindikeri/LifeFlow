@@ -4,6 +4,7 @@ import { getTodayYmd } from '@/lib/academic/server'
 import { runCentralAiCompletion } from '@/lib/ai/ai-client'
 import { getAiProviderStatus } from '@/lib/ai/provider'
 import { SmtpProvider } from '@/lib/notifications/smtp.provider'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import AcademicAssignment from '@/models/AcademicAssignment'
 import AcademicExam from '@/models/AcademicExam'
 import AcademicSubject from '@/models/AcademicSubject'
@@ -56,6 +57,9 @@ export async function sendDesktopIntelligenceReportForUser(
   userId: string,
   options: { manual?: boolean; reportDate?: string } = {},
 ): Promise<{ ok: boolean; status?: string; reportDate?: string; smtpMessageId?: string; error?: string }> {
+  if (!(await isDesktopIntelligenceEnabled())) {
+    return { ok: false, status: 'skipped', error: 'Desktop Intelligence has been disabled by your administrator.' }
+  }
   await connectDB()
   const [user, config] = await Promise.all([
     User.findById(userId).select('name email lifeFlowId timezone').lean(),
@@ -277,7 +281,11 @@ export async function runDesktopIntelligenceDailyReports(now = new Date()): Prom
   checked: number
   sent: number
   failed: number
+  skippedReason?: string
 }> {
+  if (!(await isDesktopIntelligenceEnabled())) {
+    return { checked: 0, sent: 0, failed: 0, skippedReason: 'disabled_by_admin' }
+  }
   await connectDB()
   const configs = await DesktopDailyReportConfig.find({ enabled: true }).lean()
   let sent = 0

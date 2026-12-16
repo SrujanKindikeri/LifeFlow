@@ -36,6 +36,10 @@ services:
     user: "1000:1000"
     working_dir: /scripts
     command: ["node", "notification-worker.mjs"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ./scripts:/scripts:ro
     environment:
@@ -64,8 +68,12 @@ services:
       dockerfile: Dockerfile
       target: runner
     ports:
-      # Bind strictly to loopback so external traffic goes through NGINX on 80/443
+      # Bind strictly to loopback so external traffic goes through NGINX on 80/433
       - "127.0.0.1:3000:3000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       # ── Required ─────────────────────────────────────────────────────────────
       MONGODB_URI:       ${MONGODB_URI}
