@@ -2,6 +2,7 @@ import { connectDB } from '@/lib/db'
 import { summarizeStudyAnalytics, type StudySessionLike } from '@/lib/academic/engine'
 import { getTodayYmd } from '@/lib/academic/server'
 import { runCentralAiCompletion } from '@/lib/ai/ai-client'
+import { getUniversalDownloadUrl } from '@/lib/auth/email-templates'
 import { getAiProviderStatus } from '@/lib/ai/provider'
 import { SmtpProvider } from '@/lib/notifications/smtp.provider'
 import { isDesktopIntelligenceEnabled } from '@/lib/settings'
@@ -240,7 +241,10 @@ export async function sendDesktopIntelligenceReportForUser(
       <h2 style="margin:0 0 4px;color:#2563EB;">LifeFlow Desktop Intelligence Report</h2>
       <p style="margin:0 0 16px;font-size:13px;color:#6B7280;">Summary for ${escapeHtml(user.name)} · ${escapeHtml(reportDate)} (${escapeHtml(tz)})</p>
       ${htmlSections.join('')}
-      <p style="margin:24px 0 0;font-size:11px;color:#9CA3AF;">Manage or disable this report in LifeFlow → Settings → Desktop Intelligence.</p>
+      <div style="margin:20px 0 8px;text-align:center;">
+        <a href="${getUniversalDownloadUrl()}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 20px;background:#2563EB;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;border-radius:10px;">Download LifeFlow</a>
+      </div>
+      <p style="margin:16px 0 0;font-size:11px;color:#9CA3AF;">Manage or disable this report in LifeFlow → Settings → Desktop Intelligence.</p>
     </div>
   `
   const text = `LifeFlow Desktop Intelligence Report (${reportDate})\nStudy: ${studyAnalytics.todayMinutes}m\nTasks Completed: ${completedTasks.length}\nOverdue: ${overdueTasks.length}\nHabits: ${completedHabits}/${habits.length}`

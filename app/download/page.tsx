@@ -1,16 +1,20 @@
 import Link from 'next/link'
+import { headers } from 'next/headers'
 import { ArrowLeft } from 'lucide-react'
-import { WindowsDownloadSection } from '@/components/desktop/WindowsDownloadSection'
-import { getLatestDesktopRelease } from '@/lib/desktopRelease'
+import { UniversalDownloadClient } from '@/components/download/UniversalDownloadClient'
+import { detectDownloadPlatform, getLatestUniversalRelease } from '@/lib/desktopRelease'
 
 export const dynamic = 'force-dynamic'
 
 export default async function DownloadPage() {
-  const initialRelease = await getLatestDesktopRelease()
+  const hdrs = await headers()
+  const userAgent = hdrs.get('user-agent')
+  const initialDetected = detectDownloadPlatform(userAgent)
+  const initialRelease = await getLatestUniversalRelease()
 
   return (
     <main className="auth-bg">
-      <div className="w-full max-w-[680px] flex flex-col gap-4 my-auto">
+      <div className="w-full max-w-[700px] flex flex-col gap-4 my-auto">
         <div>
           <Link
             href="/login"
@@ -22,7 +26,10 @@ export default async function DownloadPage() {
           </Link>
         </div>
 
-        <WindowsDownloadSection variant="full" initialRelease={initialRelease} />
+        <UniversalDownloadClient
+          initialRelease={initialRelease}
+          initialDetected={initialDetected}
+        />
       </div>
     </main>
   )

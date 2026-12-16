@@ -18,6 +18,19 @@ const BRAND_NAME    = 'LifeFlow'
 const BRAND_COLOR   = '#2563eb'
 const BRAND_TAGLINE = 'Plan. Focus. Achieve.'
 
+export function getUniversalDownloadUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_APP_URL?.trim() || 'https://lifeflow.app'
+  try {
+    const u = new URL(raw)
+    if (u.protocol === 'https:' || u.protocol === 'http:') {
+      return `${u.origin}/download`
+    }
+  } catch {
+    // fallback
+  }
+  return 'https://lifeflow.app/download'
+}
+
 // ─── Shared shell ─────────────────────────────────────────────────────────────
 
 /**
@@ -158,6 +171,23 @@ function wrapHtml(innerHtml: string): string {
                        border-top:1px solid #edf0f7;
                        background-color:#f9fafb;
                        text-align:center;">
+
+              <!-- Universal Download LifeFlow CTA (no JS, no attachments, works in Gmail/Outlook/Mobile) -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0"
+                     align="center" style="margin:0 auto 16px;">
+                <tr>
+                  <td align="center" bgcolor="#2563eb"
+                      style="border-radius:10px;background-color:#2563eb;">
+                    <a href="${getUniversalDownloadUrl()}" target="_blank" rel="noopener noreferrer"
+                       style="display:inline-block;padding:10px 20px;
+                              font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Helvetica Neue',Arial,sans-serif;
+                              font-size:13px;font-weight:600;color:#ffffff;text-decoration:none;
+                              border-radius:10px;">
+                      Download LifeFlow
+                    </a>
+                  </td>
+                </tr>
+              </table>
 
               <p style="margin:0 0 3px;
                         font-family:-apple-system,BlinkMacSystemFont,
