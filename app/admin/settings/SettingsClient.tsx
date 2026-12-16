@@ -89,8 +89,14 @@ function getKeyMeta(key: string): KeyMeta {
     case 'desktop_intelligence_enabled':
       return {
         icon:         <Laptop size={14} />,
-        impact:       'Disabling Desktop Intelligence immediately stops desktop monitoring, application usage tracking, analytics ingestion, and Dynamic Island remote commands across all users. Historical analytics and user preferences are preserved.',
+        impact:       'Disabling Desktop Intelligence immediately stops desktop activity monitoring, application usage tracking, active/idle time collection, and desktop analytics ingestion across all users. Dynamic Island, Focus timer, Notes, Tasks, Habits, Expenses, and historical data are not affected.',
         confirmTitle: 'Disable Desktop Intelligence?',
+      }
+    case 'dynamic_island_enabled':
+      return {
+        icon:         <Laptop size={14} />,
+        impact:       'Disabling Dynamic Island turns off the Windows Dynamic Island feature globally without affecting Desktop Intelligence monitoring or the main LifeFlow app.',
+        confirmTitle: 'Disable Dynamic Island?',
       }
     case 'app_version':
       return {
@@ -460,7 +466,7 @@ export function SettingsClient({ adminRole }: { adminRole: AdminRole }) {
                         >
                           {s.label}
                         </p>
-                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'notification_scheduler_enabled') && (
+                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'dynamic_island_enabled' || s.key === 'notification_scheduler_enabled') && (
                           <span
                             className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold"
                             style={{
@@ -471,7 +477,7 @@ export function SettingsClient({ adminRole }: { adminRole: AdminRole }) {
                             {currentValue === 'true' ? 'Enabled' : 'Disabled'}
                           </span>
                         )}
-                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'notification_scheduler_enabled') && (
+                        {(s.key === 'desktop_intelligence_enabled' || s.key === 'dynamic_island_enabled' || s.key === 'notification_scheduler_enabled') && (
                           <span
                             className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium"
                             style={{

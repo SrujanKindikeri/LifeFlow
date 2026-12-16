@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { authenticateDesktopAgentRequest } from '@/lib/desktopIntelligenceAuth'
-import { isDesktopIntelligenceEnabled } from '@/lib/settings'
-import DesktopRemoteCommand from '@/models/DesktopRemoteCommand'
+import { isDesktopIntelligenceEnabled, isDynamicIslandEnabled } from '@/lib/settings'
+import DesktopRemoteCommand, { type DesktopRemoteCommandType } from '@/models/DesktopRemoteCommand'
+
+const MONITORING_COMMANDS: DesktopRemoteCommandType[] = [
+  'pause_monitoring',
+  'resume_monitoring',
+  'refresh_analytics',
+]
 
 export const dynamic = 'force-dynamic'
 
@@ -13,37 +19,10 @@ export async function POST(req: NextRequest) {
 
   const device = authRes.device
   const now = new Date()
-  const globalEnabled = await isDesktopIntelligenceEnabled()
-
-  if (!globalEnabled) {
-    // Immediately signal connected desktop clients to stop monitoring & clear transient live state
-    device.monitoringState = {
-      ...device.monitoringState,
-      trackingPaused: true,
-      currentApp: null,
-      isIdle: false,
-    }
-    device.systemHealth = null
-    await device.save()
-
-    await DesktopRemoteCommand.updateMany(
-      {
-        userId: device.userId,
-        deviceId: device.deviceId,
-        status: 'pending',
-      },
-      { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } },
-    )
-
-    return NextResponse.json({
-      ok: true,
-      globalEnabled: false,
-      disabledByAdmin: true,
-      message: 'Desktop Intelligence has been disabled by your administrator.',
-      serverTime: now.toISOString(),
-      commands: [],
-    })
-  }
+  const [desktopIntelligenceEnabled, dynamicIslandEnabled] = await Promise.all([
+    isDesktopIntelligenceEnabled(),
+    isDynamicIslandEnabled(),
+  ])
 
   const body = (await req.json().catch(() => ({}))) as {
     agentVersion?: string
@@ -64,11 +43,34 @@ export async function POST(req: NextRequest) {
   if (body.islandState && typeof body.islandState === 'object') {
     device.islandState = { ...device.islandState, ...body.islandState }
   }
-  if (body.monitoringState && typeof body.monitoringState === 'object') {
-    device.monitoringState = { ...device.monitoringState, ...body.monitoringState }
-  }
-  if (body.systemHealth !== undefined) {
-    device.systemHealth = body.systemHealth as typeof device.systemHealth
+
+  if (!desktopIntelligenceEnabled) {
+    // Only disable desktop monitoring & system health; keep Dynamic Island state & timer active
+    device.monitoringState = {
+      ...device.monitoringState,
+      desktopFocusEnabled: false,
+      trackingPaused: true,
+      currentApp: null,
+      currentCategory: null,
+      isIdle: false,
+    }
+    device.systemHealth = null
+    await DesktopRemoteCommand.updateMany(
+      {
+        userId: device.userId,
+        deviceId: device.deviceId,
+        status: 'pending',
+        commandType: { $in: MONITORING_COMMANDS },
+      },
+      { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } },
+    )
+  } else {
+    if (body.monitoringState && typeof body.monitoringState === 'object') {
+      device.monitoringState = { ...device.monitoringState, ...body.monitoringState }
+    }
+    if (body.systemHealth !== undefined) {
+      device.systemHealth = body.systemHealth as typeof device.systemHealth
+    }
   }
   await device.save()
 
@@ -106,8 +108,10 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    globalEnabled: true,
-    disabledByAdmin: false,
+    globalEnabled: desktopIntelligenceEnabled,
+    desktopIntelligenceEnabled,
+    dynamicIslandEnabled,
+    disabledByAdmin: !desktopIntelligenceEnabled,
     serverTime: now.toISOString(),
     commands: outCommands,
   })

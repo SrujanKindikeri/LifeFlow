@@ -130,7 +130,16 @@ export const DEFAULT_SETTINGS: Omit<IAppSetting, '_id' | 'createdAt' | 'updatedA
   {
     key: 'desktop_intelligence_enabled',
     label: 'Desktop Intelligence',
-    description: 'Enable or disable desktop monitoring, analytics and Dynamic Island integration across LifeFlow.',
+    description: 'Global enable/disable for desktop activity monitoring, application usage tracking, active/idle time collection, and desktop screen analytics. Does not affect Dynamic Island, Notes, Tasks, Habits, Expenses, or Focus timer.',
+    value: 'true',
+    valueType: 'boolean',
+    readOnly: false,
+    lastChangedBy: null,
+  },
+  {
+    key: 'dynamic_island_enabled',
+    label: 'Dynamic Island',
+    description: 'Independent global enable/disable for the Windows Dynamic Island floating mini dashboard.',
     value: 'true',
     valueType: 'boolean',
     readOnly: false,

@@ -84,6 +84,7 @@ export type AuditAction =
   | 'data_exported'
   // Security
   | 'security_event_viewed'
+  | 'security_alert_acknowledged'
   // Support tickets
   | 'ticket_assigned'
   | 'ticket_resolved'
@@ -198,6 +199,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'setting_updated',
         'data_exported',
         'security_event_viewed',
+        'security_alert_acknowledged',
         'admin_profile_updated',
         'admin_password_changed',
         'staff_self_deleted',

@@ -65,19 +65,22 @@ export async function GET(req: NextRequest) {
   }
 }
 
+const MONITORING_COMMANDS = new Set(['pause_monitoring', 'resume_monitoring', 'refresh_analytics'])
+
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireAuth()
-    if (!(await isDesktopIntelligenceEnabled())) {
-      return NextResponse.json(
-        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
-        { status: 403 },
-      )
-    }
     const body = await req.json()
     const parsed = createCommandSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
+    }
+
+    if (MONITORING_COMMANDS.has(parsed.data.commandType) && !(await isDesktopIntelligenceEnabled())) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
+        { status: 403 },
+      )
     }
 
     await connectDB()

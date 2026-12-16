@@ -215,8 +215,22 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     )
     expect(ingestRes.status).toBe(200)
 
-    // Queue a pending remote command while enabled
-    const cmdRes = await commandsPost(
+    // Queue a pending monitoring-only command AND a Dynamic Island command while enabled
+    const monCmdRes = await commandsPost(
+      new NextRequest('http://localhost/api/desktop/intelligence/commands', {
+        method: 'POST',
+        body: JSON.stringify({
+          deviceId: 'win-device-001',
+          commandType: 'resume_monitoring',
+          params: {},
+        }),
+      }),
+    )
+    expect(monCmdRes.status).toBe(201)
+    const monCmdJson = await monCmdRes.json()
+    const queuedMonitoringCmdId = monCmdJson.command.commandId as string
+
+    const islandCmdRes = await commandsPost(
       new NextRequest('http://localhost/api/desktop/intelligence/commands', {
         method: 'POST',
         body: JSON.stringify({
@@ -226,9 +240,9 @@ describe('Admin Global Control for Desktop Intelligence', () => {
         }),
       }),
     )
-    expect(cmdRes.status).toBe(201)
-    const cmdJson = await cmdRes.json()
-    const queuedCommandId = cmdJson.command.commandId as string
+    expect(islandCmdRes.status).toBe(201)
+    const islandCmdJson = await islandCmdRes.json()
+    const queuedIslandCmdId = islandCmdJson.command.commandId as string
 
     // 3. Admin turns Desktop Intelligence OFF
     const disableRes = await adminSettingsPatch(
@@ -249,11 +263,13 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     expect(audit?.metadata?.oldValue).toBe('true')
     expect(audit?.metadata?.newValue).toBe('false')
 
-    // Verify pending command was immediately expired
-    const expiredCmd = await DesktopRemoteCommand.findOne({ commandId: queuedCommandId }).lean()
+    // Verify monitoring-only command was expired, while Dynamic Island command stays pending
+    const expiredCmd = await DesktopRemoteCommand.findOne({ commandId: queuedMonitoringCmdId }).lean()
     expect(expiredCmd?.status).toBe('expired')
+    const activeIslandCmd = await DesktopRemoteCommand.findOne({ commandId: queuedIslandCmdId }).lean()
+    expect(activeIslandCmd?.status).toBe('pending')
 
-    // 4. Connected desktop agent heartbeat receives immediate disable signal
+    // 4. Connected desktop agent heartbeat receives disabled monitoring flag, while still dispatching Island commands
     const hbRes = await heartbeatPost(
       new NextRequest('http://localhost/api/desktop/intelligence/agent/heartbeat', {
         method: 'POST',
@@ -269,9 +285,10 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     )
     expect(hbRes.status).toBe(200)
     const hbJson = await hbRes.json()
-    expect(hbJson.globalEnabled).toBe(false)
+    expect(hbJson.desktopIntelligenceEnabled).toBe(false)
+    expect(hbJson.dynamicIslandEnabled).toBe(true)
     expect(hbJson.disabledByAdmin).toBe(true)
-    expect(hbJson.commands).toEqual([])
+    expect(hbJson.commands.map((c: { commandType: string }) => c.commandType)).toContain('expand_island')
 
     // DesktopFocusMonitor stops sampling & refuses syncToServer when adminDisabled
     const monitor = new DesktopFocusMonitor({
@@ -286,8 +303,8 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     expect(monitor.getDailyState().lastSampleApp).toBeNull()
     monitor.stop()
 
-    // 5. All Desktop Intelligence & Focus write endpoints reject with 403
-    const blockedRegister = await registerPost(
+    // 5. Monitoring-only endpoints reject with 403, while Dynamic Island & Focus timer commands continue working
+    const allowedRegister = await registerPost(
       new NextRequest('http://localhost/api/desktop/intelligence/register', {
         method: 'POST',
         body: JSON.stringify({
@@ -298,7 +315,7 @@ describe('Admin Global Control for Desktop Intelligence', () => {
         }),
       }),
     )
-    expect(blockedRegister.status).toBe(403)
+    expect(allowedRegister.status).toBe(200)
 
     const blockedIngest = await focusPost(
       new NextRequest('http://localhost/api/focus/desktop', {
@@ -323,25 +340,33 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     )
     expect(blockedPrefPatch.status).toBe(403)
 
-    const blockedCmd = await commandsPost(
+    const blockedMonCmd = await commandsPost(
+      new NextRequest('http://localhost/api/desktop/intelligence/commands', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId: 'win-device-001', commandType: 'resume_monitoring', params: {} }),
+      }),
+    )
+    expect(blockedMonCmd.status).toBe(403)
+
+    const allowedIslandCmd = await commandsPost(
       new NextRequest('http://localhost/api/desktop/intelligence/commands', {
         method: 'POST',
         body: JSON.stringify({ deviceId: 'win-device-001', commandType: 'show_island', params: {} }),
       }),
     )
-    expect(blockedCmd.status).toBe(403)
+    expect(allowedIslandCmd.status).toBe(201)
 
-    const blockedAck = await commandAckPost(
+    const allowedAck = await commandAckPost(
       new NextRequest('http://localhost/api/desktop/intelligence/agent/command-ack', {
         method: 'POST',
         headers: {
           'X-LifeFlow-Device-Id': 'win-device-001',
           'X-LifeFlow-Device-Token': deviceToken,
         },
-        body: JSON.stringify({ commandId: queuedCommandId, status: 'completed' }),
+        body: JSON.stringify({ commandId: queuedIslandCmdId, status: 'completed' }),
       }),
     )
-    expect(blockedAck.status).toBe(403)
+    expect(allowedAck.status).toBe(200)
 
     const blockedReportPatch = await reportConfigPatch(
       new NextRequest('http://localhost/api/desktop/intelligence/report-config', {
@@ -363,9 +388,10 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     const diGetRes = await intelligenceGet()
     expect(diGetRes.status).toBe(200)
     const diGetJson = await diGetRes.json()
-    expect(diGetJson.globalEnabled).toBe(false)
+    expect(diGetJson.desktopIntelligenceEnabled).toBe(false)
+    expect(diGetJson.dynamicIslandEnabled).toBe(true)
     expect(diGetJson.disabledMessage).toBe('Desktop Intelligence has been disabled by your administrator.')
-    expect(diGetJson.devices[0].connected).toBe(false)
+    expect(diGetJson.devices[0].connected).toBe(true)
 
     const focusGetRes = await focusGet(new NextRequest('http://localhost/api/focus/desktop?days=30'))
     expect(focusGetRes.status).toBe(200)

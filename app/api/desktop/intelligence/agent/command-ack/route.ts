@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { authenticateDesktopAgentRequest } from '@/lib/desktopIntelligenceAuth'
-import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import DesktopRemoteCommand from '@/models/DesktopRemoteCommand'
 
 const ackSchema = z.object({
@@ -15,12 +14,6 @@ export async function POST(req: NextRequest) {
   const authRes = await authenticateDesktopAgentRequest(req)
   if (!authRes.ok) {
     return NextResponse.json({ error: authRes.error }, { status: authRes.status })
-  }
-  if (!(await isDesktopIntelligenceEnabled())) {
-    return NextResponse.json(
-      { error: 'Desktop Intelligence has been disabled by your administrator.', code: 'FEATURE_DISABLED' },
-      { status: 403 },
-    )
   }
 
   const body = await req.json()

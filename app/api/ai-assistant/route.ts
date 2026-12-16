@@ -73,7 +73,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const ip = resolveClientIp(req).ip
     const rate = checkAiAssistantLimit(ip, auth.userId)
     if (!rate.allowed) {
-      void recordSecurityEvent({
+      await recordSecurityEvent({
         userId: auth.userId,
         publicId: auth.lifeFlowId,
         eventType: 'rate_limited',
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const ip = resolveClientIp(req).ip
     const rate = checkAiAssistantLimit(ip, auth.userId)
     if (!rate.allowed) {
-      void recordSecurityEvent({
+      await recordSecurityEvent({
         userId: auth.userId,
         publicId: auth.lifeFlowId,
         eventType: 'rate_limited',
@@ -172,7 +172,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           body.question,
         )
       ) {
-        void recordSecurityEvent({
+        await recordSecurityEvent({
           userId: auth.userId,
           publicId: auth.lifeFlowId,
           eventType: 'ai_abuse',

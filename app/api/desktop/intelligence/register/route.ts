@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { DEVICE_TOKEN_TTL_MS, hashDeviceToken } from '@/lib/desktopIntelligenceAuth'
-import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import { requireAuth } from '@/lib/session'
 import DesktopAgentDevice from '@/models/DesktopAgentDevice'
 
@@ -18,15 +17,6 @@ const registerSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const auth = await requireAuth()
-    if (!(await isDesktopIntelligenceEnabled())) {
-      return NextResponse.json(
-        {
-          error: 'Desktop Intelligence has been disabled by your administrator.',
-          code: 'FEATURE_DISABLED',
-        },
-        { status: 403 },
-      )
-    }
     const body = await req.json()
     const parsed = registerSchema.safeParse(body)
     if (!parsed.success) {

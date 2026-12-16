@@ -130,7 +130,11 @@ export function DesktopIntelligenceClient() {
       const res = await fetch('/api/desktop/intelligence', { cache: 'no-store' })
       if (!res.ok) return
       const json = await res.json()
-      setGlobalEnabled(json.globalEnabled !== false)
+      setGlobalEnabled(
+        typeof json.desktopIntelligenceEnabled === 'boolean'
+          ? json.desktopIntelligenceEnabled
+          : json.globalEnabled !== false,
+      )
       const devs: DeviceInfo[] = json.devices ?? []
       setDevices(devs)
       setSelectedDeviceId((prev) =>
@@ -151,11 +155,13 @@ export function DesktopIntelligenceClient() {
   }, [load])
 
   const activeDevice = devices.find((d) => d.deviceId === selectedDeviceId) || devices[0] || null
-  const isOnline = globalEnabled && Boolean(activeDevice?.connected && !activeDevice?.revoked)
+  const isOnline = Boolean(activeDevice?.connected && !activeDevice?.revoked)
+
+  const MONITORING_ONLY_COMMANDS = new Set(['pause_monitoring', 'resume_monitoring', 'refresh_analytics'])
 
   async function sendCommand(commandType: string, params: Record<string, unknown> = {}) {
     if (!activeDevice) return
-    if (!globalEnabled) {
+    if (!globalEnabled && MONITORING_ONLY_COMMANDS.has(commandType)) {
       toastError('Desktop Intelligence has been disabled by your administrator.')
       return
     }
@@ -288,7 +294,7 @@ export function DesktopIntelligenceClient() {
               Desktop Intelligence has been disabled by your administrator.
             </p>
             <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Desktop monitoring, application usage collection, and remote Dynamic Island controls are currently paused across LifeFlow. Your saved preferences and historical analytics remain intact and will be available again if your administrator re-enables the feature.
+              Desktop activity monitoring, application usage tracking, active/idle time collection, and desktop analytics ingestion are currently disabled. Dynamic Island, Notes, Tasks, Habits, Expenses, Focus timer, and historical records continue working normally.
             </p>
           </div>
         </div>

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { isDeviceOnline } from '@/lib/desktopIntelligenceAuth'
-import { isDesktopIntelligenceEnabled } from '@/lib/settings'
+import { isDesktopIntelligenceEnabled, isDynamicIslandEnabled } from '@/lib/settings'
 import { requireAuth } from '@/lib/session'
 import DesktopAgentDevice from '@/models/DesktopAgentDevice'
 import DesktopDailyReportConfig from '@/models/DesktopDailyReportConfig'
@@ -23,8 +23,9 @@ export async function GET() {
       { $set: { status: 'expired' } },
     )
 
-    const [globalEnabled, devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
+    const [desktopIntelligenceEnabled, dynamicIslandEnabled, devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
       isDesktopIntelligenceEnabled(),
+      isDynamicIslandEnabled(),
       DesktopAgentDevice.find({ userId: auth.userId }).sort({ lastHeartbeatAt: -1 }).lean(),
       DesktopRemoteCommand.find({ userId: auth.userId }).sort({ createdAt: -1 }).limit(20).lean(),
       DesktopDailyReportConfig.findOne({ userId: auth.userId }).lean(),
@@ -33,8 +34,10 @@ export async function GET() {
     ])
 
     return NextResponse.json({
-      globalEnabled,
-      disabledMessage: globalEnabled
+      globalEnabled: desktopIntelligenceEnabled,
+      desktopIntelligenceEnabled,
+      dynamicIslandEnabled,
+      disabledMessage: desktopIntelligenceEnabled
         ? null
         : 'Desktop Intelligence has been disabled by your administrator.',
       devices: devices.map((d) => ({
@@ -43,19 +46,21 @@ export async function GET() {
         platform: d.platform,
         agentVersion: d.agentVersion,
         revoked: Boolean(d.revoked),
-        connected: globalEnabled ? isDeviceOnline(d) : false,
+        connected: isDeviceOnline(d),
         lastHeartbeatAt: d.lastHeartbeatAt ? d.lastHeartbeatAt.toISOString() : null,
         lastSyncAt: d.lastSyncAt ? d.lastSyncAt.toISOString() : null,
         islandState: d.islandState,
-        monitoringState: globalEnabled
+        monitoringState: desktopIntelligenceEnabled
           ? d.monitoringState
           : {
               ...d.monitoringState,
+              desktopFocusEnabled: false,
               trackingPaused: true,
               currentApp: null,
+              currentCategory: null,
               isIdle: false,
             },
-        systemHealth: globalEnabled ? d.systemHealth ?? null : null,
+        systemHealth: desktopIntelligenceEnabled ? d.systemHealth ?? null : null,
       })),
       recentCommands: recentCommands.map((c) => ({
         commandId: c.commandId,

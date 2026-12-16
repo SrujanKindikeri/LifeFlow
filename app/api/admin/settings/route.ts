@@ -176,10 +176,13 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     // the new value on the very next request rather than waiting for the 30-second TTL.
     invalidateSettingsCache()
 
-    // When Desktop Intelligence is turned OFF, immediately expire any pending remote commands
+    // When Desktop Intelligence is turned OFF, immediately expire pending monitoring-only commands
     if (key === 'desktop_intelligence_enabled' && setting.value === 'false') {
       await DesktopRemoteCommand.updateMany(
-        { status: 'pending' },
+        {
+          status: 'pending',
+          commandType: { $in: ['pause_monitoring', 'resume_monitoring', 'refresh_analytics'] },
+        },
         { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } }
       )
     }

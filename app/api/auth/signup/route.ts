@@ -122,7 +122,7 @@ export async function POST(req: NextRequest) {
     (typeof rawObj.website === 'string' && rawObj.website.trim().length > 0) ||
     (typeof rawObj.company === 'string' && rawObj.company.trim().length > 0)
   ) {
-    void recordSecurityEvent({
+    await recordSecurityEvent({
       eventType: 'signup_abuse',
       outcome: 'denied',
       ip: clientIp,
@@ -144,7 +144,7 @@ export async function POST(req: NextRequest) {
 
   const signupRate = checkSignupLimit(clientIp, normalizedEmail)
   if (!signupRate.allowed) {
-    void recordSecurityEvent({
+    await recordSecurityEvent({
       eventType: 'rate_limited',
       outcome: 'denied',
       ip: clientIp,

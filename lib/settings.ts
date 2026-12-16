@@ -58,6 +58,7 @@ export interface AppSettings {
   max_users:                      number   // 0 = unlimited
   notification_scheduler_enabled: boolean
   desktop_intelligence_enabled:   boolean
+  dynamic_island_enabled:         boolean
   app_version:                    string
   /** ISO string of when the settings were last updated in DB, or null */
   _lastUpdatedAt:                 string | null
@@ -73,6 +74,7 @@ const SAFE_DEFAULTS: AppSettings = {
   max_users:                      0,
   notification_scheduler_enabled: false,  // fail safe
   desktop_intelligence_enabled:   false,  // fail safe
+  dynamic_island_enabled:         true,
   app_version:                    process.env.npm_package_version ?? '0.1.0',
   _lastUpdatedAt:                 null,
   _lastChangedBy:                 null,
@@ -123,6 +125,7 @@ async function fetchFromDB(): Promise<AppSettings> {
         'max_users',
         'notification_scheduler_enabled',
         'desktop_intelligence_enabled',
+        'dynamic_island_enabled',
         'app_version',
       ],
     },
@@ -166,6 +169,7 @@ async function fetchFromDB(): Promise<AppSettings> {
     max_users:                      int ('max_users',                      0),
     notification_scheduler_enabled: bool('notification_scheduler_enabled', true),   // DB default is true
     desktop_intelligence_enabled:   bool('desktop_intelligence_enabled',   true),   // DB default is true
+    dynamic_island_enabled:         bool('dynamic_island_enabled',         true),   // DB default is true
     app_version:                    str ('app_version',                    SAFE_DEFAULTS.app_version),
     _lastUpdatedAt:                 latestUpdatedAt?.toISOString() ?? null,
     _lastChangedBy:                 latestChangedBy,
@@ -261,6 +265,12 @@ export async function isNotificationSchedulerEnabled(): Promise<boolean> {
 export async function isDesktopIntelligenceEnabled(): Promise<boolean> {
   const s = await getAppSettings()
   return s.desktop_intelligence_enabled
+}
+
+/** Is Dynamic Island globally enabled by admins? */
+export async function isDynamicIslandEnabled(): Promise<boolean> {
+  const s = await getAppSettings()
+  return s.dynamic_island_enabled
 }
 
 /**

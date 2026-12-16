@@ -298,21 +298,22 @@ export class DesktopAgentClient {
       this.backoffMs = 5_000
       const data = (await res.json()) as {
         globalEnabled?: boolean
+        desktopIntelligenceEnabled?: boolean
         disabledByAdmin?: boolean
         commands?: AgentRemoteCommand[]
       }
 
-      if (data.globalEnabled === false || data.disabledByAdmin === true) {
-        this.globalEnabled = false
-        this.cachedHealth = null
-        this.callbacks.onGlobalEnabledChange?.(false)
-        this.scheduleNextHeartbeat(15_000)
-        return
-      }
+      const nextMonitoringEnabled =
+        typeof data.desktopIntelligenceEnabled === 'boolean'
+          ? data.desktopIntelligenceEnabled
+          : data.globalEnabled !== false && data.disabledByAdmin !== true
 
-      if (data.globalEnabled === true && !this.globalEnabled) {
-        this.globalEnabled = true
-        this.callbacks.onGlobalEnabledChange?.(true)
+      if (!nextMonitoringEnabled) {
+        this.cachedHealth = null
+      }
+      if (nextMonitoringEnabled !== this.globalEnabled) {
+        this.globalEnabled = nextMonitoringEnabled
+        this.callbacks.onGlobalEnabledChange?.(nextMonitoringEnabled)
       }
 
       const commands = Array.isArray(data.commands) ? data.commands : []

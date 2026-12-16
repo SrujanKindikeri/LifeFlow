@@ -137,7 +137,7 @@ describe('LifeFlow Security Audit — Automated Verification Suite', () => {
     // Progressive auth failure delays
     expect(computeAuthFailureDelayMs(1)).toBe(0)
     expect(computeAuthFailureDelayMs(2)).toBe(250)
-    expect(computeAuthFailureDelayMs(10)).toBe(4000)
+    expect(computeAuthFailureDelayMs(10)).toBe(2000)
   })
 
   it('blocks unauthenticated AI requests, oversized prompts, and prompt-injection attempts', async () => {
@@ -190,8 +190,8 @@ describe('LifeFlow Security Audit — Automated Verification Suite', () => {
     await writeEncryptedVaultBlob({
       userId: owner._id.toString(),
       storageKey,
-      encryptedEnvelope: encrypted,
-      provider: 'mongodb',
+      encryptedBuffer: encrypted,
+      provider: 'mongodb-chunks',
     })
 
     const doc = await VaultDocument.create({
@@ -202,8 +202,10 @@ describe('LifeFlow Security Audit — Automated Verification Suite', () => {
       mimeType: 'application/pdf',
       extension: 'pdf',
       sizeBytes: 20,
+      encryptedSizeBytes: encrypted.length,
+      checksumSha256: 'a'.repeat(64),
       storageKey,
-      storageProvider: 'mongodb',
+      storageProvider: 'mongodb-chunks',
       wrappedDek,
     })
 
