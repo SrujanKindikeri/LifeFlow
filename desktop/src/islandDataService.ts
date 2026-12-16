@@ -6,7 +6,9 @@ import {
 } from './calendarEngine'
 import type { DesktopConnectionManager } from './connectionManager'
 import { extractSetCookieList, mergeCookieStrings } from './cookieUtils'
+import type { DailyFocusState, DesktopFocusMonitor, FocusMonitorSettings } from './focusMonitor'
 import type { DesktopSqliteStore, DesktopSessionRecord } from './sqliteStore'
+import type { StudyTimerManager, StudyTimerPublicView } from './studyTimerManager'
 import type { DesktopSyncState, DesktopSyncWorker } from './syncWorker'
 
 export interface IslandSnapshot {
@@ -44,6 +46,8 @@ export interface IslandSnapshot {
     icon: string
     completedToday: boolean
     streak: number
+    weeklyCompleted: number
+    reminderEnabled: boolean
     preferredTime: string | null
   }>
   events: Array<{
@@ -69,6 +73,8 @@ export interface IslandSnapshot {
     _id: string
     title: string
     content: string
+    noteType: 'plain' | 'checklist'
+    checklist: Array<{ id: string; text: string; checked: boolean }>
     pinned: boolean
     updatedAt: string
   }>
@@ -80,6 +86,12 @@ export interface IslandSnapshot {
     deepLink: string | null
     createdAt: string
   }>
+  focus: {
+    timer: StudyTimerPublicView | null
+    dailyFocus: DailyFocusState | null
+    focusSettings: FocusMonitorSettings | null
+    todayStudyMinutes: number
+  }
 }
 
 export interface IslandAiRequest {
@@ -101,12 +113,16 @@ export interface IslandActionResult {
 }
 
 export type IslandQuickAction =
-  | { type: 'createNote'; title: string; content?: string }
+  | { type: 'createNote'; title: string; content?: string; noteType?: 'plain' | 'checklist'; checklist?: Array<{ id: string; text: string; checked: boolean }> }
+  | { type: 'updateNote'; id: string; title?: string; content?: string; pinned?: boolean; noteType?: 'plain' | 'checklist'; checklist?: Array<{ id: string; text: string; checked: boolean }> }
   | { type: 'searchNotes'; query: string }
   | { type: 'createTask'; title: string; dueDate?: string; priority?: 'low' | 'medium' | 'high' }
   | { type: 'toggleTask'; id: string; completed: boolean }
+  | { type: 'updateTask'; id: string; title?: string; dueDate?: string; priority?: 'low' | 'medium' | 'high' }
+  | { type: 'deleteTask'; id: string }
   | { type: 'createHabit'; name: string; frequency?: 'daily' | 'weekly'; preferredTime?: string }
   | { type: 'completeHabit'; habitId: string; date?: string }
+  | { type: 'undoHabit'; habitId: string; date?: string }
   | { type: 'addExpense'; amount: number; category: string; description?: string; date?: string }
   | { type: 'createEvent'; title: string; date: string; startTime?: string; endTime?: string }
   | { type: 'createProject'; title: string; description?: string; dueDate?: string }
@@ -116,6 +132,8 @@ export class IslandDataService {
   private readonly store: DesktopSqliteStore
   private readonly syncWorker: DesktopSyncWorker
   private readonly connectionManager?: DesktopConnectionManager
+  private readonly focusMonitor?: DesktopFocusMonitor
+  private readonly studyTimer?: StudyTimerManager
   private readonly fetchImpl: typeof fetch
   private remoteOrigin: string
 
@@ -124,12 +142,16 @@ export class IslandDataService {
     syncWorker: DesktopSyncWorker
     remoteOrigin: string
     connectionManager?: DesktopConnectionManager
+    focusMonitor?: DesktopFocusMonitor
+    studyTimer?: StudyTimerManager
     fetchImpl?: typeof fetch
   }) {
     this.store = params.store
     this.syncWorker = params.syncWorker
     this.remoteOrigin = params.remoteOrigin.replace(/\/$/, '')
     this.connectionManager = params.connectionManager
+    this.focusMonitor = params.focusMonitor
+    this.studyTimer = params.studyTimer
     this.fetchImpl = params.fetchImpl ?? fetch
   }
 
@@ -208,6 +230,12 @@ export class IslandDataService {
         projects: [],
         notes: [],
         notifications: [],
+        focus: {
+          timer: this.studyTimer ? this.studyTimer.getPublicView() : null,
+          dailyFocus: this.focusMonitor ? this.focusMonitor.getDailyState() : null,
+          focusSettings: this.focusMonitor ? this.focusMonitor.getSettings() : null,
+          todayStudyMinutes: 0,
+        },
       }
     }
 
@@ -245,19 +273,29 @@ export class IslandDataService {
     const overdueTasksCount = activeTasks.filter((t) => t.overdue).length
 
     // Habits
+    const weekAgoYmd = addDaysYmd(todayYmd, -6)
     const rawHabits = this.store.listEntities(userId, 'habit').filter((h) => !h.paused)
+    const allHabitLogs = this.store.listEntities(userId, 'habitLog')
     const completedHabitIds = new Set(
-      this.store
-        .listEntities(userId, 'habitLog')
+      allHabitLogs
         .filter((l) => l.date === todayYmd && (l.completed || l.status === 'completed'))
         .map((l) => String(l.habitId)),
     )
+    const weeklyLogsByHabit = new Map<string, number>()
+    for (const l of allHabitLogs) {
+      if (l.date >= weekAgoYmd && l.date <= todayYmd && (l.completed || l.status === 'completed')) {
+        const hid = String(l.habitId)
+        weeklyLogsByHabit.set(hid, (weeklyLogsByHabit.get(hid) ?? 0) + 1)
+      }
+    }
     const habits = rawHabits.map((h) => ({
       _id: String(h._id),
       name: hideSensitivePreviews ? 'Protected habit' : String(h.name ?? 'Habit'),
       icon: String(h.icon ?? '⭐'),
       completedToday: completedHabitIds.has(String(h._id)),
       streak: Number(h.currentStreak ?? h.streak ?? 0),
+      weeklyCompleted: weeklyLogsByHabit.get(String(h._id)) ?? 0,
+      reminderEnabled: Boolean(h.reminderEnabled),
       preferredTime: typeof h.preferredTime === 'string' ? h.preferredTime : null,
     }))
     const habitsCompleted = habits.filter((h) => h.completedToday).length
@@ -319,7 +357,15 @@ export class IslandDataService {
     const notes = rawNotes.slice(0, 15).map((n) => ({
       _id: String(n._id),
       title: hideSensitivePreviews ? 'Protected note' : String(n.title ?? 'Untitled'),
-      content: hideSensitivePreviews ? '' : String(n.content ?? '').slice(0, 180),
+      content: hideSensitivePreviews ? '' : String(n.content ?? '').slice(0, 400),
+      noteType: (n.noteType === 'checklist' ? 'checklist' : 'plain') as 'plain' | 'checklist',
+      checklist: hideSensitivePreviews || !Array.isArray(n.checklist)
+        ? []
+        : n.checklist.map((c: { id?: string; text?: string; checked?: boolean }) => ({
+            id: String(c.id ?? ''),
+            text: String(c.text ?? ''),
+            checked: Boolean(c.checked),
+          })),
       pinned: Boolean(n.pinned),
       updatedAt: String(n.updatedAt ?? ''),
     }))
@@ -345,6 +391,11 @@ export class IslandDataService {
     const rawTheme = appPrefs?.theme
     const theme: 'light' | 'dark' | 'system' =
       rawTheme === 'dark' || rawTheme === 'system' || rawTheme === 'light' ? rawTheme : 'light'
+
+    const studySessions = this.store.listEntities(userId, 'studySession')
+    const todayStudyMinutes = studySessions
+      .filter((s) => s.date === todayYmd)
+      .reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0)
 
     return {
       authenticated: true,
@@ -372,7 +423,193 @@ export class IslandDataService {
       projects,
       notes,
       notifications,
+      focus: {
+        timer: this.studyTimer ? this.studyTimer.getPublicView() : null,
+        dailyFocus: this.focusMonitor ? this.focusMonitor.getDailyState() : null,
+        focusSettings: this.focusMonitor ? this.focusMonitor.getSettings() : null,
+        todayStudyMinutes,
+      },
     }
+  }
+
+  async getAcademicContext(): Promise<Record<string, unknown>> {
+    const session = this.getSession()
+    if (!session) return { ok: false, error: 'Sign in required.' }
+    try {
+      const [foundRes, assignRes, examRes] = await Promise.all([
+        this.authedFetch(session, '/api/academic/foundation'),
+        this.authedFetch(session, '/api/academic/assignments'),
+        this.authedFetch(session, '/api/academic/exams'),
+      ])
+      return {
+        ok: true,
+        semesters: foundRes.json.semesters ?? [],
+        subjects: foundRes.json.subjects ?? [],
+        assignments: assignRes.json.items ?? [],
+        exams: examRes.json.exams ?? [],
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load academic data.',
+      }
+    }
+  }
+
+  async executeAcademicAction(action: Record<string, unknown>): Promise<IslandActionResult> {
+    const session = this.getSession()
+    if (!session) return { ok: false, message: 'Sign in required.' }
+
+    try {
+      const kind = String(action.type || '')
+      if (kind === 'addSubject') {
+        const { res, json } = await this.authedFetch(session, '/api/academic/foundation', {
+          method: 'POST',
+          body: JSON.stringify({
+            entity: 'subject',
+            data: {
+              semesterId: action.semesterId,
+              name: String(action.name || '').trim(),
+              code: String(action.code || '').trim().toUpperCase(),
+              credits: Number(action.credits) || 3,
+            },
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to add subject.') }
+        return { ok: true, message: `Subject "${action.name}" added.`, data: json.subject }
+      }
+
+      if (kind === 'addAssignment') {
+        const { res, json } = await this.authedFetch(session, '/api/academic/assignments', {
+          method: 'POST',
+          body: JSON.stringify({
+            semesterId: action.semesterId,
+            subjectId: action.subjectId || undefined,
+            title: String(action.title || '').trim(),
+            dueDate: action.dueDate || undefined,
+            kind: action.kind === 'project' ? 'project' : 'assignment',
+            priority: action.priority || 'medium',
+            syncToTasks: true,
+            syncToCalendar: Boolean(action.dueDate),
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to add assignment.') }
+        void this.syncWorker.syncNow(session.sid)
+        return { ok: true, message: `Assignment "${action.title}" added.`, data: json.item }
+      }
+
+      if (kind === 'completeAssignment') {
+        const { res, json } = await this.authedFetch(session, '/api/academic/assignments', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            id: action.id,
+            data: { status: 'submitted', progressPercent: 100 },
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to update assignment.') }
+        return { ok: true, message: 'Assignment marked submitted.' }
+      }
+
+      if (kind === 'addExam') {
+        const { res, json } = await this.authedFetch(session, '/api/academic/exams', {
+          method: 'POST',
+          body: JSON.stringify({
+            semesterId: action.semesterId,
+            subjectId: action.subjectId || undefined,
+            examName: String(action.examName || '').trim(),
+            examType: action.examType || 'midterm',
+            date: String(action.date || ''),
+            maxMarks: Number(action.maxMarks) || 100,
+            syncToCalendar: true,
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to add exam.') }
+        void this.syncWorker.syncNow(session.sid)
+        return { ok: true, message: `Exam "${action.examName}" scheduled.`, data: json.exam }
+      }
+
+      if (kind === 'updateExamMarks') {
+        const { res, json } = await this.authedFetch(session, '/api/academic/exams', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            id: action.id,
+            data: {
+              marksObtained: Number(action.marksObtained),
+              ...(action.maxMarks ? { maxMarks: Number(action.maxMarks) } : {}),
+            },
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to update marks.') }
+        return { ok: true, message: 'Exam marks updated.' }
+      }
+
+      if (kind === 'updateStudyGoal') {
+        const { res, json } = await this.authedFetch(session, '/api/focus/desktop', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            dailyStudyGoalMinutes: Number(action.dailyStudyGoalMinutes),
+          }),
+        })
+        if (!res.ok) return { ok: false, message: String(json.error ?? 'Failed to update study goal.') }
+        return { ok: true, message: `Daily study goal set to ${action.dailyStudyGoalMinutes}m.` }
+      }
+
+      return { ok: false, message: 'Unsupported academic action.' }
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Academic action failed.' }
+    }
+  }
+
+  async runStudyAnalyst(payload: {
+    question?: string
+    period?: 'daily' | 'weekly' | 'monthly'
+  }): Promise<Record<string, unknown>> {
+    const session = this.getSession()
+    if (!session) return { ok: false, error: 'Sign in required.' }
+    try {
+      const { res, json } = await this.authedFetch(session, '/api/academic/study/analyst', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        return { ok: false, error: String(json.error ?? `Study Analyst failed (${res.status})`) }
+      }
+      return { ok: true, ...json }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach Study Analyst.' }
+    }
+  }
+
+  async updateFocusSettings(patch: Partial<FocusMonitorSettings>): Promise<FocusMonitorSettings | null> {
+    if (!this.focusMonitor) return null
+    const updated = this.focusMonitor.saveSettings(patch)
+    const session = this.getSession()
+    if (session) {
+      void this.authedFetch(session, '/api/focus/desktop', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          desktopFocusEnabled: updated.desktopFocusEnabled,
+          websiteTrackingEnabled: updated.websiteTrackingEnabled,
+          studyTrackingPaused: updated.trackingPaused,
+          excludedApps: updated.excludedApps,
+        }),
+      }).catch(() => {})
+    }
+    return updated
+  }
+
+  async clearFocusHistory(): Promise<{ ok: boolean; message: string }> {
+    this.focusMonitor?.clearHistoryLocally()
+    const session = this.getSession()
+    if (session) {
+      try {
+        const { res } = await this.authedFetch(session, '/api/focus/desktop', { method: 'DELETE' })
+        if (!res.ok) return { ok: false, message: 'Cleared locally, but server clear failed.' }
+      } catch {
+        return { ok: false, message: 'Cleared locally (offline).' }
+      }
+    }
+    return { ok: true, message: 'Focus tracking history cleared.' }
   }
 
   async sendAiCommand(payload: IslandAiRequest): Promise<Record<string, unknown>> {
@@ -456,7 +693,12 @@ export class IslandDataService {
         case 'createNote': {
           const title = action.title.trim()
           if (!title) return { ok: false, message: 'Note title is required.' }
-          const body = { title, content: (action.content ?? '').trim() || ' ' }
+          const body = {
+            title,
+            content: (action.content ?? '').trim() || ' ',
+            ...(action.noteType ? { noteType: action.noteType } : {}),
+            ...(action.checklist ? { checklist: action.checklist } : {}),
+          }
           try {
             const { res, json } = await this.authedFetch(session, '/api/notes', {
               method: 'POST',
@@ -481,6 +723,25 @@ export class IslandDataService {
             })
             return { ok: true, message: `Note "${title}" saved offline (will sync).`, data: record, offlineQueued: true }
           }
+        }
+
+        case 'updateNote': {
+          const body: Record<string, unknown> = {}
+          if (action.title !== undefined) body.title = action.title.trim()
+          if (action.content !== undefined) body.content = action.content
+          if (action.pinned !== undefined) body.pinned = action.pinned
+          if (action.noteType !== undefined) body.noteType = action.noteType
+          if (action.checklist !== undefined) body.checklist = action.checklist
+          const { res, json } = await this.authedFetch(
+            session,
+            `/api/notes/${encodeURIComponent(action.id)}`,
+            { method: 'PATCH', body: JSON.stringify(body) },
+          )
+          if (res.ok) {
+            void this.syncWorker.syncNow(session.sid)
+            return { ok: true, message: 'Note saved.', data: json.note ?? json }
+          }
+          return { ok: false, message: String(json.error ?? 'Failed to save note.') }
         }
 
         case 'createTask': {
@@ -533,6 +794,36 @@ export class IslandDataService {
           return { ok: false, message: String(json.error ?? 'Failed to update task.') }
         }
 
+        case 'updateTask': {
+          const body: Record<string, unknown> = {}
+          if (action.title !== undefined) body.title = action.title.trim()
+          if (action.dueDate !== undefined) body.dueDate = action.dueDate || null
+          if (action.priority !== undefined) body.priority = action.priority
+          const { res, json } = await this.authedFetch(
+            session,
+            `/api/tasks/${encodeURIComponent(action.id)}`,
+            { method: 'PATCH', body: JSON.stringify(body) },
+          )
+          if (res.ok) {
+            void this.syncWorker.syncNow(session.sid)
+            return { ok: true, message: 'Task updated.' }
+          }
+          return { ok: false, message: String(json.error ?? 'Failed to update task.') }
+        }
+
+        case 'deleteTask': {
+          const { res, json } = await this.authedFetch(
+            session,
+            `/api/tasks/${encodeURIComponent(action.id)}`,
+            { method: 'DELETE' },
+          )
+          if (res.ok) {
+            void this.syncWorker.syncNow(session.sid)
+            return { ok: true, message: 'Task deleted.' }
+          }
+          return { ok: false, message: String(json.error ?? 'Failed to delete task.') }
+        }
+
         case 'createHabit': {
           const name = action.name.trim()
           if (!name) return { ok: false, message: 'Habit name is required.' }
@@ -568,6 +859,23 @@ export class IslandDataService {
             return { ok: true, message: 'Habit marked complete!' }
           }
           return { ok: false, message: String(json.error ?? 'Failed to log habit.') }
+        }
+
+        case 'undoHabit': {
+          const { res, json } = await this.authedFetch(session, '/api/habits/log', {
+            method: 'POST',
+            body: JSON.stringify({
+              habitId: action.habitId,
+              completed: false,
+              date: action.date || todayYmd,
+              timezone: tz,
+            }),
+          })
+          if (res.ok) {
+            void this.syncWorker.syncNow(session.sid)
+            return { ok: true, message: 'Habit completion undone.' }
+          }
+          return { ok: false, message: String(json.error ?? 'Failed to undo habit.') }
         }
 
         case 'addExpense': {

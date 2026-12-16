@@ -355,7 +355,7 @@ export function AcademicVerificationReviewClient({ reviewId }: { reviewId: strin
           mode: reuploadMode,
           reason: reuploadReason.trim(),
           selectedDocKeys: reuploadSelectedKeys,
-          idempotencyKey: `reupload:${data.student._id}:${Date.now()}`,
+          idempotencyKey: `reupload:${data.student._id}:${new Date().toISOString()}`,
         }),
       })
       const json = await res.json()

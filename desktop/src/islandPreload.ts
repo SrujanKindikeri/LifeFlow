@@ -5,6 +5,7 @@ const VALID_LISTEN_CHANNELS = new Set([
   'island:notification-push',
   'island:shortcut-action',
   'island:mode-changed',
+  'island:timer-tick',
 ])
 
 function subscribe(channel: string, callback: (payload: unknown) => void): () => void {
@@ -43,8 +44,19 @@ contextBridge.exposeInMainWorld('lifeflowIsland', {
   updateSettings: (patch: Record<string, unknown>) =>
     ipcRenderer.invoke('island:update-settings', patch),
   syncNow: () => ipcRenderer.invoke('island:sync-now'),
+  timerAction: (action: Record<string, unknown>) =>
+    ipcRenderer.invoke('island:timer-action', action),
+  getAcademicContext: () => ipcRenderer.invoke('island:academic-context'),
+  academicAction: (action: Record<string, unknown>) =>
+    ipcRenderer.invoke('island:academic-action', action),
+  runStudyAnalyst: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('island:study-analyst', payload),
+  updateFocusSettings: (patch: Record<string, unknown>) =>
+    ipcRenderer.invoke('island:update-focus-settings', patch),
+  clearFocusHistory: () => ipcRenderer.invoke('island:clear-focus-history'),
   onStateUpdated: (cb: (payload: unknown) => void) => subscribe('island:state-updated', cb),
   onNotificationPush: (cb: (payload: unknown) => void) => subscribe('island:notification-push', cb),
   onShortcutAction: (cb: (payload: unknown) => void) => subscribe('island:shortcut-action', cb),
   onModeChanged: (cb: (payload: unknown) => void) => subscribe('island:mode-changed', cb),
+  onTimerTick: (cb: (payload: unknown) => void) => subscribe('island:timer-tick', cb),
 })

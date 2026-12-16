@@ -22,6 +22,11 @@ export interface IslandSettings {
   snapToEdge: boolean
   launchAtStartup: boolean
   hideSensitivePreviews: boolean
+  systemHealthEnabled: boolean
+  themeMode: 'follow' | 'light' | 'dark'
+  density: 'compact' | 'comfortable'
+  defaultPosition: 'top-center' | 'top-left' | 'top-right' | 'bottom-right'
+  visibleSections: string[]
   shortcuts: IslandShortcuts
   position: IslandPosition | null
 }
@@ -55,13 +60,18 @@ export const DEFAULT_ISLAND_SETTINGS: IslandSettings = {
   snapToEdge: true,
   launchAtStartup: false,
   hideSensitivePreviews: false,
+  systemHealthEnabled: false,
+  themeMode: 'follow',
+  density: 'compact',
+  defaultPosition: 'top-center',
+  visibleSections: ['today', 'focus', 'tasks', 'habits', 'notes', 'study', 'ai'],
   shortcuts: { ...DEFAULT_ISLAND_SHORTCUTS },
   position: null,
 }
 
 export const ISLAND_COMPACT_SIZE = { width: 212, height: 64 }
 export const ISLAND_TOAST_SIZE = { width: 320, height: 70 }
-export const ISLAND_EXPANDED_SIZE = { width: 432, height: 484 }
+export const ISLAND_EXPANDED_SIZE = { width: 424, height: 380 }
 export const ISLAND_EDGE_MARGIN = 10
 
 export function getIslandSettingsPath(userDataDir: string): string {
@@ -110,6 +120,28 @@ export function loadIslandSettings(userDataDir: string): IslandSettings {
           parsed.hideSensitivePreviews !== undefined
             ? Boolean(parsed.hideSensitivePreviews)
             : DEFAULT_ISLAND_SETTINGS.hideSensitivePreviews,
+        systemHealthEnabled:
+          parsed.systemHealthEnabled !== undefined
+            ? Boolean(parsed.systemHealthEnabled)
+            : DEFAULT_ISLAND_SETTINGS.systemHealthEnabled,
+        themeMode:
+          parsed.themeMode === 'light' || parsed.themeMode === 'dark' || parsed.themeMode === 'follow'
+            ? parsed.themeMode
+            : DEFAULT_ISLAND_SETTINGS.themeMode,
+        density:
+          parsed.density === 'compact' || parsed.density === 'comfortable'
+            ? parsed.density
+            : DEFAULT_ISLAND_SETTINGS.density,
+        defaultPosition:
+          parsed.defaultPosition === 'top-center' ||
+          parsed.defaultPosition === 'top-left' ||
+          parsed.defaultPosition === 'top-right' ||
+          parsed.defaultPosition === 'bottom-right'
+            ? parsed.defaultPosition
+            : DEFAULT_ISLAND_SETTINGS.defaultPosition,
+        visibleSections: Array.isArray(parsed.visibleSections)
+          ? parsed.visibleSections.map((s) => String(s))
+          : [...DEFAULT_ISLAND_SETTINGS.visibleSections],
         shortcuts: {
           toggleVisible: sanitizeShortcut(sc.toggleVisible, DEFAULT_ISLAND_SHORTCUTS.toggleVisible),
           toggleExpand: sanitizeShortcut(sc.toggleExpand, DEFAULT_ISLAND_SHORTCUTS.toggleExpand),
@@ -146,6 +178,28 @@ export function saveIslandSettings(
       patch.hideSensitivePreviews !== undefined
         ? Boolean(patch.hideSensitivePreviews)
         : current.hideSensitivePreviews,
+    systemHealthEnabled:
+      patch.systemHealthEnabled !== undefined
+        ? Boolean(patch.systemHealthEnabled)
+        : current.systemHealthEnabled,
+    themeMode:
+      patch.themeMode === 'light' || patch.themeMode === 'dark' || patch.themeMode === 'follow'
+        ? patch.themeMode
+        : current.themeMode,
+    density:
+      patch.density === 'compact' || patch.density === 'comfortable'
+        ? patch.density
+        : current.density,
+    defaultPosition:
+      patch.defaultPosition === 'top-center' ||
+      patch.defaultPosition === 'top-left' ||
+      patch.defaultPosition === 'top-right' ||
+      patch.defaultPosition === 'bottom-right'
+        ? patch.defaultPosition
+        : current.defaultPosition,
+    visibleSections: Array.isArray(patch.visibleSections)
+      ? patch.visibleSections.map((s) => String(s))
+      : current.visibleSections,
     shortcuts: {
       toggleVisible:
         scPatch.toggleVisible !== undefined

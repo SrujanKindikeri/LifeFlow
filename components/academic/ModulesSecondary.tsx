@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Plus, Trash2, Play, Square, Sparkles, Upload, ExternalLink, RotateCw, Check } from 'lucide-react'
+import { Plus, Trash2, Play, Pause, Square, Sparkles, Upload, ExternalLink, RotateCw, Check, Clock, Monitor } from 'lucide-react'
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
@@ -16,6 +17,8 @@ import {
 } from '@/lib/academic/engine'
 import { PlacementPortalSection } from './PlacementPortalSection'
 import type {
+  AcademicAssignmentItem,
+  AcademicExamItem,
   AcademicGradeItem,
   AcademicSubjectItem,
   CareerRecordItem,
@@ -243,6 +246,8 @@ export function GpaModule({
 export function StudyAnalyticsModule({
   subjects,
   sessions,
+  assignments = [],
+  exams = [],
   activeSemesterId,
   today,
   onSaveOfflineFallback,
@@ -250,37 +255,153 @@ export function StudyAnalyticsModule({
 }: {
   subjects: AcademicSubjectItem[]
   sessions: StudySessionItem[]
+  assignments?: AcademicAssignmentItem[]
+  exams?: AcademicExamItem[]
   activeSemesterId: string
   today: string
   onSaveOfflineFallback: (payload: Record<string, unknown>) => Promise<void>
   onRefresh: () => Promise<void>
 }) {
   const { success, error: toastError } = useToast()
-  const [running, setRunning] = useState(false)
+  const [timerStatus, setTimerStatus] = useState<'idle' | 'running' | 'paused'>('idle')
   const [seconds, setSeconds] = useState(0)
   const [subjectId, setSubjectId] = useState(subjects[0]?._id ?? '')
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState('120')
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<'daily' | 'weekly' | 'monthly'>('weekly')
+
+  // Manual entry modal
+  const [manualOpen, setManualOpen] = useState(false)
   const [manualMinutes, setManualMinutes] = useState('45')
   const [breakMinutes, setBreakMinutes] = useState('5')
   const [notes, setNotes] = useState('')
-  const [dailyGoalMinutes, setDailyGoalMinutes] = useState('120')
   const [saving, setSaving] = useState(false)
 
+  // Desktop Focus & AI Analyst
+  const [desktopFocusData, setDesktopFocusData] = useState<{
+    summaries: Array<{
+      date: string
+      totalActiveSeconds: number
+      productiveSeconds: number
+      studySeconds: number
+      websiteStudySeconds: number
+      distractedSeconds: number
+      idleSeconds: number
+    }>
+    preferences: {
+      desktopFocusEnabled: boolean
+      websiteTrackingEnabled: boolean
+      studyTrackingPaused: boolean
+    }
+  } | null>(null)
+  const [enablingFocus, setEnablingFocus] = useState(false)
+  const [analystOpen, setAnalystOpen] = useState(false)
+  const [analystReport, setAnalystReport] = useState<{
+    loading?: boolean
+    error?: string
+    dateRange?: { from: string; to: string; period: string }
+    compact?: { oneLiner: string; mainAchievement: string; suggestion: string }
+    detailed?: {
+      missingData: string[]
+      recommendations: string[]
+      aiNarrative: string | null
+    }
+  } | null>(null)
+
   useEffect(() => {
-    if (!running) return
+    if (timerStatus !== 'running') return
     const t = setInterval(() => setSeconds((s) => s + 1), 1000)
     return () => clearInterval(t)
-  }, [running])
+  }, [timerStatus])
 
+  async function loadDesktopFocus() {
+    try {
+      const r = await fetch('/api/focus/desktop?days=30')
+      if (r.ok) setDesktopFocusData(await r.json())
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadDesktopFocus()
+  }, [])
+
+  async function enableDesktopMonitoring() {
+    setEnablingFocus(true)
+    try {
+      const res = await fetch('/api/focus/desktop', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ desktopFocusEnabled: true, studyTrackingPaused: false }),
+      })
+      if (!res.ok) throw new Error('Unable to enable monitoring')
+      await loadDesktopFocus()
+      success('Desktop focus monitoring enabled')
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Unable to enable monitoring')
+    } finally {
+      setEnablingFocus(false)
+    }
+  }
+
+  async function runAnalyst(period: 'daily' | 'weekly' | 'monthly') {
+    setAnalystReport({ loading: true })
+    try {
+      const res = await fetch('/api/academic/study/analyst', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ period }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || 'Analyst failed')
+      setAnalystReport(json)
+    } catch (err) {
+      setAnalystReport({ error: err instanceof Error ? err.message : 'Unable to run AI Study Analyst' })
+    }
+  }
+
+  const goalNum = Math.max(1, Number(dailyGoalMinutes) || 120)
   const analytics = summarizeStudyAnalytics(
     sessions,
     subjects.map((s) => ({ _id: s._id, name: s.name, code: s.code })),
     today,
+    { dailyGoalMinutes: goalNum },
   )
   const [ty, tm, td] = today.split('-').map(Number)
   const weekStartYmd = new Date(Date.UTC(ty, tm - 1, td - 6)).toISOString().slice(0, 10)
   const consistencyDays = new Set(
     sessions.filter((s) => s.date >= weekStartYmd && s.date <= today).map((s) => s.date),
   ).size
+
+  const periodMinutes =
+    analyticsPeriod === 'daily'
+      ? analytics.todayMinutes
+      : analyticsPeriod === 'monthly'
+        ? analytics.monthMinutes
+        : analytics.weekMinutes
+
+  // Build clean chart series for the selected period
+  const chartDaysCount = analyticsPeriod === 'daily' ? 1 : analyticsPeriod === 'monthly' ? 14 : 7
+  const dailyMap = new Map(analytics.dailyTotals.map((d) => [d.date, d.minutes]))
+  const chartData = Array.from({ length: chartDaysCount }, (_, idx) => {
+    const dt = new Date(Date.UTC(ty, tm - 1, td - (chartDaysCount - 1 - idx)))
+    const ymd = dt.toISOString().slice(0, 10)
+    return {
+      label: ymd.slice(5),
+      minutes: dailyMap.get(ymd) ?? 0,
+    }
+  })
+
+  const focusTotals = (desktopFocusData?.summaries ?? []).reduce(
+    (acc, s) => {
+      acc.active += s.totalActiveSeconds || 0
+      acc.study += s.studySeconds || 0
+      acc.web += s.websiteStudySeconds || 0
+      acc.idle += s.idleSeconds || 0
+      return acc
+    },
+    { active: 0, study: 0, web: 0, idle: 0 },
+  )
 
   async function logSession(mins: number, mode: 'focus' | 'manual') {
     if (mins < 1) return toastError('Duration must be at least 1 minute')
@@ -292,7 +413,8 @@ export function StudyAnalyticsModule({
       subjectName: sub?.name || 'General Study',
       date: today,
       durationMinutes: mins,
-      breakMinutes: Number(breakMinutes) || 0,
+      plannedMinutes: goalNum,
+      breakMinutes: Math.max(0, Number(breakMinutes) || 0),
       mode,
       notes: notes.trim(),
     }
@@ -302,16 +424,19 @@ export function StudyAnalyticsModule({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
-      if (!res.ok) throw new Error()
-      success(`Logged ${mins}m study session`)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || 'Failed to log study session')
+      success(`Saved ${mins}m study session`)
       setNotes('')
+      setManualOpen(false)
       await onRefresh()
     } catch (e) {
       if (e instanceof TypeError) {
         await onSaveOfflineFallback(payload)
-        success(`Logged ${mins}m offline`)
+        success(`Saved ${mins}m offline (will sync)`)
+        setManualOpen(false)
       } else {
-        toastError('Failed to log study session')
+        toastError(e instanceof Error ? e.message : 'Failed to log study session')
       }
     } finally {
       setSaving(false)
@@ -330,86 +455,80 @@ export function StudyAnalyticsModule({
   }
 
   const orderedSessions = [...sessions].sort((a, b) => b.date.localeCompare(a.date))
+  const pendingAssignments = assignments.filter((a) => a.status === 'pending' || a.status === 'in_progress')
+  const upcomingExams = exams.filter((e) => e.date >= today)
 
   return (
-    <div className="flex flex-col gap-5">
-      <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-        Study Analytics &amp; Focus Timer
-      </h2>
-
-      {/* Focus Timer + Manual Entry */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="glass rounded-2xl p-4 flex flex-col items-center justify-center gap-3">
-          <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>Focus Session Timer</p>
-          <p className="text-3xl font-bold tabular-nums">
-            {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
+    <div className="flex flex-col gap-4">
+      {/* A. Clean Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            Study Analytics
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Focused study time, consistency, and academic progress.
           </p>
-          <div className="flex gap-2">
-            {!running ? (
-              <GlassButton size="sm" variant="primary" onClick={() => setRunning(true)}>
-                <Play size={13} /> Start Focus
-              </GlassButton>
-            ) : (
-              <GlassButton
-                size="sm"
-                variant="danger"
-                onClick={() => {
-                  setRunning(false)
-                  const mins = Math.max(1, Math.round(seconds / 60))
-                  setSeconds(0)
-                  void logSession(mins, 'focus')
-                }}
-              >
-                <Square size={13} /> Stop &amp; Save
-              </GlassButton>
-            )}
-          </div>
         </div>
-
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
-          <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>Manual Study Entry</p>
-          <div className="grid grid-cols-2 gap-2">
-            <GlassSelect
-              label="Subject"
-              value={subjectId}
-              onChange={setSubjectId}
-              options={[{ value: '', label: 'General Study' }, ...subjects.map((s) => ({ value: s._id, label: `${s.code} — ${s.name}` }))]}
-            />
-            <GlassInput label="Minutes" type="number" value={manualMinutes} onChange={(e) => setManualMinutes(e.target.value)} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex rounded-full p-0.5 bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08]">
+            {(['daily', 'weekly', 'monthly'] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setAnalyticsPeriod(p)}
+                className={cn(
+                  'px-3 py-1 rounded-full text-xs font-medium transition',
+                  analyticsPeriod === p
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                {p[0].toUpperCase() + p.slice(1)}
+              </button>
+            ))}
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput label="Break (min)" type="number" value={breakMinutes} onChange={(e) => setBreakMinutes(e.target.value)} />
-            <GlassInput label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Topic covered..." />
-          </div>
-          <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void logSession(Number(manualMinutes) || 0, 'manual')}>
-            Log Study Session
+          <GlassButton size="sm" variant="secondary" onClick={() => setManualOpen(true)}>
+            <Plus size={13} /> Log Study
           </GlassButton>
         </div>
       </div>
 
-      {/* Analytics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="glass rounded-2xl p-4 text-center">
-          <p className="text-xl font-bold tabular-nums">{analytics.todayMinutes}m</p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Today (Goal {dailyGoalMinutes}m)</p>
-          <div className="h-1.5 rounded-full bg-black/[0.08] overflow-hidden mt-1.5">
-            <div
-              className="h-full bg-indigo-500 rounded-full"
-              style={{ width: `${Math.min(100, Math.round((analytics.todayMinutes / Math.max(1, Number(dailyGoalMinutes) || 120)) * 100))}%` }}
-            />
+      {/* B. Primary Focus Timer */}
+      <div className="glass rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-blue-600/10 text-blue-600 flex items-center justify-center shrink-0">
+            <Clock size={22} />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-3xl font-bold tabular-nums tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-black/[0.05] dark:bg-white/[0.08]" style={{ color: 'var(--text-secondary)' }}>
+                {timerStatus === 'running' ? 'Focusing' : timerStatus === 'paused' ? 'Paused' : 'Ready'}
+              </span>
+            </div>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Daily goal: {dailyGoalMinutes}m · {analytics.todayMinutes}m completed today
+            </p>
           </div>
         </div>
-        <div className="glass rounded-2xl p-4 text-center">
-          <p className="text-xl font-bold tabular-nums">{Math.round((analytics.weekMinutes / 60) * 10) / 10}h</p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Last 7 Days</p>
-        </div>
-        <div className="glass rounded-2xl p-4 text-center">
-          <p className="text-xl font-bold tabular-nums">
-            {consistencyDays}/7d
-          </p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Consistency</p>
-        </div>
-        <div className="glass rounded-2xl p-4 text-center flex flex-col justify-center">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Study subject"
+            value={subjectId}
+            onChange={(e) => setSubjectId(e.target.value)}
+            className="h-9 rounded-xl border border-black/10 dark:border-white/10 bg-white/70 dark:bg-white/[0.06] px-3 text-xs font-medium outline-none"
+          >
+            <option value="">General Study</option>
+            {subjects.map((s) => (
+              <option key={s._id} value={s._id}>
+                {s.code ? `${s.code} — ${s.name}` : s.name}
+              </option>
+            ))}
+          </select>
           <input
             type="number"
             min={15}
@@ -417,72 +536,254 @@ export function StudyAnalyticsModule({
             value={dailyGoalMinutes}
             onChange={(e) => setDailyGoalMinutes(e.target.value)}
             aria-label="Daily study goal in minutes"
-            className="w-20 mx-auto text-center text-sm font-bold rounded border border-black/15 bg-transparent py-0.5"
+            title="Daily goal (minutes)"
+            className="h-9 w-20 rounded-xl border border-black/10 dark:border-white/10 bg-white/70 dark:bg-white/[0.06] px-2.5 text-xs text-center font-medium outline-none"
           />
-          <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Daily Goal (min)</p>
+          {timerStatus === 'idle' && (
+            <GlassButton size="sm" variant="primary" onClick={() => setTimerStatus('running')}>
+              <Play size={13} /> Start
+            </GlassButton>
+          )}
+          {timerStatus === 'running' && (
+            <>
+              <GlassButton size="sm" variant="secondary" onClick={() => setTimerStatus('paused')}>
+                <Pause size={13} /> Pause
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                loading={saving}
+                onClick={() => {
+                  setTimerStatus('idle')
+                  const mins = Math.max(1, Math.round(seconds / 60))
+                  setSeconds(0)
+                  void logSession(mins, 'focus')
+                }}
+              >
+                <Square size={13} /> Finish
+              </GlassButton>
+            </>
+          )}
+          {timerStatus === 'paused' && (
+            <>
+              <GlassButton size="sm" variant="primary" onClick={() => setTimerStatus('running')}>
+                <Play size={13} /> Resume
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="secondary"
+                loading={saving}
+                onClick={() => {
+                  setTimerStatus('idle')
+                  const mins = Math.max(1, Math.round(seconds / 60))
+                  setSeconds(0)
+                  void logSession(mins, 'focus')
+                }}
+              >
+                <Square size={13} /> Finish
+              </GlassButton>
+            </>
+          )}
         </div>
       </div>
 
-      {analytics.lowAttentionSubjects.length > 0 && (
+      {/* C. 3-Metric Study Summary */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="glass rounded-2xl p-4">
-          <p className="text-xs font-semibold mb-1">Workload Insight — Subjects Receiving Least Study Time</p>
-          <p className="text-[11px] mb-2" style={{ color: 'var(--text-muted)' }}>
-            Consider scheduling a 30–45m focus block on your lowest-studied subject below to keep preparation balanced.
+          <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Study Time Today</p>
+          <p className="text-2xl font-bold tabular-nums mt-1">{analytics.todayMinutes}m</p>
+          <div className="h-1.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden mt-2">
+            <div
+              className="h-full bg-blue-600 rounded-full transition-all"
+              style={{ width: `${Math.min(100, Math.round((analytics.todayMinutes / goalNum) * 100))}%` }}
+            />
+          </div>
+        </div>
+        <div className="glass rounded-2xl p-4">
+          <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+            {analyticsPeriod === 'daily' ? 'Today' : analyticsPeriod === 'monthly' ? 'Last 30 Days' : 'This Week'}
           </p>
-          <div className="flex flex-wrap gap-2">
-            {analytics.lowAttentionSubjects.map((s) => (
-              <span key={s.subjectId} className="text-xs px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700">
-                {s.name}: {s.minutes}m
-              </span>
-            ))}
-          </div>
+          <p className="text-2xl font-bold tabular-nums mt-1">{Math.round((periodMinutes / 60) * 10) / 10}h</p>
+          <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+            {analytics.weekOverWeekDeltaPercent !== null && analyticsPeriod === 'weekly'
+              ? `${analytics.weekOverWeekDeltaPercent >= 0 ? '+' : ''}${analytics.weekOverWeekDeltaPercent}% vs previous week`
+              : `${analytics.sessionCount} recorded session(s)`}
+          </p>
         </div>
-      )}
-
-      {analytics.subjectDistribution.some((s) => s.minutes > 0) && (
         <div className="glass rounded-2xl p-4">
-          <p className="text-xs font-semibold mb-2">Study Time by Subject</p>
-          <div className="flex flex-wrap gap-2">
-            {analytics.subjectDistribution
-              .filter((s) => s.minutes > 0)
-              .map((s) => (
-                <span key={s.subjectId} className="text-xs px-2.5 py-1 rounded-lg bg-black/[0.04]" style={{ color: 'var(--text-primary)' }}>
-                  {s.name}: <span className="font-semibold tabular-nums">{s.minutes}m</span> ({s.sessions})
-                </span>
-              ))}
+          <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Study Consistency</p>
+          <p className="text-2xl font-bold tabular-nums mt-1">{analytics.currentStreakDays}d streak</p>
+          <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+            {consistencyDays}/7 active days · Avg {analytics.averageSessionMinutes !== null ? `${analytics.averageSessionMinutes}m` : 'Unavailable'}
+          </p>
+        </div>
+      </div>
+
+      {/* D. Study Activity Chart */}
+      <div className="glass rounded-2xl p-4">
+        <div className="flex items-center justify-between mb-3">
+          <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
+            Study Activity ({analyticsPeriod})
+          </p>
+          <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            {periodMinutes}m total
+          </span>
+        </div>
+        <div className="h-44 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} margin={{ top: 4, right: 4, left: -24, bottom: 0 }}>
+              <XAxis dataKey="label" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
+              <Tooltip
+                formatter={(val) => [`${val} min`, 'Study']}
+                contentStyle={{ borderRadius: 12, fontSize: 12, border: '1px solid rgba(0,0,0,0.08)' }}
+              />
+              <Bar dataKey="minutes" fill="#2563EB" radius={[6, 6, 0, 0]} maxBarSize={36} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* E. Subject Analytics & Desktop Focus Integration */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
+          <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
+            Subject Breakdown &amp; Academic Status
+          </p>
+          {analytics.subjectDistribution.some((s) => s.minutes > 0) ? (
+            <div className="flex flex-col gap-2">
+              {analytics.subjectDistribution
+                .filter((s) => s.minutes > 0)
+                .slice(0, 5)
+                .map((s) => {
+                  const pct = periodMinutes > 0 ? Math.min(100, Math.round((s.minutes / Math.max(1, analytics.totalMinutes)) * 100)) : 0
+                  return (
+                    <div key={s.subjectId} className="text-xs">
+                      <div className="flex justify-between mb-1">
+                        <span className="font-medium truncate">{s.name}</span>
+                        <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>{s.minutes}m ({s.sessions})</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
+                        <div className="h-full bg-blue-600 rounded-full" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  )
+                })}
+            </div>
+          ) : (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No subject study time recorded yet.
+            </p>
+          )}
+          {(pendingAssignments.length > 0 || upcomingExams.length > 0) && (
+            <p className="text-[11px] pt-2 border-t border-black/[0.06] dark:border-white/[0.08]" style={{ color: 'var(--text-secondary)' }}>
+              {pendingAssignments.length} pending assignment(s) · {upcomingExams.length} upcoming exam(s)
+            </p>
+          )}
+        </div>
+
+        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold uppercase flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+              <Monitor size={13} /> Desktop Focus Integration
+            </p>
+            {!desktopFocusData?.preferences?.desktopFocusEnabled && (
+              <GlassButton size="sm" variant="secondary" loading={enablingFocus} onClick={() => void enableDesktopMonitoring()}>
+                Enable Monitoring
+              </GlassButton>
+            )}
+          </div>
+          {desktopFocusData && (desktopFocusData.preferences.desktopFocusEnabled || desktopFocusData.summaries.length > 0) ? (
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                <p className="font-bold text-sm tabular-nums">{analytics.totalMinutes}m</p>
+                <p style={{ color: 'var(--text-muted)' }}>Manual &amp; Timer Study</p>
+              </div>
+              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.active / 60)}m</p>
+                <p style={{ color: 'var(--text-muted)' }}>Desktop Active Focus</p>
+              </div>
+              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.web / 60)}m</p>
+                <p style={{ color: 'var(--text-muted)' }}>Website Study Time</p>
+              </div>
+              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.idle / 60)}m</p>
+                <p style={{ color: 'var(--text-muted)' }}>Idle Time</p>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Desktop focus monitoring is opt-in and currently disabled. Enable monitoring to track active desktop study apps vs idle time from Windows.
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* F. Compact AI Study Analyst */}
+      <div className="glass rounded-2xl p-4 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles size={15} className="text-blue-600" />
+            <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
+              AI Study Analyst
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {analystReport?.detailed && (
+              <GlassButton size="sm" variant="secondary" onClick={() => setAnalystOpen(true)}>
+                Detailed Report
+              </GlassButton>
+            )}
+            <GlassButton size="sm" variant="primary" loading={Boolean(analystReport?.loading)} onClick={() => void runAnalyst(analyticsPeriod)}>
+              Analyse {analyticsPeriod}
+            </GlassButton>
           </div>
         </div>
-      )}
+        {analystReport?.error && <p className="text-xs text-red-500">{analystReport.error}</p>}
+        {analystReport?.compact ? (
+          <div className="text-xs flex flex-col gap-1">
+            <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>{analystReport.compact.oneLiner}</p>
+            <p style={{ color: 'var(--text-secondary)' }}>
+              {analystReport.compact.mainAchievement} · {analystReport.compact.suggestion}
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Analyse your study sessions, consistency, weak subjects, and focus trends using your real LifeFlow records.
+          </p>
+        )}
+      </div>
 
       {/* Study Session History */}
       {orderedSessions.length === 0 ? (
         <EmptyState
           icon="⏱️"
           title="No study sessions yet"
-          description="Start the focus timer or log a manual study session to build your study history."
+          description="Start the focus timer or use Log Study to record your first session."
         />
       ) : (
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
+        <div className="glass rounded-2xl p-4 flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <p className="text-xs font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-              Study Session History
+              Recent Sessions
             </p>
             <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              {orderedSessions.length} {orderedSessions.length === 1 ? 'session' : 'sessions'} · {Math.round((analytics.totalMinutes / 60) * 10) / 10}h total
+              {orderedSessions.length} total
             </span>
           </div>
-          <div className="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
-            {orderedSessions.map((s) => (
+          <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto pr-1">
+            {orderedSessions.slice(0, 25).map((s) => (
               <div
                 key={s._id}
-                className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-black/[0.03] text-xs"
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] text-xs"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
                     <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                       {s.subjectName || 'General Study'}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 text-[10px] capitalize">
+                    <span className="px-1.5 py-0.5 rounded bg-blue-600/10 text-blue-600 text-[10px] capitalize">
                       {s.mode}
                     </span>
                   </div>
@@ -504,6 +805,65 @@ export function StudyAnalyticsModule({
           </div>
         </div>
       )}
+
+      {/* Manual Study Entry Modal */}
+      <Modal isOpen={manualOpen} onClose={() => setManualOpen(false)} title="Log Study Session">
+        <div className="flex flex-col gap-3">
+          <GlassSelect
+            label="Subject"
+            value={subjectId}
+            onChange={setSubjectId}
+            options={[{ value: '', label: 'General Study' }, ...subjects.map((s) => ({ value: s._id, label: `${s.code} — ${s.name}` }))]}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <GlassInput label="Duration (minutes)" type="number" value={manualMinutes} onChange={(e) => setManualMinutes(e.target.value)} />
+            <GlassInput label="Break (minutes)" type="number" value={breakMinutes} onChange={(e) => setBreakMinutes(e.target.value)} />
+          </div>
+          <GlassInput label="Study Notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Topic covered..." />
+          <div className="flex justify-end gap-2 pt-1">
+            <GlassButton size="sm" variant="secondary" onClick={() => setManualOpen(false)}>Cancel</GlassButton>
+            <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void logSession(Number(manualMinutes) || 0, 'manual')}>
+              Save Session
+            </GlassButton>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Detailed AI Study Analyst Modal */}
+      <Modal isOpen={analystOpen} onClose={() => setAnalystOpen(false)} title="AI Study Analyst — Detailed Report">
+        {analystReport?.detailed ? (
+          <div className="flex flex-col gap-3 text-xs">
+            <p style={{ color: 'var(--text-muted)' }}>
+              Analysed range: {analystReport.dateRange?.from} to {analystReport.dateRange?.to} ({analystReport.dateRange?.period})
+            </p>
+            {analystReport.detailed.aiNarrative && (
+              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-3 whitespace-pre-line leading-relaxed">
+                {analystReport.detailed.aiNarrative}
+              </div>
+            )}
+            {analystReport.detailed.recommendations.length > 0 && (
+              <div>
+                <p className="font-semibold mb-1">Recommendations</p>
+                <ul className="list-disc pl-4 space-y-1" style={{ color: 'var(--text-secondary)' }}>
+                  {analystReport.detailed.recommendations.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {analystReport.detailed.missingData.length > 0 && (
+              <div>
+                <p className="font-semibold mb-1">Missing Data</p>
+                <ul className="list-disc pl-4 space-y-1" style={{ color: 'var(--text-muted)' }}>
+                  {analystReport.detailed.missingData.map((m, i) => (
+                    <li key={i}>{m}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
     </div>
   )
 }

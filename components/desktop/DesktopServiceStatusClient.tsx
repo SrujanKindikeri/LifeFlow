@@ -1,10 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import {
   Server, Database, Mail, Sparkles, Wifi, Cpu, ShieldCheck,
   RefreshCw, AlertCircle, CheckCircle2, GlobeLock, Smartphone, Download, RotateCw,
 } from 'lucide-react'
+import { DesktopExperiencePanel } from './DesktopExperiencePanel'
 
 interface DesktopUpdatePayload {
   desktopManaged: boolean
@@ -206,15 +208,23 @@ export function DesktopServiceStatusClient() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border self-start"
-          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          Refresh Status
-        </button>
+        <div className="flex items-center gap-2 self-start">
+          <Link
+            href="/app/settings/desktop-intelligence"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
+          >
+            <Sparkles size={13} /> Desktop Intelligence
+          </Link>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            Refresh Status
+          </button>
+        </div>
       </div>
 
       {banner && (
@@ -489,6 +499,8 @@ export function DesktopServiceStatusClient() {
           </p>
         )}
       </div>
+
+      <DesktopExperiencePanel />
     </div>
   )
 }

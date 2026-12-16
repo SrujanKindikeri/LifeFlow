@@ -30,6 +30,7 @@ const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
       { label: 'LifeFlow AI', subtitle: 'Assistant & 10 learning modes', icon: 'sparkles-outline', route: '/assistant', featureKey: 'ai', color: '#4F46E5' },
       { label: 'Daily Intelligence', subtitle: 'Morning & evening briefings', icon: 'sunny-outline', route: '/app/daily-intelligence', color: '#D97706' },
       { label: 'Notifications', subtitle: 'Alerts & delivery history', icon: 'notifications-outline', route: '/notifications', color: '#2563EB' },
+      { label: 'Floating Quick Launcher', subtitle: 'Bubble over apps for quick capture', icon: 'apps-outline', route: '/floating-launcher', color: '#0EA5E9' },
     ],
   },
   {

@@ -363,16 +363,22 @@ export function summarizeStudyAnalytics(
   sessions: StudySessionLike[],
   subjects: Array<{ _id: string; name: string; code?: string }>,
   todayYmd: string,
+  options?: { dailyGoalMinutes?: number; weeklyGoalMinutes?: number },
 ) {
   const [y, m, d] = todayYmd.split('-').map(Number)
-  const weekStartDt = new Date(Date.UTC(y, m - 1, d - 6))
-  const weekStartYmd = `${weekStartDt.getUTCFullYear()}-${String(weekStartDt.getUTCMonth() + 1).padStart(2, '0')}-${String(weekStartDt.getUTCDate()).padStart(2, '0')}`
-  const twoWeeksStartDt = new Date(Date.UTC(y, m - 1, d - 13))
-  const twoWeeksStartYmd = `${twoWeeksStartDt.getUTCFullYear()}-${String(twoWeeksStartDt.getUTCMonth() + 1).padStart(2, '0')}-${String(twoWeeksStartDt.getUTCDate()).padStart(2, '0')}`
+  const fmtYmd = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+  const weekStartYmd = fmtYmd(new Date(Date.UTC(y, m - 1, d - 6)))
+  const prevWeekStartYmd = fmtYmd(new Date(Date.UTC(y, m - 1, d - 13)))
+  const prevWeekEndYmd = fmtYmd(new Date(Date.UTC(y, m - 1, d - 7)))
+  const twoWeeksStartYmd = prevWeekStartYmd
+  const monthStartYmd = fmtYmd(new Date(Date.UTC(y, m - 1, d - 29)))
 
   let totalMinutes = 0
   let todayMinutes = 0
   let weekMinutes = 0
+  let previousWeekMinutes = 0
+  let monthMinutes = 0
   let totalBreakMinutes = 0
   let plannedMinutesTotal = 0
   let completedSessionsCount = 0
@@ -406,6 +412,8 @@ export function summarizeStudyAnalytics(
 
     if (s.date === todayYmd) todayMinutes += mins
     if (s.date >= weekStartYmd && s.date <= todayYmd) weekMinutes += mins
+    if (s.date >= prevWeekStartYmd && s.date <= prevWeekEndYmd) previousWeekMinutes += mins
+    if (s.date >= monthStartYmd && s.date <= todayYmd) monthMinutes += mins
     if (s.date >= twoWeeksStartYmd && s.date <= todayYmd && mins > 0) {
       activeDaysLast14.add(s.date)
     }
@@ -473,16 +481,77 @@ export function summarizeStudyAnalytics(
     }
   }
 
+  // Compute real streaks & day-of-week consistency
+  const activeDatesSet = new Set(
+    Array.from(byDate.entries())
+      .filter(([, mins]) => mins > 0)
+      .map(([dt]) => dt),
+  )
+  let currentStreakDays = 0
+  let cursorDt = new Date(Date.UTC(y, m - 1, d))
+  if (!activeDatesSet.has(todayYmd)) {
+    cursorDt = new Date(Date.UTC(y, m - 1, d - 1))
+  }
+  while (activeDatesSet.has(fmtYmd(cursorDt))) {
+    currentStreakDays++
+    cursorDt = new Date(cursorDt.getTime() - 86400_000)
+  }
+
+  const sortedActiveDates = Array.from(activeDatesSet).sort()
+  let longestStreakDays = 0
+  let runStreak = 0
+  let prevDayMs: number | null = null
+  const dowCounts = new Map<string, number>()
+  const DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  for (const dtStr of sortedActiveDates) {
+    const [sy, sm, sd] = dtStr.split('-').map(Number)
+    const dayMs = Date.UTC(sy, sm - 1, sd)
+    const dow = DOW_NAMES[new Date(dayMs).getUTCDay()]
+    dowCounts.set(dow, (dowCounts.get(dow) ?? 0) + (byDate.get(dtStr) ?? 0))
+    if (prevDayMs !== null && dayMs - prevDayMs === 86400_000) {
+      runStreak++
+    } else {
+      runStreak = 1
+    }
+    if (runStreak > longestStreakDays) longestStreakDays = runStreak
+    prevDayMs = dayMs
+  }
+
+  const mostConsistentDayOfWeek =
+    dowCounts.size > 0
+      ? Array.from(dowCounts.entries()).sort((a, b) => b[1] - a[1])[0][0]
+      : null
+
+  const averageSessionMinutes =
+    sessions.length > 0 ? Math.round((totalMinutes / sessions.length) * 10) / 10 : null
+
+  const weekOverWeekDeltaPercent =
+    previousWeekMinutes > 0
+      ? Math.round(((weekMinutes - previousWeekMinutes) / previousWeekMinutes) * 100)
+      : null
+
+  const dailyGoal = Number(options?.dailyGoalMinutes ?? 0)
+  const goalAchievementPercent =
+    dailyGoal > 0 ? Math.min(100, Math.round((todayMinutes / dailyGoal) * 100)) : null
+
   return {
     totalMinutes,
     todayMinutes,
     weekMinutes,
+    previousWeekMinutes,
+    monthMinutes,
+    weekOverWeekDeltaPercent,
     totalBreakMinutes,
     plannedMinutesTotal,
     completedSessionsCount,
     totalInterruptions,
     topicsStudiedCount: topicsStudied.size,
     focusConsistencyPercent,
+    currentStreakDays,
+    longestStreakDays,
+    mostConsistentDayOfWeek,
+    averageSessionMinutes,
+    goalAchievementPercent,
     activeDaysLast14: activeDaysLast14.size,
     sessionCount: sessions.length,
     subjectDistribution,

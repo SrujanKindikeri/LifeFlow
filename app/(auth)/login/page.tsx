@@ -23,6 +23,10 @@ function LoginPageContent() {
   const searchParams = useSearchParams()
   const { success, error, info, warning } = useToast()
 
+  const safeNextPath = sanitizeInternalDeepLink(
+    searchParams.get('next') ?? searchParams.get('redirect'),
+  )
+
   // Show a one-time banner when the user is redirected here after session expiry or revocation,
   // or silently restore a persistent session if a valid HttpOnly refresh cookie is present.
   useEffect(() => {
@@ -64,9 +68,6 @@ function LoginPageContent() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const safeNextPath = sanitizeInternalDeepLink(
-    searchParams.get('next') ?? searchParams.get('redirect'),
-  )
   const [step, setStep]               = useState<Step>('credentials')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading]         = useState(false)

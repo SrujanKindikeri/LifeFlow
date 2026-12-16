@@ -7,21 +7,42 @@
     resolvedTheme: 'light',
     settings: null,
     expanded: false,
-    activeView: 'today',
-    activeQuickForm: null,
-    noteQuery: '',
+    activePanel: 'today',
+    tasksSubTab: 'list',
+    studySubTab: 'overview',
+    focusSubTab: 'timer',
+    notesSubTab: 'list',
+    academicCache: null,
+    timerView: null,
     activity: null,
     activityTimer: null,
     activityHover: false,
     dragging: false,
     aiBusy: false,
     aiResult: null,
+    analystResult: null,
     lastQuestion: '',
     selectedExpenseCategory: 'Food',
+    selectedSubjectIdx: 0,
     actionFeedback: null,
     feedbackTimer: null,
     recording: false,
     recognition: null,
+    confirmDeleteTaskId: null,
+    editingTaskId: null,
+    noteSaveStatus: '',
+    noteAutoSaveTimer: null,
+    drafts: {
+      taskTitle: '',
+      taskPriority: 'medium',
+      taskDueDate: '',
+      habitName: '',
+      noteId: null,
+      noteTitle: '',
+      noteContent: '',
+      noteType: 'plain',
+      noteSearch: '',
+    },
   }
 
   const els = {
@@ -33,19 +54,15 @@
     expanded: document.getElementById('island-expanded'),
     expDragZone: document.getElementById('exp-drag-zone'),
     expDot: document.getElementById('exp-dot'),
-    expGreeting: document.getElementById('exp-greeting'),
-    expDatetime: document.getElementById('exp-datetime'),
+    expStatusText: document.getElementById('exp-status-text'),
     expSigninBtn: document.getElementById('exp-signin-btn'),
-    expSettingsShortcut: document.getElementById('exp-settings-shortcut'),
     expOpenBtn: document.getElementById('exp-open-btn'),
     expCollapseBtn: document.getElementById('exp-collapse-btn'),
     aiInput: document.getElementById('ai-input'),
     voiceBtn: document.getElementById('voice-btn'),
     aiSendBtn: document.getElementById('ai-send-btn'),
     voiceHint: document.getElementById('voice-hint'),
-    aiResponseSlot: document.getElementById('ai-response-slot'),
-    quickDrawer: document.getElementById('quick-drawer'),
-    viewBody: document.getElementById('view-body'),
+    expBody: document.getElementById('exp-body'),
   }
 
   function escapeHtml(str) {
@@ -57,10 +74,11 @@
       .replace(/'/g, '&#39;')
   }
 
-  function applyTheme(theme) {
-    const resolved = theme === 'dark' ? 'dark' : 'light'
-    state.resolvedTheme = resolved
-    document.documentElement.setAttribute('data-theme', resolved)
+  function fmtMmSs(totalSeconds) {
+    const s = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+    const mm = String(Math.floor(s / 60)).padStart(2, '0')
+    const ss = String(s % 60).padStart(2, '0')
+    return `${mm}:${ss}`
   }
 
   function getGreeting() {
@@ -70,31 +88,31 @@
     return 'Good evening'
   }
 
-  function updateHeader() {
-    const now = new Date()
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    const dateStr = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
-    const snap = state.snapshot
-    const first = snap?.user?.name ? `, ${snap.user.name.split(' ')[0]}` : ''
-    els.expGreeting.textContent = `${getGreeting()}${first}`
-    const offlineSuffix = snap?.sync?.online === false ? ' · Offline' : ''
-    els.expDatetime.textContent = `${dateStr} · ${timeStr}${offlineSuffix}`
-
-    if (!snap || !snap.authenticated) {
-      els.expSigninBtn.classList.remove('hidden')
-    } else {
-      els.expSigninBtn.classList.add('hidden')
-    }
+  function applyTheme(theme) {
+    const resolved = theme === 'dark' ? 'dark' : 'light'
+    state.resolvedTheme = resolved
+    document.documentElement.setAttribute('data-theme', resolved)
   }
 
   function setFeedback(ok, message) {
     if (state.feedbackTimer) clearTimeout(state.feedbackTimer)
     state.actionFeedback = { ok: Boolean(ok), message: String(message || '') }
-    renderView()
+    renderExpandedBody()
     state.feedbackTimer = setTimeout(() => {
       state.actionFeedback = null
-      if (state.expanded) renderView()
+      if (state.expanded && state.activePanel !== 'ai') renderExpandedBody()
     }, 4000)
+  }
+
+  async function ensureAcademicLoaded(force = false) {
+    if (state.academicCache && !force) return
+    const res = await api.getAcademicContext()
+    if (res?.ok) {
+      state.academicCache = res
+      if (state.expanded && (state.activePanel === 'study' || state.activePanel === 'focus')) {
+        renderExpandedBody()
+      }
+    }
   }
 
   // ── Click-through outside visible interactive region ───────────────────────
@@ -103,16 +121,12 @@
     if (state.activity) state.activityHover = true
   })
   els.pill.addEventListener('mouseleave', () => {
-    if (!state.expanded && !state.dragging) {
-      api.setMouseIgnore(true)
-    }
+    if (!state.expanded && !state.dragging) api.setMouseIgnore(true)
     state.activityHover = false
   })
-  els.expanded.addEventListener('mouseenter', () => {
-    api.setMouseIgnore(false)
-  })
+  els.expanded.addEventListener('mouseenter', () => api.setMouseIgnore(false))
 
-  // ── Dragging Support ──────────────────────────────────────────────────────
+  // ── Dragging ──────────────────────────────────────────────────────────────
   function setupDrag(el, onClickIfNotDragged) {
     if (!el) return
     let moved = false
@@ -120,8 +134,7 @@
     let lastY = 0
 
     el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return
-      if (e.target.closest('button, input, textarea')) return
+      if (e.button !== 0 || e.target.closest('button, input, textarea, select')) return
       state.dragging = true
       moved = false
       lastX = e.screenX
@@ -145,14 +158,9 @@
     const finish = (e) => {
       if (!state.dragging) return
       state.dragging = false
-      try {
-        el.releasePointerCapture(e.pointerId)
-      } catch {}
-      if (moved) {
-        void api.commitPosition()
-      } else if (onClickIfNotDragged) {
-        onClickIfNotDragged()
-      }
+      try { el.releasePointerCapture(e.pointerId) } catch {}
+      if (moved) void api.commitPosition()
+      else if (onClickIfNotDragged) onClickIfNotDragged()
     }
 
     el.addEventListener('pointerup', finish)
@@ -170,15 +178,16 @@
   })
   setupDrag(els.expDragZone, null)
 
-  // ── Status & Compact/Activity Pill Rendering ──────────────────────────────
+  // ── Compact & Activity Pill ───────────────────────────────────────────────
   function renderPill() {
     const snap = state.snapshot
     const isOnline = snap?.sync?.online !== false
     const isSyncing = snap?.sync?.phase === 'pushing' || snap?.sync?.phase === 'pulling' || state.aiBusy
+    const timer = state.timerView ?? snap?.focus?.timer
 
     for (const dot of [els.pillDot, els.expDot]) {
       dot.classList.remove('online', 'offline', 'syncing')
-      if (isSyncing) dot.classList.add('syncing')
+      if (isSyncing || timer?.status === 'running') dot.classList.add('syncing')
       else if (!isOnline) dot.classList.add('offline')
       else dot.classList.add('online')
     }
@@ -194,6 +203,12 @@
     els.pill.classList.remove('activity')
     els.pillWave.classList.add('hidden')
 
+    if (timer && (timer.status === 'running' || timer.status === 'paused')) {
+      els.pillLabel.textContent = `${fmtMmSs(timer.elapsedSeconds)} · ${timer.subjectName}`
+      els.pillBadge.classList.add('hidden')
+      return
+    }
+
     if (!snap || !snap.authenticated) {
       els.pillLabel.textContent = 'LifeFlow'
       els.pillBadge.classList.add('hidden')
@@ -203,7 +218,6 @@
     const tasks = snap.overview.tasksRemaining
     const unread = snap.overview.unreadNotificationsCount
     els.pillLabel.textContent = tasks > 0 ? `${tasks} task${tasks === 1 ? '' : 's'}` : 'LifeFlow'
-
     if (unread > 0) {
       els.pillBadge.textContent = String(unread > 99 ? '99+' : unread)
       els.pillBadge.classList.add('alert')
@@ -247,7 +261,7 @@
     renderPill()
   }
 
-  // ── Mode Switching ────────────────────────────────────────────────────────
+  // ── Mode & Panel Switching ────────────────────────────────────────────────
   function applyMode(expanded, mode) {
     state.expanded = Boolean(expanded)
     if (state.expanded) {
@@ -255,11 +269,18 @@
       api.setMouseIgnore(false)
       els.pill.classList.add('hidden')
       els.expanded.classList.remove('hidden')
-      if (mode === 'quick-note') openQuickDrawer('note')
-      else if (mode === 'quick-task') openQuickDrawer('task')
-      updateHeader()
-      renderAiSlot()
-      renderView()
+      if (mode === 'quick-note') {
+        state.notesSubTab = 'editor'
+        setActivePanel('notes')
+      } else if (mode === 'quick-task') {
+        state.tasksSubTab = 'form'
+        setActivePanel('tasks')
+      } else if (mode === 'ai') {
+        setActivePanel('ai')
+      }
+      renderExpandedHeader()
+      renderExpandedBody()
+      void ensureAcademicLoaded()
     } else {
       els.expanded.classList.add('hidden')
       els.pill.classList.remove('hidden')
@@ -268,13 +289,27 @@
     }
   }
 
-  function setActiveView(view) {
-    state.activeView = view
+  function renderExpandedHeader() {
+    const snap = state.snapshot
+    if (!snap || !snap.authenticated) {
+      els.expStatusText.textContent = 'LifeFlow · Not signed in'
+      els.expSigninBtn.classList.remove('hidden')
+      return
+    }
+    els.expSigninBtn.classList.add('hidden')
+    const first = snap.user?.name ? snap.user.name.split(' ')[0] : 'LifeFlow'
+    const studyMin = snap.focus?.todayStudyMinutes ?? 0
+    els.expStatusText.textContent = `${getGreeting()}, ${first} · ${studyMin}m study`
+  }
+
+  function setActivePanel(panel) {
+    state.activePanel = panel
     state.actionFeedback = null
-    document.querySelectorAll('.nav-icon-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-view') === view)
+    document.querySelectorAll('.qa-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-panel') === panel)
     })
-    renderView()
+    if (panel === 'study' || panel === 'focus') void ensureAcademicLoaded()
+    renderExpandedBody()
   }
 
   // ── Voice Input ───────────────────────────────────────────────────────────
@@ -296,7 +331,7 @@
     }
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRec) {
-      setVoiceHint('Voice input unavailable on this device. Type your command instead.', true)
+      setVoiceHint('Voice input unavailable on this device.', true)
       return
     }
     try {
@@ -316,7 +351,6 @@
     state.recording = true
     els.voiceBtn.classList.add('recording')
     setVoiceHint('Listening... Click mic to stop')
-
     rec.onresult = (event) => {
       let text = ''
       for (let i = 0; i < event.results.length; i++) text += event.results[i][0].transcript
@@ -334,307 +368,77 @@
       if (els.aiInput.value.trim()) {
         setVoiceHint('Review transcription, then press Enter.')
         els.aiInput.focus()
-      } else {
-        setVoiceHint('')
-      }
+      } else setVoiceHint('')
     }
     rec.start()
   }
 
-  // ── AI Execution & Contextual Response Slot ───────────────────────────────
-  function renderAiSlot() {
-    const res = state.aiResult
-    if (!res) {
-      els.aiResponseSlot.classList.add('hidden')
-      els.aiResponseSlot.innerHTML = ''
-      return
-    }
-    els.aiResponseSlot.classList.remove('hidden')
-
-    if (res.loading) {
-      els.aiResponseSlot.innerHTML = `<span style="color:var(--accent)">✦ Thinking with LifeFlow AI...</span>`
-      return
-    }
-    if (res.error) {
-      els.aiResponseSlot.innerHTML = `
-        <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
-          <span style="color:var(--danger)">${escapeHtml(res.error)}</span>
-          <button id="ai-dismiss-btn" class="exp-icon-btn" style="width:20px;height:20px;flex-shrink:0" type="button">×</button>
-        </div>`
-      document.getElementById('ai-dismiss-btn').onclick = () => {
-        state.aiResult = null
-        renderAiSlot()
-      }
-      return
-    }
-
-    const text = res.answer || res.message || res.configurationMessage || 'Done.'
-    let html = `
-      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
-        <div>${escapeHtml(text).replace(/\n/g, '<br/>')}</div>
-        <button id="ai-dismiss-btn" class="exp-icon-btn" style="width:20px;height:20px;flex-shrink:0" type="button">×</button>
-      </div>
-    `
-
-    if (res.pendingAction?.id) {
-      const pa = res.pendingAction
-      html += `
-        <div class="compact-form" style="margin-top:6px;">
-          <span style="flex:1;font-size:10.5px;color:var(--warning);font-weight:600;">${escapeHtml(pa.summary || 'Confirm action')}</span>
-          <button class="btn-accent" data-pa="${escapeHtml(pa.id)}" data-dec="confirm" type="button">Confirm</button>
-          <button class="btn-danger" data-pa="${escapeHtml(pa.id)}" data-dec="cancel" type="button">Cancel</button>
-        </div>
-      `
-    }
-
-    if (res.featurePermissionRequest?.featureKey) {
-      const fp = res.featurePermissionRequest
-      html += `
-        <div class="compact-form" style="margin-top:6px;">
-          <button class="btn-accent" data-fp="${escapeHtml(fp.featureKey)}" data-scope="request" type="button">Allow Once</button>
-          <button class="btn-muted" data-fp="${escapeHtml(fp.featureKey)}" data-scope="conversation" type="button">Allow Session</button>
-          <button class="btn-danger" data-fp="${escapeHtml(fp.featureKey)}" data-scope="deny" type="button">Deny</button>
-        </div>
-      `
-    }
-
-    els.aiResponseSlot.innerHTML = html
-
-    document.getElementById('ai-dismiss-btn').onclick = () => {
-      state.aiResult = null
-      renderAiSlot()
-    }
-
-    els.aiResponseSlot.querySelectorAll('[data-pa]').forEach((b) => {
-      b.onclick = async () => {
-        state.aiBusy = true
-        state.aiResult = { loading: true }
-        renderAiSlot()
-        state.aiResult = await api.sendAiCommand({
-          confirmPendingActionId: b.getAttribute('data-pa'),
-          decision: b.getAttribute('data-dec'),
-        })
-        state.aiBusy = false
-        renderAiSlot()
-      }
-    })
-
-    els.aiResponseSlot.querySelectorAll('[data-fp]').forEach((b) => {
-      b.onclick = async () => {
-        const scope = b.getAttribute('data-scope')
-        state.aiBusy = true
-        state.aiResult = { loading: true }
-        renderAiSlot()
-        state.aiResult = await api.sendAiCommand({
-          featurePermissionDecision: {
-            decision: scope === 'deny' ? 'deny' : 'allow',
-            featureKey: b.getAttribute('data-fp'),
-            scope: scope === 'deny' ? 'request' : scope,
-            originalQuestion: state.lastQuestion,
-          },
-        })
-        state.aiBusy = false
-        renderAiSlot()
-      }
-    })
-  }
-
-  async function runAi(questionText, summaryOnly = false) {
+  // ── AI Execution ──────────────────────────────────────────────────────────
+  async function runAi(questionText) {
     const q = (questionText || '').trim()
-    if (!q && !summaryOnly) return
+    if (!q) return
     state.lastQuestion = q
     state.aiBusy = true
     state.aiResult = { loading: true }
+    setActivePanel('ai')
     renderPill()
-    renderAiSlot()
-
-    const reply = await api.sendAiCommand({ question: q, summaryOnly, period: 'daily' })
+    const reply = await api.sendAiCommand({ question: q, period: 'daily' })
     state.aiBusy = false
     state.aiResult = reply
     renderPill()
-    renderAiSlot()
+    renderExpandedBody()
   }
 
-  // ── Quick-Create Inline Drawer ────────────────────────────────────────────
-  function openQuickDrawer(kind) {
-    if (!kind || state.activeQuickForm === kind) {
-      state.activeQuickForm = null
-      els.quickDrawer.classList.add('hidden')
-      els.quickDrawer.innerHTML = ''
-      document.querySelectorAll('.qa-chip').forEach((c) => c.classList.remove('active'))
-      return
-    }
-    state.activeQuickForm = kind
-    document.querySelectorAll('.qa-chip').forEach((c) => {
-      c.classList.toggle('active', c.getAttribute('data-quick-form') === kind)
-    })
-    els.quickDrawer.classList.remove('hidden')
-
-    if (kind === 'task') {
-      els.quickDrawer.innerHTML = `
-        <form class="compact-form" id="qd-form">
-          <input id="qd-val" class="compact-input" placeholder="Task title..." required />
-          <button class="btn-accent" type="submit">Add</button>
-          <button class="btn-muted" id="qd-close" type="button">×</button>
-        </form>
-      `
-      document.getElementById('qd-form').onsubmit = async (e) => {
-        e.preventDefault()
-        const title = document.getElementById('qd-val').value.trim()
-        if (!title) return
-        const res = await api.executeQuickAction({ type: 'createTask', title })
-        if (res?.ok) openQuickDrawer(null)
-        setFeedback(Boolean(res?.ok), res?.message || 'Unable to create task.')
-      }
-    } else if (kind === 'note') {
-      els.quickDrawer.innerHTML = `
-        <form class="compact-form" id="qd-form">
-          <input id="qd-val" class="compact-input" placeholder="Note title..." required />
-          <button class="btn-accent" type="submit">Save</button>
-          <button class="btn-muted" id="qd-close" type="button">×</button>
-        </form>
-      `
-      document.getElementById('qd-form').onsubmit = async (e) => {
-        e.preventDefault()
-        const title = document.getElementById('qd-val').value.trim()
-        if (!title) return
-        const res = await api.executeQuickAction({ type: 'createNote', title, content: '' })
-        if (res?.ok) openQuickDrawer(null)
-        setFeedback(Boolean(res?.ok), res?.message || 'Unable to save note.')
-      }
-    } else if (kind === 'habit') {
-      els.quickDrawer.innerHTML = `
-        <form class="compact-form" id="qd-form">
-          <input id="qd-val" class="compact-input" placeholder="Daily habit name..." required />
-          <button class="btn-accent" type="submit">Create</button>
-          <button class="btn-muted" id="qd-close" type="button">×</button>
-        </form>
-      `
-      document.getElementById('qd-form').onsubmit = async (e) => {
-        e.preventDefault()
-        const name = document.getElementById('qd-val').value.trim()
-        if (!name) return
-        const res = await api.executeQuickAction({ type: 'createHabit', name, frequency: 'daily' })
-        if (res?.ok) openQuickDrawer(null)
-        setFeedback(Boolean(res?.ok), res?.message || 'Unable to create habit.')
-      }
-    } else if (kind === 'expense') {
-      const cats = ['Food', 'Transport', 'Shopping', 'Bills', 'Other']
-      els.quickDrawer.innerHTML = `
-        <form class="compact-form" id="qd-form">
-          <input id="qd-amt" class="compact-input" type="number" min="1" placeholder="₹ Amount" style="max-width:92px" required />
-          <input id="qd-desc" class="compact-input" placeholder="Description..." />
-          <button class="btn-accent" type="submit">Save</button>
-          <button class="btn-muted" id="qd-close" type="button">×</button>
-        </form>
-        <div class="cat-chips">
-          ${cats
-            .map(
-              (c) => `<button type="button" class="cat-chip ${state.selectedExpenseCategory === c ? 'active' : ''}" data-cat="${c}">${c}</button>`,
-            )
-            .join('')}
-        </div>
-      `
-      els.quickDrawer.querySelectorAll('[data-cat]').forEach((chip) => {
-        chip.onclick = () => {
-          state.selectedExpenseCategory = chip.getAttribute('data-cat')
-          els.quickDrawer.querySelectorAll('[data-cat]').forEach((c) => {
-            c.classList.toggle('active', c.getAttribute('data-cat') === state.selectedExpenseCategory)
-          })
-        }
-      })
-      document.getElementById('qd-form').onsubmit = async (e) => {
-        e.preventDefault()
-        const amount = Number(document.getElementById('qd-amt').value)
-        const description = document.getElementById('qd-desc').value.trim()
-        const res = await api.executeQuickAction({
-          type: 'addExpense',
-          amount,
-          category: state.selectedExpenseCategory,
-          description,
-        })
-        if (res?.ok) openQuickDrawer(null)
-        setFeedback(Boolean(res?.ok), res?.message || 'Unable to save expense.')
-      }
-    }
-
-    document.getElementById('qd-close')?.addEventListener('click', () => openQuickDrawer(null))
-    const firstInput = els.quickDrawer.querySelector('input')
-    if (firstInput) setTimeout(() => firstInput.focus(), 30)
+  async function runStudyAnalyst(question, period = 'weekly') {
+    state.aiBusy = true
+    state.analystResult = { loading: true }
+    setActivePanel('ai')
+    renderPill()
+    const reply = await api.runStudyAnalyst({ question, period })
+    state.aiBusy = false
+    state.analystResult = reply
+    renderPill()
+    renderExpandedBody()
   }
 
-  // ── Contextual View Renderer ──────────────────────────────────────────────
   function renderFeedbackBanner() {
     if (!state.actionFeedback?.message) return ''
-    const cls = state.actionFeedback.ok ? 'ok' : 'err'
-    return `<div class="feedback-banner ${cls}">${escapeHtml(state.actionFeedback.message)}</div>`
+    return `<div class="feedback-banner ${state.actionFeedback.ok ? 'ok' : 'err'}">${escapeHtml(state.actionFeedback.message)}</div>`
   }
 
-  function renderView() {
-    const view = state.activeView
-    const snap = state.snapshot
-    const settings = state.settings
-    const fb = renderFeedbackBanner()
-
-    if (view === 'settings') {
-      if (!settings) return
-      els.viewBody.innerHTML = `
-        ${fb}
-        <div class="section-label">Behavior & Startup</div>
-        <label class="setting-row">
-          <span>Start with Windows (Background)</span>
-          <input type="checkbox" id="set-startup" ${settings.launchAtStartup ? 'checked' : ''} />
-        </label>
-        <label class="setting-row">
-          <span>Always on Top</span>
-          <input type="checkbox" id="set-aot" ${settings.alwaysOnTop ? 'checked' : ''} />
-        </label>
-        <label class="setting-row">
-          <span>Snap to Screen Edges</span>
-          <input type="checkbox" id="set-snap" ${settings.snapToEdge ? 'checked' : ''} />
-        </label>
-        <label class="setting-row">
-          <span>Hide Sensitive Previews</span>
-          <input type="checkbox" id="set-privacy" ${settings.hideSensitivePreviews ? 'checked' : ''} />
-        </label>
-        <div class="setting-row">
-          <span>Island Position</span>
-          <button id="set-center-btn" class="btn-muted" type="button">Center Top</button>
-        </div>
-        <div class="section-label">Global Shortcuts</div>
-        <div class="setting-row">
-          <span>Expand / Collapse</span>
-          <input class="shortcut-input" data-sc="toggleExpand" value="${escapeHtml(settings.shortcuts.toggleExpand)}" />
-        </div>
-        <div class="setting-row">
-          <span>Show / Hide</span>
-          <input class="shortcut-input" data-sc="toggleVisible" value="${escapeHtml(settings.shortcuts.toggleVisible)}" />
-        </div>
-        <div class="setting-row">
-          <span>Focus AI</span>
-          <input class="shortcut-input" data-sc="focusAi" value="${escapeHtml(settings.shortcuts.focusAi)}" />
-        </div>
-      `
-      document.getElementById('set-startup').onchange = (e) => api.updateSettings({ launchAtStartup: e.target.checked })
-      document.getElementById('set-aot').onchange = (e) => api.updateSettings({ alwaysOnTop: e.target.checked })
-      document.getElementById('set-snap').onchange = (e) => api.updateSettings({ snapToEdge: e.target.checked })
-      document.getElementById('set-privacy').onchange = (e) => api.updateSettings({ hideSensitivePreviews: e.target.checked })
-      document.getElementById('set-center-btn').onclick = () => api.centerPosition()
-      els.viewBody.querySelectorAll('[data-sc]').forEach((inp) => {
-        inp.addEventListener('change', (e) => {
-          api.updateSettings({ shortcuts: { [inp.getAttribute('data-sc')]: e.target.value.trim() } })
-        })
+  function scheduleNoteAutoSave() {
+    if (!state.drafts.noteId) return
+    state.noteSaveStatus = 'Saving...'
+    const statusEl = document.getElementById('note-save-status')
+    if (statusEl) statusEl.textContent = 'Saving...'
+    if (state.noteAutoSaveTimer) clearTimeout(state.noteAutoSaveTimer)
+    state.noteAutoSaveTimer = setTimeout(async () => {
+      const id = state.drafts.noteId
+      if (!id) return
+      const res = await api.executeQuickAction({
+        type: 'updateNote',
+        id,
+        title: state.drafts.noteTitle || 'Untitled',
+        content: state.drafts.noteContent,
+        noteType: state.drafts.noteType,
       })
-      return
-    }
+      state.noteSaveStatus = res?.ok ? 'Saved' : 'Save failed'
+      const el = document.getElementById('note-save-status')
+      if (el) el.textContent = state.noteSaveStatus
+    }, 700)
+  }
+
+  // ── Panel Renderers ───────────────────────────────────────────────────────
+  function renderExpandedBody() {
+    const panel = state.activePanel
+    const snap = state.snapshot
 
     if (!snap || !snap.authenticated) {
-      els.viewBody.innerHTML = `
-        ${fb}
+      els.expBody.innerHTML = `
         <div class="compact-row">
           <div class="compact-row-main">
             <div class="compact-row-title">Sign in to LifeFlow</div>
-            <div class="compact-row-sub">Your desktop session is reused automatically once signed in.</div>
+            <div class="compact-row-sub">Your desktop session will sync automatically.</div>
           </div>
           <button id="inline-signin" class="btn-accent" type="button">Sign in</button>
         </div>
@@ -643,39 +447,33 @@
       return
     }
 
-    if (view === 'today') {
+    const fb = renderFeedbackBanner()
+
+    if (panel === 'today') {
       const ov = snap.overview
-      const upcoming = snap.events.slice(0, 3)
-      const notifs = snap.notifications.slice(0, 3)
-      els.viewBody.innerHTML = `
+      const focus = snap.focus?.dailyFocus
+      const desktopMin = focus ? Math.round((focus.studySeconds + focus.productiveSeconds) / 60) : 0
+      const notifs = snap.notifications.slice(0, 2)
+      els.expBody.innerHTML = `
         ${fb}
-        <div class="stat-grid">
-          <div class="stat-card">
-            <div class="stat-value">${ov.tasksRemaining}</div>
-            <div class="stat-label">Tasks left${ov.overdueTasks ? ` (${ov.overdueTasks} overdue)` : ''}</div>
+        <div class="mini-grid">
+          <div class="mini-stat" data-jump="tasks" style="cursor:pointer">
+            <div class="mini-stat-val">${ov.tasksRemaining}</div>
+            <div class="mini-stat-lbl">Tasks left${ov.overdueTasks ? ` (${ov.overdueTasks} overdue)` : ''}</div>
           </div>
-          <div class="stat-card">
-            <div class="stat-value">${ov.habitsCompleted}/${ov.habitsTotal}</div>
-            <div class="stat-label">Habits completed</div>
+          <div class="mini-stat" data-jump="habits" style="cursor:pointer">
+            <div class="mini-stat-val">${ov.habitsCompleted}/${ov.habitsTotal}</div>
+            <div class="mini-stat-lbl">Habits done</div>
+          </div>
+          <div class="mini-stat" data-jump="focus" style="cursor:pointer">
+            <div class="mini-stat-val">${snap.focus?.todayStudyMinutes ?? 0}m</div>
+            <div class="mini-stat-lbl">Study · ${desktopMin}m focus</div>
+          </div>
+          <div class="mini-stat" id="today-quick-note" style="cursor:pointer">
+            <div class="mini-stat-val">+ Note</div>
+            <div class="mini-stat-lbl">${snap.notes.length} recent notes</div>
           </div>
         </div>
-        <div class="section-label">Upcoming Reminders</div>
-        ${
-          upcoming.length
-            ? upcoming
-                .map(
-                  (ev) => `
-          <div class="compact-row" data-link="/app/calendar">
-            <div class="compact-row-main">
-              <div class="compact-row-title">${escapeHtml(ev.title)}</div>
-              <div class="compact-row-sub">${escapeHtml(ev.date)}${ev.startTime ? ` · ${escapeHtml(ev.startTime)}` : ' · All day'}</div>
-            </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No upcoming events</div>'
-        }
-        <div class="section-label">Recent Activity</div>
         ${
           notifs.length
             ? notifs
@@ -689,54 +487,202 @@
           </div>`,
                 )
                 .join('')
-            : '<div class="muted-note">All caught up</div>'
+            : '<div class="muted-note">No unread reminders</div>'
         }
       `
-    } else if (view === 'tasks') {
-      const items = snap.tasks.slice(0, 8)
-      els.viewBody.innerHTML = `
+      els.expBody.querySelectorAll('[data-jump]').forEach((el) => {
+        el.onclick = () => setActivePanel(el.getAttribute('data-jump'))
+      })
+      document.getElementById('today-quick-note')?.addEventListener('click', () => {
+        state.notesSubTab = 'editor'
+        state.drafts.noteId = null
+        setActivePanel('notes')
+      })
+    } else if (panel === 'tasks') {
+      const cats = ['Food', 'Transport', 'Shopping', 'Bills', 'Other']
+      const editingTask = state.editingTaskId
+        ? snap.tasks.find((t) => t._id === state.editingTaskId)
+        : null
+
+      els.expBody.innerHTML = `
         ${fb}
+        <div class="sub-tabs">
+          <button class="cat-chip ${state.tasksSubTab === 'list' ? 'active' : ''}" data-ttab="list" type="button">Tasks (${snap.tasks.length})</button>
+          <button class="cat-chip ${state.tasksSubTab === 'form' ? 'active' : ''}" data-ttab="form" type="button">${editingTask ? 'Edit Task' : '+ New Task'}</button>
+          <button class="cat-chip ${state.tasksSubTab === 'expenses' ? 'active' : ''}" data-ttab="expenses" type="button">+ Expense</button>
+        </div>
         ${
-          items.length
-            ? items
-                .map(
-                  (t) => `
-          <div class="compact-row">
-            <button class="check-circle ${t.completed ? 'done' : ''}" data-task="${escapeHtml(t._id)}" type="button">✓</button>
-            <div class="compact-row-main" data-link="/app/tasks">
-              <div class="compact-row-title">${escapeHtml(t.title)}</div>
-              <div class="compact-row-sub ${t.overdue ? 'overdue' : ''}">${t.overdue ? 'Overdue · ' : ''}${escapeHtml(t.dueDate || 'Today')} · ${escapeHtml(t.priority)}</div>
+          state.tasksSubTab === 'list'
+            ? snap.tasks.length
+              ? snap.tasks
+                  .slice(0, 8)
+                  .map(
+                    (t) => `
+            <div class="compact-row">
+              <button class="check-circle ${t.completed ? 'done' : ''}" data-task="${escapeHtml(t._id)}" data-done="${t.completed ? '1' : '0'}" type="button">✓</button>
+              <div class="compact-row-main" data-edit-task="${escapeHtml(t._id)}">
+                <div class="compact-row-title">${escapeHtml(t.title)}</div>
+                <div class="compact-row-sub">${t.overdue ? 'Overdue · ' : ''}${escapeHtml(t.dueDate || 'Today')} · ${escapeHtml(t.priority)}</div>
+              </div>
+              ${
+                state.confirmDeleteTaskId === t._id
+                  ? `<button class="btn-danger" data-del-confirm="${escapeHtml(t._id)}" type="button">Delete?</button>`
+                  : `<button class="btn-muted" data-del-ask="${escapeHtml(t._id)}" type="button" title="Delete">×</button>`
+              }
+            </div>`,
+                  )
+                  .join('')
+              : '<div class="muted-note">No pending tasks 🎉</div>'
+            : state.tasksSubTab === 'form'
+              ? `
+          <form class="compact-form" id="qt-form" style="flex-direction:column;align-items:stretch;">
+            <input id="qt-title" class="compact-input" placeholder="Task title..." value="${escapeHtml(state.drafts.taskTitle)}" required />
+            <div class="compact-form">
+              <input id="qt-date" class="compact-input" type="date" value="${escapeHtml(state.drafts.taskDueDate || snap.todayYmd)}" />
+              <button class="cat-chip ${state.drafts.taskPriority === 'low' ? 'active' : ''}" data-prio="low" type="button">Low</button>
+              <button class="cat-chip ${state.drafts.taskPriority === 'medium' ? 'active' : ''}" data-prio="medium" type="button">Med</button>
+              <button class="cat-chip ${state.drafts.taskPriority === 'high' ? 'active' : ''}" data-prio="high" type="button">High</button>
+              <button class="btn-accent" type="submit">${editingTask ? 'Save' : 'Add'}</button>
             </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No pending tasks</div>'
+          </form>
+        `
+              : `
+          <form class="compact-form" id="qe-form">
+            <input id="qe-amt" class="compact-input" type="number" min="1" placeholder="₹ Amount" style="max-width:92px" required />
+            <input id="qe-desc" class="compact-input" placeholder="Description..." />
+            <button class="btn-accent" type="submit">Save</button>
+          </form>
+          <div class="cat-chips">
+            ${cats.map((c) => `<button type="button" class="cat-chip ${state.selectedExpenseCategory === c ? 'active' : ''}" data-cat="${c}">${c}</button>`).join('')}
+          </div>
+        `
         }
       `
-      els.viewBody.querySelectorAll('[data-task]').forEach((b) => {
+      els.expBody.querySelectorAll('[data-ttab]').forEach((b) => {
+        b.onclick = () => {
+          state.tasksSubTab = b.getAttribute('data-ttab')
+          if (state.tasksSubTab !== 'form') state.editingTaskId = null
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-task]').forEach((b) => {
         b.onclick = async () => {
+          const wasDone = b.getAttribute('data-done') === '1'
           const res = await api.executeQuickAction({
             type: 'toggleTask',
             id: b.getAttribute('data-task'),
-            completed: true,
+            completed: !wasDone,
           })
-          setFeedback(Boolean(res?.ok), res?.message || 'Unable to update task.')
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
         }
       })
-    } else if (view === 'habits') {
-      const items = snap.habits.slice(0, 8)
-      els.viewBody.innerHTML = `
+      els.expBody.querySelectorAll('[data-edit-task]').forEach((el) => {
+        el.onclick = () => {
+          const tid = el.getAttribute('data-edit-task')
+          const t = snap.tasks.find((x) => x._id === tid)
+          if (!t) return
+          state.editingTaskId = tid
+          state.drafts.taskTitle = t.title
+          state.drafts.taskPriority = t.priority || 'medium'
+          state.drafts.taskDueDate = t.dueDate || ''
+          state.tasksSubTab = 'form'
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-del-ask]').forEach((b) => {
+        b.onclick = () => {
+          state.confirmDeleteTaskId = b.getAttribute('data-del-ask')
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-del-confirm]').forEach((b) => {
+        b.onclick = async () => {
+          const id = b.getAttribute('data-del-confirm')
+          state.confirmDeleteTaskId = null
+          const res = await api.executeQuickAction({ type: 'deleteTask', id })
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+        }
+      })
+      document.getElementById('qt-title')?.addEventListener('input', (e) => {
+        state.drafts.taskTitle = e.target.value
+      })
+      document.getElementById('qt-date')?.addEventListener('change', (e) => {
+        state.drafts.taskDueDate = e.target.value
+      })
+      els.expBody.querySelectorAll('[data-prio]').forEach((b) => {
+        b.onclick = () => {
+          state.drafts.taskPriority = b.getAttribute('data-prio')
+          renderExpandedBody()
+        }
+      })
+      document.getElementById('qt-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const title = state.drafts.taskTitle.trim()
+        if (!title) return
+        const res = state.editingTaskId
+          ? await api.executeQuickAction({
+              type: 'updateTask',
+              id: state.editingTaskId,
+              title,
+              priority: state.drafts.taskPriority,
+              dueDate: state.drafts.taskDueDate || undefined,
+            })
+          : await api.executeQuickAction({
+              type: 'createTask',
+              title,
+              priority: state.drafts.taskPriority,
+              dueDate: state.drafts.taskDueDate || undefined,
+            })
+        if (res?.ok) {
+          state.editingTaskId = null
+          state.drafts.taskTitle = ''
+          state.tasksSubTab = 'list'
+        }
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      els.expBody.querySelectorAll('[data-cat]').forEach((c) => {
+        c.onclick = () => {
+          state.selectedExpenseCategory = c.getAttribute('data-cat')
+          renderExpandedBody()
+        }
+      })
+      document.getElementById('qe-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const amt = document.getElementById('qe-amt')
+        const desc = document.getElementById('qe-desc')
+        const res = await api.executeQuickAction({
+          type: 'addExpense',
+          amount: Number(amt.value),
+          category: state.selectedExpenseCategory,
+          description: desc.value.trim(),
+        })
+        if (res?.ok) {
+          amt.value = ''
+          desc.value = ''
+        }
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+    } else if (panel === 'habits') {
+      const doneCount = snap.overview.habitsCompleted
+      const totalCount = snap.overview.habitsTotal
+      const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
+      els.expBody.innerHTML = `
         ${fb}
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <form class="compact-form" id="qh-form">
+          <input id="qh-name" class="compact-input" placeholder="New daily habit..." value="${escapeHtml(state.drafts.habitName)}" required />
+          <button class="btn-accent" type="submit">Add</button>
+        </form>
         ${
-          items.length
-            ? items
+          snap.habits.length
+            ? snap.habits
                 .map(
                   (h) => `
           <div class="compact-row">
-            <button class="check-circle ${h.completedToday ? 'done' : ''}" data-habit="${escapeHtml(h._id)}" type="button">✓</button>
+            <button class="check-circle ${h.completedToday ? 'done' : ''}" data-habit="${escapeHtml(h._id)}" data-done="${h.completedToday ? '1' : '0'}" type="button" title="${h.completedToday ? 'Undo completion' : 'Complete habit'}">✓</button>
             <div class="compact-row-main" data-link="/app/habits">
-              <div class="compact-row-title">${escapeHtml(h.icon)} ${escapeHtml(h.name)}</div>
-              <div class="compact-row-sub">${h.completedToday ? 'Completed today' : 'Pending'}${h.streak > 0 ? ` · ${h.streak}d streak` : ''}</div>
+              <div class="compact-row-title">${escapeHtml(h.icon)} ${escapeHtml(h.name)}${h.reminderEnabled ? ' 🔔' : ''}</div>
+              <div class="compact-row-sub">${h.streak > 0 ? `${h.streak}d streak · ` : ''}${h.weeklyCompleted}/7 this week</div>
             </div>
           </div>`,
                 )
@@ -744,90 +690,551 @@
             : '<div class="muted-note">No active habits</div>'
         }
       `
-      els.viewBody.querySelectorAll('[data-habit]').forEach((b) => {
+      document.getElementById('qh-name')?.addEventListener('input', (e) => {
+        state.drafts.habitName = e.target.value
+      })
+      document.getElementById('qh-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const name = state.drafts.habitName.trim()
+        if (!name) return
+        const res = await api.executeQuickAction({ type: 'createHabit', name, frequency: 'daily' })
+        if (res?.ok) state.drafts.habitName = ''
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      els.expBody.querySelectorAll('[data-habit]').forEach((b) => {
         b.onclick = async () => {
+          const habitId = b.getAttribute('data-habit')
+          const wasDone = b.getAttribute('data-done') === '1'
           const res = await api.executeQuickAction({
-            type: 'completeHabit',
-            habitId: b.getAttribute('data-habit'),
+            type: wasDone ? 'undoHabit' : 'completeHabit',
+            habitId,
           })
-          setFeedback(Boolean(res?.ok), res?.message || 'Unable to log habit.')
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
         }
       })
-    } else if (view === 'notes') {
-      const q = state.noteQuery.toLowerCase()
-      const items = snap.notes
-        .filter((n) => !q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))
-        .slice(0, 8)
-      els.viewBody.innerHTML = `
+    } else if (panel === 'notes') {
+      const q = state.drafts.noteSearch.toLowerCase()
+      const filtered = snap.notes.filter(
+        (n) => !q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q),
+      )
+
+      els.expBody.innerHTML = `
         ${fb}
-        <input id="note-search" class="compact-input" placeholder="Search notes..." value="${escapeHtml(state.noteQuery)}" />
+        <div class="sub-tabs">
+          <button class="cat-chip ${state.notesSubTab === 'list' ? 'active' : ''}" data-ntab="list" type="button">Recent (${snap.notes.length})</button>
+          <button class="cat-chip ${state.notesSubTab === 'editor' ? 'active' : ''}" data-ntab="editor" type="button">${state.drafts.noteId ? 'Editing' : '+ New Note'}</button>
+          ${state.noteSaveStatus ? `<span id="note-save-status" class="compact-row-sub" style="margin-left:auto;align-self:center;">${escapeHtml(state.noteSaveStatus)}</span>` : `<span id="note-save-status" class="compact-row-sub" style="margin-left:auto;align-self:center;"></span>`}
+        </div>
         ${
-          items.length
-            ? items
-                .map(
-                  (n) => `
-          <div class="compact-row" data-link="/app/notes">
-            <div class="compact-row-main">
-              <div class="compact-row-title">${n.pinned ? '📌 ' : ''}${escapeHtml(n.title)}</div>
-              <div class="compact-row-sub">${escapeHtml(n.content || 'Empty note')}</div>
+          state.notesSubTab === 'list'
+            ? `
+          <input id="qn-search" class="compact-input" placeholder="Search notes..." value="${escapeHtml(state.drafts.noteSearch)}" />
+          ${
+            filtered.length
+              ? filtered
+                  .slice(0, 6)
+                  .map(
+                    (n) => `
+            <div class="compact-row">
+              <div class="compact-row-main" data-open-note="${escapeHtml(n._id)}">
+                <div class="compact-row-title">${n.pinned ? '📌 ' : ''}${escapeHtml(n.title)}</div>
+                <div class="compact-row-sub">${escapeHtml(n.content || (n.noteType === 'checklist' ? 'Checklist' : 'Empty note'))}</div>
+              </div>
+              <button class="btn-muted" data-pin-note="${escapeHtml(n._id)}" data-pinned="${n.pinned ? '1' : '0'}" type="button" title="Pin / Unpin">${n.pinned ? 'Unpin' : 'Pin'}</button>
+            </div>`,
+                  )
+                  .join('')
+              : '<div class="muted-note">No matching notes</div>'
+          }
+        `
+            : `
+          <form class="compact-form" id="qn-editor-form" style="flex-direction:column;align-items:stretch;">
+            <div class="compact-form">
+              <input id="qn-title" class="compact-input" placeholder="Note title..." value="${escapeHtml(state.drafts.noteTitle)}" required />
+              <button class="cat-chip ${state.drafts.noteType === 'checklist' ? 'active' : ''}" id="qn-type-btn" type="button" title="Toggle checklist format">List</button>
+              ${!state.drafts.noteId ? `<button class="btn-accent" type="submit">Save</button>` : ''}
             </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No matching notes</div>'
+            <textarea id="qn-body" class="compact-input" rows="4" placeholder="${state.drafts.noteType === 'checklist' ? 'One checklist item per line...' : 'Write note content...'}" style="resize:none;">${escapeHtml(state.drafts.noteContent)}</textarea>
+          </form>
+        `
         }
       `
-      const searchInp = document.getElementById('note-search')
-      searchInp?.addEventListener('input', (e) => {
-        state.noteQuery = e.target.value
-        renderView()
-        const refocused = document.getElementById('note-search')
-        if (refocused) {
-          refocused.focus()
-          refocused.setSelectionRange(refocused.value.length, refocused.value.length)
+      els.expBody.querySelectorAll('[data-ntab]').forEach((b) => {
+        b.onclick = () => {
+          state.notesSubTab = b.getAttribute('data-ntab')
+          if (state.notesSubTab === 'editor' && state.drafts.noteId === null) {
+            state.noteSaveStatus = ''
+          }
+          renderExpandedBody()
         }
       })
-    } else if (view === 'plan') {
-      els.viewBody.innerHTML = `
-        ${fb}
-        <div class="section-label">Calendar</div>
-        ${
-          snap.events.length
-            ? snap.events
-                .slice(0, 4)
-                .map(
-                  (ev) => `
-          <div class="compact-row" data-link="/app/calendar">
-            <div class="compact-row-main">
-              <div class="compact-row-title">${escapeHtml(ev.title)}</div>
-              <div class="compact-row-sub">${escapeHtml(ev.date)}${ev.startTime ? ` · ${escapeHtml(ev.startTime)}` : ' · All day'}</div>
-            </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No upcoming events</div>'
+      document.getElementById('qn-search')?.addEventListener('input', (e) => {
+        state.drafts.noteSearch = e.target.value
+        renderExpandedBody()
+        const ref = document.getElementById('qn-search')
+        if (ref) {
+          ref.focus()
+          ref.setSelectionRange(ref.value.length, ref.value.length)
         }
-        <div class="section-label">Active Projects</div>
+      })
+      els.expBody.querySelectorAll('[data-open-note]').forEach((el) => {
+        el.onclick = () => {
+          const nid = el.getAttribute('data-open-note')
+          const n = snap.notes.find((x) => x._id === nid)
+          if (!n) return
+          state.drafts.noteId = n._id
+          state.drafts.noteTitle = n.title
+          state.drafts.noteType = n.noteType || 'plain'
+          state.drafts.noteContent = n.content || ''
+          state.noteSaveStatus = 'Saved'
+          state.notesSubTab = 'editor'
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-pin-note]').forEach((b) => {
+        b.onclick = async () => {
+          const id = b.getAttribute('data-pin-note')
+          const wasPinned = b.getAttribute('data-pinned') === '1'
+          const res = await api.executeQuickAction({ type: 'updateNote', id, pinned: !wasPinned })
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+        }
+      })
+      document.getElementById('qn-title')?.addEventListener('input', (e) => {
+        state.drafts.noteTitle = e.target.value
+        scheduleNoteAutoSave()
+      })
+      document.getElementById('qn-body')?.addEventListener('input', (e) => {
+        state.drafts.noteContent = e.target.value
+        scheduleNoteAutoSave()
+      })
+      document.getElementById('qn-type-btn')?.addEventListener('click', () => {
+        state.drafts.noteType = state.drafts.noteType === 'checklist' ? 'plain' : 'checklist'
+        scheduleNoteAutoSave()
+        renderExpandedBody()
+      })
+      document.getElementById('qn-editor-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const title = state.drafts.noteTitle.trim()
+        if (!title) return
+        const content = state.drafts.noteContent
+        const checklist =
+          state.drafts.noteType === 'checklist'
+            ? content
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean)
+                .map((text, idx) => ({ id: `c_${idx}_${Date.now()}`, text, checked: false }))
+            : undefined
+        const res = await api.executeQuickAction({
+          type: 'createNote',
+          title,
+          content,
+          noteType: state.drafts.noteType,
+          checklist,
+        })
+        if (res?.ok) {
+          state.drafts.noteTitle = ''
+          state.drafts.noteContent = ''
+          state.drafts.noteId = null
+          state.notesSubTab = 'list'
+        }
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+    } else if (panel === 'focus') {
+      const timer = state.timerView ?? snap.focus?.timer
+      const fset = snap.focus?.focusSettings ?? {
+        desktopFocusEnabled: false,
+        websiteTrackingEnabled: false,
+        trackingPaused: false,
+        excludedApps: [],
+      }
+      const df = snap.focus?.dailyFocus
+      const subjects = state.academicCache?.subjects ?? []
+
+      els.expBody.innerHTML = `
+        ${fb}
+        <div class="sub-tabs">
+          <button class="cat-chip ${state.focusSubTab === 'timer' ? 'active' : ''}" data-ftab="timer" type="button">Study Timer</button>
+          <button class="cat-chip ${state.focusSubTab === 'monitor' ? 'active' : ''}" data-ftab="monitor" type="button">Desktop Focus</button>
+          <button class="cat-chip ${state.focusSubTab === 'privacy' ? 'active' : ''}" data-ftab="privacy" type="button">Privacy</button>
+        </div>
         ${
-          snap.projects.length
-            ? snap.projects
-                .slice(0, 4)
-                .map(
-                  (p) => `
-          <div class="compact-row" data-link="/app/projects">
-            <div class="compact-row-main">
-              <div class="compact-row-title">${escapeHtml(p.title)}</div>
-              <div class="compact-row-sub">${p.completedTaskCount}/${p.taskCount} tasks${p.dueDate ? ` · Due ${escapeHtml(p.dueDate)}` : ''}</div>
+          state.focusSubTab === 'timer'
+            ? timer && timer.status !== 'idle'
+              ? `
+            <div class="compact-row">
+              <div>
+                <div class="timer-readout" id="live-timer-readout">${fmtMmSs(timer.elapsedSeconds)}</div>
+                <div class="compact-row-sub" id="live-timer-sub">${escapeHtml(timer.subjectName)} · ${fmtMmSs(timer.remainingSeconds)} left</div>
+              </div>
+              <div class="compact-form">
+                ${
+                  timer.status === 'running'
+                    ? `<button id="t-pause" class="btn-muted" type="button">Pause</button>`
+                    : `<button id="t-resume" class="btn-accent" type="button">Resume</button>`
+                }
+                <button id="t-finish" class="btn-accent" type="button">Finish</button>
+              </div>
             </div>
-          </div>`,
-                )
-                .join('')
-            : '<div class="muted-note">No active projects</div>'
+            <div class="progress-track"><div class="progress-fill" id="live-timer-bar" style="width:${timer.progressPercent}%"></div></div>
+            <input id="t-notes" class="compact-input" placeholder="Session notes (saved on finish)..." value="${escapeHtml(timer.notes || '')}" />
+          `
+              : `
+            <div class="cat-chips">
+              ${
+                subjects.length
+                  ? subjects
+                      .slice(0, 5)
+                      .map(
+                        (s, idx) =>
+                          `<button type="button" class="cat-chip ${state.selectedSubjectIdx === idx ? 'active' : ''}" data-subidx="${idx}">${escapeHtml(s.code || s.name)}</button>`,
+                      )
+                      .join('')
+                  : '<span class="compact-row-sub">General Study</span>'
+              }
+            </div>
+            <form class="compact-form" id="t-start-form">
+              <input id="t-goal" class="compact-input" type="number" min="5" max="240" value="25" style="max-width:68px" title="Target minutes" />
+              <input id="t-topic" class="compact-input" placeholder="Topic (optional)..." />
+              <button class="btn-accent" type="submit">Start</button>
+            </form>
+          `
+            : state.focusSubTab === 'monitor'
+              ? `
+            <div class="mini-grid">
+              <div class="mini-stat">
+                <div class="mini-stat-val">${Math.round((df?.studySeconds || 0) / 60)}m</div>
+                <div class="mini-stat-lbl">Desktop study apps</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-val">${Math.round((df?.websiteStudySeconds || 0) / 60)}m</div>
+                <div class="mini-stat-lbl">LifeFlow web study</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-val">${Math.round((df?.distractedSeconds || 0) / 60)}m</div>
+                <div class="mini-stat-lbl">Distracted</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-val">${Math.round((df?.idleSeconds || 0) / 60)}m</div>
+                <div class="mini-stat-lbl">Idle time</div>
+              </div>
+            </div>
+            <div class="compact-row-sub">Active app: ${escapeHtml(df?.lastSampleApp || (df?.isIdle ? 'Idle' : 'Not tracking'))}</div>
+          `
+              : `
+            <label class="toggle-row">
+              <span>Desktop focus monitoring (opt-in)</span>
+              <input id="f-opt-desktop" type="checkbox" ${fset.desktopFocusEnabled ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>LifeFlow website tracking</span>
+              <input id="f-opt-web" type="checkbox" ${fset.websiteTrackingEnabled ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>Pause all monitoring</span>
+              <input id="f-opt-pause" type="checkbox" ${fset.trackingPaused ? 'checked' : ''} />
+            </label>
+            <form class="compact-form" id="f-excl-form">
+              <input id="f-excl-inp" class="compact-input" placeholder="Excluded apps (comma-sep)..." value="${escapeHtml((fset.excludedApps || []).join(', '))}" />
+              <button class="btn-muted" type="submit">Save</button>
+              <button id="f-clear-btn" class="btn-danger" type="button">Clear</button>
+            </form>
+          `
         }
       `
+      els.expBody.querySelectorAll('[data-ftab]').forEach((b) => {
+        b.onclick = () => {
+          state.focusSubTab = b.getAttribute('data-ftab')
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-subidx]').forEach((b) => {
+        b.onclick = () => {
+          state.selectedSubjectIdx = Number(b.getAttribute('data-subidx'))
+          renderExpandedBody()
+        }
+      })
+      document.getElementById('t-start-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const sub = subjects[state.selectedSubjectIdx]
+        const plannedMinutes = Number(document.getElementById('t-goal').value) || 25
+        const topic = document.getElementById('t-topic').value.trim()
+        const res = await api.timerAction({
+          type: 'start',
+          subjectId: sub?._id || null,
+          subjectName: sub?.name || 'General Study',
+          plannedMinutes,
+          topic,
+        })
+        if (res?.timer) state.timerView = res.timer
+        renderPill()
+        renderExpandedBody()
+      })
+      document.getElementById('t-pause')?.addEventListener('click', async () => {
+        const res = await api.timerAction({ type: 'pause' })
+        if (res?.timer) state.timerView = res.timer
+        renderExpandedBody()
+      })
+      document.getElementById('t-resume')?.addEventListener('click', async () => {
+        const res = await api.timerAction({ type: 'resume' })
+        if (res?.timer) state.timerView = res.timer
+        renderExpandedBody()
+      })
+      document.getElementById('t-finish')?.addEventListener('click', async () => {
+        const notes = document.getElementById('t-notes')?.value || ''
+        const res = await api.timerAction({ type: 'finish', notes })
+        state.timerView = null
+        setFeedback(Boolean(res?.ok), res?.message || 'Finished')
+      })
+      document.getElementById('t-notes')?.addEventListener('change', (e) => {
+        void api.timerAction({ type: 'updateNotes', notes: e.target.value })
+      })
+      document.getElementById('f-opt-desktop')?.addEventListener('change', (e) => {
+        void api.updateFocusSettings({ desktopFocusEnabled: e.target.checked })
+      })
+      document.getElementById('f-opt-web')?.addEventListener('change', (e) => {
+        void api.updateFocusSettings({ websiteTrackingEnabled: e.target.checked })
+      })
+      document.getElementById('f-opt-pause')?.addEventListener('change', (e) => {
+        void api.updateFocusSettings({ trackingPaused: e.target.checked })
+      })
+      document.getElementById('f-excl-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const raw = document.getElementById('f-excl-inp').value
+        const list = raw.split(',').map((s) => s.trim()).filter(Boolean)
+        await api.updateFocusSettings({ excludedApps: list })
+        setFeedback(true, 'Excluded apps updated.')
+      })
+      document.getElementById('f-clear-btn')?.addEventListener('click', async () => {
+        const res = await api.clearFocusHistory()
+        setFeedback(Boolean(res?.ok), res?.message || 'Cleared.')
+      })
+    } else if (panel === 'study') {
+      const ac = state.academicCache
+      const semesters = ac?.semesters ?? []
+      const activeSem = semesters.find((s) => s.isActive) || semesters[0]
+      const assignments = (ac?.assignments ?? []).filter((a) => a.status !== 'submitted' && a.status !== 'evaluated')
+      const exams = ac?.exams ?? []
+
+      els.expBody.innerHTML = `
+        ${fb}
+        <div class="sub-tabs">
+          <button class="cat-chip ${state.studySubTab === 'overview' ? 'active' : ''}" data-stab="overview" type="button">Deadlines</button>
+          <button class="cat-chip ${state.studySubTab === 'assign' ? 'active' : ''}" data-stab="assign" type="button">+ Assign</button>
+          <button class="cat-chip ${state.studySubTab === 'exam' ? 'active' : ''}" data-stab="exam" type="button">+ Exam</button>
+          <button class="cat-chip ${state.studySubTab === 'subject' ? 'active' : ''}" data-stab="subject" type="button">+ Subject</button>
+          <button class="cat-chip ${state.studySubTab === 'goal' ? 'active' : ''}" data-stab="goal" type="button">Goal</button>
+        </div>
+        ${
+          state.studySubTab === 'overview'
+            ? assignments.length
+              ? assignments
+                  .slice(0, 4)
+                  .map(
+                    (a) => `
+            <div class="compact-row">
+              <button class="check-circle" data-complete-assign="${escapeHtml(a._id)}" type="button">✓</button>
+              <div class="compact-row-main" data-link="/app/academic">
+                <div class="compact-row-title">${escapeHtml(a.title)}</div>
+                <div class="compact-row-sub">${escapeHtml(a.dueDate || 'No due date')} · ${escapeHtml(a.effectiveStatus || a.status)}</div>
+              </div>
+            </div>`,
+                  )
+                  .join('')
+              : `<div class="muted-note">No pending assignments · ${exams.length} exam(s)</div>`
+            : state.studySubTab === 'assign'
+              ? `
+            <form class="compact-form" id="sa-form">
+              <input id="sa-title" class="compact-input" placeholder="Assignment title..." required />
+              <input id="sa-due" class="compact-input" type="date" style="max-width:120px" />
+              <button class="btn-accent" type="submit">Add</button>
+            </form>
+          `
+              : state.studySubTab === 'exam'
+                ? `
+            <form class="compact-form" id="se-form">
+              <input id="se-name" class="compact-input" placeholder="Exam name..." required />
+              <input id="se-date" class="compact-input" type="date" style="max-width:120px" required />
+              <button class="btn-accent" type="submit">Add</button>
+            </form>
+          `
+                : state.studySubTab === 'subject'
+                  ? `
+            <form class="compact-form" id="ss-form">
+              <input id="ss-name" class="compact-input" placeholder="Subject name..." required />
+              <input id="ss-code" class="compact-input" placeholder="Code" style="max-width:72px" required />
+              <button class="btn-accent" type="submit">Add</button>
+            </form>
+          `
+                  : `
+            <form class="compact-form" id="sg-form">
+              <input id="sg-mins" class="compact-input" type="number" min="15" max="720" value="120" />
+              <button class="btn-accent" type="submit">Set Daily Goal (min)</button>
+            </form>
+          `
+        }
+      `
+      els.expBody.querySelectorAll('[data-stab]').forEach((b) => {
+        b.onclick = () => {
+          state.studySubTab = b.getAttribute('data-stab')
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-complete-assign]').forEach((b) => {
+        b.onclick = async () => {
+          const res = await api.academicAction({ type: 'completeAssignment', id: b.getAttribute('data-complete-assign') })
+          if (res?.ok) await ensureAcademicLoaded(true)
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+        }
+      })
+      document.getElementById('sa-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        if (!activeSem?._id) return setFeedback(false, 'Create an active semester in Academic Hub first.')
+        const res = await api.academicAction({
+          type: 'addAssignment',
+          semesterId: activeSem._id,
+          title: document.getElementById('sa-title').value,
+          dueDate: document.getElementById('sa-due').value || undefined,
+        })
+        if (res?.ok) await ensureAcademicLoaded(true)
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      document.getElementById('se-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        if (!activeSem?._id) return setFeedback(false, 'Create an active semester in Academic Hub first.')
+        const res = await api.academicAction({
+          type: 'addExam',
+          semesterId: activeSem._id,
+          examName: document.getElementById('se-name').value,
+          date: document.getElementById('se-date').value,
+        })
+        if (res?.ok) await ensureAcademicLoaded(true)
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      document.getElementById('ss-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        if (!activeSem?._id) return setFeedback(false, 'Create an active semester in Academic Hub first.')
+        const res = await api.academicAction({
+          type: 'addSubject',
+          semesterId: activeSem._id,
+          name: document.getElementById('ss-name').value,
+          code: document.getElementById('ss-code').value,
+        })
+        if (res?.ok) await ensureAcademicLoaded(true)
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      document.getElementById('sg-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault()
+        const res = await api.academicAction({
+          type: 'updateStudyGoal',
+          dailyStudyGoalMinutes: Number(document.getElementById('sg-mins').value),
+        })
+        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+    } else if (panel === 'ai') {
+      const ar = state.analystResult
+      const res = state.aiResult
+      let contentHtml = `
+        <div class="ai-prompts" style="margin-top:0;margin-bottom:4px;">
+          <button class="prompt-chip" data-analyst="How much did I study today?" data-aperiod="daily" type="button">Study today</button>
+          <button class="prompt-chip" data-analyst="Which subjects need attention?" data-aperiod="weekly" type="button">Weak subjects</button>
+          <button class="prompt-chip" data-aiq="Show my incomplete tasks" type="button">Incomplete tasks</button>
+          <button class="prompt-chip" data-aiq="Which habits have I missed?" type="button">Missed habits</button>
+        </div>
+      `
+      if (ar?.loading || res?.loading) {
+        contentHtml += `<div class="ai-preview" style="color:var(--accent)">✦ Analysing real LifeFlow records...</div>`
+      } else if (ar?.ok && ar.compact) {
+        contentHtml += `
+          <div class="ai-preview">
+            <div><strong>${escapeHtml(ar.compact.oneLiner)}</strong></div>
+            <div style="margin-top:4px;color:var(--text-secondary)">${escapeHtml(ar.compact.mainAchievement)} · ${escapeHtml(ar.compact.suggestion)}</div>
+            <div style="margin-top:6px;">
+              <button class="btn-muted" data-link="/app/academic" type="button">Open full report in Study Analytics</button>
+            </div>
+          </div>
+        `
+      } else if (res?.error || ar?.error) {
+        contentHtml += `<div class="ai-preview" style="color:var(--danger)">${escapeHtml(res?.error || ar?.error)}</div>`
+      } else if (res) {
+        const text = res.answer || res.message || res.configurationMessage || 'Done.'
+        contentHtml += `<div class="ai-preview">${escapeHtml(text).replace(/\n/g, '<br/>')}</div>`
+        if (res.pendingAction?.id) {
+          const pa = res.pendingAction
+          contentHtml += `
+            <div class="compact-row" style="border-color:var(--warning)">
+              <div class="compact-row-main">
+                <div class="compact-row-title" style="color:var(--warning)">Confirm action</div>
+                <div class="compact-row-sub">${escapeHtml(pa.summary || '')}</div>
+              </div>
+              <button class="btn-accent" data-pa="${escapeHtml(pa.id)}" data-dec="confirm" type="button">Confirm</button>
+              <button class="btn-danger" data-pa="${escapeHtml(pa.id)}" data-dec="cancel" type="button">Cancel</button>
+            </div>
+          `
+        }
+        if (res.featurePermissionRequest?.featureKey) {
+          const fp = res.featurePermissionRequest
+          contentHtml += `
+            <div class="compact-form">
+              <button class="btn-accent" data-fp="${escapeHtml(fp.featureKey)}" data-scope="request" type="button">Allow Once</button>
+              <button class="btn-muted" data-fp="${escapeHtml(fp.featureKey)}" data-scope="conversation" type="button">Allow Session</button>
+              <button class="btn-danger" data-fp="${escapeHtml(fp.featureKey)}" data-scope="deny" type="button">Deny</button>
+            </div>
+          `
+        }
+      } else {
+        contentHtml += `<div class="muted-note">Ask LifeFlow AI to create tasks, notes, habits, or analyse your study.</div>`
+      }
+      els.expBody.innerHTML = contentHtml
+
+      els.expBody.querySelectorAll('[data-analyst]').forEach((b) => {
+        b.onclick = () => {
+          state.aiResult = null
+          void runStudyAnalyst(b.getAttribute('data-analyst'), b.getAttribute('data-aperiod'))
+        }
+      })
+      els.expBody.querySelectorAll('[data-aiq]').forEach((b) => {
+        b.onclick = () => {
+          state.analystResult = null
+          const q = b.getAttribute('data-aiq')
+          els.aiInput.value = q
+          void runAi(q)
+        }
+      })
+      els.expBody.querySelectorAll('[data-pa]').forEach((b) => {
+        b.onclick = async () => {
+          state.aiBusy = true
+          state.aiResult = { loading: true }
+          renderExpandedBody()
+          state.aiResult = await api.sendAiCommand({
+            confirmPendingActionId: b.getAttribute('data-pa'),
+            decision: b.getAttribute('data-dec'),
+          })
+          state.aiBusy = false
+          renderExpandedBody()
+        }
+      })
+      els.expBody.querySelectorAll('[data-fp]').forEach((b) => {
+        b.onclick = async () => {
+          const scope = b.getAttribute('data-scope')
+          state.aiBusy = true
+          state.aiResult = { loading: true }
+          renderExpandedBody()
+          state.aiResult = await api.sendAiCommand({
+            featurePermissionDecision: {
+              decision: scope === 'deny' ? 'deny' : 'allow',
+              featureKey: b.getAttribute('data-fp'),
+              scope: scope === 'deny' ? 'request' : scope,
+              originalQuestion: state.lastQuestion,
+            },
+          })
+          state.aiBusy = false
+          renderExpandedBody()
+        }
+      })
     }
 
-    els.viewBody.querySelectorAll('[data-link]').forEach((row) => {
+    els.expBody.querySelectorAll('[data-link]').forEach((row) => {
       row.onclick = () => api.openMainApp(row.getAttribute('data-link'))
     })
   }
@@ -836,38 +1243,26 @@
   els.expCollapseBtn.onclick = () => void api.setExpanded(false)
   els.expOpenBtn.onclick = () => void api.openMainApp('/app')
   els.expSigninBtn.onclick = () => void api.openMainApp('/login')
-  els.expSettingsShortcut.onclick = () => setActiveView(state.activeView === 'settings' ? 'today' : 'settings')
   els.voiceBtn.onclick = () => void toggleVoice()
-  els.aiSendBtn.onclick = () => void runAi(els.aiInput.value)
+  els.aiSendBtn.onclick = () => {
+    state.analystResult = null
+    void runAi(els.aiInput.value)
+  }
 
   els.aiInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
+      state.analystResult = null
       void runAi(els.aiInput.value)
     }
   })
 
-  document.querySelectorAll('.prompt-chip').forEach((btn) => {
-    btn.onclick = () => {
-      const prompt = btn.getAttribute('data-prompt')
-      const summary = btn.getAttribute('data-summary') === '1'
-      els.aiInput.value = prompt
-      void runAi(prompt, summary)
-    }
-  })
-
-  document.querySelectorAll('.qa-chip').forEach((btn) => {
-    btn.onclick = () => openQuickDrawer(btn.getAttribute('data-quick-form'))
-  })
-
-  document.querySelectorAll('.nav-icon-btn').forEach((btn) => {
-    btn.onclick = () => setActiveView(btn.getAttribute('data-view'))
+  document.querySelectorAll('.qa-btn').forEach((btn) => {
+    btn.onclick = () => setActivePanel(btn.getAttribute('data-panel'))
   })
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.expanded) {
-      void api.setExpanded(false)
-    }
+    if (e.key === 'Escape' && state.expanded) void api.setExpanded(false)
   })
 
   // ── Main Process Subscriptions ────────────────────────────────────────────
@@ -875,19 +1270,38 @@
     if (!payload) return
     state.snapshot = payload.snapshot
     state.settings = payload.settings
+    state.timerView = payload.snapshot?.focus?.timer ?? state.timerView
     applyTheme(payload.resolvedTheme || payload.snapshot?.theme || 'light')
+    const vis = Array.isArray(payload.settings?.visibleSections)
+      ? payload.settings.visibleSections
+      : ['today', 'focus', 'tasks', 'habits', 'notes', 'study', 'ai']
+    document.querySelectorAll('.qa-btn[data-panel]').forEach((btn) => {
+      const p = btn.getAttribute('data-panel')
+      btn.classList.toggle('hidden', !vis.includes(p))
+    })
     renderPill()
     if (state.expanded) {
-      updateHeader()
-      renderView()
+      renderExpandedHeader()
+      if (state.activePanel !== 'ai') renderExpandedBody()
+    }
+  })
+
+  api.onTimerTick((timerView) => {
+    state.timerView = timerView
+    renderPill()
+    const readout = document.getElementById('live-timer-readout')
+    const sub = document.getElementById('live-timer-sub')
+    const bar = document.getElementById('live-timer-bar')
+    if (readout && timerView) {
+      readout.textContent = fmtMmSs(timerView.elapsedSeconds)
+      if (sub) sub.textContent = `${timerView.subjectName} · ${fmtMmSs(timerView.remainingSeconds)} left`
+      if (bar) bar.style.width = `${timerView.progressPercent}%`
     }
   })
 
   api.onModeChanged((payload) => {
     applyMode(Boolean(payload?.expanded), payload?.mode)
-    if (payload?.expanded) {
-      setTimeout(() => els.aiInput.focus(), 50)
-    }
+    if (payload?.expanded) setTimeout(() => els.aiInput.focus(), 50)
   })
 
   api.onNotificationPush((payload) => {
@@ -902,23 +1316,23 @@
 
   api.onShortcutAction((payload) => {
     if (payload?.action === 'focus-ai') {
+      setActivePanel('ai')
       setTimeout(() => els.aiInput.focus(), 50)
     } else if (payload?.action === 'quick-note') {
-      openQuickDrawer('note')
+      state.notesSubTab = 'editor'
+      setActivePanel('notes')
     } else if (payload?.action === 'quick-task') {
-      openQuickDrawer('task')
+      state.tasksSubTab = 'form'
+      setActivePanel('tasks')
     }
   })
 
-  // Initial load + 30s header clock
   void api.getSnapshot().then((payload) => {
     if (!payload) return
     state.snapshot = payload.snapshot
     state.settings = payload.settings
+    state.timerView = payload.snapshot?.focus?.timer ?? null
     applyTheme(payload.resolvedTheme || payload.snapshot?.theme || 'light')
     applyMode(Boolean(payload.expanded))
   })
-  setInterval(() => {
-    if (state.expanded) updateHeader()
-  }, 30_000)
 })()

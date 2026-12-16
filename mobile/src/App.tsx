@@ -37,6 +37,7 @@ import DraftsScreen from '../app/drafts'
 import PlanningScreen from '../app/planning'
 import FinanceHubScreen from '../app/finance-hub'
 import SecurityScreen from '../app/security'
+import FloatingLauncherSettingsScreen from '../app/floating-launcher'
 import CommandCenterScreen from '../app/command-center'
 import LegalScreen from '../app/legal'
 
@@ -94,6 +95,7 @@ const LINKING_CONFIG: LinkingOptions<NavRootParamList> = {
       Planning: 'planning',
       FinanceHub: 'finance-hub',
       Security: 'security',
+      FloatingLauncher: 'floating-launcher',
       CommandCenter: 'command-center',
     },
   },
@@ -299,6 +301,7 @@ function RootNavigationGate() {
               <RootStack.Screen name="Planning" component={PlanningScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="FinanceHub" component={FinanceHubScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Security" component={SecurityScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="FloatingLauncher" component={FloatingLauncherSettingsScreen} options={{ headerShown: false }} />
             </>
           ) : (
             <RootStack.Screen name="Auth" component={AuthNavigator} />

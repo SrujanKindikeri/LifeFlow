@@ -4,7 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadOrCreateDesktopMasterKey } from '../desktop/src/crypto'
+import { classifyProcessName, DesktopFocusMonitor } from '../desktop/src/focusMonitor'
 import { IslandDataService } from '../desktop/src/islandDataService'
+import { StudyTimerManager } from '../desktop/src/studyTimerManager'
+import { summarizeStudyAnalytics } from '../lib/academic/engine'
 import {
   DEFAULT_ISLAND_SHORTCUTS,
   ISLAND_COMPACT_SIZE,
@@ -244,5 +247,96 @@ describe('LifeFlow Dynamic Island — Settings, Multi-Monitor, Security & Data I
     expect(islandCss).toContain('[data-theme="dark"]')
     expect(ISLAND_COMPACT_SIZE.width).toBeLessThanOrEqual(220)
     expect(ISLAND_COMPACT_SIZE.height).toBeLessThanOrEqual(64)
+
+    const islandHtml = fs.readFileSync(path.join(process.cwd(), 'desktop', 'assets', 'island.html'), 'utf8')
+    expect(islandHtml).toContain('data-panel="today"')
+    expect(islandHtml).toContain('data-panel="focus"')
+    expect(islandHtml).toContain('data-panel="tasks"')
+    expect(islandHtml).toContain('data-panel="habits"')
+    expect(islandHtml).toContain('data-panel="notes"')
+    expect(islandHtml).toContain('data-panel="study"')
+    expect(islandHtml).toContain('data-panel="ai"')
+  })
+
+  it('classifies desktop apps, respects exclusions/opt-in, and persists study timer across restarts', async () => {
+    expect(classifyProcessName('Code.exe', []).category).toBe('study')
+    expect(classifyProcessName('Steam.exe', []).category).toBe('distracted')
+    expect(classifyProcessName('Code.exe', ['code']).excluded).toBe(true)
+    expect(classifyProcessName('chrome.exe', [], { chrome: 'study' }).category).toBe('study')
+
+    const monitor = new DesktopFocusMonitor({
+      userDataDir: tmpDir,
+      store,
+      getRemoteOrigin: () => 'http://127.0.0.1:1',
+      isMainWindowActive: () => false,
+    })
+    expect(monitor.getSettings().desktopFocusEnabled).toBe(false)
+    expect(monitor.getSettings().websiteTrackingEnabled).toBe(false)
+    expect(monitor.getSettings().idleThresholdSeconds).toBe(120)
+    monitor.saveSettings({
+      desktopFocusEnabled: true,
+      excludedApps: ['Discord'],
+      idleThresholdSeconds: 180,
+      appCategories: { chrome: 'study' },
+    })
+    expect(monitor.getSettings().desktopFocusEnabled).toBe(true)
+    expect(monitor.getSettings().excludedApps).toEqual(['Discord'])
+    expect(monitor.getSettings().idleThresholdSeconds).toBe(180)
+    expect(monitor.getSettings().appCategories).toEqual({ chrome: 'study' })
+
+    // Locked screen / suspend prevents recording active or idle time
+    monitor.setScreenLockedOrSuspended(true)
+    await monitor.tickSample(10)
+    expect(monitor.getDailyState().totalActiveSeconds).toBe(0)
+    expect(monitor.getDailyState().idleSeconds).toBe(0)
+    monitor.setScreenLockedOrSuspended(false)
+    monitor.stop()
+
+    const syncWorker = new DesktopSyncWorker({ store, remoteOrigin: 'http://127.0.0.1:1' })
+    const timer1 = new StudyTimerManager({
+      userDataDir: tmpDir,
+      store,
+      syncWorker,
+      getRemoteOrigin: () => 'http://127.0.0.1:1',
+    })
+    const started = timer1.start({ subjectName: 'Algorithms', plannedMinutes: 30 })
+    expect(started.status).toBe('running')
+    timer1.pause()
+    timer1.destroy()
+
+    // Simulate desktop restart recovering paused timer
+    const timer2 = new StudyTimerManager({
+      userDataDir: tmpDir,
+      store,
+      syncWorker,
+      getRemoteOrigin: () => 'http://127.0.0.1:1',
+    })
+    expect(timer2.getPublicView().status).toBe('paused')
+    expect(timer2.getPublicView().subjectName).toBe('Algorithms')
+    timer2.discard()
+    timer2.destroy()
+  })
+
+  it('computes study analytics streaks accurately without fabricating missing metrics', () => {
+    const empty = summarizeStudyAnalytics([], [], '2026-12-16')
+    expect(empty.averageSessionMinutes).toBeNull()
+    expect(empty.weekOverWeekDeltaPercent).toBeNull()
+    expect(empty.currentStreakDays).toBe(0)
+
+    const res = summarizeStudyAnalytics(
+      [
+        { date: '2026-12-16', durationMinutes: 60, subjectId: 's1', subjectName: 'Math' },
+        { date: '2026-12-15', durationMinutes: 30, subjectId: 's1', subjectName: 'Math' },
+      ],
+      [{ _id: 's1', name: 'Math' }],
+      '2026-12-16',
+      { dailyGoalMinutes: 120 },
+    )
+    expect(res.todayMinutes).toBe(60)
+    expect(res.weekMinutes).toBe(90)
+    expect(res.monthMinutes).toBe(90)
+    expect(res.currentStreakDays).toBe(2)
+    expect(res.averageSessionMinutes).toBe(45)
+    expect(res.goalAchievementPercent).toBe(50)
   })
 })

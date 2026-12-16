@@ -355,7 +355,7 @@ describe('Offline-First Windows Desktop Architecture — Full E2E Verification',
       lifeFlowId: userA.publicId,
       title: 'Web Cloud Note',
       content: 'Synced from cloud',
-      color: 'blue',
+      color: 'sky',
       serverRevision: 1,
     })
     const verifiedPersonDoc = await Person.create({

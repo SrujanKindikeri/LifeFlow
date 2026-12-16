@@ -684,6 +684,8 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
             <StudyAnalyticsModule
               subjects={subjects}
               sessions={studySessions}
+              assignments={assignments}
+              exams={exams}
               activeSemesterId={selectedSemesterId}
               today={today}
               onSaveOfflineFallback={async (payload) => {

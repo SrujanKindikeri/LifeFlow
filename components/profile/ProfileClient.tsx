@@ -149,6 +149,10 @@ export function ProfileClient({
         profileForm.upiId !== (user.upiId ?? '')),
   )
 
+  const [notifOpen, setNotifOpen] = useState<boolean>(true)
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false)
+  const [dataSyncOpen, setDataSyncOpen] = useState<boolean>(true)
+
   useEffect(() => {
     setHydrated(true)
     setIsDesktopClient(navigator.userAgent.includes('LifeFlowDesktop'))
@@ -196,8 +200,6 @@ export function ProfileClient({
   const [avatarModalOpen, setAvatarModalOpen] = useState(false)
 
   // ── Notifications section open/closed state (persisted) ───────────────────
-  const [notifOpen, setNotifOpen] = useState<boolean>(true)
-
   function toggleNotifSection() {
     setNotifOpen((prev) => {
       const next = !prev
@@ -207,8 +209,6 @@ export function ProfileClient({
   }
 
   // ── Notification history section open/closed state (persisted) ───────────
-  const [historyOpen, setHistoryOpen] = useState<boolean>(false)
-
   function toggleHistorySection() {
     setHistoryOpen((prev) => {
       const next = !prev
@@ -218,8 +218,6 @@ export function ProfileClient({
   }
 
   // ── Data Sync section open/closed state (persisted) ───────────────────────
-  const [dataSyncOpen, setDataSyncOpen] = useState<boolean>(true)
-
   function toggleDataSyncSection() {
     setDataSyncOpen((prev) => {
       const next = !prev

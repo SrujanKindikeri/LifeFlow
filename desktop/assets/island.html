@@ -29,7 +29,7 @@
         </span>
         <span id="pill-label" class="pill-label">LifeFlow</span>
       </div>
-      <div class="pill-right">
+      <div class="pill-right" id="pill-right">
         <span id="pill-badge" class="pill-badge hidden">0</span>
         <span id="pill-wave" class="pill-wave hidden" aria-hidden="true">
           <i></i><i></i><i></i>
@@ -37,13 +37,12 @@
       </div>
     </div>
 
-    <!-- EXPANDED DYNAMIC ISLAND V2 -->
+    <!-- EXPANDED DYNAMIC ISLAND 2.0 -->
     <div id="island-expanded" class="island-expanded hidden" role="dialog" aria-label="LifeFlow Dynamic Island">
-      <!-- Header -->
       <header class="exp-header" id="exp-drag-zone">
         <div class="exp-brand">
-          <span class="lf-mark large">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <span class="lf-mark small">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="url(#lf-spark2)" />
               <defs>
                 <linearGradient id="lf-spark2" x1="2" y1="2" x2="22" y2="22">
@@ -54,137 +53,65 @@
             </svg>
             <span id="exp-dot" class="status-dot online"></span>
           </span>
-          <div class="exp-title-group">
-            <div id="exp-greeting" class="exp-greeting">Good afternoon</div>
-            <div id="exp-datetime" class="exp-datetime">Loading...</div>
-          </div>
+          <span id="exp-status-text" class="exp-status-text">LifeFlow</span>
         </div>
         <div class="exp-header-actions">
           <button id="exp-signin-btn" class="mini-pill-btn hidden" type="button">Sign in</button>
-          <button id="exp-settings-shortcut" class="exp-icon-btn" type="button" title="Island Settings">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
-          </button>
-          <button id="exp-open-btn" class="exp-icon-btn" type="button" title="Open LifeFlow App">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <button id="exp-open-btn" class="exp-icon-btn" type="button" title="Open LifeFlow">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
               <polyline points="15 3 21 3 21 9"></polyline>
               <line x1="10" y1="14" x2="21" y2="3"></line>
             </svg>
           </button>
           <button id="exp-collapse-btn" class="exp-icon-btn" type="button" title="Collapse (Esc)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="18 15 12 9 6 15"></polyline>
             </svg>
           </button>
         </div>
       </header>
 
-      <!-- AI Command -->
-      <section class="ai-section">
+      <!-- AI Command Input -->
+      <div class="ai-row">
         <div class="ai-input-shell">
           <input
             id="ai-input"
             type="text"
             maxlength="1000"
-            placeholder="Ask LifeFlow AI or type a command..."
+            placeholder="Ask LifeFlow AI or Study Analyst..."
             autocomplete="off"
           />
           <button id="voice-btn" class="ai-icon-btn" type="button" title="Voice input">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
               <line x1="12" y1="19" x2="12" y2="23"></line>
             </svg>
           </button>
-          <button id="ai-send-btn" class="ai-send-btn" type="button" title="Send command">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <button id="ai-send-btn" class="ai-send-btn" type="button" title="Send">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <line x1="22" y1="2" x2="11" y2="13"></line>
               <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
             </svg>
           </button>
         </div>
         <div id="voice-hint" class="voice-hint hidden"></div>
-        <div class="ai-prompts">
-          <button class="prompt-chip" data-prompt="Summarize my day" data-summary="1" type="button">Summarize day</button>
-          <button class="prompt-chip" data-prompt="Show overdue tasks" type="button">Overdue tasks</button>
-          <button class="prompt-chip" data-prompt="What should I work on next?" type="button">What's next?</button>
-        </div>
-        <div id="ai-response-slot" class="ai-response-slot hidden"></div>
-      </section>
+      </div>
 
-      <!-- Quick Actions -->
-      <section class="qa-row" aria-label="Quick Actions">
-        <button class="qa-chip" data-quick-form="task" type="button">+ Task</button>
-        <button class="qa-chip" data-quick-form="note" type="button">+ Note</button>
-        <button class="qa-chip" data-quick-form="habit" type="button">+ Habit</button>
-        <button class="qa-chip" data-quick-form="expense" type="button">+ Expense</button>
-      </section>
+      <!-- 7 Compact Sections (fits within 392px width) -->
+      <div class="quick-actions" role="tablist" aria-label="Island Sections">
+        <button class="qa-btn active" data-panel="today" role="tab" type="button">Today</button>
+        <button class="qa-btn" data-panel="focus" role="tab" type="button">Focus</button>
+        <button class="qa-btn" data-panel="tasks" role="tab" type="button">Tasks</button>
+        <button class="qa-btn" data-panel="habits" role="tab" type="button">Habits</button>
+        <button class="qa-btn" data-panel="notes" role="tab" type="button">Notes</button>
+        <button class="qa-btn" data-panel="study" role="tab" type="button">Study</button>
+        <button class="qa-btn" data-panel="ai" role="tab" type="button">AI</button>
+      </div>
 
-      <!-- Inline Quick-Create Drawer -->
-      <section id="quick-drawer" class="quick-drawer hidden"></section>
-
-      <!-- Icon Navigation System -->
-      <nav class="icon-nav" role="tablist" aria-label="Dynamic Island Views">
-        <button class="nav-icon-btn active" data-view="today" role="tab" type="button" title="Today">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-            <polyline points="9 22 9 12 15 12 15 22"></polyline>
-          </svg>
-          <span class="nav-label">Today</span>
-        </button>
-        <button class="nav-icon-btn" data-view="tasks" role="tab" type="button" title="Tasks">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="9 11 12 14 22 4"></polyline>
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-          </svg>
-          <span class="nav-label">Tasks</span>
-        </button>
-        <button class="nav-icon-btn" data-view="habits" role="tab" type="button" title="Habits">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M12 2c.5 4-2 6.5-2 10a4 4 0 0 0 8 0c0-2-1-4-2-5 0 2-1.5 3-2.5 2-.5-.5-.5-2-.5-7z"></path>
-            <path d="M8 14a4 4 0 0 0 8 0"></path>
-          </svg>
-          <span class="nav-label">Habits</span>
-        </button>
-        <button class="nav-icon-btn" data-view="notes" role="tab" type="button" title="Notes">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-          </svg>
-          <span class="nav-label">Notes</span>
-        </button>
-        <button class="nav-icon-btn" data-view="plan" role="tab" type="button" title="Plan (Calendar & Projects)">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-            <line x1="16" y1="2" x2="16" y2="6"></line>
-            <line x1="8" y1="2" x2="8" y2="6"></line>
-            <line x1="3" y1="10" x2="21" y2="10"></line>
-          </svg>
-          <span class="nav-label">Plan</span>
-        </button>
-        <button class="nav-icon-btn" data-view="settings" role="tab" type="button" title="Settings">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="4" y1="21" x2="4" y2="14"></line>
-            <line x1="4" y1="10" x2="4" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12" y2="3"></line>
-            <line x1="20" y1="21" x2="20" y2="16"></line>
-            <line x1="20" y1="12" x2="20" y2="3"></line>
-            <line x1="1" y1="14" x2="7" y2="14"></line>
-            <line x1="9" y1="8" x2="15" y2="8"></line>
-            <line x1="17" y1="16" x2="23" y2="16"></line>
-          </svg>
-          <span class="nav-label">Settings</span>
-        </button>
-      </nav>
-
-      <!-- Contextual View Body -->
-      <main id="view-body" class="view-body"></main>
+      <!-- Contextual Compact Body -->
+      <div id="exp-body" class="exp-body"></div>
     </div>
   </div>
 

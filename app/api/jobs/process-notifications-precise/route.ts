@@ -67,6 +67,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { runNotificationScheduler } from '@/lib/notificationScheduler'
+import { runDesktopIntelligenceDailyReports } from '@/lib/desktopIntelligenceReport'
 import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
@@ -150,7 +151,15 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
     const lockRun = await withSchedulerLock(
       'notification_scheduler',
       45_000,
-      () => runNotificationScheduler(graceSeconds)
+      async () => {
+        const res = await runNotificationScheduler(graceSeconds)
+        await runDesktopIntelligenceDailyReports().catch((err) => {
+          logger.warn('[jobs/process-notifications-precise] Desktop intelligence report error', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        return res
+      }
     )
     const durationMs = Date.now() - t0
 

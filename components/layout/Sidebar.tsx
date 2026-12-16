@@ -98,6 +98,7 @@ const navGroups = [
 ]
 
 const bottomItems = [
+  { href: '/app/settings/desktop-intelligence', icon: Activity, label: 'Desktop Intelligence' },
   { href: '/app/notifications', icon: Bell, label: 'Notifications' },
   { href: '/app/profile',       icon: User, label: 'Profile'       },
 ]

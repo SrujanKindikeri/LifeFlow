@@ -269,6 +269,14 @@ export interface IAcademicProfile extends Document {
   // Transparent Study Analytics privacy controls
   studyTrackingPaused: boolean
   studyAnalyticsEnabled: boolean
+  desktopFocusEnabled?: boolean
+  websiteTrackingEnabled?: boolean
+  excludedApps?: string[]
+  dailyStudyGoalMinutes?: number
+  weeklyStudyGoalMinutes?: number
+  focusRetentionDays?: number
+  idleThresholdSeconds?: number
+  appCategories?: Record<string, string>
 
   // ── Academic profile verification ─────────────────────────────────────────
   /**
@@ -549,6 +557,14 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
     profileUnlockedByAdminId: { type: String, default: null },
     profileUnlockedByAdminName: { type: String, default: null },
     studyAnalyticsEnabled: { type: Boolean, default: true },
+    desktopFocusEnabled: { type: Boolean, default: false },
+    websiteTrackingEnabled: { type: Boolean, default: false },
+    excludedApps: { type: [String], default: [] },
+    dailyStudyGoalMinutes: { type: Number, default: 120, min: 0, max: 1440 },
+    weeklyStudyGoalMinutes: { type: Number, default: 600, min: 0, max: 10080 },
+    focusRetentionDays: { type: Number, default: 90, min: 7, max: 365 },
+    idleThresholdSeconds: { type: Number, default: 120, min: 30, max: 1800 },
+    appCategories: { type: Schema.Types.Mixed, default: {} },
     reuploadRequest: {
       type: new Schema(
         {

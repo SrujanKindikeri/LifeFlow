@@ -103,6 +103,11 @@ export function JobsPortalSection({
   const [sortBy, setSortBy] = useState<string>('newest')
   const [submittingId, setSubmittingId] = useState<string | null>(null)
   const [externalConfirmOpp, setExternalConfirmOpp] = useState<PlacementOpportunityRow | null>(null)
+  const [nowMs, setNowMs] = useState<number>(0)
+
+  useEffect(() => {
+    setNowMs(Date.now())
+  }, [opportunities])
 
   const loadOpportunities = useCallback(async () => {
     setLoading(true)
@@ -322,7 +327,9 @@ export function JobsPortalSection({
             const BadgeIcon = badge.Icon
             const isExpired =
               opp.status === 'closed' ||
-              (opp.applicationDeadline ? new Date(opp.applicationDeadline).getTime() < Date.now() : false)
+              (opp.applicationDeadline && nowMs > 0
+                ? new Date(opp.applicationDeadline).getTime() < nowMs
+                : false)
             const publishedDate = (opp.publishedAt || opp.createdAt)?.slice(0, 10)
 
             return (

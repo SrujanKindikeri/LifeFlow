@@ -13,7 +13,8 @@ class LifeFlowNativePackage : ReactPackage {
       LifeFlowBiometricModule(reactContext),
       LifeFlowDeviceModule(reactContext),
       LifeFlowNotificationsModule(reactContext),
-      LifeFlowFileModule(reactContext)
+      LifeFlowFileModule(reactContext),
+      LifeFlowFloatingLauncherModule(reactContext)
     )
   }
 

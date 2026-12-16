@@ -14,6 +14,8 @@ import {
   type Display,
 } from 'electron'
 import type { IslandDataService, IslandQuickAction, IslandAiRequest } from './islandDataService'
+import type { FocusMonitorSettings } from './focusMonitor'
+import type { StudyTimerManager } from './studyTimerManager'
 import {
   ISLAND_COMPACT_SIZE,
   ISLAND_EXPANDED_SIZE,
@@ -62,6 +64,7 @@ export class DynamicIslandManager {
   private readonly islandPreloadPath: string
   private readonly trayIconPath: string
   private readonly dataService: IslandDataService
+  private readonly studyTimer?: StudyTimerManager
   private readonly callbacks: IslandManagerCallbacks
 
   private settings: IslandSettings
@@ -80,6 +83,7 @@ export class DynamicIslandManager {
     islandPreloadPath: string
     trayIconPath: string
     dataService: IslandDataService
+    studyTimer?: StudyTimerManager
     callbacks: IslandManagerCallbacks
   }) {
     this.userDataDir = params.userDataDir
@@ -87,6 +91,7 @@ export class DynamicIslandManager {
     this.islandPreloadPath = params.islandPreloadPath
     this.trayIconPath = params.trayIconPath
     this.dataService = params.dataService
+    this.studyTimer = params.studyTimer
     this.callbacks = params.callbacks
     this.settings = loadIslandSettings(this.userDataDir)
   }
@@ -131,13 +136,7 @@ export class DynamicIslandManager {
   }
 
   private getCurrentTargetSize(): { width: number; height: number } {
-    if (this.expanded) {
-      const wa = screen.getPrimaryDisplay().workArea
-      return {
-        width: Math.min(ISLAND_EXPANDED_SIZE.width, Math.max(340, wa.width - 24)),
-        height: Math.min(ISLAND_EXPANDED_SIZE.height, Math.max(360, wa.height - 24)),
-      }
-    }
+    if (this.expanded) return ISLAND_EXPANDED_SIZE
     if (this.toastActive) return ISLAND_TOAST_SIZE
     return ISLAND_COMPACT_SIZE
   }
@@ -355,9 +354,58 @@ export class DynamicIslandManager {
   }
 
   private resolveTheme(theme: 'light' | 'dark' | 'system'): 'light' | 'dark' {
+    if (this.settings.themeMode === 'light') return 'light'
+    if (this.settings.themeMode === 'dark') return 'dark'
     if (theme === 'dark') return 'dark'
     if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
     return 'light'
+  }
+
+  moveToPreset(preset: 'top-center' | 'top-left' | 'top-right' | 'bottom-right'): void {
+    const primary = toDisplayLike(screen.getPrimaryDisplay())
+    const wa = primary.workArea
+    const size = this.getCurrentTargetSize()
+    let x = wa.x + Math.round((wa.width - size.width) / 2)
+    let y = wa.y + 10
+    if (preset === 'top-left') {
+      x = wa.x + 12
+    } else if (preset === 'top-right') {
+      x = wa.x + wa.width - size.width - 12
+    } else if (preset === 'bottom-right') {
+      x = wa.x + wa.width - size.width - 12
+      y = wa.y + wa.height - size.height - 12
+    }
+    const clamped = clampIslandBoundsToWorkArea({ x, y, ...size }, wa)
+    this.settings = saveIslandSettings(this.userDataDir, {
+      defaultPosition: preset,
+      position: { x: clamped.x, y: clamped.y, displayId: primary.id },
+    })
+    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
+      this.islandWindow.setBounds({ x: clamped.x, y: clamped.y, width: size.width, height: size.height })
+    }
+    this.pushStateUpdate()
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.settings = saveIslandSettings(this.userDataDir, { enabled, visible: enabled })
+    if (enabled) {
+      if (!this.islandWindow || this.islandWindow.isDestroyed()) {
+        this.createIslandWindow()
+      } else {
+        this.repositionSafely()
+        this.islandWindow.showInactive()
+      }
+    } else if (this.islandWindow && !this.islandWindow.isDestroyed()) {
+      this.expanded = false
+      this.islandWindow.hide()
+    }
+    this.refreshTrayMenu()
+    this.pushStateUpdate()
+  }
+
+  pushTimerTick(): void {
+    if (!this.islandWindow || this.islandWindow.isDestroyed() || !this.studyTimer) return
+    this.islandWindow.webContents.send('island:timer-tick', this.studyTimer.getPublicView())
   }
 
   pushStateUpdate(): void {
@@ -403,10 +451,12 @@ export class DynamicIslandManager {
           this.settings.alwaysOnTop ? 'screen-saver' : 'normal',
         )
       }
-      if (patch.visible !== undefined) {
+      if (patch.visible !== undefined || patch.enabled !== undefined) {
         if (this.settings.visible && this.settings.enabled) {
+          this.repositionSafely()
           this.islandWindow.showInactive()
         } else {
+          this.expanded = false
           this.islandWindow.hide()
         }
       }
@@ -736,6 +786,83 @@ export class DynamicIslandManager {
       if (!this.assertIslandSender(event)) return
       await this.callbacks.onSyncNow()
       this.pushStateUpdate()
+    })
+
+    ipcMain.handle('island:timer-action', async (event, raw: unknown) => {
+      if (!this.assertIslandSender(event) || !this.studyTimer) return { ok: false, message: 'Timer unavailable' }
+      const obj = (raw ?? {}) as Record<string, unknown>
+      const type = String(obj.type || '')
+      if (type === 'start') {
+        const view = this.studyTimer.start({
+          subjectId: typeof obj.subjectId === 'string' ? obj.subjectId : null,
+          subjectName: typeof obj.subjectName === 'string' ? obj.subjectName : undefined,
+          courseName: typeof obj.courseName === 'string' ? obj.courseName : undefined,
+          topic: typeof obj.topic === 'string' ? obj.topic : undefined,
+          plannedMinutes: Number(obj.plannedMinutes) || 25,
+          mode: obj.mode === 'revision' || obj.mode === 'manual' ? obj.mode : 'focus',
+        })
+        this.pushTimerTick()
+        return { ok: true, timer: view }
+      }
+      if (type === 'pause') {
+        const view = this.studyTimer.pause()
+        this.pushTimerTick()
+        return { ok: true, timer: view }
+      }
+      if (type === 'resume') {
+        const view = this.studyTimer.resume()
+        this.pushTimerTick()
+        return { ok: true, timer: view }
+      }
+      if (type === 'updateNotes') {
+        const view = this.studyTimer.updateNotes(String(obj.notes ?? ''))
+        return { ok: true, timer: view }
+      }
+      if (type === 'discard') {
+        const view = this.studyTimer.discard()
+        this.pushTimerTick()
+        return { ok: true, timer: view }
+      }
+      if (type === 'finish') {
+        const res = await this.studyTimer.finish(typeof obj.notes === 'string' ? obj.notes : undefined)
+        this.pushStateUpdate()
+        return res
+      }
+      return { ok: false, message: 'Unknown timer action' }
+    })
+
+    ipcMain.handle('island:academic-context', async (event) => {
+      if (!this.assertIslandSender(event)) return { ok: false, error: 'Unauthorized' }
+      return await this.dataService.getAcademicContext()
+    })
+
+    ipcMain.handle('island:academic-action', async (event, raw: unknown) => {
+      if (!this.assertIslandSender(event)) return { ok: false, message: 'Unauthorized' }
+      if (!raw || typeof raw !== 'object') return { ok: false, message: 'Invalid payload' }
+      const res = await this.dataService.executeAcademicAction(raw as Record<string, unknown>)
+      this.pushStateUpdate()
+      return res
+    })
+
+    ipcMain.handle('island:study-analyst', async (event, raw: unknown) => {
+      if (!this.assertIslandSender(event)) return { ok: false, error: 'Unauthorized' }
+      const obj = (raw ?? {}) as { question?: string; period?: 'daily' | 'weekly' | 'monthly' }
+      return await this.dataService.runStudyAnalyst(obj)
+    })
+
+    ipcMain.handle('island:update-focus-settings', async (event, raw: unknown) => {
+      if (!this.assertIslandSender(event)) return null
+      if (!raw || typeof raw !== 'object') return null
+      const updated = await this.dataService.updateFocusSettings(raw as Partial<FocusMonitorSettings>)
+      this.pushStateUpdate()
+      return updated
+    })
+
+    ipcMain.handle('island:clear-focus-history', async (event) => {
+      if (!this.assertIslandSender(event)) return { ok: false, message: 'Unauthorized' }
+      const res = await this.dataService.clearFocusHistory()
+      this.pushStateUpdate()
+      return res
     })
   }
 

@@ -34,6 +34,7 @@ export type RootStackParamList = {
   Planning: { section?: 'weekly' | 'goals' | 'intelligence' } | undefined
   FinanceHub: { section?: 'subscriptions' | 'savings' | 'budgets' | 'people' | 'review' | 'analytics' } | undefined
   Security: undefined
+  FloatingLauncher: undefined
   CommandCenter: undefined
   Legal: { docKey?: 'terms' | 'privacy' | 'cookies' | 'retention' } | undefined
 }
@@ -167,6 +168,9 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
     case '/security':
     case '/app/settings/security':
       return { rootScreen: 'Security' }
+    case '/floating-launcher':
+    case '/app/settings/floating-launcher':
+      return { rootScreen: 'FloatingLauncher' }
     case '/command-center':
       return { rootScreen: 'CommandCenter' }
     case '/legal':

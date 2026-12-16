@@ -7,6 +7,7 @@ import {
   Menu,
   Notification,
   dialog,
+  powerMonitor,
   safeStorage,
   session,
   shell,
@@ -56,8 +57,11 @@ import {
   type StandaloneServerHandle,
 } from './standaloneRunner'
 import { DesktopSyncWorker } from './syncWorker'
+import { DesktopAgentClient } from './desktopAgent'
+import { DesktopFocusMonitor } from './focusMonitor'
 import { IslandDataService } from './islandDataService'
 import { DynamicIslandManager } from './islandManager'
+import { StudyTimerManager } from './studyTimerManager'
 
 const APP_USER_MODEL_ID = 'com.lifeflow.desktop'
 const ALLOWED_PERMISSIONS = new Set([
@@ -162,7 +166,7 @@ export interface DesktopUpdateState {
 let updateState: DesktopUpdateState = {
   status: 'idle',
   isPackaged: false,
-  currentVersion: '0.2.0',
+  currentVersion: '0.3.0',
   availableVersion: null,
   releaseNotes: null,
   downloadPercent: 0,
@@ -189,6 +193,9 @@ let isShuttingDown = false
 let isQuitting = false
 let islandDataService: IslandDataService | null = null
 let islandManager: DynamicIslandManager | null = null
+let focusMonitor: DesktopFocusMonitor | null = null
+let studyTimerManager: StudyTimerManager | null = null
+let desktopAgent: DesktopAgentClient | null = null
 const isBackgroundLaunch = process.argv.includes('--island-background')
 
 function resolveAssetPath(filename: string): string {
@@ -854,11 +861,49 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
       islandManager?.pushStateUpdate()
     },
   })
+  focusMonitor = new DesktopFocusMonitor({
+    userDataDir,
+    store: sqliteStore,
+    getRemoteOrigin: () => connectionManager?.getActiveOrigin() || activeRemoteOrigin,
+    isMainWindowActive: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+    onStateChange: () => {
+      islandManager?.pushStateUpdate()
+    },
+  })
+  focusMonitor.start()
+  powerMonitor.on('suspend', () => focusMonitor?.setScreenLockedOrSuspended(true))
+  powerMonitor.on('resume', () => focusMonitor?.setScreenLockedOrSuspended(false))
+  powerMonitor.on('lock-screen', () => focusMonitor?.setScreenLockedOrSuspended(true))
+  powerMonitor.on('unlock-screen', () => focusMonitor?.setScreenLockedOrSuspended(false))
+
+  studyTimerManager = new StudyTimerManager({
+    userDataDir,
+    store: sqliteStore,
+    syncWorker,
+    getRemoteOrigin: () => connectionManager?.getActiveOrigin() || activeRemoteOrigin,
+    onTickOrChange: () => {
+      islandManager?.pushTimerTick()
+    },
+    onSessionCompleted: () => {
+      focusMonitor?.recordCompletedSession()
+      islandManager?.pushNotification({
+        id: `study_done_${Date.now()}`,
+        title: 'Study session saved',
+        message: 'Synced with Study Analytics',
+        category: 'academic',
+        deepLink: '/app/academic',
+        timestamp: new Date().toISOString(),
+      })
+    },
+  })
+
   islandDataService = new IslandDataService({
     store: sqliteStore,
     syncWorker,
     remoteOrigin: activeRemoteOrigin,
     connectionManager,
+    focusMonitor,
+    studyTimer: studyTimerManager,
   })
   islandManager = new DynamicIslandManager({
     userDataDir,
@@ -866,6 +911,7 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     islandPreloadPath: path.join(__dirname, 'islandPreload.js'),
     trayIconPath: resolveAssetPath(process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     dataService: islandDataService,
+    studyTimer: studyTimerManager,
     callbacks: {
       onOpenMainApp: (deepLinkPath) => {
         if (deepLinkPath) {
@@ -894,6 +940,132 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     },
   })
   islandManager.start()
+
+  desktopAgent = new DesktopAgentClient({
+    store: sqliteStore,
+    callbacks: {
+      getOrigin: () => connectionManager?.getActiveOrigin() || activeRemoteOrigin,
+      getAgentVersion: () => app.getVersion(),
+      getLastSyncAt: () => syncWorker?.getState().lastSyncedAt ?? null,
+      isSystemHealthEnabled: () => Boolean(islandManager?.getSettings().systemHealthEnabled),
+      getIslandState: () => {
+        const s = islandManager?.getSettings()
+        return {
+          enabled: s?.enabled ?? true,
+          visible: s?.visible ?? true,
+          expanded: islandManager?.isExpanded() ?? false,
+          defaultPosition: s?.defaultPosition ?? 'top-center',
+          position: s?.position ?? null,
+          alwaysOnTop: s?.alwaysOnTop ?? true,
+          snapToEdge: s?.snapToEdge ?? true,
+          launchAtStartup: s?.launchAtStartup ?? false,
+          shortcut: s?.shortcuts.toggleExpand ?? 'CommandOrControl+Shift+Space',
+          themeMode: s?.themeMode ?? 'follow',
+          density: s?.density ?? 'compact',
+          visibleSections: s?.visibleSections ?? ['today', 'focus', 'study', 'tasks', 'ai'],
+        }
+      },
+      getMonitoringState: () => {
+        const fs = focusMonitor?.getSettings()
+        const ds = focusMonitor?.getDailyState()
+        const tv = studyTimerManager?.getPublicView()
+        return {
+          desktopFocusEnabled: fs?.desktopFocusEnabled ?? false,
+          websiteTrackingEnabled: fs?.websiteTrackingEnabled ?? false,
+          trackingPaused: fs?.trackingPaused ?? false,
+          systemHealthEnabled: islandManager?.getSettings().systemHealthEnabled ?? false,
+          currentApp: ds?.lastSampleApp ?? null,
+          currentCategory: ds?.lastSampleCategory ?? null,
+          isIdle: ds?.isIdle ?? false,
+          timerStatus: tv?.status ?? 'idle',
+          timerSubject: tv?.subjectName ?? null,
+          timerElapsedSeconds: tv?.elapsedSeconds ?? 0,
+        }
+      },
+      executeCommand: async (cmd) => {
+        const p = cmd.params || {}
+        switch (cmd.commandType) {
+          case 'show_island':
+            islandManager?.updateSettings({ enabled: true, visible: true })
+            return { visible: true }
+          case 'hide_island':
+            islandManager?.updateSettings({ visible: false })
+            return { visible: false }
+          case 'expand_island':
+            islandManager?.showAndFocus(typeof p.mode === 'string' ? p.mode : undefined)
+            return { expanded: true }
+          case 'collapse_island':
+            islandManager?.setExpanded(false)
+            return { expanded: false }
+          case 'reset_island_position':
+            islandManager?.centerOnPrimaryDisplay()
+            return { reset: true }
+          case 'move_island':
+            if (
+              p.preset === 'top-center' ||
+              p.preset === 'top-left' ||
+              p.preset === 'top-right' ||
+              p.preset === 'bottom-right'
+            ) {
+              islandManager?.moveToPreset(p.preset)
+              return { preset: p.preset }
+            }
+            return { ok: true }
+          case 'change_appearance':
+            islandManager?.updateSettings({
+              ...(p.themeMode ? { themeMode: p.themeMode as 'follow' | 'light' | 'dark' } : {}),
+              ...(p.density ? { density: p.density as 'compact' | 'comfortable' } : {}),
+            })
+            return { updated: true }
+          case 'change_sections':
+            if (Array.isArray(p.visibleSections)) {
+              islandManager?.updateSettings({ visibleSections: p.visibleSections.map(String) })
+            }
+            return { updated: true }
+          case 'start_focus':
+            studyTimerManager?.start({
+              subjectId: typeof p.subjectId === 'string' ? p.subjectId : null,
+              subjectName: typeof p.subjectName === 'string' ? p.subjectName : 'General Study',
+              plannedMinutes: Number(p.plannedMinutes) || 25,
+            })
+            islandManager?.pushTimerTick()
+            return { timerStatus: 'running' }
+          case 'pause_focus':
+            studyTimerManager?.pause()
+            islandManager?.pushTimerTick()
+            return { timerStatus: 'paused' }
+          case 'resume_focus':
+            studyTimerManager?.resume()
+            islandManager?.pushTimerTick()
+            return { timerStatus: 'running' }
+          case 'stop_focus':
+            return await (studyTimerManager?.finish() ?? Promise.resolve({ ok: false }))
+          case 'pause_monitoring':
+            focusMonitor?.saveSettings({ trackingPaused: true })
+            return { trackingPaused: true }
+          case 'resume_monitoring':
+            focusMonitor?.saveSettings({ trackingPaused: false })
+            return { trackingPaused: false }
+          case 'update_preferences':
+            if (p.island && typeof p.island === 'object') {
+              islandManager?.updateSettings(p.island as Record<string, unknown>)
+            }
+            if (p.focus && typeof p.focus === 'object') {
+              focusMonitor?.saveSettings(p.focus as Record<string, unknown>)
+            }
+            return { updated: true }
+          case 'refresh_analytics':
+            if (syncWorker) await syncWorker.syncNow()
+            await focusMonitor?.syncToServer()
+            islandManager?.pushStateUpdate()
+            return { refreshed: true }
+          default:
+            throw new Error(`Unsupported command: ${cmd.commandType}`)
+        }
+      },
+    },
+  })
+  desktopAgent.start()
   localBridge = new DesktopLocalBridge({
     store: sqliteStore,
     syncWorker,
@@ -1317,6 +1489,12 @@ function startDesktopReminderTicker(): void {
 
 async function shutdownDesktopServices(): Promise<void> {
   isShuttingDown = true
+  desktopAgent?.stop()
+  desktopAgent = null
+  studyTimerManager?.destroy()
+  studyTimerManager = null
+  focusMonitor?.stop()
+  focusMonitor = null
   islandManager?.destroy()
   islandManager = null
   islandDataService = null
