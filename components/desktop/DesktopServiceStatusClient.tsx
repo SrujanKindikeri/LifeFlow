@@ -73,6 +73,16 @@ export function DesktopServiceStatusClient() {
   const [banner, setBanner] = useState<string | null>(null)
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdatePayload | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState(false)
+
+  useEffect(() => {
+    fetch('/api/auth/me')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setDesktopIntelligenceEnabled(d.desktopIntelligenceEnabled === true)
+      })
+      .catch(() => {})
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -209,12 +219,14 @@ export function DesktopServiceStatusClient() {
         </div>
 
         <div className="flex items-center gap-2 self-start">
-          <Link
-            href="/app/settings/desktop-intelligence"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
-          >
-            <Sparkles size={13} /> Desktop Intelligence
-          </Link>
+          {desktopIntelligenceEnabled && (
+            <Link
+              href="/app/settings/desktop-intelligence"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
+            >
+              <Sparkles size={13} /> Desktop Intelligence
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => void load()}
@@ -500,7 +512,7 @@ export function DesktopServiceStatusClient() {
         )}
       </div>
 
-      <DesktopExperiencePanel />
+      {desktopIntelligenceEnabled && <DesktopExperiencePanel />}
     </div>
   )
 }

@@ -16,6 +16,7 @@ import type { IUser } from '@/models/User'
 import type { AppearancePreferences } from '@/types'
 import { dispatchSecurityAlert } from '@/lib/securityNotifications'
 import { ALL_FEATURE_KEYS, normalizeEnabledFeatures } from '@/lib/features/catalog'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import logger from '@/lib/logger'
 
 const hhmmRegex = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -175,8 +176,10 @@ export async function GET() {
       return NextResponse.json({ error: 'Account is not active' }, { status: 403 })
     }
 
+    const desktopIntelligenceEnabled = await isDesktopIntelligenceEnabled().catch(() => false)
+
     return NextResponse.json(
-      { user: serializeUser(userDoc) },
+      { user: serializeUser(userDoc), desktopIntelligenceEnabled },
       { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } },
     )
   } catch (error) {

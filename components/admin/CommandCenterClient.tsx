@@ -106,6 +106,8 @@ interface CommandCenterPayload {
   }
   operations: {
     maintenanceMode: boolean
+    desktopIntelligenceEnabled?: boolean
+    dynamicIslandEnabled?: boolean
     lastBackupVerifiedAt: string | null
     collectionCount: number
     announcements: Array<{
@@ -652,6 +654,51 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
                   >
                     {data.operations.maintenanceMode ? 'Disable' : 'Enable'}
                   </GlassButton>
+                </div>
+
+                {/* Feature Controls */}
+                <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
+                  <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                    Feature Controls
+                  </div>
+                  <div className="flex items-center justify-between p-3 rounded-xl glass-subtle text-xs">
+                    <div>
+                      <div className="font-semibold">Desktop Intelligence</div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        Current: {data.operations.desktopIntelligenceEnabled !== false ? 'ENABLED' : 'DISABLED (hidden from users)'}
+                      </div>
+                    </div>
+                    <GlassButton
+                      variant={data.operations.desktopIntelligenceEnabled !== false ? 'danger' : 'secondary'}
+                      size="xs"
+                      icon={<Lock size={12} />}
+                      onClick={() => {
+                        const nextState = data.operations.desktopIntelligenceEnabled === false
+                        setReauthPassword('')
+                        setConfirmOp({
+                          title: nextState ? 'Enable Desktop Intelligence?' : 'Disable Desktop Intelligence?',
+                          description: nextState
+                            ? 'Restores Desktop Intelligence navigation, settings, and monitoring availability (individual user consent still required). Super Admin password required.'
+                            : 'Hides Desktop Intelligence across navigation/pages and stops all desktop monitoring & analytics workers. Dynamic Island, Notes, Tasks, Habits, Expenses, and Focus timer remain active. Super Admin password required.',
+                          requiresPassword: true,
+                          onConfirm: async (pw) => {
+                            if (
+                              await runOperation({
+                                operation: 'toggle_desktop_intelligence',
+                                desktopIntelligenceEnabled: nextState,
+                                adminPassword: pw,
+                              })
+                            ) {
+                              success(`Desktop Intelligence ${nextState ? 'enabled' : 'disabled'}.`)
+                              void loadOverview(false)
+                            }
+                          },
+                        })
+                      }}
+                    >
+                      {data.operations.desktopIntelligenceEnabled !== false ? 'Disable' : 'Enable'}
+                    </GlassButton>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2">

@@ -113,6 +113,7 @@ export function Sidebar() {
   const [userAvatar,   setUserAvatar]   = useState<string | null>(null)
   const [userInitials, setUserInitials] = useState<string>('?')
   const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
+  const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState<boolean>(false)
 
   useEffect(() => {
     fetch('/api/auth/me')
@@ -126,6 +127,7 @@ export function Sidebar() {
         if (Array.isArray(d.user.enabledFeatures)) {
           setEnabledFeatures(new Set(d.user.enabledFeatures))
         }
+        setDesktopIntelligenceEnabled(d.desktopIntelligenceEnabled === true)
       })
       .catch(() => {})
 
@@ -140,6 +142,9 @@ export function Sidebar() {
   }, [])
 
   const isHrefEnabled = (href: string) => {
+    if (href === '/app/settings/desktop-intelligence' && !desktopIntelligenceEnabled) {
+      return false
+    }
     if (!enabledFeatures) return true
     const feat = getFeatureByHref(href)
     return !feat || enabledFeatures.has(feat.key)

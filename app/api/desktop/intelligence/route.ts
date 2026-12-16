@@ -15,6 +15,17 @@ export const dynamic = 'force-dynamic'
 export async function GET() {
   try {
     const auth = await requireAuth()
+    const [desktopIntelligenceEnabled, dynamicIslandEnabled] = await Promise.all([
+      isDesktopIntelligenceEnabled(),
+      isDynamicIslandEnabled(),
+    ])
+    if (!desktopIntelligenceEnabled) {
+      return NextResponse.json(
+        { error: 'Desktop Intelligence is unavailable.', code: 'FEATURE_DISABLED' },
+        { status: 404 },
+      )
+    }
+
     await connectDB()
 
     // Expire any stale pending commands before returning state
@@ -23,9 +34,7 @@ export async function GET() {
       { $set: { status: 'expired' } },
     )
 
-    const [desktopIntelligenceEnabled, dynamicIslandEnabled, devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
-      isDesktopIntelligenceEnabled(),
-      isDynamicIslandEnabled(),
+    const [devices, recentCommands, reportConfig, reportLogs, user] = await Promise.all([
       DesktopAgentDevice.find({ userId: auth.userId }).sort({ lastHeartbeatAt: -1 }).lean(),
       DesktopRemoteCommand.find({ userId: auth.userId }).sort({ createdAt: -1 }).limit(20).lean(),
       DesktopDailyReportConfig.findOne({ userId: auth.userId }).lean(),

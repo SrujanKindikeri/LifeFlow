@@ -1,5 +1,6 @@
-import { redirect } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { requireAuth } from '@/lib/session'
+import { isDesktopIntelligenceEnabled } from '@/lib/settings'
 import { DesktopIntelligenceClient } from '@/components/desktop/DesktopIntelligenceClient'
 
 export const dynamic = 'force-dynamic'
@@ -9,6 +10,10 @@ export default async function DesktopIntelligencePage() {
     await requireAuth({ skipActivityUpdate: true })
   } catch {
     redirect('/login')
+  }
+
+  if (!(await isDesktopIntelligenceEnabled())) {
+    notFound()
   }
 
   return (

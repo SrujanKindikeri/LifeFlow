@@ -53,7 +53,21 @@ vi.mock('@/lib/admin-auth', async (importOriginal) => {
   }
 })
 
+vi.mock('next/navigation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('next/navigation')>()
+  return {
+    ...actual,
+    notFound: vi.fn(() => {
+      throw new Error('NEXT_NOT_FOUND')
+    }),
+    redirect: vi.fn((url: string) => {
+      throw new Error(`NEXT_REDIRECT:${url}`)
+    }),
+  }
+})
+
 import { GET as adminSettingsGet, PATCH as adminSettingsPatch } from '@/app/api/admin/settings/route'
+import DesktopIntelligencePage from '@/app/app/settings/desktop-intelligence/page'
 import { GET as intelligenceGet } from '@/app/api/desktop/intelligence/route'
 import { POST as registerPost } from '@/app/api/desktop/intelligence/register/route'
 import { POST as heartbeatPost } from '@/app/api/desktop/intelligence/agent/heartbeat/route'
@@ -384,14 +398,13 @@ describe('Admin Global Control for Desktop Intelligence', () => {
     expect(workerRes.skippedReason).toBe('disabled_by_admin')
     expect(workerRes.sent).toBe(0)
 
-    // 7. User GET endpoints show disabled state while preserving historical records & preferences
+    // 7. Direct page URL and /api/desktop/intelligence return 404/notFound when disabled
+    await expect(DesktopIntelligencePage()).rejects.toThrow('NEXT_NOT_FOUND')
+
     const diGetRes = await intelligenceGet()
-    expect(diGetRes.status).toBe(200)
+    expect(diGetRes.status).toBe(404)
     const diGetJson = await diGetRes.json()
-    expect(diGetJson.desktopIntelligenceEnabled).toBe(false)
-    expect(diGetJson.dynamicIslandEnabled).toBe(true)
-    expect(diGetJson.disabledMessage).toBe('Desktop Intelligence has been disabled by your administrator.')
-    expect(diGetJson.devices[0].connected).toBe(true)
+    expect(diGetJson.code).toBe('FEATURE_DISABLED')
 
     const focusGetRes = await focusGet(new NextRequest('http://localhost/api/focus/desktop?days=30'))
     expect(focusGetRes.status).toBe(200)

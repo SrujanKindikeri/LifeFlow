@@ -7,6 +7,7 @@ import { getVaultUserQuotaBytes } from '@/lib/vault/validation'
 import ActivityHeartbeat, { HEARTBEAT_ACTIVE_MINUTES } from '@/models/ActivityHeartbeat'
 import Announcement from '@/models/Announcement'
 import AppSetting from '@/models/AppSetting'
+import { isDesktopIntelligenceEnabled, isDynamicIslandEnabled } from '@/lib/settings'
 import AuditLog from '@/models/AuditLog'
 import ModuleEvent from '@/models/ModuleEvent'
 import NotificationLog from '@/models/NotificationLog'
@@ -56,6 +57,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       lastBackupSetting,
       announcements,
       recentAuditLogs,
+      desktopIntelligenceEnabled,
+      dynamicIslandEnabled,
     ] = await Promise.all([
       User.countDocuments(),
       User.countDocuments({ $or: [{ accountStatus: 'active' }, { accountStatus: { $exists: false } }] }),
@@ -167,6 +170,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       AppSetting.findOne({ key: 'last_backup_verified_at' }).select('value updatedAt').lean<{ value?: unknown; updatedAt?: Date } | null>(),
       Announcement.find().sort({ createdAt: -1 }).limit(8).lean(),
       AuditLog.find().sort({ createdAt: -1 }).limit(30).lean(),
+      isDesktopIntelligenceEnabled(),
+      isDynamicIslandEnabled(),
     ])
 
     const schedulerLocks = await mongoose.connection.db
@@ -291,6 +296,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       },
       operations: {
         maintenanceMode: maintenanceSetting?.value === true,
+        desktopIntelligenceEnabled,
+        dynamicIslandEnabled,
         lastBackupVerifiedAt: lastBackupSetting?.value ?? null,
         collectionCount: dbCollections?.length ?? 0,
         announcements: announcements.map((a) => ({

@@ -12,6 +12,8 @@ import { runNotificationScheduler } from '@/lib/notificationScheduler'
 import { runSubscriptionScheduler } from '@/lib/subscriptionScheduler'
 import Announcement from '@/models/Announcement'
 import AppSetting from '@/models/AppSetting'
+import DesktopRemoteCommand from '@/models/DesktopRemoteCommand'
+import { invalidateSettingsCache } from '@/lib/settings'
 import UserSession from '@/models/UserSession'
 
 export const dynamic = 'force-dynamic'
@@ -24,6 +26,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       confirm?: boolean
       adminPassword?: string
       maintenanceEnabled?: boolean
+      desktopIntelligenceEnabled?: boolean
       announcement?: { title?: string; body?: string; type?: string }
       job?: 'notifications' | 'subscriptions'
       targetUserId?: string
@@ -34,6 +37,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       !op ||
       ![
         'toggle_maintenance',
+        'toggle_desktop_intelligence',
         'create_announcement',
         'trigger_job',
         'record_backup_check',
@@ -56,8 +60,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
 
     // Sensitive operations require admin+ or super_admin AND password re-verification
-    if (op === 'toggle_maintenance' || op === 'trigger_job' || op === 'revoke_user_sessions') {
-      const minRole = op === 'toggle_maintenance' ? 'super_admin' : 'admin'
+    if (
+      op === 'toggle_maintenance' ||
+      op === 'toggle_desktop_intelligence' ||
+      op === 'trigger_job' ||
+      op === 'revoke_user_sessions'
+    ) {
+      const minRole =
+        op === 'toggle_maintenance' || op === 'toggle_desktop_intelligence' ? 'super_admin' : 'admin'
       if (!hasRole(admin.role, minRole)) {
         await writeAuditLog({
           actor: admin,
@@ -115,6 +125,44 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         metadata: { value: nextVal },
       })
       return NextResponse.json({ ok: true, maintenanceMode: nextVal })
+    }
+
+    if (op === 'toggle_desktop_intelligence') {
+      const nextVal = Boolean(body.desktopIntelligenceEnabled)
+      const existing = await AppSetting.findOne({ key: 'desktop_intelligence_enabled' }).lean()
+      const oldValue = existing?.value ?? 'true'
+      await AppSetting.findOneAndUpdate(
+        { key: 'desktop_intelligence_enabled' },
+        {
+          $set: {
+            label: 'Desktop Intelligence',
+            description:
+              'Global enable/disable for desktop activity monitoring, application usage tracking, active/idle time collection, and desktop screen analytics. Does not affect Dynamic Island, Notes, Tasks, Habits, Expenses, or Focus timer.',
+            value: String(nextVal),
+            valueType: 'boolean',
+            lastChangedBy: admin.adminId,
+          },
+        },
+        { upsert: true },
+      )
+      invalidateSettingsCache()
+      if (!nextVal) {
+        await DesktopRemoteCommand.updateMany(
+          {
+            status: 'pending',
+            commandType: { $in: ['pause_monitoring', 'resume_monitoring', 'refresh_analytics'] },
+          },
+          { $set: { status: 'expired', error: 'Desktop Intelligence disabled by administrator.' } },
+        )
+      }
+      await writeAuditLog({
+        actor: admin,
+        action: 'setting_updated',
+        result: 'success',
+        target: { type: 'setting', id: 'desktop_intelligence_enabled' },
+        metadata: { oldValue, newValue: String(nextVal), source: 'command_center' },
+      })
+      return NextResponse.json({ ok: true, desktopIntelligenceEnabled: nextVal })
     }
 
     if (op === 'create_announcement') {

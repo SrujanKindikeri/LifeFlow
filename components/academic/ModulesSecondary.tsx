@@ -278,6 +278,7 @@ export function StudyAnalyticsModule({
 
   // Desktop Focus & AI Analyst
   const [desktopFocusData, setDesktopFocusData] = useState<{
+    globalEnabled?: boolean
     summaries: Array<{
       date: string
       totalActiveSeconds: number
@@ -682,42 +683,44 @@ export function StudyAnalyticsModule({
           )}
         </div>
 
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold uppercase flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-              <Monitor size={13} /> Desktop Focus Integration
-            </p>
-            {!desktopFocusData?.preferences?.desktopFocusEnabled && (
-              <GlassButton size="sm" variant="secondary" loading={enablingFocus} onClick={() => void enableDesktopMonitoring()}>
-                Enable Monitoring
-              </GlassButton>
+        {desktopFocusData?.globalEnabled !== false && (
+          <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                <Monitor size={13} /> Desktop Focus Integration
+              </p>
+              {!desktopFocusData?.preferences?.desktopFocusEnabled && (
+                <GlassButton size="sm" variant="secondary" loading={enablingFocus} onClick={() => void enableDesktopMonitoring()}>
+                  Enable Monitoring
+                </GlassButton>
+              )}
+            </div>
+            {desktopFocusData && (desktopFocusData.preferences.desktopFocusEnabled || desktopFocusData.summaries.length > 0) ? (
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                  <p className="font-bold text-sm tabular-nums">{analytics.totalMinutes}m</p>
+                  <p style={{ color: 'var(--text-muted)' }}>Manual &amp; Timer Study</p>
+                </div>
+                <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                  <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.active / 60)}m</p>
+                  <p style={{ color: 'var(--text-muted)' }}>Desktop Active Focus</p>
+                </div>
+                <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                  <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.web / 60)}m</p>
+                  <p style={{ color: 'var(--text-muted)' }}>Website Study Time</p>
+                </div>
+                <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
+                  <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.idle / 60)}m</p>
+                  <p style={{ color: 'var(--text-muted)' }}>Idle Time</p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Desktop focus monitoring is opt-in and currently disabled. Enable monitoring to track active desktop study apps vs idle time from Windows.
+              </p>
             )}
           </div>
-          {desktopFocusData && (desktopFocusData.preferences.desktopFocusEnabled || desktopFocusData.summaries.length > 0) ? (
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
-                <p className="font-bold text-sm tabular-nums">{analytics.totalMinutes}m</p>
-                <p style={{ color: 'var(--text-muted)' }}>Manual &amp; Timer Study</p>
-              </div>
-              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
-                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.active / 60)}m</p>
-                <p style={{ color: 'var(--text-muted)' }}>Desktop Active Focus</p>
-              </div>
-              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
-                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.web / 60)}m</p>
-                <p style={{ color: 'var(--text-muted)' }}>Website Study Time</p>
-              </div>
-              <div className="rounded-xl bg-black/[0.035] dark:bg-white/[0.04] p-2.5">
-                <p className="font-bold text-sm tabular-nums">{Math.round(focusTotals.idle / 60)}m</p>
-                <p style={{ color: 'var(--text-muted)' }}>Idle Time</p>
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Desktop focus monitoring is opt-in and currently disabled. Enable monitoring to track active desktop study apps vs idle time from Windows.
-            </p>
-          )}
-        </div>
+        )}
       </div>
 
       {/* F. Compact AI Study Analyst */}

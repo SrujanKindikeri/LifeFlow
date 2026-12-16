@@ -896,13 +896,17 @@
       }
       const df = snap.focus?.dailyFocus
       const subjects = state.academicCache?.subjects ?? []
+      const diEnabled = state.desktopIntelligenceEnabled !== false
+      if (!diEnabled && (state.focusSubTab === 'monitor' || state.focusSubTab === 'privacy')) {
+        state.focusSubTab = 'timer'
+      }
 
       els.expBody.innerHTML = `
         ${fb}
         <div class="sub-tabs">
           <button class="cat-chip ${state.focusSubTab === 'timer' ? 'active' : ''}" data-ftab="timer" type="button">Study Timer</button>
-          <button class="cat-chip ${state.focusSubTab === 'monitor' ? 'active' : ''}" data-ftab="monitor" type="button">Desktop Focus</button>
-          <button class="cat-chip ${state.focusSubTab === 'privacy' ? 'active' : ''}" data-ftab="privacy" type="button">Privacy</button>
+          ${diEnabled ? `<button class="cat-chip ${state.focusSubTab === 'monitor' ? 'active' : ''}" data-ftab="monitor" type="button">Desktop Focus</button>` : ''}
+          ${diEnabled ? `<button class="cat-chip ${state.focusSubTab === 'privacy' ? 'active' : ''}" data-ftab="privacy" type="button">Privacy</button>` : ''}
         </div>
         ${
           state.focusSubTab === 'timer'
@@ -1131,9 +1135,11 @@
             </div>
           </div>
           ${
-            monEnabled
-              ? `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop Activity: ${activeMin}m active · ${idleMin}m idle</div><div class="compact-row-sub">App usage is tracked separately and does not prove studying alone.</div></div></div>`
-              : `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop monitoring is off</div><div class="compact-row-sub">Enable in Focus → Desktop Focus to compare active vs idle time.</div></div></div>`
+            state.desktopIntelligenceEnabled === false
+              ? ''
+              : monEnabled
+                ? `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop Activity: ${activeMin}m active · ${idleMin}m idle</div><div class="compact-row-sub">App usage is tracked separately and does not prove studying alone.</div></div></div>`
+                : `<div class="compact-row"><div class="compact-row-main"><div class="compact-row-title">Desktop monitoring is off</div><div class="compact-row-sub">Enable in Focus → Desktop Focus to compare active vs idle time.</div></div></div>`
           }
           <div class="compact-form">
             <button id="study-ai-btn" class="btn-accent" style="flex:1" type="button">✦ AI Study Analysis</button>
