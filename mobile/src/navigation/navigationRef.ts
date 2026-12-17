@@ -32,6 +32,7 @@ function dispatchNavigate(target: AppRouteInput, replaceMode: boolean): void {
     parsed.rootScreen === 'Planning' ||
     parsed.rootScreen === 'FinanceHub' ||
     parsed.rootScreen === 'Security' ||
+    parsed.rootScreen === 'FloatingLauncher' ||
     parsed.rootScreen === 'Legal' ||
     parsed.rootScreen === 'CommandCenter'
   ) {
@@ -59,7 +60,7 @@ function dispatchNavigate(target: AppRouteInput, replaceMode: boolean): void {
   }
 
   const tabPayload = parsed.nestedScreen
-    ? ({ screen: parsed.nestedScreen } as never)
+    ? ({ screen: parsed.nestedScreen, params: parsed.params } as never)
     : undefined
   if (replaceMode && navigationRef.getCurrentRoute()?.name !== 'MainTabs') {
     navigationRef.dispatch(StackActions.replace('MainTabs', tabPayload))

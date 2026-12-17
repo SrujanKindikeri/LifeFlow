@@ -25,6 +25,7 @@ export interface IslandSnapshot {
   sync: DesktopSyncState
   overview: {
     tasksRemaining: number
+    tasksCompleted: number
     overdueTasks: number
     habitsCompleted: number
     habitsTotal: number
@@ -44,6 +45,7 @@ export interface IslandSnapshot {
     _id: string
     name: string
     icon: string
+    frequency: string
     completedToday: boolean
     streak: number
     weeklyCompleted: number
@@ -91,6 +93,9 @@ export interface IslandSnapshot {
     dailyFocus: DailyFocusState | null
     focusSettings: FocusMonitorSettings | null
     todayStudyMinutes: number
+    weeklyStudyMinutes: number
+    dailyGoalMinutes: number
+    subjectBreakdown: Array<{ subjectName: string; minutes: number }>
   }
 }
 
@@ -121,6 +126,7 @@ export type IslandQuickAction =
   | { type: 'updateTask'; id: string; title?: string; dueDate?: string; priority?: 'low' | 'medium' | 'high' }
   | { type: 'deleteTask'; id: string }
   | { type: 'createHabit'; name: string; frequency?: 'daily' | 'weekly'; preferredTime?: string }
+  | { type: 'updateHabit'; id: string; name?: string; frequency?: 'daily' | 'weekly'; preferredTime?: string | null }
   | { type: 'completeHabit'; habitId: string; date?: string }
   | { type: 'undoHabit'; habitId: string; date?: string }
   | { type: 'addExpense'; amount: number; category: string; description?: string; date?: string }
@@ -218,6 +224,7 @@ export class IslandDataService {
         sync: syncState,
         overview: {
           tasksRemaining: 0,
+          tasksCompleted: 0,
           overdueTasks: 0,
           habitsCompleted: 0,
           habitsTotal: 0,
@@ -235,6 +242,9 @@ export class IslandDataService {
           dailyFocus: this.focusMonitor ? this.focusMonitor.getDailyState() : null,
           focusSettings: this.focusMonitor ? this.focusMonitor.getSettings() : null,
           todayStudyMinutes: 0,
+          weeklyStudyMinutes: 0,
+          dailyGoalMinutes: 120,
+          subjectBreakdown: [],
         },
       }
     }
@@ -271,6 +281,18 @@ export class IslandDataService {
       })
 
     const overdueTasksCount = activeTasks.filter((t) => t.overdue).length
+    const completedTasks = rawTasks
+      .filter((t) => Boolean(t.completed))
+      .map((t) => ({
+        _id: String(t._id),
+        title: hideSensitivePreviews ? 'Protected task' : String(t.title ?? 'Untitled task'),
+        priority: String(t.priority ?? 'medium'),
+        dueDate: typeof t.dueDate === 'string' && t.dueDate ? t.dueDate : null,
+        dueTime: typeof t.dueTime === 'string' ? t.dueTime : null,
+        completed: true,
+        overdue: false,
+      }))
+    const visibleTasks = [...activeTasks.slice(0, 18), ...completedTasks.slice(0, 18)]
 
     // Habits
     const weekAgoYmd = addDaysYmd(todayYmd, -6)
@@ -292,6 +314,7 @@ export class IslandDataService {
       _id: String(h._id),
       name: hideSensitivePreviews ? 'Protected habit' : String(h.name ?? 'Habit'),
       icon: String(h.icon ?? '⭐'),
+      frequency: String(h.frequency ?? 'daily'),
       completedToday: completedHabitIds.has(String(h._id)),
       streak: Number(h.currentStreak ?? h.streak ?? 0),
       weeklyCompleted: weeklyLogsByHabit.get(String(h._id)) ?? 0,
@@ -396,6 +419,18 @@ export class IslandDataService {
     const todayStudyMinutes = studySessions
       .filter((s) => s.date === todayYmd)
       .reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0)
+    const weeklySessions = studySessions.filter((s) => String(s.date ?? '') >= weekAgoYmd && String(s.date ?? '') <= todayYmd)
+    const weeklyStudyMinutes = weeklySessions.reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0)
+    const subjectTotals = new Map<string, number>()
+    for (const s of weeklySessions) {
+      const subName = String(s.subjectName ?? s.subject ?? 'General Study').trim() || 'General Study'
+      subjectTotals.set(subName, (subjectTotals.get(subName) ?? 0) + (Number(s.durationMinutes) || 0))
+    }
+    const subjectBreakdown = Array.from(subjectTotals.entries())
+      .map(([subjectName, minutes]) => ({ subjectName, minutes }))
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, 4)
+    const dailyGoalMinutes = Math.max(15, Number(profileSettings?.dailyStudyGoalMinutes ?? 120) || 120)
 
     return {
       authenticated: true,
@@ -411,13 +446,14 @@ export class IslandDataService {
       sync: syncState,
       overview: {
         tasksRemaining: activeTasks.length,
+        tasksCompleted: completedTasks.length,
         overdueTasks: overdueTasksCount,
         habitsCompleted,
         habitsTotal: habits.length,
         upcomingEventsCount: expandedEvents.filter((e) => e.date === todayYmd).length,
         unreadNotificationsCount: notifications.length,
       },
-      tasks: activeTasks.slice(0, 20),
+      tasks: visibleTasks,
       habits,
       events: expandedEvents.slice(0, 15),
       projects,
@@ -428,6 +464,9 @@ export class IslandDataService {
         dailyFocus: this.focusMonitor ? this.focusMonitor.getDailyState() : null,
         focusSettings: this.focusMonitor ? this.focusMonitor.getSettings() : null,
         todayStudyMinutes,
+        weeklyStudyMinutes,
+        dailyGoalMinutes,
+        subjectBreakdown,
       },
     }
   }
@@ -621,6 +660,30 @@ export class IslandDataService {
       }
     }
 
+    const q = (payload.question ?? '').trim()
+    const focusMatch = q.match(
+      /^start\s+(?:a\s+)?(\d{1,3})\s*(?:-|\s)?(?:min(?:ute)?s?|m)\s+focus(?:\s+session)?(?:\s+(?:on|for)\s+(.+))?$/i,
+    )
+    if (focusMatch && this.studyTimer) {
+      const existing = this.studyTimer.getPublicView()
+      if (existing && existing.status !== 'idle') {
+        return {
+          ok: true,
+          mode: 'local_timer',
+          answer: `A focus session for "${existing.subjectName}" is already ${existing.status}. Pause or finish it before starting another.`,
+        }
+      }
+      const mins = Math.max(5, Math.min(240, parseInt(focusMatch[1], 10) || 25))
+      const subjectName = focusMatch[2]?.trim() || 'Focus Session'
+      const started = this.studyTimer.start({ subjectName, plannedMinutes: mins })
+      return {
+        ok: true,
+        mode: 'local_timer',
+        answer: `Started a ${mins}-minute focus session (${started.subjectName}).`,
+        timer: started,
+      }
+    }
+
     try {
       const { res, json } = await this.authedFetch(session, '/api/ai-assistant', {
         method: 'POST',
@@ -779,19 +842,31 @@ export class IslandDataService {
         }
 
         case 'toggleTask': {
-          const { res, json } = await this.authedFetch(
-            session,
-            `/api/tasks/${encodeURIComponent(action.id)}`,
-            {
-              method: 'PATCH',
-              body: JSON.stringify({ completed: action.completed }),
-            },
-          )
-          if (res.ok) {
-            void this.syncWorker.syncNow(session.sid)
-            return { ok: true, message: action.completed ? 'Task completed!' : 'Task reopened.' }
+          try {
+            const { res, json } = await this.authedFetch(
+              session,
+              `/api/tasks/${encodeURIComponent(action.id)}`,
+              {
+                method: 'PATCH',
+                body: JSON.stringify({ completed: action.completed }),
+              },
+            )
+            if (res.ok) {
+              void this.syncWorker.syncNow(session.sid)
+              return { ok: true, message: action.completed ? 'Task completed!' : 'Task reopened.' }
+            }
+            return { ok: false, message: String(json.error ?? 'Failed to update task.') }
+          } catch {
+            this.store.queueLocalMutation({
+              userId,
+              entityType: 'task',
+              entityId: action.id,
+              operation: 'update',
+              recordData: { _id: action.id, userId, completed: action.completed, completedAt: action.completed ? new Date().toISOString() : null },
+              outboxPayload: { completed: action.completed },
+            })
+            return { ok: true, message: action.completed ? 'Task completed offline (will sync).' : 'Task reopened offline (will sync).', offlineQueued: true }
           }
-          return { ok: false, message: String(json.error ?? 'Failed to update task.') }
         }
 
         case 'updateTask': {
@@ -843,39 +918,84 @@ export class IslandDataService {
           return { ok: false, message: String(json.error ?? 'Failed to create habit.') }
         }
 
-        case 'completeHabit': {
-          const { res, json } = await this.authedFetch(session, '/api/habits/log', {
-            method: 'POST',
-            body: JSON.stringify({
-              habitId: action.habitId,
-              completed: true,
-              status: 'completed',
-              date: action.date || todayYmd,
-              timezone: tz,
-            }),
-          })
+        case 'updateHabit': {
+          const body: Record<string, unknown> = {}
+          if (action.name !== undefined) body.name = action.name.trim()
+          if (action.frequency !== undefined) body.frequency = action.frequency
+          if (action.preferredTime !== undefined) body.preferredTime = action.preferredTime || null
+          const { res, json } = await this.authedFetch(
+            session,
+            `/api/habits/${encodeURIComponent(action.id)}`,
+            { method: 'PATCH', body: JSON.stringify(body) },
+          )
           if (res.ok) {
             void this.syncWorker.syncNow(session.sid)
-            return { ok: true, message: 'Habit marked complete!' }
+            return { ok: true, message: 'Habit updated.' }
           }
-          return { ok: false, message: String(json.error ?? 'Failed to log habit.') }
+          return { ok: false, message: String(json.error ?? 'Failed to update habit.') }
+        }
+
+        case 'completeHabit': {
+          const payload = {
+            habitId: action.habitId,
+            completed: true,
+            status: 'completed',
+            date: action.date || todayYmd,
+            timezone: tz,
+          }
+          try {
+            const { res, json } = await this.authedFetch(session, '/api/habits/log', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            })
+            if (res.ok) {
+              void this.syncWorker.syncNow(session.sid)
+              return { ok: true, message: 'Habit marked complete!' }
+            }
+            return { ok: false, message: String(json.error ?? 'Failed to log habit.') }
+          } catch {
+            const logId = `local_hlog_${action.habitId}_${payload.date}`
+            this.store.queueLocalMutation({
+              userId,
+              entityType: 'habitLog',
+              entityId: logId,
+              operation: 'create',
+              recordData: { _id: logId, userId, ...payload },
+              outboxPayload: payload,
+            })
+            return { ok: true, message: 'Habit logged offline (will sync).', offlineQueued: true }
+          }
         }
 
         case 'undoHabit': {
-          const { res, json } = await this.authedFetch(session, '/api/habits/log', {
-            method: 'POST',
-            body: JSON.stringify({
-              habitId: action.habitId,
-              completed: false,
-              date: action.date || todayYmd,
-              timezone: tz,
-            }),
-          })
-          if (res.ok) {
-            void this.syncWorker.syncNow(session.sid)
-            return { ok: true, message: 'Habit completion undone.' }
+          const payload = {
+            habitId: action.habitId,
+            completed: false,
+            date: action.date || todayYmd,
+            timezone: tz,
           }
-          return { ok: false, message: String(json.error ?? 'Failed to undo habit.') }
+          try {
+            const { res, json } = await this.authedFetch(session, '/api/habits/log', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            })
+            if (res.ok) {
+              void this.syncWorker.syncNow(session.sid)
+              return { ok: true, message: 'Habit completion undone.' }
+            }
+            return { ok: false, message: String(json.error ?? 'Failed to undo habit.') }
+          } catch {
+            const logId = `local_hlog_${action.habitId}_${payload.date}`
+            this.store.queueLocalMutation({
+              userId,
+              entityType: 'habitLog',
+              entityId: logId,
+              operation: 'update',
+              recordData: { _id: logId, userId, ...payload },
+              outboxPayload: payload,
+            })
+            return { ok: true, message: 'Habit undo saved offline (will sync).', offlineQueued: true }
+          }
         }
 
         case 'addExpense': {

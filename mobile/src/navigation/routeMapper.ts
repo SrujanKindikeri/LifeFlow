@@ -54,8 +54,20 @@ export interface ParsedRouteTarget {
 
 export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
   const rawPath = typeof target === 'string' ? target : target.pathname
-  const params = typeof target === 'string' ? undefined : target.params
-  const clean = rawPath.split('?')[0].replace(/\/+$/, '') || '/'
+  const [pathOnly, queryStr] = rawPath.split('?')
+  let params: Record<string, unknown> | undefined =
+    typeof target === 'string' ? undefined : target.params
+  if (queryStr) {
+    const parsedQuery: Record<string, unknown> = { ...(params ?? {}) }
+    for (const pair of queryStr.split('&')) {
+      const [k, v] = pair.split('=')
+      if (k) {
+        parsedQuery[decodeURIComponent(k)] = v !== undefined ? decodeURIComponent(v) : ''
+      }
+    }
+    params = parsedQuery
+  }
+  const clean = (pathOnly || '').replace(/\/+$/, '') || '/'
 
   switch (clean) {
     case '/(auth)/login':
@@ -82,17 +94,17 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
     case '/tasks':
     case '/app/tasks':
     case '/(tabs)/tasks':
-      return { rootScreen: 'MainTabs', nestedScreen: 'Tasks' }
+      return { rootScreen: 'MainTabs', nestedScreen: 'Tasks', params }
     case '/(tabs)/money':
     case '/money':
     case '/app/money':
     case '/app/expenses':
     case '/expenses':
-      return { rootScreen: 'MainTabs', nestedScreen: 'Money' }
+      return { rootScreen: 'MainTabs', nestedScreen: 'Money', params }
     case '/(tabs)/notes':
     case '/notes':
     case '/app/notes':
-      return { rootScreen: 'MainTabs', nestedScreen: 'Notes' }
+      return { rootScreen: 'MainTabs', nestedScreen: 'Notes', params }
     case '/more':
     case '/app/more':
     case '/(tabs)/more':

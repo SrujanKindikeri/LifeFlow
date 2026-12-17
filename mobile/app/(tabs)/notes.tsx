@@ -1,6 +1,6 @@
-import React, { useCallback, useMemo, useState } from 'react'
-import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { notesApi } from '../../src/api/domain'
 import {
@@ -9,6 +9,7 @@ import {
   EmptyState,
   GlassCard,
   InputField,
+  KeyboardAwareModal,
   Screen,
   SyncBanner,
 } from '../../src/components/ui'
@@ -40,6 +41,8 @@ export default function NotesScreen() {
   const { palette } = useAppTheme()
   const { userId, db, syncState, syncNow } = useAuthSync()
   const { showToast } = useToast()
+  const route = useRoute<any>()
+  const navigation = useNavigation<any>()
 
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('active')
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('grid')
@@ -129,7 +132,7 @@ export default function NotesScreen() {
     setRefreshing(false)
   }
 
-  const openNewNote = () => {
+  const openNewNote = useCallback(() => {
     setEditingNote(null)
     setTitle('')
     setContent('')
@@ -140,7 +143,14 @@ export default function NotesScreen() {
     setReminderInput('')
     setPinned(false)
     setModalOpen(true)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (route.params?.quick === 'create') {
+      openNewNote()
+      navigation.setParams({ quick: undefined })
+    }
+  }, [route.params, navigation, openNewNote])
 
   const openEditNote = (note: NoteRecord) => {
     if (note.deleted) return
@@ -464,9 +474,12 @@ export default function NotesScreen() {
         )}
       </View>
 
-      <Modal visible={modalOpen} transparent animationType="slide" onRequestClose={() => setModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <GlassCard style={styles.modalSheet}>
+      <KeyboardAwareModal
+        visible={modalOpen}
+        animationType="slide"
+        onClose={() => setModalOpen(false)}
+      >
+        <GlassCard style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {editingNote ? 'Edit Sticky Note' : 'New Sticky Note'}
@@ -563,8 +576,7 @@ export default function NotesScreen() {
               <Button title={editingNote ? 'Update Note' : 'Save Sticky Note'} onPress={handleSave} loading={saving} />
             </ScrollView>
           </GlassCard>
-        </View>
-      </Modal>
+      </KeyboardAwareModal>
     </Screen>
   )
 }

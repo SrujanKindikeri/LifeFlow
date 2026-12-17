@@ -11,10 +11,11 @@
     activePanel: (() => {
       try { return localStorage.getItem('lf_island_active_tab') || 'today' } catch { return 'today' }
     })(),
-    tasksSubTab: 'list',
+    tasksSubTab: 'pending',
     studySubTab: 'analytics',
     focusSubTab: 'timer',
     notesSubTab: 'list',
+    inFlight: false,
     academicCache: null,
     timerView: null,
     activity: null,
@@ -37,6 +38,7 @@
     recognition: null,
     confirmDeleteTaskId: null,
     editingTaskId: null,
+    editingHabitId: null,
     noteSaveStatus: '',
     noteAutoSaveTimer: null,
     drafts: {
@@ -489,9 +491,9 @@
           <div class="mini-stat" data-jump="tasks" style="cursor:pointer">
             <div class="mini-stat-top">
               <div class="mini-stat-val">${ov.tasksRemaining}</div>
-              ${ov.overdueTasks ? `<span class="mini-stat-tag warn">${ov.overdueTasks} overdue</span>` : '<span class="mini-stat-tag">Tasks</span>'}
+              ${ov.overdueTasks ? `<span class="mini-stat-tag warn">${ov.overdueTasks} overdue</span>` : `<span class="mini-stat-tag">${ov.tasksCompleted ?? 0} done</span>`}
             </div>
-            <div class="mini-stat-lbl">Remaining today</div>
+            <div class="mini-stat-lbl">${ov.tasksCompleted ?? 0} completed · Pending</div>
           </div>
           <div class="mini-stat" data-jump="habits" style="cursor:pointer">
             <div class="mini-stat-top">
@@ -546,28 +548,34 @@
       })
     } else if (panel === 'tasks') {
       const cats = ['Food', 'Transport', 'Shopping', 'Bills', 'Other']
+      const allTasks = snap.tasks || []
+      const pendingTasks = allTasks.filter((t) => !t.completed)
+      const completedTasks = allTasks.filter((t) => t.completed)
+      const activeSub = state.tasksSubTab === 'list' ? 'pending' : state.tasksSubTab
       const editingTask = state.editingTaskId
-        ? snap.tasks.find((t) => t._id === state.editingTaskId)
+        ? allTasks.find((t) => t._id === state.editingTaskId)
         : null
+      const shownTasks = activeSub === 'completed' ? completedTasks : pendingTasks
 
       els.expBody.innerHTML = `
         ${fb}
         <div class="sub-tabs">
-          <button class="cat-chip ${state.tasksSubTab === 'list' ? 'active' : ''}" data-ttab="list" type="button">Tasks (${snap.tasks.length})</button>
-          <button class="cat-chip ${state.tasksSubTab === 'form' ? 'active' : ''}" data-ttab="form" type="button">${editingTask ? 'Edit Task' : '+ New Task'}</button>
-          <button class="cat-chip ${state.tasksSubTab === 'expenses' ? 'active' : ''}" data-ttab="expenses" type="button">+ Expense</button>
+          <button class="cat-chip ${activeSub === 'pending' ? 'active' : ''}" data-ttab="pending" type="button">Pending (${pendingTasks.length})</button>
+          <button class="cat-chip ${activeSub === 'completed' ? 'active' : ''}" data-ttab="completed" type="button">Done (${completedTasks.length})</button>
+          <button class="cat-chip ${activeSub === 'form' ? 'active' : ''}" data-ttab="form" type="button">${editingTask ? 'Edit' : '+ Task'}</button>
+          <button class="cat-chip ${activeSub === 'expenses' ? 'active' : ''}" data-ttab="expenses" type="button">+ Expense</button>
         </div>
         ${
-          state.tasksSubTab === 'list'
-            ? snap.tasks.length
-              ? snap.tasks
-                  .slice(0, 8)
+          activeSub === 'pending' || activeSub === 'completed'
+            ? shownTasks.length
+              ? shownTasks
+                  .slice(0, 10)
                   .map(
                     (t) => `
             <div class="compact-row">
               <button class="check-circle ${t.completed ? 'done' : ''}" data-task="${escapeHtml(t._id)}" data-done="${t.completed ? '1' : '0'}" type="button">✓</button>
               <div class="compact-row-main" data-edit-task="${escapeHtml(t._id)}">
-                <div class="compact-row-title">${escapeHtml(t.title)}</div>
+                <div class="compact-row-title" style="${t.completed ? 'text-decoration:line-through;opacity:0.7;' : ''}">${escapeHtml(t.title)}</div>
                 <div class="compact-row-sub">${t.overdue ? 'Overdue · ' : ''}${escapeHtml(t.dueDate || 'Today')} · ${escapeHtml(t.priority)}</div>
               </div>
               ${
@@ -578,8 +586,10 @@
             </div>`,
                   )
                   .join('')
-              : '<div class="muted-note">No pending tasks 🎉</div>'
-            : state.tasksSubTab === 'form'
+              : activeSub === 'completed'
+                ? '<div class="muted-note">No completed tasks yet</div>'
+                : '<div class="muted-note">No pending tasks 🎉</div>'
+            : activeSub === 'form'
               ? `
           <form class="compact-form" id="qt-form" style="flex-direction:column;align-items:stretch;">
             <input id="qt-title" class="compact-input" placeholder="Task title..." value="${escapeHtml(state.drafts.taskTitle)}" required />
@@ -613,13 +623,27 @@
       })
       els.expBody.querySelectorAll('[data-task]').forEach((b) => {
         b.onclick = async () => {
+          if (state.inFlight) return
+          const taskId = b.getAttribute('data-task')
           const wasDone = b.getAttribute('data-done') === '1'
-          const res = await api.executeQuickAction({
-            type: 'toggleTask',
-            id: b.getAttribute('data-task'),
-            completed: !wasDone,
-          })
-          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+          const target = snap.tasks.find((x) => x._id === taskId)
+          state.inFlight = true
+          if (target) target.completed = !wasDone
+          renderExpandedBody()
+          try {
+            const res = await api.executeQuickAction({
+              type: 'toggleTask',
+              id: taskId,
+              completed: !wasDone,
+            })
+            if (!res?.ok && target) {
+              target.completed = wasDone
+              renderExpandedBody()
+            }
+            setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+          } finally {
+            state.inFlight = false
+          }
         }
       })
       els.expBody.querySelectorAll('[data-edit-task]').forEach((el) => {
@@ -643,10 +667,16 @@
       })
       els.expBody.querySelectorAll('[data-del-confirm]').forEach((b) => {
         b.onclick = async () => {
+          if (state.inFlight) return
           const id = b.getAttribute('data-del-confirm')
           state.confirmDeleteTaskId = null
-          const res = await api.executeQuickAction({ type: 'deleteTask', id })
-          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+          state.inFlight = true
+          try {
+            const res = await api.executeQuickAction({ type: 'deleteTask', id })
+            setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+          } finally {
+            state.inFlight = false
+          }
         }
       })
       document.getElementById('qt-title')?.addEventListener('input', (e) => {
@@ -663,28 +693,34 @@
       })
       document.getElementById('qt-form')?.addEventListener('submit', async (e) => {
         e.preventDefault()
+        if (state.inFlight) return
         const title = state.drafts.taskTitle.trim()
         if (!title) return
-        const res = state.editingTaskId
-          ? await api.executeQuickAction({
-              type: 'updateTask',
-              id: state.editingTaskId,
-              title,
-              priority: state.drafts.taskPriority,
-              dueDate: state.drafts.taskDueDate || undefined,
-            })
-          : await api.executeQuickAction({
-              type: 'createTask',
-              title,
-              priority: state.drafts.taskPriority,
-              dueDate: state.drafts.taskDueDate || undefined,
-            })
-        if (res?.ok) {
-          state.editingTaskId = null
-          state.drafts.taskTitle = ''
-          state.tasksSubTab = 'list'
+        state.inFlight = true
+        try {
+          const res = state.editingTaskId
+            ? await api.executeQuickAction({
+                type: 'updateTask',
+                id: state.editingTaskId,
+                title,
+                priority: state.drafts.taskPriority,
+                dueDate: state.drafts.taskDueDate || undefined,
+              })
+            : await api.executeQuickAction({
+                type: 'createTask',
+                title,
+                priority: state.drafts.taskPriority,
+                dueDate: state.drafts.taskDueDate || undefined,
+              })
+          if (res?.ok) {
+            state.editingTaskId = null
+            state.drafts.taskTitle = ''
+            state.tasksSubTab = 'pending'
+          }
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+        } finally {
+          state.inFlight = false
         }
-        setFeedback(Boolean(res?.ok), res?.message || 'Failed')
       })
       els.expBody.querySelectorAll('[data-cat]').forEach((c) => {
         c.onclick = () => {
@@ -712,12 +748,14 @@
       const doneCount = snap.overview.habitsCompleted
       const totalCount = snap.overview.habitsTotal
       const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
+      const editingHabit = state.editingHabitId ? snap.habits.find((h) => h._id === state.editingHabitId) : null
       els.expBody.innerHTML = `
         ${fb}
         <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
         <form class="compact-form" id="qh-form">
-          <input id="qh-name" class="compact-input" placeholder="New daily habit..." value="${escapeHtml(state.drafts.habitName)}" required />
-          <button class="btn-accent" type="submit">Add</button>
+          <input id="qh-name" class="compact-input" placeholder="${editingHabit ? 'Edit habit name...' : 'New daily habit...'}" value="${escapeHtml(state.drafts.habitName)}" required />
+          <button class="btn-accent" type="submit">${editingHabit ? 'Save' : 'Add'}</button>
+          ${editingHabit ? '<button id="qh-cancel" class="btn-muted" type="button">Cancel</button>' : ''}
         </form>
         ${
           snap.habits.length
@@ -730,6 +768,7 @@
               <div class="compact-row-title">${escapeHtml(h.icon)} ${escapeHtml(h.name)}${h.reminderEnabled ? ' 🔔' : ''}</div>
               <div class="compact-row-sub">${h.streak > 0 ? `${h.streak}d streak · ` : ''}${h.weeklyCompleted}/7 this week</div>
             </div>
+            <button class="btn-muted" data-edit-habit="${escapeHtml(h._id)}" type="button" title="Edit habit">✎</button>
           </div>`,
                 )
                 .join('')
@@ -739,13 +778,33 @@
       document.getElementById('qh-name')?.addEventListener('input', (e) => {
         state.drafts.habitName = e.target.value
       })
+      document.getElementById('qh-cancel')?.addEventListener('click', () => {
+        state.editingHabitId = null
+        state.drafts.habitName = ''
+        renderExpandedBody()
+      })
       document.getElementById('qh-form')?.addEventListener('submit', async (e) => {
         e.preventDefault()
         const name = state.drafts.habitName.trim()
         if (!name) return
-        const res = await api.executeQuickAction({ type: 'createHabit', name, frequency: 'daily' })
-        if (res?.ok) state.drafts.habitName = ''
+        const res = state.editingHabitId
+          ? await api.executeQuickAction({ type: 'updateHabit', id: state.editingHabitId, name })
+          : await api.executeQuickAction({ type: 'createHabit', name, frequency: 'daily' })
+        if (res?.ok) {
+          state.editingHabitId = null
+          state.drafts.habitName = ''
+        }
         setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+      })
+      els.expBody.querySelectorAll('[data-edit-habit]').forEach((b) => {
+        b.onclick = () => {
+          const hid = b.getAttribute('data-edit-habit')
+          const h = snap.habits.find((x) => x._id === hid)
+          if (!h) return
+          state.editingHabitId = hid
+          state.drafts.habitName = h.name
+          renderExpandedBody()
+        }
       })
       els.expBody.querySelectorAll('[data-habit]').forEach((b) => {
         b.onclick = async () => {
@@ -1117,23 +1176,34 @@
         </div>
         ${
           state.studySubTab === 'analytics'
-            ? `
+            ? (() => {
+                const weeklyMin = snap.focus?.weeklyStudyMinutes ?? 0
+                const goalMin = snap.focus?.dailyGoalMinutes ?? 120
+                const goalPct = Math.min(100, Math.round((studyToday / Math.max(1, goalMin)) * 100))
+                const breakdown = snap.focus?.subjectBreakdown ?? []
+                return `
           <div class="mini-grid">
             <div class="mini-stat">
               <div class="mini-stat-top">
                 <div class="mini-stat-val">${studyToday}m</div>
                 <span class="mini-stat-tag">${focusMin}m focus</span>
               </div>
-              <div class="mini-stat-lbl">Today's study duration</div>
+              <div class="mini-stat-lbl">Today · ${goalPct}% of ${goalMin}m goal</div>
             </div>
             <div class="mini-stat">
               <div class="mini-stat-top">
-                <div class="mini-stat-val">${subjects.length}</div>
-                <span class="mini-stat-tag">${assignments.length} due</span>
+                <div class="mini-stat-val">${weeklyMin}m</div>
+                <span class="mini-stat-tag">${subjects.length} subj</span>
               </div>
-              <div class="mini-stat-lbl">Subjects &amp; work</div>
+              <div class="mini-stat-lbl">Weekly study · ${assignments.length} due</div>
             </div>
           </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${goalPct}%"></div></div>
+          ${
+            breakdown.length
+              ? `<div class="cat-chips">${breakdown.map((b) => `<span class="cat-chip">${escapeHtml(b.subjectName)}: ${b.minutes}m</span>`).join('')}</div>`
+              : ''
+          }
           ${
             state.desktopIntelligenceEnabled === false
               ? ''
@@ -1146,6 +1216,7 @@
             <button class="btn-muted" data-link="/app/academic" type="button">Open Analytics</button>
           </div>
         `
+              })()
             : state.studySubTab === 'overview'
             ? assignments.length
               ? assignments

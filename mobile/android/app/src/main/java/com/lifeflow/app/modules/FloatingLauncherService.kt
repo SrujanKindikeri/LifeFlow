@@ -332,7 +332,7 @@ class FloatingLauncherService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-      y = dp(72)
+      y = dp(40)
       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
     }
 
@@ -431,10 +431,29 @@ class FloatingLauncherService : Service() {
       renderActiveForm(bodyContainer, statusTv)
     }
 
+    val maxScrollHeight = (dm.heightPixels * 0.42f).toInt().coerceAtLeast(dp(200))
+    val scrollWrap = ScrollView(this).apply {
+      isFillViewport = true
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+      )
+      addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+        if (v.height > maxScrollHeight && v.layoutParams.height != maxScrollHeight) {
+          v.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            maxScrollHeight,
+          )
+        }
+      }
+    }
+    scrollWrap.addView(bodyContainer)
     card.addView(tabsRow)
-    card.addView(bodyContainer)
+    card.addView(scrollWrap)
     card.addView(statusTv)
     renderTabsAndBody()
+
+    params.height = WindowManager.LayoutParams.WRAP_CONTENT
 
     panelView = card
     panelParams = params

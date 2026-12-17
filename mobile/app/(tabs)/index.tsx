@@ -206,7 +206,7 @@ export default function DashboardScreen() {
       <View style={styles.quickRow}>
         <TouchableOpacity
           activeOpacity={0.85}
-          onPress={() => router.push('/(tabs)/money')}
+          onPress={() => router.push('/(tabs)/money?quick=expense')}
           style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
         >
           <View style={[styles.quickIcon, { backgroundColor: palette.dangerSoft }]}>
@@ -216,23 +216,33 @@ export default function DashboardScreen() {
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.85}
-          onPress={() => router.push('/(tabs)/money')}
+          onPress={() => router.push('/(tabs)/tasks?quick=create')}
           style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
         >
-          <View style={[styles.quickIcon, { backgroundColor: palette.successSoft }]}>
-            <Ionicons name="add-circle-outline" size={20} color={palette.success} />
+          <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+            <Ionicons name="checkbox-outline" size={20} color={palette.accent} />
           </View>
-          <Text style={[styles.quickLabel, { color: palette.text }]}>Add Income</Text>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>New Task</Text>
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.85}
-          onPress={() => router.push('/(tabs)/notes')}
+          onPress={() => router.push('/(tabs)/notes?quick=create')}
           style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
         >
           <View style={[styles.quickIcon, { backgroundColor: palette.accentSoft }]}>
             <Ionicons name="create-outline" size={20} color={palette.accent} />
           </View>
           <Text style={[styles.quickLabel, { color: palette.text }]}>New Note</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/(tabs)/money?quick=income')}
+          style={[styles.quickBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <View style={[styles.quickIcon, { backgroundColor: palette.successSoft }]}>
+            <Ionicons name="add-circle-outline" size={20} color={palette.success} />
+          </View>
+          <Text style={[styles.quickLabel, { color: palette.text }]}>Add Income</Text>
         </TouchableOpacity>
       </View>
 

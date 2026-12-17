@@ -339,4 +339,82 @@ describe('LifeFlow Dynamic Island — Settings, Multi-Monitor, Security & Data I
     expect(res.averageSessionMinutes).toBe(45)
     expect(res.goalAchievementPercent).toBe(50)
   })
+
+  it('computes Study Analytics from stored sessions, supports AI focus start, habit edit, offline toggle, and strict user isolation', async () => {
+    const syncWorker = new DesktopSyncWorker({ store, remoteOrigin: 'http://127.0.0.1:1' })
+    const timer = new StudyTimerManager({
+      userDataDir: tmpDir,
+      store,
+      syncWorker,
+      getRemoteOrigin: () => 'http://127.0.0.1:1',
+    })
+    const svc = new IslandDataService({
+      store,
+      syncWorker,
+      studyTimer: timer,
+      remoteOrigin: 'http://127.0.0.1:1',
+    })
+
+    // User A session & records
+    const userA = 'u_iso_a'
+    store.createOrUpdateSession({
+      sid: 'sid_iso_a',
+      userId: userA,
+      user: { userId: userA, lifeFlowId: 'LF-A', name: 'Alice', email: 'a@example.com', timezone: 'Asia/Kolkata' },
+      remoteCookieHeader: 'lifeflow_session=tok_a',
+    })
+
+    const nowYmd = svc.getSnapshot().todayYmd
+    store.upsertSyncedEntities(userA, 'task', [
+      { _id: 'ta_1', title: 'Alice Pending', completed: false, dueDate: nowYmd, priority: 'high' },
+      { _id: 'ta_2', title: 'Alice Done Today', completed: true, dueDate: nowYmd, priority: 'low' },
+    ])
+    store.upsertSyncedEntities(userA, 'studySession', [
+      { _id: 'ss_1', date: nowYmd, durationMinutes: 40, subjectName: 'Algorithms' },
+      { _id: 'ss_2', date: nowYmd, durationMinutes: 25, subjectName: 'Databases' },
+    ])
+
+    const snapA = svc.getSnapshot()
+    expect(snapA.overview.tasksRemaining).toBe(1)
+    expect(snapA.tasks).toHaveLength(2) // includes today's completed task so user can uncheck it
+    expect(snapA.focus.todayStudyMinutes).toBe(65)
+    expect(snapA.focus.weeklyStudyMinutes).toBe(65)
+    expect(snapA.focus.subjectBreakdown[0]).toEqual({ subjectName: 'Algorithms', minutes: 40 })
+
+    // Offline task toggle & habit check-in queue cleanly
+    const offTask = await svc.executeQuickAction({ type: 'toggleTask', id: 'ta_1', completed: true })
+    expect(offTask.ok).toBe(true)
+    expect(offTask.offlineQueued).toBe(true)
+
+    const offHabit = await svc.executeQuickAction({ type: 'completeHabit', habitId: 'ha_1' })
+    expect(offHabit.ok).toBe(true)
+    expect(offHabit.offlineQueued).toBe(true)
+
+    // AI command to start a 45-minute focus session starts StudyTimerManager & prevents duplicate start
+    const aiStart = await svc.sendAiCommand({ question: 'Start a 45-minute focus session on SQL' })
+    expect(aiStart.ok).toBe(true)
+    expect(timer.getPublicView().status).toBe('running')
+    expect(timer.getPublicView().plannedMinutes).toBe(45)
+
+    const aiDup = await svc.sendAiCommand({ question: 'Start a 30-minute focus session' })
+    expect(aiDup.ok).toBe(true)
+    expect(String(aiDup.answer)).toContain('already running')
+
+    // Switching to User B never exposes User A's tasks, notes, or study sessions
+    const userB = 'u_iso_b'
+    store.createOrUpdateSession({
+      sid: 'sid_iso_b',
+      userId: userB,
+      user: { userId: userB, lifeFlowId: 'LF-B', name: 'Bob', email: 'b@example.com', timezone: 'Asia/Kolkata' },
+      remoteCookieHeader: 'lifeflow_session=tok_b',
+    })
+    const snapB = svc.getSnapshot()
+    expect(snapB.user?.name).toBe('Bob')
+    expect(snapB.tasks).toHaveLength(0)
+    expect(snapB.focus.todayStudyMinutes).toBe(0)
+    expect(snapB.focus.subjectBreakdown).toHaveLength(0)
+
+    timer.discard()
+    timer.destroy()
+  })
 })

@@ -1,6 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   ActivityIndicator,
+  Dimensions,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -16,10 +18,29 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
 import { useAppTheme } from '../providers/AppProviders'
 import type { SyncState } from '../types'
+
+export function useKeyboardHeight(): number {
+  const [height, setHeight] = useState(0)
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow'
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide'
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setHeight(e.endCoordinates?.height ?? 0)
+    })
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setHeight(0)
+    })
+    return () => {
+      showSub.remove()
+      hideSub.remove()
+    }
+  }, [])
+  return height
+}
 
 export function Screen({
   children,
@@ -37,11 +58,17 @@ export function Screen({
   edges?: Array<'top' | 'bottom' | 'left' | 'right'>
 }) {
   const { palette } = useAppTheme()
+  const keyboardHeight = useKeyboardHeight()
 
   const inner = scroll ? (
     <ScrollView
-      contentContainerStyle={[styles.scrollContent, contentStyle]}
+      contentContainerStyle={[
+        styles.scrollContent,
+        Platform.OS === 'android' && keyboardHeight > 0 ? { paddingBottom: keyboardHeight + 24 } : undefined,
+        contentStyle,
+      ]}
       keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
       showsVerticalScrollIndicator={false}
       refreshControl={
         onRefresh ? (
@@ -213,11 +240,22 @@ export function BottomSheetModal({
   children: React.ReactNode
 }) {
   const { palette } = useAppTheme()
+  const insets = useSafeAreaInsets()
+  const keyboardHeight = useKeyboardHeight()
+  const windowHeight = Dimensions.get('window').height
+  const availableMaxHeight = Math.max(240, windowHeight - keyboardHeight - insets.top - 24)
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.sheetBackdrop} onPress={onClose}>
+      <Pressable
+        style={[
+          styles.sheetBackdrop,
+          Platform.OS === 'android' && keyboardHeight > 0 ? { paddingBottom: keyboardHeight } : undefined,
+        ]}
+        onPress={onClose}
+      >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={{ width: '100%' }}
         >
           <Pressable
@@ -227,6 +265,8 @@ export function BottomSheetModal({
               {
                 backgroundColor: palette.glassFloatingBg,
                 borderColor: palette.glassFloatingBorder,
+                maxHeight: availableMaxHeight,
+                paddingBottom: Math.max(20, insets.bottom + 12),
               },
             ]}
           >
@@ -238,12 +278,56 @@ export function BottomSheetModal({
               </TouchableOpacity>
             </View>
             <ScrollView
-              showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
-              style={{ maxHeight: 520 }}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingBottom: 12 }}
+              style={{ maxHeight: availableMaxHeight - 72 }}
             >
               {children}
             </ScrollView>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Pressable>
+    </Modal>
+  )
+}
+
+export function KeyboardAwareModal({
+  visible,
+  onClose,
+  animationType = 'slide',
+  centered = false,
+  children,
+}: {
+  visible: boolean
+  onClose: () => void
+  animationType?: 'slide' | 'fade' | 'none'
+  centered?: boolean
+  children: React.ReactNode
+}) {
+  const keyboardHeight = useKeyboardHeight()
+  const insets = useSafeAreaInsets()
+  const windowHeight = Dimensions.get('window').height
+  const availableMaxHeight = Math.max(240, windowHeight - keyboardHeight - insets.top - 24)
+
+  return (
+    <Modal visible={visible} transparent animationType={animationType} onRequestClose={onClose}>
+      <Pressable
+        onPress={onClose}
+        style={[
+          centered ? styles.modalBackdropCenter : styles.sheetBackdrop,
+          Platform.OS === 'android' && keyboardHeight > 0 ? { paddingBottom: keyboardHeight } : undefined,
+        ]}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={centered ? { width: '100%', alignItems: 'center' } : { width: '100%' }}
+        >
+          <Pressable
+            onPress={(e) => e.stopPropagation()}
+            style={[{ maxHeight: availableMaxHeight, width: '100%' }, centered ? { alignItems: 'center' } : undefined]}
+          >
+            {children}
           </Pressable>
         </KeyboardAvoidingView>
       </Pressable>
@@ -764,6 +848,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
+  },
+  modalBackdropCenter: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'center',
+    padding: 20,
   },
   sheetContainer: {
     borderTopLeftRadius: 24,

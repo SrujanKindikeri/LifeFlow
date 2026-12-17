@@ -1,14 +1,13 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Alert,
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native'
 import Ionicons, { type IoniconsIconName } from '@react-native-vector-icons/ionicons'
 import { dashboardApi, moneyApi } from '../../src/api/domain'
 import {
@@ -17,6 +16,7 @@ import {
   EmptyState,
   GlassCard,
   InputField,
+  KeyboardAwareModal,
   Screen,
   SegmentedControl,
   SyncBanner,
@@ -43,6 +43,8 @@ export default function MoneyScreen() {
   const { palette } = useAppTheme()
   const { user, userId, db, syncState, syncNow } = useAuthSync()
   const { showToast } = useToast()
+  const route = useRoute<any>()
+  const navigation = useNavigation<any>()
 
   const currency = user?.currency || 'INR'
   const currentMonth = useMemo(() => new Date().toISOString().slice(0, 7), [])
@@ -204,7 +206,7 @@ export default function MoneyScreen() {
     return { income, expense, net: income - expense, categoryTotals }
   }, [transactions])
 
-  const openNewTx = (presetType: EntryType = 'expense') => {
+  const openNewTx = useCallback((presetType: EntryType = 'expense') => {
     setEditingTx(null)
     setTxType(presetType)
     setTxAmount('')
@@ -213,7 +215,15 @@ export default function MoneyScreen() {
     setTxDate(new Date().toISOString().slice(0, 10))
     setTxDesc('')
     setTxModalOpen(true)
-  }
+  }, [])
+
+  useEffect(() => {
+    const q = route.params?.quick
+    if (q === 'expense' || q === 'income') {
+      openNewTx(q)
+      navigation.setParams({ quick: undefined })
+    }
+  }, [route.params, navigation, openNewTx])
 
   const openEditTx = (tx: TransactionRecord) => {
     setEditingTx(tx)
@@ -597,9 +607,12 @@ export default function MoneyScreen() {
       ) : null}
 
       {/* Add / Edit Transaction Modal */}
-      <Modal visible={txModalOpen} transparent animationType="slide" onRequestClose={() => setTxModalOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <GlassCard style={styles.modalSheet}>
+      <KeyboardAwareModal
+        visible={txModalOpen}
+        animationType="slide"
+        onClose={() => setTxModalOpen(false)}
+      >
+        <GlassCard style={styles.modalSheet}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {editingTx ? 'Edit Transaction' : 'New Transaction'}
@@ -713,18 +726,15 @@ export default function MoneyScreen() {
               />
             </ScrollView>
           </GlassCard>
-        </View>
-      </Modal>
+      </KeyboardAwareModal>
 
       {/* Email Preview Modal */}
-      <Modal
+      <KeyboardAwareModal
         visible={!!emailTx}
-        transparent
         animationType="slide"
-        onRequestClose={() => { if (!sendingTxEmail) setEmailTx(null) }}
+        onClose={() => { if (!sendingTxEmail) setEmailTx(null) }}
       >
-        <View style={styles.modalBackdrop}>
-          <GlassCard style={[styles.modalSheet, { backgroundColor: palette.surface }]}>
+        <GlassCard style={[styles.modalSheet, { backgroundColor: palette.surface }]}>
             <ScrollView showsVerticalScrollIndicator={false}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: palette.text }]}>Email Preview</Text>
@@ -782,18 +792,16 @@ export default function MoneyScreen() {
               ) : null}
             </ScrollView>
           </GlassCard>
-        </View>
-      </Modal>
+      </KeyboardAwareModal>
 
       {/* Budget Modal */}
-      <Modal
+      <KeyboardAwareModal
         visible={budgetModalOpen}
-        transparent
         animationType="fade"
-        onRequestClose={() => setBudgetModalOpen(false)}
+        centered
+        onClose={() => setBudgetModalOpen(false)}
       >
-        <View style={styles.modalBackdropCenter}>
-          <GlassCard style={styles.modalCenterCard}>
+        <GlassCard style={styles.modalCenterCard}>
             <Text style={[styles.modalTitle, { color: palette.text, marginBottom: 12 }]}>
               Set Monthly Budget ({currentMonth})
             </Text>
@@ -836,8 +844,7 @@ export default function MoneyScreen() {
               <Button title="Save" onPress={handleSaveBudget} loading={savingBudget} style={{ flex: 1 }} />
             </View>
           </GlassCard>
-        </View>
-      </Modal>
+      </KeyboardAwareModal>
     </Screen>
   )
 }

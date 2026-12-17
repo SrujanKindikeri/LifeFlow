@@ -7,6 +7,7 @@ import {
   View,
 } from 'react-native'
 import Ionicons from '@react-native-vector-icons/ionicons'
+import { useNavigation, useRoute } from '@react-navigation/native'
 import {
   Badge,
   BottomSheetModal,
@@ -31,6 +32,8 @@ export default function TasksScreen() {
   const { palette } = useAppTheme()
   const { syncState, syncNow } = useAuthSync()
   const { showToast } = useToast()
+  const route = useRoute<any>()
+  const navigation = useNavigation<any>()
 
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -69,6 +72,18 @@ export default function TasksScreen() {
   useEffect(() => {
     void loadTasks()
   }, [loadTasks])
+
+  useEffect(() => {
+    if (route.params?.quick === 'create') {
+      setEditing(null)
+      setTitle('')
+      setDescription('')
+      setPriority('medium')
+      setDueDate('')
+      setModalOpen(true)
+      navigation.setParams({ quick: undefined })
+    }
+  }, [route.params, navigation])
 
   useEffect(() => {
     if (focusRunning) {
