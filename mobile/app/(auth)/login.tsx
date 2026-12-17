@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
+import { Image, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../../src/navigation/navigationRef'
 import { ApiHttpError, getConfiguredApiBaseUrl, setConfiguredApiOverrideUrl } from '../../src/api/client'
@@ -90,8 +90,13 @@ export default function LoginScreen() {
   return (
     <Screen contentStyle={styles.container}>
       <View style={styles.brandHeader}>
-        <View style={[styles.logoBox, { backgroundColor: palette.accent }]}>
-          <Ionicons name="pulse" size={30} color="#FFFFFF" />
+        <View style={styles.logoBox}>
+          <Image
+            source={require('../../assets/icon.png')}
+            style={styles.logoImage}
+            resizeMode="cover"
+            accessibilityLabel="LifeFlow logo"
+          />
         </View>
         <Text style={[styles.title, { color: palette.text }]}>LifeFlow</Text>
         <Text style={[styles.subtitle, { color: palette.textMuted }]}>
@@ -238,12 +243,18 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   logoBox: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
+  },
+  logoImage: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
   },
   title: {
     fontSize: 30,

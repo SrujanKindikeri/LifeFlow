@@ -232,3 +232,228 @@ export function buildAcademicReverificationEmail(params: {
     footerReason: 'You received this transactional email because re-verification was initiated on your LifeFlow Academic Profile.',
   })
 }
+
+export function buildExamNotificationEmail(params: {
+  studentName: string
+  kind: 'today' | 'upcoming' | 'schedule_change'
+  subjectCode?: string
+  subjectName?: string
+  examName: string
+  examTypeLabel?: string
+  date: string
+  startTime?: string
+  endTime?: string
+  reportingTime?: string
+  roomNumber?: string
+  examStatus?: string
+  eligibilityStatus?: string
+  instructions?: string
+  timezone?: string
+  examId?: string
+  appUrl?: string
+  unsubscribeUrl?: string
+}) {
+  const name = params.studentName.trim() || 'Student'
+  const baseUrl = (params.appUrl || getAppBaseUrl()).replace(/\/$/, '')
+  const examUrl = `${baseUrl}/app/academic?module=exams${params.examId ? `&examId=${encodeURIComponent(params.examId)}` : ''}`
+
+  const subjectLine = [params.subjectCode, params.subjectName || params.examName]
+    .filter(Boolean)
+    .join(' — ')
+
+  const heading =
+    params.kind === 'today'
+      ? 'Your exam is today'
+      : params.kind === 'schedule_change'
+        ? 'Exam schedule updated'
+        : `Upcoming exam: ${subjectLine}`
+
+  const badgeText =
+    params.kind === 'today'
+      ? 'LifeFlow · Academic Notifications'
+      : params.kind === 'schedule_change'
+        ? 'LifeFlow · Schedule Update'
+        : 'LifeFlow · Exam Reminder'
+
+  const badgeTone =
+    params.eligibilityStatus === 'not_allowed'
+      ? 'danger'
+      : params.kind === 'today'
+        ? 'warning'
+        : 'brand'
+
+  const details: Array<{ label: string; value: string }> = []
+  if (params.examTypeLabel) details.push({ label: 'Exam Type', value: params.examTypeLabel })
+  if (subjectLine) details.push({ label: 'Subject', value: subjectLine })
+  if (params.date) {
+    details.push({
+      label: 'Date',
+      value: params.timezone ? `${params.date} (${params.timezone})` : params.date,
+    })
+  }
+  if (params.startTime) {
+    const timeVal = params.endTime ? `${params.startTime} – ${params.endTime}` : params.startTime
+    details.push({ label: 'Time', value: timeVal })
+  }
+  if (params.reportingTime) details.push({ label: 'Reporting Time', value: params.reportingTime })
+  if (params.roomNumber) details.push({ label: 'Examination Room', value: params.roomNumber })
+  if (params.examStatus) details.push({ label: 'Exam Status', value: params.examStatus })
+  if (params.eligibilityStatus && params.eligibilityStatus !== 'unknown') {
+    const eligLabel =
+      params.eligibilityStatus === 'not_allowed'
+        ? 'Not Allowed'
+        : params.eligibilityStatus === 'awaited'
+          ? 'Awaited'
+          : 'Allowed'
+    details.push({ label: 'Eligibility', value: eligLabel })
+  }
+
+  return renderLifeFlowEmail({
+    subject:
+      params.kind === 'today'
+        ? `Exam Today: ${subjectLine}`
+        : params.kind === 'schedule_change'
+          ? `Exam Updated: ${subjectLine}`
+          : `Exam Reminder: ${subjectLine} (${params.date})`,
+    preheader: `${heading} — ${[params.date, params.startTime, params.roomNumber ? `Room ${params.roomNumber}` : ''].filter(Boolean).join(' · ')}`,
+    badge: { text: badgeText, tone: badgeTone },
+    heading,
+    greeting: `Hello ${name},`,
+    intro:
+      params.kind === 'today'
+        ? 'Here are your confirmed details for today’s examination.'
+        : params.kind === 'schedule_change'
+          ? 'An examination on your LifeFlow schedule has been updated.'
+          : 'Here is a reminder for your upcoming examination.',
+    details,
+    callout: params.instructions
+      ? {
+          title: 'Examination Instructions',
+          body: params.instructions,
+          tone: 'warning',
+        }
+      : undefined,
+    cta: {
+      label: 'View Exam Details',
+      url: examUrl,
+      tone: 'brand',
+    },
+    unsubscribeUrl: params.unsubscribeUrl,
+    footerReason: 'You received this email because Academic Exam Notifications are enabled in your LifeFlow preferences.',
+  })
+}
+
+export function buildClassReminderEmail(params: {
+  studentName: string
+  subjectCode?: string
+  subjectName?: string
+  date: string
+  startTime: string
+  endTime?: string
+  roomNumber?: string
+  facultyName?: string
+  timezone?: string
+  minsUntil?: number
+  isPostClassCheck?: boolean
+  appUrl?: string
+  unsubscribeUrl?: string
+}) {
+  const name = params.studentName.trim() || 'Student'
+  const baseUrl = (params.appUrl || getAppBaseUrl()).replace(/\/$/, '')
+  const subjectLine = [params.subjectCode, params.subjectName].filter(Boolean).join(' — ') || 'Class Session'
+  const details: Array<{ label: string; value: string }> = [
+    { label: 'Subject', value: subjectLine },
+    { label: 'Date', value: params.timezone ? `${params.date} (${params.timezone})` : params.date },
+    { label: 'Time', value: params.endTime ? `${params.startTime} – ${params.endTime}` : params.startTime },
+  ]
+  if (params.roomNumber) details.push({ label: 'Room', value: params.roomNumber })
+  if (params.facultyName) details.push({ label: 'Faculty', value: params.facultyName })
+
+  const heading = params.isPostClassCheck
+    ? `Attendance check: ${subjectLine}`
+    : `Class starts in ${params.minsUntil ?? 30} minutes`
+
+  return renderLifeFlowEmail({
+    subject: params.isPostClassCheck
+      ? `Attendance Check: ${subjectLine}`
+      : `Class in ${params.minsUntil ?? 30}m: ${subjectLine}`,
+    preheader: `${heading} · ${params.startTime}${params.roomNumber ? ` · Room ${params.roomNumber}` : ''}`,
+    badge: { text: 'LifeFlow · Academic Notifications', tone: 'brand' },
+    heading,
+    greeting: `Hello ${name},`,
+    intro: params.isPostClassCheck
+      ? 'Your scheduled class has ended. Confirm your attendance in LifeFlow.'
+      : 'Your upcoming class session is starting soon.',
+    details,
+    cta: {
+      label: params.isPostClassCheck ? 'Mark Attendance' : 'Open Timetable',
+      url: `${baseUrl}/app/academic?module=${params.isPostClassCheck ? 'attendance' : 'manager'}`,
+      tone: 'brand',
+    },
+    unsubscribeUrl: params.unsubscribeUrl,
+    footerReason: 'You received this email because Class Reminders are enabled in your LifeFlow preferences.',
+  })
+}
+
+export function buildDailyAcademicSummaryEmail(params: {
+  studentName: string
+  date: string
+  timezone?: string
+  classes: Array<{ title: string; time: string; room?: string }>
+  appUrl?: string
+  unsubscribeUrl?: string
+}) {
+  const name = params.studentName.trim() || 'Student'
+  const baseUrl = (params.appUrl || getAppBaseUrl()).replace(/\/$/, '')
+
+  return renderLifeFlowEmail({
+    subject: `Today's Academic Schedule (${params.classes.length} classes)`,
+    preheader: `You have ${params.classes.length} scheduled class(es) for ${params.date}.`,
+    badge: { text: 'LifeFlow · Daily Academic Summary', tone: 'brand' },
+    heading: `Today's Schedule (${params.classes.length} classes)`,
+    greeting: `Good morning ${name},`,
+    intro: `Here is your class schedule for ${params.date}${params.timezone ? ` (${params.timezone})` : ''}.`,
+    items: params.classes.map((c) => ({
+      title: c.title,
+      description: c.room ? `Room ${c.room}` : undefined,
+      meta: c.time,
+    })),
+    cta: {
+      label: 'Open Academic Manager',
+      url: `${baseUrl}/app/academic?module=manager`,
+      tone: 'brand',
+    },
+    unsubscribeUrl: params.unsubscribeUrl,
+    footerReason: 'You received this email because Daily Academic Summaries are enabled in your LifeFlow preferences.',
+  })
+}
+
+export function buildAcademicAlertEmail(params: {
+  studentName: string
+  categoryLabel: string
+  heading: string
+  intro: string
+  details?: Array<{ label: string; value: string }>
+  ctaLabel: string
+  ctaUrl: string
+  tone?: 'brand' | 'warning' | 'danger' | 'success'
+  unsubscribeUrl?: string
+}) {
+  const name = params.studentName.trim() || 'Student'
+  return renderLifeFlowEmail({
+    subject: params.heading,
+    preheader: params.intro.slice(0, 110),
+    badge: { text: `LifeFlow · ${params.categoryLabel}`, tone: params.tone ?? 'brand' },
+    heading: params.heading,
+    greeting: `Hello ${name},`,
+    intro: params.intro,
+    details: params.details,
+    cta: {
+      label: params.ctaLabel,
+      url: params.ctaUrl,
+      tone: params.tone ?? 'brand',
+    },
+    unsubscribeUrl: params.unsubscribeUrl,
+    footerReason: 'You received this email based on your LifeFlow Academic notification preferences.',
+  })
+}

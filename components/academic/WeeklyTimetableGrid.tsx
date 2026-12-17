@@ -12,6 +12,7 @@ import {
   timeToMinutes,
   type TimetableClassType,
 } from '@/lib/academic/timetable'
+import { TimetableImageImport } from './TimetableImageImport'
 
 export interface TimetableEntryItem {
   _id: string
@@ -22,6 +23,8 @@ export interface TimetableEntryItem {
   subjectCode: string
   subjectName?: string
   roomNumber?: string
+  facultyName?: string
+  academicTerm?: string
   classType: TimetableClassType
   groupCode?: string
   sourceFilename?: string
@@ -99,9 +102,11 @@ function layoutDayEntries(
 export function WeeklyTimetableGrid({
   semesterId,
   refreshKey = 0,
+  onEntriesCountChange,
 }: {
   semesterId?: string
   refreshKey?: number
+  onEntriesCountChange?: (count: number) => void
 }) {
   const { success, error: toastError } = useToast()
   const [entries, setEntries] = useState<TimetableEntryItem[]>([])
@@ -130,13 +135,15 @@ export function WeeklyTimetableGrid({
       const res = await fetch(`/api/academic/timetable${qs}`, { cache: 'no-store' })
       if (!res.ok) return
       const data = (await res.json()) as { entries?: TimetableEntryItem[] }
-      setEntries(Array.isArray(data.entries) ? data.entries : [])
+      const next = Array.isArray(data.entries) ? data.entries : []
+      setEntries(next)
+      onEntriesCountChange?.(next.length)
     } catch {
       // ignore offline
     } finally {
       setLoading(false)
     }
-  }, [semesterId])
+  }, [semesterId, onEntriesCountChange])
 
   useEffect(() => {
     void loadEntries()
@@ -283,34 +290,13 @@ export function WeeklyTimetableGrid({
 
   return (
     <div className="glass rounded-2xl p-4 flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wide flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-            <Clock size={13} /> Weekly Academic Timetable ({entries.length} classes)
-          </h3>
-          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Synced to LifeFlow Calendar under the <span className="font-semibold">Class</span> category (kept separate from personal events).
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <a
-            href="/app/calendar"
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium glass-subtle flex items-center gap-1.5 hover:opacity-85"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <Calendar size={12} /> Open Calendar
-          </a>
-          {entries.length > 0 && (
-            <GlassButton size="sm" variant="secondary" onClick={() => setConfirmClearOpen(true)}>
-              Clear / Replace
-            </GlassButton>
-          )}
-          <GlassButton size="sm" variant="primary" icon={<Plus size={13} />} onClick={() => openCreate(1)}>
-            Add Class
-          </GlassButton>
-        </div>
-      </div>
+      <TimetableImageImport
+        semesterId={semesterId}
+        entries={entries}
+        onScheduleSaved={loadEntries}
+        onOpenAddClass={() => openCreate(1)}
+        onOpenClearAll={() => setConfirmClearOpen(true)}
+      />
 
       {(conflicts.overlaps.length > 0 || conflicts.duplicates.length > 0) && (
         <div className="rounded-xl px-3 py-2 border border-amber-500/35 bg-amber-500/[0.08] flex items-center gap-2 text-xs text-amber-600 dark:text-amber-300">

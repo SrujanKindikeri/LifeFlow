@@ -484,6 +484,41 @@
         || (snap.tasks || []).find((t) => !t.completed && t.priority === 'high')
         || (snap.tasks || []).find((t) => !t.completed)
       const topNotif = snap.notifications?.[0] || null
+      if (!state.academicCache && typeof api.getAcademicContext === 'function') {
+        api.getAcademicContext().then((ctx) => {
+          if (ctx?.ok) {
+            state.academicCache = ctx
+            if (state.activePanel === 'today') renderExpandedBody()
+          }
+        }).catch(() => {})
+      }
+
+      const nowD = new Date()
+      const nowMin = nowD.getHours() * 60 + nowD.getMinutes()
+      const toMin = (hm) => {
+        const m = String(hm || '').match(/^(\d{2}):(\d{2})$/)
+        return m ? Number(m[1]) * 60 + Number(m[2]) : NaN
+      }
+      const rawClasses = Array.isArray(state.academicCache?.todaysClasses) && state.academicCache.todaysClasses.length > 0
+        ? state.academicCache.todaysClasses
+        : (snap.events || [])
+            .filter((e) => e.category === 'class' && e.date === snap.todayYmd && e.startTime)
+            .map((e) => ({
+              _id: '',
+              subjectName: e.title,
+              subjectCode: '',
+              roomNumber: e.location || '',
+              startTime: e.startTime,
+              endTime: e.endTime || e.startTime,
+            }))
+      const upcomingClass = rawClasses
+        .filter((c) => Number.isFinite(toMin(c.endTime || c.startTime)) && toMin(c.endTime || c.startTime) > nowMin)
+        .sort((a, b) => toMin(a.startTime) - toMin(b.startTime))[0] || null
+      const classCountdown = upcomingClass
+        ? toMin(upcomingClass.startTime) <= nowMin
+          ? `Now · ${toMin(upcomingClass.endTime) - nowMin}m left`
+          : `In ${toMin(upcomingClass.startTime) - nowMin}m`
+        : ''
 
       els.expBody.innerHTML = `
         ${fb}
@@ -518,8 +553,21 @@
           </div>
         </div>
         ${
-          priorityTask
+          upcomingClass
             ? `
+          <div class="compact-row priority-row">
+            <div class="compact-row-main">
+              <div class="compact-row-title">${escapeHtml(upcomingClass.subjectName || upcomingClass.subjectCode)} · ${escapeHtml(classCountdown)}</div>
+              <div class="compact-row-sub">${escapeHtml(upcomingClass.startTime)}${upcomingClass.roomNumber ? ` · Room ${escapeHtml(upcomingClass.roomNumber)}` : ''}</div>
+            </div>
+            ${
+              upcomingClass._id
+                ? `<button id="island-mark-present" class="btn-accent" type="button" data-entry="${escapeHtml(upcomingClass._id)}">Mark Present</button>`
+                : `<span class="mini-stat-tag">Class</span>`
+            }
+          </div>`
+            : priorityTask
+              ? `
           <div class="compact-row priority-row" data-jump="tasks">
             <div class="compact-row-main">
               <div class="compact-row-title">${priorityTask.overdue ? 'Overdue Priority: ' : 'Next Priority: '}${escapeHtml(priorityTask.title)}</div>
@@ -527,17 +575,33 @@
             </div>
             <span class="mini-stat-tag">${priorityTask.overdue ? 'Due' : 'Focus'}</span>
           </div>`
-            : topNotif
-              ? `
+              : topNotif
+                ? `
           <div class="compact-row priority-row" data-link="${escapeHtml(topNotif.deepLink || '/app/notifications')}">
             <div class="compact-row-main">
               <div class="compact-row-title">${escapeHtml(topNotif.title)}</div>
               <div class="compact-row-sub">${escapeHtml(topNotif.message)}</div>
             </div>
           </div>`
-              : '<div class="muted-note">All caught up for today</div>'
+                : '<div class="muted-note">All caught up for today</div>'
         }
       `
+      document.getElementById('island-mark-present')?.addEventListener('click', async (e) => {
+        if (state.inFlight) return
+        const entryId = e.currentTarget.getAttribute('data-entry')
+        if (!entryId) return
+        state.inFlight = true
+        try {
+          const res = await api.executeQuickAction({
+            type: 'markClassPresent',
+            timetableEntryId: entryId,
+            date: snap.todayYmd,
+          })
+          setFeedback(Boolean(res?.ok), res?.message || 'Failed')
+        } finally {
+          state.inFlight = false
+        }
+      })
       els.expBody.querySelectorAll('[data-jump]').forEach((el) => {
         el.onclick = () => setActivePanel(el.getAttribute('data-jump'))
       })

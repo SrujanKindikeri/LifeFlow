@@ -133,6 +133,17 @@ export async function PATCH(req: NextRequest) {
     if (body?.subjectCode !== undefined) entry.subjectCode = String(body.subjectCode).trim().toUpperCase()
     if (body?.subjectName !== undefined) entry.subjectName = String(body.subjectName).trim() || undefined
     if (body?.roomNumber !== undefined) entry.roomNumber = String(body.roomNumber).trim() || undefined
+    if (body?.facultyName !== undefined) entry.facultyName = String(body.facultyName).trim() || undefined
+    if (body?.activeStartDate !== undefined) entry.activeStartDate = String(body.activeStartDate).trim() || undefined
+    if (body?.activeEndDate !== undefined) entry.activeEndDate = String(body.activeEndDate).trim() || undefined
+    if (typeof body?.cancelDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.cancelDate)) {
+      const existingCancelled = new Set(entry.cancelledDates ?? [])
+      existingCancelled.add(body.cancelDate)
+      entry.cancelledDates = Array.from(existingCancelled)
+    }
+    if (typeof body?.uncancelDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.uncancelDate)) {
+      entry.cancelledDates = (entry.cancelledDates ?? []).filter((d) => d !== body.uncancelDate)
+    }
     if (body?.classType !== undefined) entry.classType = normalizeClassType(body.classType)
     if (body?.groupCode !== undefined) entry.groupCode = String(body.groupCode).trim() || undefined
     await entry.save()
@@ -155,6 +166,9 @@ export async function PATCH(req: NextRequest) {
           frequency: 'weekly',
           interval: 1,
           daysOfWeek: [entry.dayOfWeek],
+        }
+        if (entry.cancelledDates) {
+          cal.excludedDates = entry.cancelledDates
         }
         await cal.save()
       }

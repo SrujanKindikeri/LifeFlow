@@ -17,8 +17,9 @@ import {
   UserCog,
   Sparkles,
   ShieldCheck,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react'
-import { SkeletonCard } from '@/components/ui/Loading'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
@@ -117,6 +118,8 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
   }, [])
   const [selectedSemesterId, setSelectedSemesterId] = useState('')
   const [loading, setLoading] = useState(true)
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [offlineMode, setOfflineMode] = useState(false)
 
   // Shared profile & academic state
@@ -137,6 +140,8 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
   const [overviewStats, setOverviewStats] = useState<any>(null)
 
   const loadAll = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
     try {
       let uid = userId
       if (!uid) {
@@ -251,10 +256,12 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
         setStudySessions(stu.filter((s) => !s.deleted) as unknown as StudySessionItem[])
         setFlashcardDecks(fls.filter((d) => !d.deleted) as unknown as FlashcardDeckItem[])
       } else {
+        setLoadError('Unable to load Academic Hub. Check your connection and try again.')
         toastError('Unable to load Academic Hub')
       }
     } finally {
       setLoading(false)
+      setHasLoadedOnce(true)
     }
   }, [userId, selectedSemesterId, toastError])
 
@@ -265,7 +272,21 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
   const currentInstitution = institutions.find((i) => i.isCurrent) ?? institutions[0] ?? null
   const activeSemester = semesters.find((s) => s._id === selectedSemesterId) ?? semesters[0] ?? null
 
-  if (!loading && (!profile || !profile.onboardingCompleted)) {
+  const loadingMessageMap: Record<AcademicModuleKey, string> = {
+    overview: 'Loading academic overview...',
+    manager: 'Loading academic manager...',
+    attendance: 'Loading attendance records...',
+    assignments: 'Loading assignments & projects...',
+    exams: 'Loading exam details...',
+    gpa: 'Loading GPA & CGPA records...',
+    study: 'Loading study analytics...',
+    jobs: 'Loading job opportunities...',
+    drive_tracking: 'Loading drive tracking...',
+    flashcards: 'Loading flashcards...',
+    profile: 'Loading academic profile...',
+  }
+
+  if (hasLoadedOnce && !loading && !loadError && (!profile || !profile.onboardingCompleted)) {
     return (
       <AcademicOnboarding
         initialProfile={profile}
@@ -294,6 +315,11 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
             {offlineMode && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/15 text-amber-700">
                 <WifiOff size={11} /> Offline
+              </span>
+            )}
+            {loading && hasLoadedOnce && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-blue-500/10 text-blue-600 font-medium">
+                <Loader2 size={11} className="animate-spin" /> Refreshing...
               </span>
             )}
           </div>
@@ -356,11 +382,32 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
         })}
       </div>
 
-      {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <SkeletonCard key={i} />
-          ))}
+      {loading && !hasLoadedOnce ? (
+        <div className="glass rounded-2xl p-8 flex flex-col items-center justify-center gap-3 text-center">
+          <Loader2 size={24} className="animate-spin text-blue-600" />
+          <div className="space-y-1">
+            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {loadingMessageMap[activeModule] ?? 'Loading academic details...'}
+            </p>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Syncing your latest Academic Hub records.
+            </p>
+          </div>
+        </div>
+      ) : loadError && !hasLoadedOnce ? (
+        <div className="glass rounded-2xl p-6 flex flex-col items-center justify-center gap-3 text-center border border-rose-500/25">
+          <AlertTriangle size={22} className="text-rose-600" />
+          <div className="space-y-1">
+            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Failed to load Academic Hub
+            </p>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {loadError}
+            </p>
+          </div>
+          <GlassButton size="sm" variant="primary" onClick={() => void loadAll()}>
+            <RefreshCw size={13} /> Retry
+          </GlassButton>
         </div>
       ) : (
         <>
@@ -672,10 +719,14 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
 
           {activeModule === 'gpa' && (
             <GpaModule
+              semesters={semesters}
               subjects={subjects}
               grades={grades}
               activeSemesterId={selectedSemesterId}
+              onSelectSemester={(id) => setSelectedSemesterId(id)}
+              institutionId={currentInstitution?._id ?? null}
               maxGpaScale={currentInstitution?.maxGpaScale ?? 10}
+              gradeScale={currentInstitution?.gradeScale}
               onRefresh={loadAll}
             />
           )}

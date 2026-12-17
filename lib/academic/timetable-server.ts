@@ -21,12 +21,17 @@ export interface CreateTimetableEntryInput {
   userId: string
   lifeFlowId: string
   semesterId?: string | null
+  subjectId?: string | null
   dayOfWeek: number | string
   startTime: string
   endTime: string
   subjectCode: string
   subjectName?: string
   roomNumber?: string
+  facultyName?: string
+  academicTerm?: string
+  activeStartDate?: string
+  activeEndDate?: string
   classType?: string
   groupCode?: string
   sourceDocumentId?: string
@@ -99,6 +104,8 @@ export async function createTimetableEntryWithCalendar(
   const subjectCode = input.subjectCode.trim().toUpperCase()
   const classType: TimetableClassType = normalizeClassType(input.classType)
   const roomNumber = input.roomNumber?.trim() || undefined
+  const facultyName = input.facultyName?.trim() || undefined
+  const academicTerm = input.academicTerm?.trim() || undefined
   const groupCode = input.groupCode?.trim() || undefined
   const subjectName = input.subjectName?.trim() || undefined
 
@@ -185,6 +192,7 @@ export async function createTimetableEntryWithCalendar(
         userId: input.userId,
         lifeFlowId: input.lifeFlowId,
         semesterId: input.semesterId || null,
+        subjectId: input.subjectId || null,
         dayOfWeek: wd.dayOfWeek,
         dayName: wd.dayName,
         startTime,
@@ -192,6 +200,10 @@ export async function createTimetableEntryWithCalendar(
         subjectCode,
         ...(subjectName ? { subjectName } : {}),
         ...(roomNumber ? { roomNumber } : {}),
+        ...(facultyName ? { facultyName } : {}),
+        ...(academicTerm ? { academicTerm } : {}),
+        ...(input.activeStartDate ? { activeStartDate: input.activeStartDate } : {}),
+        ...(input.activeEndDate ? { activeEndDate: input.activeEndDate } : {}),
         classType,
         ...(groupCode ? { groupCode } : {}),
         ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),

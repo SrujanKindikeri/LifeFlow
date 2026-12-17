@@ -71,6 +71,9 @@ export interface IUser extends Document {
     calendarReminders?: boolean
     projectUpdates?: boolean
     academicAlerts?: boolean
+    academicClassReminders?: boolean
+    academicDailySummary?: boolean
+    academicTimetableChanges?: boolean
     vaultAlerts?: boolean
     aiAlerts?: boolean
     securityAlerts?: boolean
@@ -367,6 +370,9 @@ const UserSchema = new Schema<IUser>(
       calendarReminders:           { type: Boolean, default: true },
       projectUpdates:              { type: Boolean, default: true },
       academicAlerts:              { type: Boolean, default: true },
+      academicClassReminders:      { type: Boolean, default: true },
+      academicDailySummary:        { type: Boolean, default: true },
+      academicTimetableChanges:    { type: Boolean, default: true },
       vaultAlerts:                 { type: Boolean, default: true },
       aiAlerts:                    { type: Boolean, default: true },
       securityAlerts:              { type: Boolean, default: true },

@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -230,14 +231,13 @@ class FloatingLauncherService : Service() {
       elevation = dp(6).toFloat()
     }
 
-    val label = TextView(this).apply {
-      text = "✦"
-      textSize = 20f
-      setTextColor(Color.parseColor("#2563EB"))
-      gravity = Gravity.CENTER
-      typeface = Typeface.DEFAULT_BOLD
+    val iconView = ImageView(this).apply {
+      setImageResource(R.mipmap.ic_launcher_round)
+      scaleType = ImageView.ScaleType.CENTER_CROP
+      setPadding(dp(4), dp(4), dp(4), dp(4))
+      contentDescription = "LifeFlow Quick Launcher"
     }
-    container.addView(label, FrameLayout.LayoutParams(
+    container.addView(iconView, FrameLayout.LayoutParams(
       FrameLayout.LayoutParams.MATCH_PARENT,
       FrameLayout.LayoutParams.MATCH_PARENT,
     ))

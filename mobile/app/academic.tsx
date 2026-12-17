@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import {
+  ActivityIndicator,
   Modal,
   ScrollView,
   StyleSheet,
@@ -63,6 +64,9 @@ export default function AcademicScreen() {
         : 'overview'
   const [tab, setTab] = useState<ModuleTab>(resolvedInitialTab)
   const [refreshing, setRefreshing] = useState(false)
+  const [isFetching, setIsFetching] = useState(true)
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [profileLoaded, setProfileLoaded] = useState(false)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [profile, setProfile] = useState<Record<string, any> | null>(null)
@@ -126,6 +130,8 @@ export default function AcademicScreen() {
 
   const fetchAll = useCallback(async () => {
     if (!userId) return
+    setIsFetching(true)
+    setLoadError(null)
     try {
       const [profRes, ov] = await Promise.all([
         academicApi.getProfile(),
@@ -170,10 +176,16 @@ export default function AcademicScreen() {
       setTimetableEntries((tt.entries as Array<Record<string, unknown>>) ?? [])
       setAttendancePrompts((promptsRes.pendingPrompts as Array<Record<string, unknown>>) ?? [])
       setPlacementOpportunities((placRes.opportunities as Array<Record<string, unknown>>) ?? [])
-    } catch {
+    } catch (err) {
       loadLocal()
+      if (!overview) {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load Academic Hub')
+      }
+    } finally {
+      setIsFetching(false)
+      setHasLoadedOnce(true)
     }
-  }, [db, userId, loadLocal, user?.name])
+  }, [db, userId, loadLocal, user?.name, overview])
 
   const handleAttendancePromptAction = async (
     promptId: string,
@@ -482,6 +494,39 @@ export default function AcademicScreen() {
         </View>
       </ScrollView>
 
+      {isFetching && !hasLoadedOnce ? (
+        <GlassCard style={{ alignItems: 'center', paddingVertical: 24, gap: 10 }}>
+          <ActivityIndicator size="small" color={palette.accent} />
+          <Text style={{ color: palette.text, fontSize: 13.5, fontWeight: '600' }}>
+            {tab === 'exams'
+              ? 'Loading exam details...'
+              : tab === 'attendance'
+                ? 'Loading attendance records...'
+                : tab === 'gpa'
+                  ? 'Loading GPA & CGPA records...'
+                  : tab === 'study'
+                    ? 'Loading study analytics...'
+                    : tab === 'manager'
+                      ? 'Loading academic manager...'
+                      : 'Loading academic details...'}
+          </Text>
+          <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+            Syncing your latest Academic Hub records.
+          </Text>
+        </GlassCard>
+      ) : loadError && !hasLoadedOnce && !overview ? (
+        <GlassCard style={{ alignItems: 'center', paddingVertical: 22, gap: 10 }}>
+          <Ionicons name="alert-circle-outline" size={24} color="#dc2626" />
+          <Text style={{ color: palette.text, fontSize: 14, fontWeight: '700' }}>
+            Failed to load Academic Hub
+          </Text>
+          <Text style={{ color: palette.textMuted, fontSize: 12, textAlign: 'center' }}>
+            {loadError}
+          </Text>
+          <Button title="Retry" onPress={() => void fetchAll()} />
+        </GlassCard>
+      ) : (
+        <>
       {tab === 'overview' && (
         <View style={{ gap: 10 }}>
           <View style={styles.kpiRow}>
@@ -754,6 +799,8 @@ export default function AcademicScreen() {
             )}
           </GlassCard>
           <StudentAcademicVerificationSection onChanged={() => void fetchAll()} />
+        </>
+      )}
         </>
       )}
 

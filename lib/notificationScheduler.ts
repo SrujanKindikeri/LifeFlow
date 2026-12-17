@@ -148,6 +148,12 @@ import {
   buildProjectDeadlineEmail,
   buildSubscriptionRenewalEmail,
 } from '@/lib/auth/email-templates'
+import {
+  buildAcademicAlertEmail,
+  buildClassReminderEmail,
+  buildDailyAcademicSummaryEmail,
+  buildExamNotificationEmail,
+} from '@/lib/email/templates/academic'
 import CalendarEvent from '@/models/CalendarEvent'
 import {
   addDaysYmd,
@@ -807,6 +813,10 @@ export interface NotifPrefs {
   summaryDeliveryTime?: string
   endOfDayTaskReminderEnabled?: boolean
   endOfDayTaskReminderTime?:    string
+  academicAlerts?:              boolean
+  academicClassReminders?:      boolean
+  academicDailySummary?:        boolean
+  academicTimetableChanges?:    boolean
 }
 
 export function isPushAndInAppMasterEnabled(prefs: NotifPrefs): boolean {
@@ -2632,12 +2642,20 @@ export async function processAcademicReminders(
         url: '/app/academic',
         tag: `ACADEMIC_${id}`,
       },
-      email: buildTaskReminderEmail({
-        toName: user.name,
-        taskTitle: `Academic ${a.kind === 'project' ? 'Project' : 'Assignment'}: ${a.title}`,
-        dueLabel: a.dueDate || today,
-        priority: a.priority,
-        appUrl,
+      email: buildAcademicAlertEmail({
+        studentName: user.name,
+        categoryLabel: a.kind === 'project' ? 'Project Deadline' : 'Assignment Deadline',
+        heading: `${a.kind === 'project' ? 'Project' : 'Assignment'} Due: ${a.title}`,
+        intro: `Your ${a.kind === 'project' ? 'project' : 'assignment'} is due soon.`,
+        details: [
+          { label: 'Title', value: a.title },
+          { label: 'Due Date', value: a.dueDate || today },
+          { label: 'Priority', value: String(a.priority || 'medium').toUpperCase() },
+        ],
+        ctaLabel: 'Open Assignments',
+        ctaUrl: `${appUrl.replace(/\/$/, '')}/app/academic?module=assignments`,
+        tone: a.priority === 'high' ? 'warning' : 'brand',
+        unsubscribeUrl,
       }),
     })
     sent++
@@ -2673,12 +2691,24 @@ export async function processAcademicReminders(
         url: '/app/academic',
         tag: `EXAM_${id}`,
       },
-      email: buildTaskReminderEmail({
-        toName: user.name,
-        taskTitle: `Exam: ${ex.examName}`,
-        dueLabel: `${ex.date}${ex.startTime ? ` at ${ex.startTime}` : ''}`,
-        priority: 'high',
+      email: buildExamNotificationEmail({
+        studentName: user.name,
+        kind: ex.date === today ? 'today' : 'upcoming',
+        subjectCode: (ex as unknown as { subjectCode?: string }).subjectCode,
+        subjectName: (ex as unknown as { subjectName?: string }).subjectName,
+        examName: ex.examName,
+        examTypeLabel: (ex as unknown as { examTypeLabel?: string }).examTypeLabel || ex.examType,
+        date: ex.date,
+        startTime: ex.startTime,
+        endTime: (ex as unknown as { endTime?: string }).endTime,
+        roomNumber: ex.location,
+        examStatus: (ex as unknown as { examStatus?: string }).examStatus || 'Upcoming',
+        eligibilityStatus: (ex as unknown as { eligibilityStatus?: string }).eligibilityStatus,
+        instructions: (ex as unknown as { instructions?: string }).instructions,
+        timezone: tz,
+        examId: id,
         appUrl,
+        unsubscribeUrl,
       }),
     })
     sent++
@@ -2778,6 +2808,364 @@ export async function processTimetableAttendancePrompts(
   }
 
   return { sent }
+}
+
+// ─── 5f. Configurable Exam Pre-Reminders (24h, 1h, 30m) ──────────────────────
+
+export async function processExamPreReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  _graceSeconds = 300,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders) return { sent: 0 }
+
+  const tz = user.timezone || 'Asia/Kolkata'
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const [{ default: AcademicExam }, { localDateTimeToUtc }] = await Promise.all([
+    import('@/models/AcademicExam'),
+    import('@/lib/calendar/engine'),
+  ])
+
+  const exams = await AcademicExam.find({
+    userId: user._id,
+    reminderEnabled: { $ne: false },
+    examStatus: { $nin: ['completed', 'cancelled'] },
+    preparationStatus: { $ne: 'cancelled' },
+  }).lean()
+
+  let sent = 0
+  const uidStr = user._id.toString()
+  const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
+
+  for (const exam of exams) {
+    if (!exam.date || !/^\d{4}-\d{2}-\d{2}$/.test(exam.date)) continue
+    const startHm = exam.startTime && /^\d{2}:\d{2}$/.test(exam.startTime) ? exam.startTime : '09:00'
+    const examStartUtc = localDateTimeToUtc(exam.date, startHm, tz)
+    const minsUntil = Math.round((examStartUtc.getTime() - now.getTime()) / 60_000)
+    if (minsUntil < 0) continue // Already started
+
+    const offsets =
+      Array.isArray(exam.reminderOffsetsMinutes) && exam.reminderOffsetsMinutes.length > 0
+        ? exam.reminderOffsetsMinutes
+        : [1440, 60, 30]
+
+    for (const offset of offsets) {
+      // Fire within [offset - 15, offset + 15] window so 5-min / 15-min cron hits reliably
+      if (minsUntil > offset + 15 || minsUntil < Math.max(0, offset - 15)) continue
+
+      const examId = exam._id.toString()
+      const subKey = `exam_${examId}_off_${offset}`
+      const already = await checkAndRecord(
+        user._id,
+        'ACADEMIC_REMINDER',
+        exam.date,
+        subKey,
+        now,
+        `${exam.subjectCode || exam.examName} (${offset}m)`,
+      )
+      if (already) continue
+
+      const label = [exam.subjectCode, exam.subjectName || exam.examName].filter(Boolean).join(' — ')
+      const offsetLabel = offset >= 60 ? `${Math.round(offset / 60)} hour(s)` : `${offset} minutes`
+      const details = [
+        `${exam.date} ${startHm}`,
+        exam.location ? `Room ${exam.location}` : null,
+        exam.instructions ? exam.instructions : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+
+      const key = buildKey(user._id, 'ACADEMIC_REMINDER', exam.date, subKey)
+      await NotificationLog.updateOne(
+        { key },
+        { $set: { status: 'processing', lastAttemptAt: new Date() } },
+      ).catch(() => undefined)
+
+      await deliver({
+        userId: user._id,
+        lifeFlowId: user.publicId,
+        prefs,
+        prefKey: 'taskReminders',
+        emailPrefs: user.emailNotifications,
+        emailPrefKey: 'taskReminders',
+        userEmail: user.email,
+        emailVerified: user.emailVerified !== false,
+        unsubscribeUrl,
+        notifType: 'ACADEMIC_REMINDER',
+        forDate: exam.date,
+        inApp: {
+          title: `Exam in ${offsetLabel}: ${label}`,
+          message: `${label} is scheduled on ${details}.`,
+          type: 'reminder',
+        },
+        push: {
+          title: `Exam in ${offsetLabel}: ${label}`,
+          body: details,
+          url: '/app/academic?module=exams',
+          tag: `EXAM_${examId}_${offset}`,
+        },
+        email: buildExamNotificationEmail({
+          studentName: user.name,
+          kind: exam.date === new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now) ? 'today' : 'upcoming',
+          subjectCode: exam.subjectCode,
+          subjectName: exam.subjectName,
+          examName: exam.examName,
+          examTypeLabel: exam.examTypeLabel || exam.examType,
+          date: exam.date,
+          startTime: startHm,
+          endTime: exam.endTime,
+          roomNumber: exam.location,
+          examStatus: exam.examStatus || 'Upcoming',
+          eligibilityStatus: exam.eligibilityStatus,
+          instructions: exam.instructions,
+          timezone: tz,
+          examId,
+          appUrl,
+          unsubscribeUrl,
+        }),
+      })
+
+      sent++
+    }
+  }
+
+  return { sent }
+}
+
+// ─── 5e. 30-Minute Pre-Class Timetable Reminders ─────────────────────────────
+
+export async function processUpcomingClassReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  _graceSeconds = 300,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders) return { sent: 0 }
+  if (prefs.academicClassReminders === false) return { sent: 0 }
+
+  const tz = user.timezone || 'Asia/Kolkata'
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const [{ default: AcademicTimetableEntry }, { timeToMinutes }, { getLocalYmdAndWeekday }] = await Promise.all([
+    import('@/models/AcademicTimetableEntry'),
+    import('@/lib/academic/timetable'),
+    import('@/lib/academic/attendance-scheduler'),
+  ])
+
+  const { ymd, dayOfWeek } = getLocalYmdAndWeekday(now, tz)
+  const localTimeStr = now.toLocaleTimeString('en-GB', {
+    timeZone: tz,
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const [hh, mm] = localTimeStr.split(':').map(Number)
+  const nowMinutes = (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0)
+
+  const entries = await AcademicTimetableEntry.find({
+    userId: user._id,
+    dayOfWeek,
+  }).lean()
+
+  let sent = 0
+  const uidStr = user._id.toString()
+  const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
+
+  for (const entry of entries) {
+    if (entry.cancelledDates?.includes(ymd)) continue
+    if (entry.activeStartDate && ymd < entry.activeStartDate) continue
+    if (entry.activeEndDate && ymd > entry.activeEndDate) continue
+
+    const startMin = timeToMinutes(entry.startTime)
+    const endMin = timeToMinutes(entry.endTime)
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) continue
+    if (endMin <= nowMinutes) continue // Session already ended
+
+    const minsUntil = startMin - nowMinutes
+    if (minsUntil <= 0 || minsUntil > 35) continue // 30-minute reminder window
+
+    const entryId = entry._id.toString()
+    const subKey = `class30_${entryId}`
+    const already = await checkAndRecord(
+      user._id,
+      'ACADEMIC_REMINDER',
+      ymd,
+      subKey,
+      now,
+      `${entry.subjectCode} (${entry.startTime})`,
+    )
+    if (already) continue
+
+    const classLabel = entry.subjectName || entry.subjectCode
+    const details = [
+      entry.roomNumber ? `Room ${entry.roomNumber}` : null,
+      entry.startTime,
+      entry.facultyName ? entry.facultyName : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
+    const key = buildKey(user._id, 'ACADEMIC_REMINDER', ymd, subKey)
+    await NotificationLog.updateOne(
+      { key },
+      { $set: { status: 'processing', lastAttemptAt: new Date() } },
+    ).catch(() => undefined)
+
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'taskReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'taskReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'ACADEMIC_REMINDER',
+      forDate: ymd,
+      inApp: {
+        title: `Upcoming Class: ${classLabel}`,
+        message: `Your ${classLabel} class starts in ${minsUntil} minutes${details ? ` (${details})` : ''}.`,
+        type: 'reminder',
+      },
+      push: {
+        title: `Class in ${minsUntil}m: ${classLabel}`,
+        body: `Your ${classLabel} class starts in ${minsUntil} minutes${details ? ` (${details})` : ''}.`,
+        url: `/app/academic?module=manager&markEntry=${entryId}&date=${ymd}`,
+        tag: `CLASS30_${entryId}_${ymd}`,
+      },
+      email: buildClassReminderEmail({
+        studentName: user.name,
+        subjectCode: entry.subjectCode,
+        subjectName: entry.subjectName,
+        date: ymd,
+        startTime: entry.startTime,
+        endTime: entry.endTime,
+        roomNumber: entry.roomNumber,
+        facultyName: entry.facultyName,
+        timezone: tz,
+        minsUntil,
+        appUrl,
+        unsubscribeUrl,
+      }),
+    })
+
+    sent++
+  }
+
+  return { sent }
+}
+
+// ─── 5g. Daily Timetable Morning Summary ─────────────────────────────────────
+
+export async function processDailyTimetableSummary(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  _graceSeconds = 300,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (prefs.academicDailySummary === false) return { sent: 0 }
+
+  const tz = user.timezone || 'Asia/Kolkata'
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const [{ default: AcademicTimetableEntry }, { getLocalYmdAndWeekday }] = await Promise.all([
+    import('@/models/AcademicTimetableEntry'),
+    import('@/lib/academic/attendance-scheduler'),
+  ])
+
+  const { ymd, dayOfWeek } = getLocalYmdAndWeekday(now, tz)
+  const localTimeStr = now.toLocaleTimeString('en-GB', {
+    timeZone: tz,
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const [hh, mm] = localTimeStr.split(':').map(Number)
+  const nowMinutes = (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0)
+  // Morning summary window: 07:00–08:30 local time
+  if (nowMinutes < 7 * 60 || nowMinutes > 8 * 60 + 30) return { sent: 0 }
+
+  const todaysClasses = (
+    await AcademicTimetableEntry.find({ userId: user._id, dayOfWeek })
+      .sort({ startTime: 1 })
+      .lean()
+  ).filter(
+    (e) =>
+      !e.cancelledDates?.includes(ymd) &&
+      (!e.activeStartDate || ymd >= e.activeStartDate) &&
+      (!e.activeEndDate || ymd <= e.activeEndDate),
+  )
+
+  if (todaysClasses.length === 0) return { sent: 0 }
+
+  const subKey = 'timetable_daily_summary'
+  const already = await checkAndRecord(
+    user._id,
+    'ACADEMIC_REMINDER',
+    ymd,
+    subKey,
+    now,
+    `${todaysClasses.length} classes`,
+  )
+  if (already) return { sent: 0 }
+
+  const summaryList = todaysClasses
+    .slice(0, 6)
+    .map((c) => `${c.startTime} ${c.subjectCode}${c.roomNumber ? ` (${c.roomNumber})` : ''}`)
+    .join(', ')
+
+  const uidStr = user._id.toString()
+  const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
+  const key = buildKey(user._id, 'ACADEMIC_REMINDER', ymd, subKey)
+  await NotificationLog.updateOne(
+    { key },
+    { $set: { status: 'processing', lastAttemptAt: new Date() } },
+  ).catch(() => undefined)
+
+  await deliver({
+    userId: user._id,
+    lifeFlowId: user.publicId,
+    prefs,
+    prefKey: 'taskReminders',
+    emailPrefs: user.emailNotifications,
+    emailPrefKey: 'taskReminders',
+    userEmail: user.email,
+    emailVerified: user.emailVerified !== false,
+    unsubscribeUrl,
+    notifType: 'ACADEMIC_REMINDER',
+    forDate: ymd,
+    inApp: {
+      title: `Today's Timetable (${todaysClasses.length} classes)`,
+      message: summaryList,
+      type: 'reminder',
+    },
+    push: {
+      title: `Today's Classes (${todaysClasses.length})`,
+      body: summaryList,
+      url: '/app/academic?module=manager',
+      tag: `TT_DAILY_${ymd}`,
+    },
+    email: buildDailyAcademicSummaryEmail({
+      studentName: user.name,
+      date: ymd,
+      timezone: tz,
+      classes: todaysClasses.map((c) => ({
+        title: [c.subjectCode, c.subjectName].filter(Boolean).join(' — '),
+        time: `${c.startTime}–${c.endTime}`,
+        room: c.roomNumber,
+      })),
+      appUrl,
+      unsubscribeUrl,
+    }),
+  })
+
+  return { sent: 1 }
 }
 
 // ─── 6. Spending alerts ───────────────────────────────────────────────────────
@@ -4460,6 +4848,9 @@ async function processUser(
   await runMulti(processCalendarReminders)
   await runMulti(processPerHabitAndRoutineReminders)
   await runMulti(processAcademicReminders)
+  await runMulti(processExamPreReminders)
+  await runMulti(processUpcomingClassReminders)
+  await runMulti(processDailyTimetableSummary)
   await runMulti(processTimetableAttendancePrompts)
   await runMulti(processProjectDeadlines)
   await runMulti(processSubscriptionRenewals)

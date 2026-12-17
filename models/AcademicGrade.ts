@@ -15,6 +15,19 @@ export interface IAcademicGrade extends Document {
   isEstimated: boolean
   includeInGpa: boolean
   scaleLabel?: string
+  courseType?: 'theory' | 'theory_practical' | 'practical'
+  assessments?: {
+    caObtained?: number
+    caMax?: number
+    attendanceObtained?: number
+    attendanceMax?: number
+    mteObtained?: number
+    mteMax?: number
+    eteObtained?: number
+    eteMax?: number
+    practicalEteObtained?: number
+    practicalEteMax?: number
+  }
   serverRevision: number
   lastMutationId?: string
   createdAt: Date
@@ -36,6 +49,29 @@ const AcademicGradeSchema = new Schema<IAcademicGrade>(
     isEstimated: { type: Boolean, default: false },
     includeInGpa: { type: Boolean, default: true },
     scaleLabel: { type: String, trim: true, maxlength: 40 },
+    courseType: {
+      type: String,
+      enum: ['theory', 'theory_practical', 'practical'],
+      default: 'theory',
+    },
+    assessments: {
+      type: new Schema(
+        {
+          caObtained: { type: Number, min: 0 },
+          caMax: { type: Number, min: 1 },
+          attendanceObtained: { type: Number, min: 0 },
+          attendanceMax: { type: Number, min: 1 },
+          mteObtained: { type: Number, min: 0 },
+          mteMax: { type: Number, min: 1 },
+          eteObtained: { type: Number, min: 0 },
+          eteMax: { type: Number, min: 1 },
+          practicalEteObtained: { type: Number, min: 0 },
+          practicalEteMax: { type: Number, min: 1 },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     serverRevision: { type: Number, default: 0 },
     lastMutationId: { type: String, sparse: true },
   },

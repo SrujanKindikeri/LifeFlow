@@ -61,6 +61,7 @@ export interface IslandSnapshot {
     location: string | null
     allDay: boolean
     color: string
+    category?: string
   }>
   projects: Array<{
     _id: string
@@ -133,6 +134,7 @@ export type IslandQuickAction =
   | { type: 'createEvent'; title: string; date: string; startTime?: string; endTime?: string }
   | { type: 'createProject'; title: string; description?: string; dueDate?: string }
   | { type: 'markNotificationRead'; id: string }
+  | { type: 'markClassPresent'; timetableEntryId: string; date?: string }
 
 export class IslandDataService {
   private readonly store: DesktopSqliteStore
@@ -342,6 +344,7 @@ export class IslandDataService {
               : null,
           allDay: Boolean(ev.allDay),
           color: String(ev.color ?? '#3b82f6'),
+          category: typeof ev.category === 'string' ? ev.category : undefined,
         })
       }
     }
@@ -475,10 +478,11 @@ export class IslandDataService {
     const session = this.getSession()
     if (!session) return { ok: false, error: 'Sign in required.' }
     try {
-      const [foundRes, assignRes, examRes] = await Promise.all([
+      const [foundRes, assignRes, examRes, promptRes] = await Promise.all([
         this.authedFetch(session, '/api/academic/foundation'),
         this.authedFetch(session, '/api/academic/assignments'),
         this.authedFetch(session, '/api/academic/exams'),
+        this.authedFetch(session, '/api/academic/attendance/prompts').catch(() => ({ json: {} as Record<string, unknown> })),
       ])
       return {
         ok: true,
@@ -486,6 +490,7 @@ export class IslandDataService {
         subjects: foundRes.json.subjects ?? [],
         assignments: assignRes.json.items ?? [],
         exams: examRes.json.exams ?? [],
+        todaysClasses: (promptRes.json as Record<string, unknown>).todaysClasses ?? [],
       }
     } catch (err) {
       return {
@@ -751,6 +756,28 @@ export class IslandDataService {
               updatedAt: String(n.updatedAt ?? ''),
             }))
           return { ok: true, message: `Found ${matches.length} notes.`, data: matches }
+        }
+
+        case 'markClassPresent': {
+          const { res, json } = await this.authedFetch(session, '/api/academic/attendance/quick-mark', {
+            method: 'POST',
+            body: JSON.stringify({
+              timetableEntryId: action.timetableEntryId,
+              date: action.date || todayYmd,
+              status: 'present',
+            }),
+          })
+          if (!res.ok) {
+            return {
+              ok: false,
+              message: typeof json.error === 'string' ? json.error : 'Unable to mark attendance.',
+            }
+          }
+          return {
+            ok: true,
+            message: json.alreadyMarked ? 'Already marked Present.' : 'Marked Present (Student confirmed).',
+            data: json.record,
+          }
         }
 
         case 'createNote': {

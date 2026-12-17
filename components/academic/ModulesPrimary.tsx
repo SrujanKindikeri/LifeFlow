@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { calculateAttendanceSummary, type AttendanceRecordLike, type AttendanceStatus } from '@/lib/academic/engine'
 import { WeeklyTimetableGrid } from './WeeklyTimetableGrid'
 import { AttendancePromptsBanner } from './AttendancePromptsBanner'
+import { ExamPrepModule } from './ExamPrepModule'
 import type {
   AcademicAssignmentItem,
   AcademicExamItem,
@@ -37,6 +38,9 @@ export function AcademicManagerModule({
   onRefresh: () => Promise<void>
 }) {
   const { success, error: toastError } = useToast()
+  const [manageModal, setManageModal] = useState(false)
+  const [manageTab, setManageTab] = useState<'university' | 'semester'>('university')
+  const [weeklyClassCount, setWeeklyClassCount] = useState(0)
   const [instModal, setInstModal] = useState(false)
   const [semModal, setSemModal] = useState(false)
   const [subModal, setSubModal] = useState(false)
@@ -255,171 +259,137 @@ export function AcademicManagerModule({
     }
   }
 
+  const currentInst = institutions.find((i) => i.isCurrent) ?? institutions[0] ?? null
+  const activeSem = semesters.find((s) => s._id === activeSemesterId) ?? semesters[0] ?? null
+
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap gap-2 justify-between items-center">
-        <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-          Academic Manager
-        </h2>
-        <div className="flex flex-wrap gap-2">
-          <GlassButton size="sm" variant="secondary" onClick={() => setInstModal(true)}>
-            <Plus size={13} /> University
-          </GlassButton>
-          <GlassButton size="sm" variant="secondary" onClick={() => setSemModal(true)}>
-            <Plus size={13} /> Semester
-          </GlassButton>
-          <GlassButton size="sm" variant="primary" onClick={openNewSubjectModal}>
-            <Plus size={13} /> Subject
+    <div className="flex flex-col gap-4">
+      {/* Header: Title + Semester Selector + One Primary Action */}
+      <div className="flex flex-wrap gap-3 justify-between items-center">
+        <div>
+          <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+            Academic Manager
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Manage your institution, semester subjects, and class timetable in one place.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {semesters.length > 0 && (
+            <div className="min-w-[170px]">
+              <GlassSelect
+                value={activeSemesterId}
+                onChange={onSelectSemester}
+                options={semesters.map((s) => ({
+                  value: s._id,
+                  label: `${s.name} (${s.academicYear})`,
+                }))}
+              />
+            </div>
+          )}
+          <GlassButton size="sm" variant="primary" onClick={() => setManageModal(true)}>
+            Manage Academic Details
           </GlassButton>
         </div>
       </div>
 
-      {/* Institutions & Semesters */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-            Universities &amp; Programs ({institutions.length})
-          </h3>
-          {institutions.length === 0 ? (
-            <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
-              Add your university, department, program, and attendance/GPA policy.
-            </p>
-          ) : (
-            institutions.map((inst) => (
-              <div key={inst._id} className="flex items-start justify-between p-2.5 rounded-xl bg-black/[0.03] text-xs">
-                <div>
-                  <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>{inst.name}</p>
-                  <p style={{ color: 'var(--text-muted)' }}>
-                    {[inst.program, inst.department, inst.enrollmentNumber].filter(Boolean).join(' · ') || 'Configured'}
-                  </p>
-                  <p className="text-[11px] mt-0.5 text-indigo-500">
-                    Attendance Target: {inst.attendanceTargetPercent}% · GPA Scale: {inst.maxGpaScale}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void deleteEntity('institution', inst._id)}
-                  className="p-1 text-red-500 hover:bg-red-500/10 rounded"
-                  aria-label={`Delete ${inst.name}`}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))
-          )}
+      {/* Compact Academic Overview */}
+      <div className="glass rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div>
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>University &amp; Program</p>
+          <p className="text-xs font-semibold truncate mt-0.5" style={{ color: 'var(--text-primary)' }}>
+            {currentInst ? currentInst.name : 'Not set'}
+          </p>
+          <p className="text-[11px] truncate" style={{ color: 'var(--text-faint)' }}>
+            {currentInst ? [currentInst.program, currentInst.department].filter(Boolean).join(' · ') || `Scale ${currentInst.maxGpaScale}` : 'Click Manage Academic Details'}
+          </p>
         </div>
-
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-            Academic Years &amp; Semesters ({semesters.length})
-          </h3>
-          {semesters.length === 0 ? (
-            <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
-              Create semesters to organize subjects, attendance, exams, and historical GPA.
-            </p>
-          ) : (
-            semesters.map((sem) => (
-              <div
-                key={sem._id}
-                onClick={() => onSelectSemester(sem._id)}
-                className={cn(
-                  'flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all text-xs border',
-                  activeSemesterId === sem._id ? 'border-indigo-500 bg-indigo-500/[0.07]' : 'border-transparent bg-black/[0.03]',
-                )}
-              >
-                <div>
-                  <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {sem.name} ({sem.academicYear})
-                  </p>
-                  <p className="text-[11px] capitalize" style={{ color: 'var(--text-muted)' }}>
-                    Status: {sem.status} {sem.startDate ? `· ${sem.startDate}` : ''}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void deleteEntity('semester', sem._id)
-                  }}
-                  className="p-1 text-red-500 hover:bg-red-500/10 rounded"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))
-          )}
+        <div>
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Current Semester</p>
+          <p className="text-xs font-semibold truncate mt-0.5" style={{ color: 'var(--text-primary)' }}>
+            {activeSem ? activeSem.name : 'No semester'}
+          </p>
+          <p className="text-[11px] truncate" style={{ color: 'var(--text-faint)' }}>
+            {activeSem ? activeSem.academicYear : 'Add a semester'}
+          </p>
+        </div>
+        <div>
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Subjects</p>
+          <p className="text-lg font-bold tabular-nums">{subjects.length}</p>
+        </div>
+        <div>
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Weekly Classes</p>
+          <p className="text-lg font-bold tabular-nums text-blue-600">{weeklyClassCount}</p>
         </div>
       </div>
 
-      {/* Subjects List */}
-      <div className="glass rounded-2xl p-4 flex flex-col gap-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-          Subjects in Selected Semester ({subjects.length})
-        </h3>
+      {/* Compact Subjects List */}
+      <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            Subjects ({subjects.length})
+          </h3>
+          <GlassButton size="sm" variant="secondary" onClick={openNewSubjectModal}>
+            <Plus size={13} /> Add Subject
+          </GlassButton>
+        </div>
+
         {subjects.length === 0 ? (
           <EmptyState
             icon="📚"
             title="No subjects in this semester"
-            description="Add subjects with credits, faculty info, and class schedule."
+            description="Add a subject manually or import your timetable to auto-populate semester subjects."
             action={
-              <GlassButton size="sm" variant="primary" onClick={() => setSubModal(true)}>
+              <GlassButton size="sm" variant="primary" onClick={openNewSubjectModal}>
                 <Plus size={13} /> Add Subject
               </GlassButton>
             }
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="divide-y divide-black/[0.06]">
             {subjects.map((sub) => (
-              <div key={sub._id} className="p-3.5 rounded-xl bg-black/[0.03] flex flex-col gap-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600">
-                        {sub.code}
-                      </span>
-                      <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {sub.name}
-                      </span>
-                    </div>
-                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
-                      {sub.credits} credits · {sub.subjectType}
-                      {sub.section ? ` · Sec ${sub.section}` : ''}
-                      {sub.facultyName ? ` · ${sub.facultyName}` : ''}
-                      {sub.attendanceTargetOverride ? ` · Min ${sub.attendanceTargetOverride}%` : ''}
-                      {sub.classSchedule ? ` · ${sub.classSchedule}` : ''}
+              <div
+                key={sub._id}
+                onClick={() => openEditSubjectModal(sub)}
+                className="py-2.5 px-2 -mx-2 rounded-xl hover:bg-black/[0.025] cursor-pointer flex flex-wrap items-center justify-between gap-2 transition"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 shrink-0">
+                    {sub.code}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {sub.name}
                     </p>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openEditSubjectModal(sub)}
-                      className="p-1 text-indigo-600 hover:bg-indigo-500/10 rounded"
-                      aria-label={`Edit ${sub.code}`}
-                    >
-                      <Pencil size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteEntity('subject', sub._id)}
-                      className="p-1 text-red-500 hover:bg-red-500/10 rounded"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                      {sub.credits} cr{sub.facultyName ? ` · ${sub.facultyName}` : ''}{sub.section ? ` · Sec ${sub.section}` : ''}
+                    </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <div className="flex-1 h-1.5 rounded-full bg-black/[0.08] overflow-hidden">
-                    <div className="h-full bg-indigo-500 rounded-full" style={{ width: `${sub.progressPercent}%` }} />
-                  </div>
                   <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                     {sub.progressPercent}%
                   </span>
                   <button
                     type="button"
-                    onClick={() => void updateSubjectProgress(sub, Math.min(100, sub.progressPercent + 10))}
-                    className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 font-medium"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void updateSubjectProgress(sub, Math.min(100, sub.progressPercent + 10))
+                    }}
+                    className="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-700 font-semibold"
                   >
                     +10%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void deleteEntity('subject', sub._id)
+                    }}
+                    className="p-1 text-rose-500 hover:bg-rose-500/10 rounded"
+                    aria-label={`Delete ${sub.code}`}
+                  >
+                    <Trash2 size={12} />
                   </button>
                 </div>
               </div>
@@ -428,8 +398,120 @@ export function AcademicManagerModule({
         )}
       </div>
 
-      {/* Weekly Academic Timetable (Proportional Mon–Sun Grid) */}
-      <WeeklyTimetableGrid semesterId={activeSemesterId || undefined} />
+      {/* Weekly Academic Timetable */}
+      <WeeklyTimetableGrid
+        semesterId={activeSemesterId || undefined}
+        onEntriesCountChange={setWeeklyClassCount}
+      />
+
+      {/* Unified Manage Academic Details Modal */}
+      <Modal
+        isOpen={manageModal}
+        onClose={() => setManageModal(false)}
+        title="Manage Academic Details"
+        size="lg"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex gap-2 border-b border-black/10 pb-2">
+            <button
+              type="button"
+              onClick={() => setManageTab('university')}
+              className={cn(
+                'px-3 py-1.5 rounded-xl text-xs font-semibold',
+                manageTab === 'university' ? 'bg-blue-600 text-white' : 'bg-black/[0.04]',
+              )}
+            >
+              Universities ({institutions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setManageTab('semester')}
+              className={cn(
+                'px-3 py-1.5 rounded-xl text-xs font-semibold',
+                manageTab === 'semester' ? 'bg-blue-600 text-white' : 'bg-black/[0.04]',
+              )}
+            >
+              Semesters ({semesters.length})
+            </button>
+          </div>
+
+          {manageTab === 'university' ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex justify-between items-center">
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Your active institution sets attendance targets and GPA scale.
+                </p>
+                <GlassButton size="sm" variant="primary" onClick={() => setInstModal(true)}>
+                  <Plus size={13} /> Add University
+                </GlassButton>
+              </div>
+              {institutions.map((inst) => (
+                <div key={inst._id} className="flex items-start justify-between p-3 rounded-xl bg-black/[0.03] text-xs">
+                  <div>
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>{inst.name}</p>
+                    <p style={{ color: 'var(--text-muted)' }}>
+                      {[inst.program, inst.department, inst.enrollmentNumber].filter(Boolean).join(' · ') || 'Configured'}
+                    </p>
+                    <p className="text-[11px] mt-0.5 text-blue-600">
+                      Attendance Target: {inst.attendanceTargetPercent}% · GPA Scale: {inst.maxGpaScale}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteEntity('institution', inst._id)}
+                    className="p-1 text-rose-500 hover:bg-rose-500/10 rounded"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex justify-between items-center">
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Switch or add academic semesters.
+                </p>
+                <GlassButton size="sm" variant="primary" onClick={() => setSemModal(true)}>
+                  <Plus size={13} /> Add Semester
+                </GlassButton>
+              </div>
+              {semesters.map((sem) => (
+                <div
+                  key={sem._id}
+                  onClick={() => {
+                    onSelectSemester(sem._id)
+                    setManageModal(false)
+                  }}
+                  className={cn(
+                    'flex items-center justify-between p-3 rounded-xl cursor-pointer text-xs border',
+                    activeSemesterId === sem._id ? 'border-blue-600 bg-blue-500/[0.07]' : 'border-transparent bg-black/[0.03]',
+                  )}
+                >
+                  <div>
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {sem.name} ({sem.academicYear})
+                    </p>
+                    <p className="text-[11px] capitalize" style={{ color: 'var(--text-muted)' }}>
+                      Status: {sem.status} {sem.startDate ? `· ${sem.startDate}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void deleteEntity('semester', sem._id)
+                    }}
+                    className="p-1 text-rose-500 hover:bg-rose-500/10 rounded"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
 
       {/* Institution Modal */}
       <Modal isOpen={instModal} onClose={() => setInstModal(false)} title="Add University / Institution" size="md">
@@ -1053,6 +1135,7 @@ export function AssignmentsModule({
 }
 
 // ── MODULE 4: EXAM PREPARATION CENTER ─────────────────────────────────────────
+// ── MODULE 4: EXAM PREP MANAGER ──────────────────────────────────────────────
 export function ExamsModule({
   subjects,
   exams,
@@ -1066,276 +1149,13 @@ export function ExamsModule({
   today: string
   onRefresh: () => Promise<void>
 }) {
-  const { success, error: toastError } = useToast()
-  const [modalOpen, setModalOpen] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [topicInputs, setTopicInputs] = useState<Record<string, string>>({})
-  const [testInputs, setTestInputs] = useState<Record<string, { title: string; score: string; max: string }>>({})
-  const [form, setForm] = useState({
-    examName: '',
-    subjectId: '',
-    examType: 'midterm',
-    date: today,
-    startTime: '09:30',
-    durationMinutes: '120',
-    location: '',
-    mode: 'offline',
-    syncToCalendar: true,
-  })
-
-  async function createExam() {
-    if (!activeSemesterId) return toastError('Select a semester first')
-    if (!form.examName.trim()) return toastError('Exam name is required')
-    setSaving(true)
-    try {
-      const res = await fetch('/api/academic/exams', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          semesterId: activeSemesterId,
-          subjectId: form.subjectId || null,
-          durationMinutes: Number(form.durationMinutes) || 120,
-        }),
-      })
-      const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'Failed to schedule exam')
-      success('Exam scheduled')
-      setModalOpen(false)
-      await onRefresh()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to schedule exam')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function addSyllabusTopic(exam: AcademicExamItem) {
-    const title = (topicInputs[exam._id] ?? '').trim()
-    if (!title) return
-    const nextTopics = [...exam.syllabusTopics, { id: `top_${Date.now()}`, title, completed: false }]
-    await fetch('/api/academic/exams', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: exam._id, data: { syllabusTopics: nextTopics } }),
-    })
-    setTopicInputs((p) => ({ ...p, [exam._id]: '' }))
-    await onRefresh()
-  }
-
-  async function toggleTopic(exam: AcademicExamItem, topicId: string) {
-    const nextTopics = exam.syllabusTopics.map((t) =>
-      t.id === topicId ? { ...t, completed: !t.completed } : t,
-    )
-    await fetch('/api/academic/exams', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: exam._id, data: { syllabusTopics: nextTopics } }),
-    })
-    await onRefresh()
-  }
-
-  async function addPracticeTest(exam: AcademicExamItem) {
-    const inp = testInputs[exam._id]
-    if (!inp?.title?.trim()) return
-    const nextTests = [
-      ...exam.practiceTests,
-      {
-        id: `pt_${Date.now()}`,
-        title: inp.title.trim(),
-        date: today,
-        score: Number(inp.score) || 0,
-        maxScore: Math.max(1, Number(inp.max) || 100),
-      },
-    ]
-    await fetch('/api/academic/exams', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: exam._id, data: { practiceTests: nextTests } }),
-    })
-    setTestInputs((p) => ({ ...p, [exam._id]: { title: '', score: '', max: '100' } }))
-    await onRefresh()
-  }
-
-  async function deleteExam(id: string) {
-    await fetch(`/api/academic/exams?id=${id}`, { method: 'DELETE' })
-    await onRefresh()
-  }
-
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-          Exam Preparation Center
-        </h2>
-        <GlassButton size="sm" variant="primary" onClick={() => setModalOpen(true)}>
-          <Plus size={13} /> Schedule Exam
-        </GlassButton>
-      </div>
-
-      {exams.length === 0 ? (
-        <EmptyState
-          icon="🎓"
-          title="No exams scheduled"
-          description="Add exam dates, track syllabus completion, and log practice test scores."
-        />
-      ) : (
-        <div className="flex flex-col gap-4">
-          {exams.map((exam) => {
-            const sub = subjects.find((s) => s._id === exam.subjectId)
-            const doneTopics = exam.syllabusTopics.filter((t) => t.completed).length
-            const prepPct = exam.syllabusTopics.length
-              ? Math.round((doneTopics / exam.syllabusTopics.length) * 100)
-              : 0
-            const tInput = testInputs[exam._id] ?? { title: '', score: '', max: '100' }
-            const diffDays = Math.round(
-              (new Date(`${exam.date}T00:00:00Z`).getTime() - new Date(`${today}T00:00:00Z`).getTime()) /
-                (1000 * 60 * 60 * 24),
-            )
-            const countdownLabel =
-              diffDays === 0 ? 'Today' : diffDays === 1 ? 'Tomorrow' : diffDays > 1 ? `In ${diffDays} days` : 'Completed'
-            const lowPracticeTests = exam.practiceTests.filter((pt) => pt.maxScore > 0 && (pt.score / pt.maxScore) * 100 < 60)
-            const pendingTopics = exam.syllabusTopics.filter((t) => !t.completed)
-            return (
-              <div key={exam._id} className="glass rounded-2xl p-4 flex flex-col gap-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600">
-                        {exam.examType}
-                      </span>
-                      <span
-                        className={cn(
-                          'text-[10px] font-semibold px-2 py-0.5 rounded-full',
-                          diffDays >= 0 && diffDays <= 3 ? 'bg-rose-500/15 text-rose-700' : 'bg-black/[0.06]',
-                        )}
-                      >
-                        {countdownLabel}
-                      </span>
-                      <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {exam.examName} {sub ? `(${sub.code})` : ''}
-                      </h3>
-                    </div>
-                    <p className="text-xs mt-1 flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
-                      <Calendar size={12} /> {exam.date} {exam.startTime || ''} · {exam.durationMinutes}m · {exam.mode}
-                      {exam.location ? ` · ${exam.location}` : ''}
-                    </p>
-                    {(lowPracticeTests.length > 0 || (diffDays >= 0 && diffDays <= 7 && pendingTopics.length > 0)) && (
-                      <p className="text-[11px] mt-1 text-amber-700">
-                        Focus needed:{' '}
-                        {pendingTopics.length > 0 ? `${pendingTopics.length} incomplete topic(s)` : ''}
-                        {pendingTopics.length > 0 && lowPracticeTests.length > 0 ? ' · ' : ''}
-                        {lowPracticeTests.length > 0 ? `${lowPracticeTests.length} practice test(s) < 60%` : ''}
-                      </p>
-                    )}
-                  </div>
-                  <button type="button" onClick={() => void deleteExam(exam._id)} className="text-red-500 p-1">
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-
-                {/* Syllabus */}
-                <div className="p-3 rounded-xl bg-black/[0.03] flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span className="flex items-center gap-1"><BookOpen size={12} /> Syllabus Preparation ({doneTopics}/{exam.syllabusTopics.length} · {prepPct}%)</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {exam.syllabusTopics.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => void toggleTopic(exam, t.id)}
-                        className={cn(
-                          'px-2.5 py-1 rounded-lg text-xs flex items-center gap-1 border',
-                          t.completed ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700' : 'border-black/15',
-                        )}
-                      >
-                        {t.completed && <Check size={11} />} {t.title}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      value={topicInputs[exam._id] ?? ''}
-                      onChange={(e) => setTopicInputs((p) => ({ ...p, [exam._id]: e.target.value }))}
-                      placeholder="Add syllabus topic..."
-                      className="flex-1 text-xs px-2.5 py-1.5 rounded-lg border border-black/15 bg-transparent"
-                    />
-                    <GlassButton size="sm" variant="secondary" onClick={() => void addSyllabusTopic(exam)}>
-                      Add Topic
-                    </GlassButton>
-                  </div>
-                </div>
-
-                {/* Practice Tests */}
-                <div className="p-3 rounded-xl bg-black/[0.03] flex flex-col gap-2">
-                  <span className="text-xs font-semibold">Practice Tests ({exam.practiceTests.length})</span>
-                  {exam.practiceTests.map((pt) => (
-                    <div key={pt.id} className="flex justify-between text-xs">
-                      <span>{pt.title} ({pt.date})</span>
-                      <span className="font-semibold">{pt.score} / {pt.maxScore} ({Math.round((pt.score / pt.maxScore) * 100)}%)</span>
-                    </div>
-                  ))}
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      value={tInput.title}
-                      onChange={(e) => setTestInputs((p) => ({ ...p, [exam._id]: { ...tInput, title: e.target.value } }))}
-                      placeholder="Mock Test name"
-                      className="flex-1 min-w-[140px] text-xs px-2.5 py-1.5 rounded-lg border border-black/15 bg-transparent"
-                    />
-                    <input
-                      type="number"
-                      value={tInput.score}
-                      onChange={(e) => setTestInputs((p) => ({ ...p, [exam._id]: { ...tInput, score: e.target.value } }))}
-                      placeholder="Score"
-                      className="w-20 text-xs px-2.5 py-1.5 rounded-lg border border-black/15 bg-transparent"
-                    />
-                    <input
-                      type="number"
-                      value={tInput.max}
-                      onChange={(e) => setTestInputs((p) => ({ ...p, [exam._id]: { ...tInput, max: e.target.value } }))}
-                      placeholder="Max"
-                      className="w-20 text-xs px-2.5 py-1.5 rounded-lg border border-black/15 bg-transparent"
-                    />
-                    <GlassButton size="sm" variant="secondary" onClick={() => void addPracticeTest(exam)}>
-                      Log Score
-                    </GlassButton>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Schedule Examination" size="md">
-        <div className="flex flex-col gap-3">
-          <GlassInput label="Exam Name" value={form.examName} onChange={(e) => setForm((p) => ({ ...p, examName: e.target.value }))} placeholder="e.g. Algorithms Midterm" />
-          <div className="grid grid-cols-2 gap-3">
-            <GlassSelect label="Subject" value={form.subjectId} onChange={(v) => setForm((p) => ({ ...p, subjectId: v }))} options={[{ value: '', label: 'General' }, ...subjects.map((s) => ({ value: s._id, label: `${s.code} — ${s.name}` }))]} />
-            <GlassSelect label="Exam Type" value={form.examType} onChange={(v) => setForm((p) => ({ ...p, examType: v }))} options={[
-              { value: 'midterm', label: 'Midterm' },
-              { value: 'final', label: 'Final' },
-              { value: 'quiz', label: 'Quiz' },
-              { value: 'practical', label: 'Practical' },
-              { value: 'viva', label: 'Viva' },
-            ]} />
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <GlassInput label="Date" type="date" value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} />
-            <GlassInput label="Start Time" type="time" value={form.startTime} onChange={(e) => setForm((p) => ({ ...p, startTime: e.target.value }))} />
-            <GlassInput label="Duration (min)" type="number" value={form.durationMinutes} onChange={(e) => setForm((p) => ({ ...p, durationMinutes: e.target.value }))} />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <GlassInput label="Location / Room" value={form.location} onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))} />
-            <GlassSelect label="Mode" value={form.mode} onChange={(v) => setForm((p) => ({ ...p, mode: v }))} options={[{ value: 'offline', label: 'Offline' }, { value: 'online', label: 'Online' }]} />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <GlassButton variant="secondary" onClick={() => setModalOpen(false)}>Cancel</GlassButton>
-            <GlassButton variant="primary" loading={saving} onClick={createExam}>Schedule Exam</GlassButton>
-          </div>
-        </div>
-      </Modal>
-    </div>
+    <ExamPrepModule
+      subjects={subjects}
+      exams={exams}
+      activeSemesterId={activeSemesterId}
+      today={today}
+      onRefresh={onRefresh}
+    />
   )
 }

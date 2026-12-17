@@ -149,8 +149,9 @@ export const DEFAULT_GRADE_SCALE_10: GradeScaleEntry[] = [
   { letter: 'A', minPercent: 70, points: 8 },
   { letter: 'B+', minPercent: 60, points: 7 },
   { letter: 'B', minPercent: 50, points: 6 },
-  { letter: 'C', minPercent: 40, points: 5 },
-  { letter: 'F', minPercent: 0, points: 0 },
+  { letter: 'C', minPercent: 45, points: 5 },
+  { letter: 'D', minPercent: 40, points: 4 },
+  { letter: 'E', minPercent: 0, points: 0 },
 ]
 
 export const DEFAULT_GRADE_SCALE_4: GradeScaleEntry[] = [
@@ -206,7 +207,148 @@ export function resolveGradeFromPercentage(
     }
   }
   const last = sorted[sorted.length - 1]
-  return last ? { letter: last.letter, points: last.points } : { letter: 'F', points: 0 }
+  return last ? { letter: last.letter, points: last.points } : { letter: 'E', points: 0 }
+}
+
+export function resolvePointsFromGradeLetter(
+  letter: string,
+  scale: GradeScaleEntry[] = DEFAULT_GRADE_SCALE_10,
+): number | null {
+  const normalized = String(letter ?? '').trim().toUpperCase()
+  if (!normalized) return null
+  const match = scale.find((row) => row.letter.trim().toUpperCase() === normalized)
+  return match ? match.points : null
+}
+
+export type AcademicCourseType = 'theory' | 'theory_practical' | 'practical'
+
+export interface AssessmentComponentsInput {
+  courseType?: AcademicCourseType
+  caObtained?: number | null
+  caMax?: number | null
+  attendanceObtained?: number | null
+  attendanceMax?: number | null
+  mteObtained?: number | null
+  mteMax?: number | null
+  eteObtained?: number | null
+  eteMax?: number | null
+  practicalEteObtained?: number | null
+  practicalEteMax?: number | null
+}
+
+export interface AcademicPassEvaluation {
+  status: 'pass' | 'fail' | 'unavailable'
+  label: string
+  message: string
+  overallPercent: number | null
+  theoryEtePercent: number | null
+  theoryMteEtePercent: number | null
+  practicalEtePercent: number | null
+  failedReasons: string[]
+}
+
+function toPair(obtained?: number | null, max?: number | null): { obtained: number; max: number; pct: number } | null {
+  if (typeof obtained !== 'number' || typeof max !== 'number') return null
+  if (!Number.isFinite(obtained) || !Number.isFinite(max) || max <= 0 || obtained < 0) return null
+  return { obtained, max, pct: Math.round((obtained / max) * 10000) / 100 }
+}
+
+/**
+ * Evaluates general academic passing criteria (Theory, Theory + Practical, Practical-only).
+ * Never declares pass/fail from overall subject marks alone when component-wise marks are missing.
+ */
+export function evaluateAcademicPassStatus(input?: AssessmentComponentsInput | null): AcademicPassEvaluation {
+  const unavailable = (reason = 'Pass status unavailable — enter assessment details.'): AcademicPassEvaluation => ({
+    status: 'unavailable',
+    label: 'Unavailable',
+    message: reason,
+    overallPercent: null,
+    theoryEtePercent: null,
+    theoryMteEtePercent: null,
+    practicalEtePercent: null,
+    failedReasons: [],
+  })
+
+  if (!input) return unavailable()
+
+  const courseType: AcademicCourseType = input.courseType ?? 'theory'
+  const ca = toPair(input.caObtained, input.caMax)
+  const att = toPair(input.attendanceObtained, input.attendanceMax)
+  const mte = toPair(input.mteObtained, input.mteMax)
+  const ete = toPair(input.eteObtained, input.eteMax)
+  const pracEte = toPair(input.practicalEteObtained, input.practicalEteMax)
+
+  const parts = [ca, att, mte, ete, pracEte].filter((p): p is NonNullable<typeof p> => p !== null)
+  if (parts.length === 0) return unavailable()
+
+  const totalObtained = parts.reduce((s, p) => s + p.obtained, 0)
+  const totalMax = parts.reduce((s, p) => s + p.max, 0)
+  if (totalMax <= 0) return unavailable()
+
+  const overallPercent = Math.round((totalObtained / totalMax) * 10000) / 100
+  const theoryEtePercent = ete ? ete.pct : null
+  const theoryMteEtePercent =
+    ete && mte && ete.max + mte.max > 0
+      ? Math.round(((ete.obtained + mte.obtained) / (ete.max + mte.max)) * 10000) / 100
+      : null
+  const practicalEtePercent = pracEte ? pracEte.pct : null
+
+  const failedReasons: string[] = []
+
+  if (courseType === 'theory') {
+    if (!ete) return unavailable()
+    const etePass = ete.pct >= 30 || (theoryMteEtePercent !== null && theoryMteEtePercent >= 30)
+    if (!etePass) {
+      failedReasons.push('Theory ETE (or combined MTE + ETE) must be at least 30%')
+    }
+    if (overallPercent < 40) {
+      failedReasons.push('Overall combined assessment marks must be at least 40%')
+    }
+  } else if (courseType === 'theory_practical') {
+    if (!ete || !pracEte) return unavailable()
+    const theoryPass = ete.pct >= 30 || (theoryMteEtePercent !== null && theoryMteEtePercent >= 30)
+    if (!theoryPass) {
+      failedReasons.push('Theory ETE (or combined MTE + ETE) must be at least 30%')
+    }
+    if (pracEte.pct < 30) {
+      failedReasons.push('Practical ETE must be at least 30%')
+    }
+    if (overallPercent < 40) {
+      failedReasons.push('Overall combined assessment marks must be at least 40%')
+    }
+  } else {
+    if (!pracEte) return unavailable()
+    if (pracEte.pct < 30) {
+      failedReasons.push('Practical ETE must be at least 30%')
+    }
+    if (overallPercent < 40) {
+      failedReasons.push('Overall combined assessment marks must be at least 40%')
+    }
+  }
+
+  if (failedReasons.length > 0) {
+    return {
+      status: 'fail',
+      label: 'Fail',
+      message: failedReasons.join(' · '),
+      overallPercent,
+      theoryEtePercent,
+      theoryMteEtePercent,
+      practicalEtePercent,
+      failedReasons,
+    }
+  }
+
+  return {
+    status: 'pass',
+    label: 'Pass',
+    message: `Meets passing criteria (${overallPercent}% overall)`,
+    overallPercent,
+    theoryEtePercent,
+    theoryMteEtePercent,
+    practicalEtePercent,
+    failedReasons: [],
+  }
 }
 
 export function calculateWeightedGpa(records: GradeRecordLike[]): GpaCalculationBreakdown {

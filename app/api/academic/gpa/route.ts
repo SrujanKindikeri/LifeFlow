@@ -8,6 +8,7 @@ import {
   DEFAULT_GRADE_SCALE_10,
   calculateWeightedGpa,
   resolveGradeFromPercentage,
+  resolvePointsFromGradeLetter,
   type GradeRecordLike,
 } from '@/lib/academic/engine'
 import { serializeDoc } from '@/lib/academic/server'
@@ -86,25 +87,41 @@ export async function POST(req: NextRequest) {
     ])
     if (!sem) return NextResponse.json({ error: 'Semester not found' }, { status: 404 })
 
-    let gradeLetter = data.gradeLetter
-    let gradePoints = data.gradePoints
-    if (
-      !gradeLetter &&
-      typeof data.marksObtained === 'number' &&
-      typeof data.maxMarks === 'number' &&
-      data.maxMarks > 0
-    ) {
-      const pct = (data.marksObtained / data.maxMarks) * 100
-      const resolved = resolveGradeFromPercentage(
-        pct,
-        inst?.gradeScale?.length ? inst.gradeScale : DEFAULT_GRADE_SCALE_10,
-      )
+    if (data.lastMutationId) {
+      const existingDup = await AcademicGrade.findOne({ userId, lastMutationId: data.lastMutationId }).lean()
+      if (existingDup) {
+        return NextResponse.json({ grade: serializeDoc(existingDup), deduplicated: true }, { status: 200 })
+      }
+    }
+
+    const scale = inst?.gradeScale?.length ? inst.gradeScale : DEFAULT_GRADE_SCALE_10
+    const maxMarks = typeof data.maxMarks === 'number' && data.maxMarks > 0 ? data.maxMarks : 100
+    const marksObtained = typeof data.marksObtained === 'number' ? data.marksObtained : undefined
+    if (typeof marksObtained === 'number' && marksObtained > maxMarks) {
+      return NextResponse.json({ error: `Marks (${marksObtained}) cannot exceed max marks (${maxMarks})` }, { status: 400 })
+    }
+
+    let gradeLetter = data.gradeLetter?.trim() || undefined
+    let gradePoints = typeof data.gradePoints === 'number' ? data.gradePoints : undefined
+
+    if (typeof marksObtained === 'number') {
+      const pct = (marksObtained / maxMarks) * 100
+      const resolved = resolveGradeFromPercentage(pct, scale)
       gradeLetter = resolved.letter
-      if (gradePoints === 0) gradePoints = resolved.points
+      gradePoints = resolved.points
+    } else if (gradeLetter) {
+      const pts = resolvePointsFromGradeLetter(gradeLetter, scale)
+      if (pts !== null) gradePoints = pts
+    }
+
+    if (typeof gradePoints !== 'number') {
+      return NextResponse.json({ error: 'Enter valid marks or select a grade' }, { status: 400 })
     }
 
     const created = await AcademicGrade.create({
       ...data,
+      marksObtained,
+      maxMarks: typeof marksObtained === 'number' ? maxMarks : data.maxMarks,
       subjectId: data.subjectId && isValidObjectId(data.subjectId) ? data.subjectId : null,
       gradeLetter,
       gradePoints,
@@ -136,9 +153,39 @@ export async function PATCH(req: NextRequest) {
     await connectDB()
     const unverified = await requireVerifiedAcademicProfile(userId)
     if (unverified) return unverified
+
+    const inst = await AcademicInstitution.findOne({ userId, isCurrent: true }).lean()
+    const scale = inst?.gradeScale?.length ? inst.gradeScale : DEFAULT_GRADE_SCALE_10
+    const setFields: Record<string, unknown> = { ...parsed.data }
+    const unsetFields: Record<string, 1> = {}
+
+    if (parsed.data.marksObtained === null) {
+      delete setFields.marksObtained
+      unsetFields.marksObtained = 1
+      if (parsed.data.gradeLetter) {
+        const pts = resolvePointsFromGradeLetter(parsed.data.gradeLetter, scale)
+        if (pts !== null) setFields.gradePoints = pts
+      }
+    } else if (typeof parsed.data.marksObtained === 'number') {
+      const maxMarks = typeof parsed.data.maxMarks === 'number' && parsed.data.maxMarks > 0 ? parsed.data.maxMarks : 100
+      if (parsed.data.marksObtained > maxMarks) {
+        return NextResponse.json({ error: `Marks cannot exceed max marks (${maxMarks})` }, { status: 400 })
+      }
+      const resolved = resolveGradeFromPercentage((parsed.data.marksObtained / maxMarks) * 100, scale)
+      setFields.gradeLetter = resolved.letter
+      setFields.gradePoints = resolved.points
+      setFields.maxMarks = maxMarks
+    } else if (parsed.data.gradeLetter) {
+      const pts = resolvePointsFromGradeLetter(parsed.data.gradeLetter, scale)
+      if (pts !== null) setFields.gradePoints = pts
+    }
+
+    const updateOp: Record<string, unknown> = { $set: setFields, $inc: { serverRevision: 1 } }
+    if (Object.keys(unsetFields).length > 0) updateOp.$unset = unsetFields
+
     const updated = await AcademicGrade.findOneAndUpdate(
       { _id: id, userId },
-      { $set: parsed.data, $inc: { serverRevision: 1 } },
+      updateOp,
       { returnDocument: 'after' },
     )
     if (!updated) return NextResponse.json({ error: 'Grade not found' }, { status: 404 })
@@ -154,11 +201,25 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const { userId } = await requireAuth()
+    const resetTerm = req.nextUrl.searchParams.get('resetTerm') === 'true'
+    const semesterId = req.nextUrl.searchParams.get('semesterId') ?? ''
     const id = req.nextUrl.searchParams.get('id') ?? ''
-    if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
+
     await connectDB()
     const unverified = await requireVerifiedAcademicProfile(userId)
     if (unverified) return unverified
+
+    if (resetTerm) {
+      if (!isValidObjectId(semesterId)) {
+        return NextResponse.json({ error: 'Invalid semesterId' }, { status: 400 })
+      }
+      const sem = await AcademicSemester.findOne({ _id: semesterId, userId })
+      if (!sem) return NextResponse.json({ error: 'Semester not found' }, { status: 404 })
+      const res = await AcademicGrade.deleteMany({ userId, semesterId })
+      return NextResponse.json({ message: 'Term reset', deletedCount: res.deletedCount ?? 0 })
+    }
+
+    if (!isValidObjectId(id)) return NextResponse.json({ error: 'Invalid ID' }, { status: 400 })
     const removed = await AcademicGrade.findOneAndDelete({ _id: id, userId })
     if (!removed) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     return NextResponse.json({ message: 'Deleted' })

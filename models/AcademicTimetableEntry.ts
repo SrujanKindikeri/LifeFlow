@@ -17,6 +17,7 @@ export interface IAcademicTimetableEntry extends Document {
   userId: mongoose.Types.ObjectId
   lifeFlowId: string
   semesterId?: mongoose.Types.ObjectId | null
+  subjectId?: mongoose.Types.ObjectId | null
   dayOfWeek: number // 0=Sunday .. 6=Saturday
   dayName: string
   startTime: string // HH:MM (24h)
@@ -24,6 +25,11 @@ export interface IAcademicTimetableEntry extends Document {
   subjectCode: string
   subjectName?: string
   roomNumber?: string
+  facultyName?: string
+  academicTerm?: string
+  activeStartDate?: string
+  activeEndDate?: string
+  cancelledDates?: string[]
   classType: TimetableClassType
   groupCode?: string
   sourceDocumentId?: string
@@ -41,6 +47,7 @@ const AcademicTimetableEntrySchema = new Schema<IAcademicTimetableEntry>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     lifeFlowId: { type: String, required: true, index: true },
     semesterId: { type: Schema.Types.ObjectId, ref: 'AcademicSemester', default: null },
+    subjectId: { type: Schema.Types.ObjectId, ref: 'AcademicSubject', default: null },
     dayOfWeek: { type: Number, required: true, min: 0, max: 6 },
     dayName: {
       type: String,
@@ -52,6 +59,11 @@ const AcademicTimetableEntrySchema = new Schema<IAcademicTimetableEntry>(
     subjectCode: { type: String, required: true, trim: true, uppercase: true, maxlength: 32 },
     subjectName: { type: String, trim: true, maxlength: 140 },
     roomNumber: { type: String, trim: true, maxlength: 60 },
+    facultyName: { type: String, trim: true, maxlength: 120 },
+    academicTerm: { type: String, trim: true, maxlength: 80 },
+    activeStartDate: { type: String, trim: true, maxlength: 10 },
+    activeEndDate: { type: String, trim: true, maxlength: 10 },
+    cancelledDates: { type: [String], default: [] },
     classType: { type: String, enum: ['L', 'P', 'T'], default: 'L' },
     groupCode: { type: String, trim: true, maxlength: 40 },
     sourceDocumentId: { type: String, trim: true, maxlength: 80 },

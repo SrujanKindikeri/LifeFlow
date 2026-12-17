@@ -93,13 +93,49 @@ export interface AcademicExamItem {
   _id: string
   semesterId: string
   subjectId?: string | null
+  subjectCode?: string
+  subjectName?: string
   examName: string
-  examType: 'midterm' | 'final' | 'quiz' | 'practical' | 'viva' | 'entrance' | 'other'
+  examType:
+    | 'internal'
+    | 'semester'
+    | 'competitive'
+    | 'certification'
+    | 'midterm'
+    | 'final'
+    | 'quiz'
+    | 'practical'
+    | 'viva'
+    | 'entrance'
+    | 'other'
+  examTypeLabel?: string
+  examCategory?: 'regular' | 'reappear' | 'improvement' | 'backlog' | 'other'
+  examStatus?: 'upcoming' | 'today' | 'completed' | 'cancelled'
   date: string
   startTime?: string
+  endTime?: string
   durationMinutes: number
   location?: string
   mode: 'offline' | 'online'
+  preparationStatus?: 'not_started' | 'in_progress' | 'revision' | 'ready' | 'cancelled'
+  eligibilityStatus?: 'allowed' | 'not_allowed' | 'awaited' | 'unknown'
+  eligibilitySource?: string
+  instructionStatus?: 'available' | 'awaited'
+  instructions?: string
+  notes?: string
+  reminderEnabled?: boolean
+  reminderOffsetsMinutes?: number[]
+  sourcePdfVaultDocumentId?: string | null
+  sourceFilename?: string
+  studyPlanSessions?: Array<{
+    id: string
+    topicId?: string
+    topicTitle: string
+    date: string
+    startTime?: string
+    durationMinutes: number
+    completed: boolean
+  }>
   syllabusTopics: Array<{ id: string; title: string; completed: boolean; revisionDate?: string }>
   practiceTests: Array<{ id: string; title: string; date: string; score: number; maxScore: number; notes?: string }>
 }
@@ -117,6 +153,19 @@ export interface AcademicGradeItem {
   isEstimated: boolean
   includeInGpa: boolean
   scaleLabel?: string
+  courseType?: 'theory' | 'theory_practical' | 'practical'
+  assessments?: {
+    caObtained?: number
+    caMax?: number
+    attendanceObtained?: number
+    attendanceMax?: number
+    mteObtained?: number
+    mteMax?: number
+    eteObtained?: number
+    eteMax?: number
+    practicalEteObtained?: number
+    practicalEteMax?: number
+  }
 }
 
 export interface StudySessionItem {

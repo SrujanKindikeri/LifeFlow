@@ -14,12 +14,15 @@ import {
   calculateWeightedGpa,
   summarizeStudyAnalytics,
   type GradeRecordLike,
+  type GradeScaleEntry,
 } from '@/lib/academic/engine'
+import { GpaManagerModule } from './GpaManagerModule'
 import { PlacementPortalSection } from './PlacementPortalSection'
 import type {
   AcademicAssignmentItem,
   AcademicExamItem,
   AcademicGradeItem,
+  AcademicSemesterItem,
   AcademicSubjectItem,
   CareerRecordItem,
   FlashcardDeckItem,
@@ -29,216 +32,38 @@ import type {
 
 // ── MODULE 5: GPA & CGPA MANAGER ──────────────────────────────────────────────
 export function GpaModule({
+  semesters = [],
   subjects,
   grades,
   activeSemesterId,
+  onSelectSemester,
+  institutionId,
   maxGpaScale,
+  gradeScale,
   onRefresh,
 }: {
+  semesters?: AcademicSemesterItem[]
   subjects: AcademicSubjectItem[]
   grades: AcademicGradeItem[]
   activeSemesterId: string
+  onSelectSemester?: (semesterId: string) => void
+  institutionId?: string | null
   maxGpaScale: number
+  gradeScale?: GradeScaleEntry[]
   onRefresh: () => Promise<void>
 }) {
-  const { success, error: toastError } = useToast()
-  const [saving, setSaving] = useState(false)
-  const [selectedSubId, setSelectedSubId] = useState('')
-  const [pctMultiplier, setPctMultiplier] = useState(maxGpaScale === 10 ? '10' : '25')
-  const [form, setForm] = useState({
-    subjectName: '',
-    credits: '4',
-    gradeLetter: 'A+',
-    gradePoints: '9',
-    marksObtained: '',
-    maxMarks: '100',
-    isEstimated: false,
-  })
-  const [targetCgpa, setTargetCgpa] = useState('9.0')
-  const [upcomingCredits, setUpcomingCredits] = useState('20')
-
-  const semGrades = grades.filter((g) => g.semesterId === activeSemesterId)
-  const semBreakdown = calculateWeightedGpa(semGrades as unknown as GradeRecordLike[])
-  const overallBreakdown = calculateWeightedGpa(grades as unknown as GradeRecordLike[])
-
-  const targetCalc = calculateRequiredTargetGpa({
-    completedCredits: overallBreakdown.totalCredits,
-    currentCgpa: overallBreakdown.gpa,
-    upcomingCredits: Number(upcomingCredits) || 0,
-    targetCgpa: Number(targetCgpa) || 0,
-    maxScalePoints: maxGpaScale,
-  })
-
-  async function addGrade() {
-    if (!activeSemesterId) return toastError('Select a semester first')
-    if (!form.subjectName.trim()) return toastError('Subject name is required')
-    setSaving(true)
-    try {
-      const res = await fetch('/api/academic/gpa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          semesterId: activeSemesterId,
-          subjectId: selectedSubId || null,
-          subjectName: form.subjectName.trim(),
-          credits: Number(form.credits) || 0,
-          gradeLetter: form.gradeLetter.trim(),
-          gradePoints: Number(form.gradePoints) || 0,
-          marksObtained: form.marksObtained ? Number(form.marksObtained) : undefined,
-          maxMarks: form.maxMarks ? Number(form.maxMarks) : undefined,
-          isEstimated: form.isEstimated,
-          scaleLabel: `${maxGpaScale}-point`,
-        }),
-      })
-      const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'Failed to save grade')
-      success('Grade saved')
-      setForm({ subjectName: '', credits: '4', gradeLetter: 'A', gradePoints: '9', marksObtained: '', maxMarks: '100', isEstimated: false })
-      await onRefresh()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to save grade')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function deleteGrade(id: string) {
-    await fetch(`/api/academic/gpa?id=${id}`, { method: 'DELETE' })
-    await onRefresh()
-  }
-
   return (
-    <div className="flex flex-col gap-5">
-      <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-        GPA &amp; CGPA Manager (Scale: {maxGpaScale})
-      </h2>
-
-      {/* GPA Summary & Calculation Breakdown */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="glass rounded-2xl p-4">
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Semester GPA</p>
-          <p className="text-2xl font-bold tabular-nums">{semBreakdown.gpa}</p>
-          <p className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
-            {semBreakdown.totalQualityPoints} quality pts / {semBreakdown.totalCredits} credits
-          </p>
-        </div>
-        <div className="glass rounded-2xl p-4">
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Cumulative CGPA</p>
-          <p className="text-2xl font-bold tabular-nums text-indigo-600">{overallBreakdown.gpa}</p>
-          <p className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
-            Official: {overallBreakdown.officialGpa ?? '—'} · {overallBreakdown.totalCredits} cr · ≈ {Math.round(overallBreakdown.gpa * (Number(pctMultiplier) || 10) * 10) / 10}% (×{pctMultiplier})
-          </p>
-        </div>
-        <div className="glass rounded-2xl p-4 flex flex-col gap-1.5">
-          <p className="text-xs font-semibold">Target CGPA Calculator</p>
-          <div className="flex gap-2">
-            <input type="number" step="0.1" value={targetCgpa} onChange={(e) => setTargetCgpa(e.target.value)} className="w-20 px-2 py-1 text-xs rounded border border-black/15 bg-transparent" placeholder="Target" />
-            <input type="number" value={upcomingCredits} onChange={(e) => setUpcomingCredits(e.target.value)} className="w-20 px-2 py-1 text-xs rounded border border-black/15 bg-transparent" placeholder="Credits" />
-          </div>
-          <p className={cn('text-[11px]', targetCalc.achievable ? 'text-emerald-700' : 'text-rose-600')}>
-            {targetCalc.explanation}
-          </p>
-        </div>
-      </div>
-
-      {/* Add Grade / What-If Form */}
-      <div className="glass rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
-        {subjects.length > 0 && (
-          <div className="sm:col-span-2">
-            <GlassSelect
-              label="Pick Subject (or type below)"
-              value={selectedSubId}
-              onChange={(id) => {
-                setSelectedSubId(id)
-                const sub = subjects.find((s) => s._id === id)
-                if (sub) {
-                  setForm((p) => ({
-                    ...p,
-                    subjectName: `${sub.code} — ${sub.name}`,
-                    credits: String(sub.credits),
-                  }))
-                }
-              }}
-              options={[
-                { value: '', label: 'Custom / Manual Subject' },
-                ...subjects.map((s) => ({ value: s._id, label: `${s.code} — ${s.name} (${s.credits} cr)` })),
-              ]}
-            />
-          </div>
-        )}
-        <div className={subjects.length > 0 ? 'sm:col-span-2' : 'sm:col-span-2'}>
-          <GlassInput
-            label="Subject"
-            value={form.subjectName}
-            onChange={(e) => setForm((p) => ({ ...p, subjectName: e.target.value }))}
-            placeholder={subjects[0]?.name || 'Subject name'}
-          />
-        </div>
-        <GlassInput label="Credits" type="number" value={form.credits} onChange={(e) => setForm((p) => ({ ...p, credits: e.target.value }))} />
-        <GlassInput label="Grade" value={form.gradeLetter} onChange={(e) => setForm((p) => ({ ...p, gradeLetter: e.target.value }))} />
-        <GlassInput label="Points" type="number" step="0.1" value={form.gradePoints} onChange={(e) => setForm((p) => ({ ...p, gradePoints: e.target.value }))} />
-        <GlassInput label="% Multiplier" type="number" step="0.5" value={pctMultiplier} onChange={(e) => setPctMultiplier(e.target.value)} />
-        <GlassButton variant="primary" loading={saving} onClick={addGrade}>Add Grade</GlassButton>
-        <div className="sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pt-1">
-          <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <input type="checkbox" checked={form.isEstimated} onChange={(e) => setForm((p) => ({ ...p, isEstimated: e.target.checked }))} />
-            What-If / Estimated Grade (kept separate from official GPA)
-          </label>
-          {maxGpaScale === 10 && (
-            <div className="flex flex-wrap gap-1">
-              {[
-                { l: 'O', p: '10' },
-                { l: 'A+', p: '9' },
-                { l: 'A', p: '8' },
-                { l: 'B+', p: '7' },
-                { l: 'B', p: '6' },
-                { l: 'C', p: '5' },
-                { l: 'D', p: '4' },
-                { l: 'F', p: '0' },
-              ].map((g) => (
-                <button
-                  key={g.l}
-                  type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, gradeLetter: g.l, gradePoints: g.p }))}
-                  className="text-[10px] px-2 py-0.5 rounded bg-black/[0.05] hover:bg-indigo-500/15 font-semibold"
-                >
-                  {g.l} ({g.p})
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Grade Table + Quality Points Breakdown */}
-      {semGrades.length === 0 ? (
-        <EmptyState icon="📊" title="No grades recorded" description="Record subject credits and grade points to compute GPA and CGPA." />
-      ) : (
-        <div className="glass rounded-2xl p-4 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-[11px] pb-1 border-b border-black/10" style={{ color: 'var(--text-muted)' }}>
-            <span>Formula: Σ(Credits × Grade Points) ÷ ΣCredits = {semBreakdown.totalQualityPoints} ÷ {semBreakdown.totalCredits} = <b>{semBreakdown.gpa}</b></span>
-          </div>
-          {semGrades.map((g) => (
-            <div key={g._id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-black/[0.03] text-xs">
-              <div>
-                <span className="font-semibold">{g.subjectName}</span>
-                {g.isEstimated && (
-                  <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 text-[10px]">What-If / Est.</span>
-                )}
-              </div>
-              <div className="flex items-center gap-3 tabular-nums">
-                <span>{g.credits} cr</span>
-                <span className="font-bold">{g.gradeLetter || '—'} ({g.gradePoints})</span>
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  = {Math.round(g.credits * g.gradePoints * 100) / 100} pts
-                </span>
-                <button type="button" onClick={() => void deleteGrade(g._id)} className="text-red-500"><Trash2 size={12} /></button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <GpaManagerModule
+      semesters={semesters}
+      subjects={subjects}
+      grades={grades}
+      activeSemesterId={activeSemesterId}
+      onSelectSemester={onSelectSemester}
+      institutionId={institutionId}
+      maxGpaScale={maxGpaScale}
+      gradeScale={gradeScale}
+      onRefresh={onRefresh}
+    />
   )
 }
 

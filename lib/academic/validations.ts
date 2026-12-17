@@ -107,6 +107,7 @@ export const academicAssignmentSchema = z.object({
 export const academicExamSchema = z.object({
   semesterId: z.string().min(1, 'semesterId is required'),
   subjectId: z.string().optional().nullable(),
+  subjectCode: z.string().trim().max(32).optional(),
   subjectName: z.string().max(140).optional(),
   examName: z.string().min(1, 'Exam name is required').max(160),
   examType: z
@@ -125,8 +126,12 @@ export const academicExamSchema = z.object({
     ])
     .optional()
     .default('semester'),
+  examTypeLabel: z.string().max(100).optional(),
+  examCategory: z.enum(['regular', 'reappear', 'improvement', 'backlog', 'other']).optional().default('regular'),
+  examStatus: z.enum(['upcoming', 'today', 'completed', 'cancelled']).optional().default('upcoming'),
   date: ymdSchema,
   startTime: hmSchema.optional().or(z.literal('')),
+  endTime: hmSchema.optional().or(z.literal('')),
   durationMinutes: z.number().int().min(5).max(720).optional().default(120),
   location: z.string().max(160).optional(),
   mode: z.enum(['offline', 'online']).optional().default('offline'),
@@ -136,7 +141,12 @@ export const academicExamSchema = z.object({
     .optional()
     .default('not_started'),
   notes: z.string().max(2000).optional(),
+  eligibilityStatus: z.enum(['allowed', 'not_allowed', 'awaited', 'unknown']).optional().default('unknown'),
+  eligibilitySource: z.string().max(120).optional(),
+  instructionStatus: z.enum(['available', 'awaited']).optional().default('available'),
+  instructions: z.string().max(1500).optional(),
   reminderEnabled: z.boolean().optional().default(true),
+  reminderOffsetsMinutes: z.array(z.number().int().min(5).max(10080)).max(10).optional().default([1440, 60, 30]),
   advanceReminderDays: z.number().int().min(1).max(30).optional().default(3),
   dailyAvailableStudyMinutes: z.number().int().min(15).max(480).optional().default(90),
   syllabusTopics: z
@@ -183,18 +193,36 @@ export const academicExamSchema = z.object({
   syncToCalendar: z.boolean().optional().default(true),
 })
 
+export const academicGradeAssessmentsSchema = z
+  .object({
+    caObtained: z.number().min(0).max(1000).optional(),
+    caMax: z.number().min(1).max(1000).optional(),
+    attendanceObtained: z.number().min(0).max(1000).optional(),
+    attendanceMax: z.number().min(1).max(1000).optional(),
+    mteObtained: z.number().min(0).max(1000).optional(),
+    mteMax: z.number().min(1).max(1000).optional(),
+    eteObtained: z.number().min(0).max(1000).optional(),
+    eteMax: z.number().min(1).max(1000).optional(),
+    practicalEteObtained: z.number().min(0).max(1000).optional(),
+    practicalEteMax: z.number().min(1).max(1000).optional(),
+  })
+  .optional()
+
 export const academicGradeSchema = z.object({
   semesterId: z.string().min(1, 'semesterId is required'),
   subjectId: z.string().optional().nullable(),
-  subjectName: z.string().min(1, 'Subject name is required').max(140),
+  subjectName: z.string().trim().min(1, 'Subject name is required').max(140),
   credits: z.number().min(0).max(30),
-  marksObtained: z.number().min(0).optional(),
-  maxMarks: z.number().min(1).optional(),
-  gradeLetter: z.string().max(10).optional(),
-  gradePoints: z.number().min(0).max(100),
+  marksObtained: z.number().min(0).max(1000).nullable().optional(),
+  maxMarks: z.number().min(1).max(1000).optional(),
+  gradeLetter: z.string().trim().max(10).optional(),
+  gradePoints: z.number().min(0).max(100).optional(),
   isEstimated: z.boolean().optional().default(false),
   includeInGpa: z.boolean().optional().default(true),
   scaleLabel: z.string().max(40).optional(),
+  courseType: z.enum(['theory', 'theory_practical', 'practical']).optional().default('theory'),
+  assessments: academicGradeAssessmentsSchema,
+  lastMutationId: z.string().max(120).optional(),
 })
 
 export const studySessionSchema = z.object({

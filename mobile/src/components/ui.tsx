@@ -134,6 +134,7 @@ export function GlassCard({
           backgroundColor: bg,
           borderColor,
           shadowOpacity: isDark ? 0.25 : variant === 'elevated' || variant === 'floating' ? 0.09 : 0.05,
+          elevation: Platform.OS === 'android' ? (variant === 'elevated' || variant === 'floating' ? 2 : 0) : 2,
         },
         style,
       ]}
@@ -671,6 +672,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
     padding: 16,
+    overflow: 'hidden',
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 16,
