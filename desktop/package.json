@@ -1,7 +1,7 @@
 {
   "name": "lifeflow-desktop",
   "productName": "LifeFlow",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "LifeFlow — Personal Daily Dashboard (Windows Desktop Client)",
   "main": "dist/main.js",
   "author": {

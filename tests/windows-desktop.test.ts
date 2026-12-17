@@ -160,7 +160,7 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
     expect(componentSource).toContain('Your complete LifeFlow workspace, available directly on your desktop.')
     expect(componentSource).toContain('Release Notes')
     expect(loginSource).not.toContain('WindowsDownloadSection')
-    expect(downloadPageSource).toContain('WindowsDownloadSection')
+    expect(downloadPageSource).toContain('UniversalDownloadClient')
     expect(profileSource).toContain('WindowsDownloadSection')
   })
 

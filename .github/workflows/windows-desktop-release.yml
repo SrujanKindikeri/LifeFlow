@@ -36,22 +36,24 @@ jobs:
       - name: Install desktop runtime dependencies
         run: npm --prefix desktop ci
 
-      - name: Validate release semver tag matches desktop/package.json
+      - name: Validate release semver tag matches all package versions
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
-            Write-Error "Tag '$tag' must be a stable semver tag like v0.2.1 (prerelease tags are blocked)."
+            Write-Error "Tag '$tag' must be a stable semver tag like v0.4.0 (prerelease tags are blocked)."
             exit 1
           }
           $tagVer = $tag.Substring(1)
+          $rootVer = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
           $pkgVer = (Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version
-          if ($pkgVer -ne $tagVer) {
-            Write-Error "desktop/package.json version ($pkgVer) does not match tag version ($tagVer)."
+          $mobVer = (Get-Content "mobile/package.json" -Raw | ConvertFrom-Json).version
+          if ($rootVer -ne $tagVer -or $pkgVer -ne $tagVer -or $mobVer -ne $tagVer) {
+            Write-Error "Version mismatch: tag=$tagVer, root=$rootVer, desktop=$pkgVer, mobile=$mobVer"
             exit 1
           }
-          Write-Host "Verified stable release version $tagVer"
+          Write-Host "Verified stable release version $tagVer across root, desktop, and mobile"
 
       - name: Run desktop security and offline-first E2E tests
         run: npx vitest run tests/windows-desktop.test.ts tests/offline-first-e2e.test.ts
@@ -94,6 +96,11 @@ jobs:
             Write-Error "latest.yml is missing sha512 integrity hash"
             exit 1
           }
+          $sumLines = foreach ($f in $required) {
+            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path $f -Leaf)"
+          }
+          $sumLines | Set-Content -Path "dist-desktop/SHA256SUMS.txt" -Encoding utf8
           Get-ChildItem dist-desktop -File | Select-Object Name, Length
 
       - name: Upload installer artifact
@@ -117,3 +124,4 @@ jobs:
             dist-desktop/LifeFlow-Setup.exe
             dist-desktop/LifeFlow-Setup.exe.blockmap
             dist-desktop/latest.yml
+            dist-desktop/SHA256SUMS.txt
