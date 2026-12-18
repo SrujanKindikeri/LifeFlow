@@ -318,27 +318,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
 
       if (originalQuestion) {
+        const reqConvId =
+          typeof body.conversationId === 'string' && body.conversationId.trim()
+            ? body.conversationId.trim()
+            : null
+        const ownedConv = reqConvId
+          ? await findActiveOwnedConversation({ userId: auth.userId, conversationId: reqConvId })
+          : null
         const result = await runCentralLifeFlowAgent({
           userId: auth.userId,
           lifeFlowId: auth.lifeFlowId,
           question: originalQuestion,
           period,
+          conversationId: ownedConv ? String(ownedConv._id) : null,
         })
         const replyText = result.answer || result.providerError || result.configurationMessage
-        await AiChatMessage.create({
-          userId: uid,
-          lifeFlowId: auth.lifeFlowId,
-          role: 'assistant',
-          content: replyText,
-          period,
-          mode: result.mode,
-        })
+        if (result.mode !== 'provider_error') {
+          await AiChatMessage.create({
+            userId: uid,
+            lifeFlowId: auth.lifeFlowId,
+            ...(ownedConv ? { conversationId: ownedConv._id, expiresAt: ownedConv.expiresAt } : {}),
+            role: 'assistant',
+            content: replyText,
+            period,
+            mode: result.mode,
+          })
+        }
         const [context, messages] = await Promise.all([
           buildPersonalAiContext({ userId: auth.userId, period }),
-          fetchUserChatHistory(auth.userId),
+          fetchUserChatHistory(auth.userId, ownedConv ? String(ownedConv._id) : null),
         ])
         return NextResponse.json({
           userId: auth.userId,
+          ...(ownedConv
+            ? { conversationId: String(ownedConv._id), activeConversationId: String(ownedConv._id) }
+            : {}),
           context,
           providerStatus,
           messages,
@@ -446,27 +460,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
 
       if (originalQuestion) {
+        const reqConvId =
+          typeof body.conversationId === 'string' && body.conversationId.trim()
+            ? body.conversationId.trim()
+            : null
+        const ownedConv = reqConvId
+          ? await findActiveOwnedConversation({ userId: auth.userId, conversationId: reqConvId })
+          : null
         const result = await runCentralLifeFlowAgent({
           userId: auth.userId,
           lifeFlowId: auth.lifeFlowId,
           question: originalQuestion,
           period,
+          conversationId: ownedConv ? String(ownedConv._id) : null,
         })
         const replyText = result.answer || result.providerError || result.configurationMessage
-        await AiChatMessage.create({
-          userId: uid,
-          lifeFlowId: auth.lifeFlowId,
-          role: 'assistant',
-          content: replyText,
-          period,
-          mode: result.mode,
-        })
+        if (result.mode !== 'provider_error') {
+          await AiChatMessage.create({
+            userId: uid,
+            lifeFlowId: auth.lifeFlowId,
+            ...(ownedConv ? { conversationId: ownedConv._id, expiresAt: ownedConv.expiresAt } : {}),
+            role: 'assistant',
+            content: replyText,
+            period,
+            mode: result.mode,
+          })
+        }
         const [context, messages] = await Promise.all([
           buildPersonalAiContext({ userId: auth.userId, period }),
-          fetchUserChatHistory(auth.userId),
+          fetchUserChatHistory(auth.userId, ownedConv ? String(ownedConv._id) : null),
         ])
         return NextResponse.json({
           userId: auth.userId,
+          ...(ownedConv
+            ? { conversationId: String(ownedConv._id), activeConversationId: String(ownedConv._id) }
+            : {}),
           context,
           providerStatus,
           messages,
@@ -720,9 +748,34 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       lifeFlowId: auth.lifeFlowId,
       question: agentQuestion,
       period,
+      conversationId: activeConv ? String(activeConv._id) : null,
       docTickets: body.docTickets,
       folderTickets: body.folderTickets,
     })
+
+    if (result.mode === 'provider_error') {
+      const existingConvId = activeConv ? String(activeConv._id) : null
+      const [messages, conversations] = await Promise.all([
+        existingConvId ? fetchUserChatHistory(auth.userId, existingConvId) : Promise.resolve([]),
+        listActiveConversationsForUser(auth.userId),
+      ])
+      return NextResponse.json(
+        {
+          error: result.providerError || 'LifeFlow AI provider failed to respond. Please retry.',
+          userId: auth.userId,
+          conversationId: existingConvId ?? undefined,
+          activeConversationId: existingConvId,
+          conversations,
+          question,
+          context,
+          providerStatus,
+          messages,
+          ...result,
+        },
+        { status: 502 },
+      )
+    }
+
     const assistantReplyText =
       result.answer || result.providerError || result.configurationMessage
 

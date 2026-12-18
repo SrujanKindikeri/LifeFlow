@@ -97,6 +97,25 @@ function groupConversationsByDate(convs: ConversationSummary[]): Array<{
   ].filter((g) => g.items.length > 0)
 }
 
+const ACTIVE_CONV_STORAGE_KEY = 'lifeflow:ai:activeConversationId'
+
+function persistActiveConversationId(convId: string | null) {
+  if (typeof window === 'undefined') return
+  try {
+    if (convId) {
+      window.localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, convId)
+    } else {
+      window.localStorage.removeItem(ACTIVE_CONV_STORAGE_KEY)
+    }
+    const url = new URL(window.location.href)
+    if (convId) url.searchParams.set('c', convId)
+    else url.searchParams.delete('c')
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // ignore storage/history errors
+  }
+}
+
 export function AssistantClient() {
   const { error: toastError, success: toastSuccess } = useToast()
 
@@ -139,6 +158,20 @@ export function AssistantClient() {
         else if (conversationId) qs.set('conversationId', conversationId)
 
         const res = await fetch(`/api/ai-assistant?${qs.toString()}`, { cache: 'no-store' })
+        if (res.status === 404 && conversationId) {
+          persistActiveConversationId(null)
+          const fallbackRes = await fetch(`/api/ai-assistant?period=${period}`, { cache: 'no-store' })
+          if (fallbackRes.ok) {
+            const fallbackData = (await fallbackRes.json()) as AssistantApiResponse
+            if (fallbackData.providerStatus) setProviderStatus(fallbackData.providerStatus)
+            if (Array.isArray(fallbackData.conversations)) setConversations(fallbackData.conversations)
+            const nextId = fallbackData.activeConversationId ?? null
+            setActiveConversationId(nextId)
+            persistActiveConversationId(nextId)
+            if (Array.isArray(fallbackData.messages)) setMessages(fallbackData.messages)
+            return
+          }
+        }
         if (!res.ok) {
           setErrorBanner('Unable to load LifeFlow AI conversations.')
           return
@@ -146,7 +179,9 @@ export function AssistantClient() {
         const data = (await res.json()) as AssistantApiResponse
         if (data.providerStatus) setProviderStatus(data.providerStatus)
         if (Array.isArray(data.conversations)) setConversations(data.conversations)
-        setActiveConversationId(isNewChat ? null : (data.activeConversationId ?? null))
+        const resolvedId = isNewChat ? null : (data.activeConversationId ?? null)
+        setActiveConversationId(resolvedId)
+        persistActiveConversationId(resolvedId)
         if (Array.isArray(data.messages)) setMessages(data.messages)
       } catch {
         setErrorBanner('Connection error while loading LifeFlow AI.')
@@ -158,7 +193,16 @@ export function AssistantClient() {
   )
 
   useEffect(() => {
-    void loadWorkspace(null, true)
+    let savedId: string | null = null
+    if (typeof window !== 'undefined') {
+      try {
+        const fromUrl = new URLSearchParams(window.location.search).get('c')
+        savedId = fromUrl || window.localStorage.getItem(ACTIVE_CONV_STORAGE_KEY)
+      } catch {
+        savedId = null
+      }
+    }
+    void loadWorkspace(savedId, false)
   }, [loadWorkspace])
 
   useEffect(() => {
@@ -186,6 +230,7 @@ export function AssistantClient() {
   const handleNewChat = () => {
     if (asking) return
     setActiveConversationId(null)
+    persistActiveConversationId(null)
     setMessages([])
     setVaultPermissionRequest(null)
     setErrorBanner(null)
@@ -244,6 +289,7 @@ export function AssistantClient() {
       setMenuConvId(null)
       if (activeConversationId === convId) {
         setActiveConversationId(null)
+        persistActiveConversationId(null)
         setMessages([])
       }
       toastSuccess('Conversation deleted.')
@@ -309,8 +355,10 @@ export function AssistantClient() {
         toastError(msg)
         return
       }
-      if (data.activeConversationId ?? data.conversationId) {
-        setActiveConversationId(data.activeConversationId ?? data.conversationId ?? null)
+      const resolvedId = data.activeConversationId ?? data.conversationId
+      if (resolvedId) {
+        setActiveConversationId(resolvedId)
+        persistActiveConversationId(resolvedId)
       }
       if (Array.isArray(data.conversations)) setConversations(data.conversations)
       if (Array.isArray(data.messages)) setMessages(data.messages)

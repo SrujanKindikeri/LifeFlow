@@ -26,6 +26,8 @@ const KEYS = {
   THEME_OVERRIDE: 'lifeflow_theme_override',
   KEEP_SIGNED_IN: 'lifeflow_keep_signed_in',
   NOTIF_ONBOARDING_PREFIX: 'lifeflow_notif_onboarding_',
+  AI_CONV_PREFIX: 'lifeflow_ai_active_conv_',
+  MOBILE_DEVICE_ID: 'lifeflow_mobile_device_id',
 } as const
 
 // Fallback store when running in pure Node test environments without native SecureStore
@@ -205,6 +207,28 @@ export const secureStorage = {
     state: 'granted' | 'dismissed' | 'denied',
   ): Promise<void> {
     await setItem(`${KEYS.NOTIF_ONBOARDING_PREFIX}${userId}`, state)
+  },
+
+  async getActiveAiConversationId(userId: string): Promise<string | null> {
+    if (!userId) return null
+    return getItem(`${KEYS.AI_CONV_PREFIX}${userId}`)
+  },
+
+  async setActiveAiConversationId(userId: string, conversationId: string | null): Promise<void> {
+    if (!userId) return
+    if (conversationId) {
+      await setItem(`${KEYS.AI_CONV_PREFIX}${userId}`, conversationId)
+    } else {
+      await deleteItem(`${KEYS.AI_CONV_PREFIX}${userId}`)
+    }
+  },
+
+  async getOrCreateMobileDeviceId(): Promise<string> {
+    const existing = await getItem(KEYS.MOBILE_DEVICE_ID)
+    if (existing) return existing
+    const generated = `and-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    await setItem(KEYS.MOBILE_DEVICE_ID, generated)
+    return generated
   },
 
   async clearAuthCredentials(): Promise<void> {

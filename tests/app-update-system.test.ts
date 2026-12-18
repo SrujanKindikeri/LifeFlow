@@ -1,0 +1,240 @@
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { MongoMemoryServer } from 'mongodb-memory-server'
+import mongoose from 'mongoose'
+import { connectDB, closeDB } from '@/lib/db'
+import AppRelease from '@/models/AppRelease'
+import AppDeviceInstallation from '@/models/AppDeviceInstallation'
+import Notification from '@/models/Notification'
+import {
+  checkDeviceUpdate,
+  getAdminReleasesDashboard,
+  publishAppRelease,
+  recordDeviceUpdateAction,
+  rollbackAppRelease,
+  validateReleaseDownloadUrl,
+} from '@/lib/releases/updateService'
+
+describe('LifeFlow — Centralized Desktop & Android Update Notification System', () => {
+  let mongod: MongoMemoryServer | null = null
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    if (mongoose.connection.readyState === 1) {
+      await Promise.all([
+        AppRelease.deleteMany({}),
+        AppDeviceInstallation.deleteMany({}),
+        Notification.deleteMany({}),
+      ])
+    }
+  })
+
+  afterAll(async () => {
+    await closeDB().catch(() => {})
+    if (mongod) await mongod.stop().catch(() => {})
+  })
+
+  async function ensureDb() {
+    if (!mongod) mongod = await MongoMemoryServer.create()
+    vi.stubEnv('MONGODB_URI', mongod.getUri())
+    vi.stubEnv('MONGODB_DB_NAME', 'lifeflow_app_updates_test')
+    vi.stubEnv('SESSION_SECRET', 'test-session-secret-that-is-at-least-32-chars')
+    await connectDB()
+  }
+
+  it('rejects mismatched platform installer/APK URLs', () => {
+    expect(() =>
+      validateReleaseDownloadUrl('https://example.com/LifeFlow.apk', 'windows'),
+    ).toThrow(/Windows release cannot point to an Android/)
+    expect(() =>
+      validateReleaseDownloadUrl('https://example.com/LifeFlow-Setup.exe', 'android'),
+    ).toThrow(/Android release cannot point to a Windows/)
+  })
+
+  it('detects platform-isolated updates, handles Remind Me Later, new releases, multi-device, and live adoption stats', async () => {
+    await ensureDb()
+    const userId = new mongoose.Types.ObjectId().toString()
+
+    // Register 2 Windows devices & 2 Android devices before release
+    await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-2',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'android',
+      deviceId: 'and-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 6,
+    })
+
+    // Publish Windows 0.5.0 and Android 0.5.0
+    const { releases } = await publishAppRelease({
+      platforms: ['windows', 'android'],
+      version: '0.5.0',
+      buildNumber: 7,
+      title: 'LifeFlow v0.5.0',
+      releaseNotes: ['Continuous AI conversations', 'Better chat history'],
+      downloadUrls: {
+        windows: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.0/LifeFlow-Setup.exe',
+        android: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.0/LifeFlow-v0.5.0-release.apk',
+      },
+      adminId: 'admin-1',
+      adminName: 'Release Admin',
+    })
+    expect(releases).toHaveLength(2)
+
+    // 1. Windows 0.4.0 detects Windows 0.5.0 (.exe only)
+    const winCheck1 = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    expect(winCheck1.updateAvailable).toBe(true)
+    expect(winCheck1.shouldShowPopup).toBe(true)
+    expect(winCheck1.latestRelease?.downloadUrl).toContain('LifeFlow-Setup.exe')
+    expect(winCheck1.latestRelease?.downloadUrl).not.toContain('.apk')
+
+    // 2. Android 0.4.0 detects Android 0.5.0 (.apk only)
+    const andCheck1 = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'android',
+      deviceId: 'and-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 6,
+    })
+    expect(andCheck1.updateAvailable).toBe(true)
+    expect(andCheck1.shouldShowPopup).toBe(true)
+    expect(andCheck1.latestRelease?.downloadUrl).toContain('.apk')
+    expect(andCheck1.latestRelease?.downloadUrl).not.toContain('.exe')
+
+    // 3. In-app Notification records were created for offline/missed discovery
+    const notifs = await Notification.find({
+      userId: new mongoose.Types.ObjectId(userId),
+      category: 'app_update',
+    }).lean()
+    expect(notifs).toHaveLength(2)
+
+    // 4. Remind Me Later on win-dev-1 suppresses popup on win-dev-1 only
+    await recordDeviceUpdateAction({
+      userId,
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      action: 'dismiss',
+      version: '0.5.0',
+    })
+    const winCheckDismissed = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    expect(winCheckDismissed.updateAvailable).toBe(true)
+    expect(winCheckDismissed.shouldShowPopup).toBe(false)
+
+    // Manual check still opens popup
+    const winCheckManual = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+      manual: true,
+    })
+    expect(winCheckManual.shouldShowPopup).toBe(true)
+
+    // win-dev-2 (same account) still sees popup independently
+    const winDev2Check = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-2',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    expect(winDev2Check.shouldShowPopup).toBe(true)
+
+    // 5. Simulate win-dev-2 downloading and upgrading to 0.5.0
+    await recordDeviceUpdateAction({
+      userId,
+      platform: 'windows',
+      deviceId: 'win-dev-2',
+      action: 'download_started',
+      version: '0.5.0',
+    })
+    const winDev2Upgraded = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-2',
+      installedVersion: '0.5.0',
+      buildNumber: 5,
+    })
+    expect(winDev2Upgraded.updateAvailable).toBe(false)
+
+    // 6. Publishing a genuinely newer release (0.5.1) shows popup again even on win-dev-1
+    await publishAppRelease({
+      platforms: ['windows'],
+      version: '0.5.1',
+      buildNumber: 8,
+      title: 'LifeFlow v0.5.1 Hotfix',
+      releaseNotes: ['Security & stability fix'],
+      downloadUrls: {
+        windows: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.1/LifeFlow-Setup.exe',
+      },
+      mandatory: true,
+      mandatoryReason: 'Important security fix.',
+      adminId: 'admin-1',
+      adminName: 'Release Admin',
+    })
+    const winNewerCheck = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD1',
+      platform: 'windows',
+      deviceId: 'win-dev-1',
+      installedVersion: '0.4.0',
+      buildNumber: 4,
+    })
+    expect(winNewerCheck.shouldShowPopup).toBe(true)
+    expect(winNewerCheck.mandatory).toBe(true)
+
+    // 7. Live Admin adoption dashboard reflects real counts
+    const dashboard = await getAdminReleasesDashboard()
+    expect(dashboard.stats.totalInstallations).toBe(3)
+    expect(dashboard.stats.downloadsCount).toBe(1)
+    expect(dashboard.stats.completedUpdatesCount).toBe(1)
+    expect(dashboard.stats.updateCompletionRate).toBe(100)
+    expect(dashboard.adoptionTable).toEqual(
+      expect.arrayContaining([
+        { platform: 'windows', version: '0.5.0', installedDevices: 1 },
+        { platform: 'windows', version: '0.4.0', installedDevices: 1 },
+        { platform: 'android', version: '0.4.0', installedDevices: 1 },
+      ]),
+    )
+
+    // 8. Rollback deactivates release
+    const win051 = dashboard.releases.find((r) => r.platform === 'windows' && r.version === '0.5.1')
+    expect(win051).toBeTruthy()
+    const rb = await rollbackAppRelease({ releaseId: win051!._id })
+    expect(rb.rolledBack).toBe(true)
+  })
+})

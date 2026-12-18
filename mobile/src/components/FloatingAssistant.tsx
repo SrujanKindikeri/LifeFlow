@@ -45,6 +45,7 @@ export function FloatingAssistant() {
   const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
   const [messages, setMessages] = useState<AiChatMessageItem[]>([])
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -73,6 +74,7 @@ export function FloatingAssistant() {
       activeOwnerRef.current = userId
       setContext(null)
       setMessages([])
+      setActiveConversationId(null)
       setErrorMsg(null)
       setInputValue('')
       setPendingAction(null)
@@ -91,6 +93,7 @@ export function FloatingAssistant() {
         if (activeOwnerRef.current !== userId) return
         setContext(res.context)
         setProviderStatus(res.providerStatus)
+        setActiveConversationId(res.activeConversationId ?? null)
         if (Array.isArray(res.messages)) {
           setMessages(res.messages)
         }
@@ -143,11 +146,13 @@ export function FloatingAssistant() {
       const res = await aiAssistantApi.ask({
         question: text,
         period: targetPeriod,
+        conversationId: activeConversationId,
         summaryOnly: opts.summaryOnly === true,
       })
       if (activeOwnerRef.current !== userId) return
       setContext(res.context)
       setProviderStatus(res.providerStatus)
+      if (res.conversationId) setActiveConversationId(res.conversationId)
       if (Array.isArray(res.messages)) {
         setMessages(res.messages)
       }
@@ -219,8 +224,9 @@ export function FloatingAssistant() {
 
   const handleClear = async () => {
     try {
-      await aiAssistantApi.clearHistory()
+      await aiAssistantApi.clearHistory(activeConversationId ?? undefined)
       setMessages([])
+      setActiveConversationId(null)
       setErrorMsg(null)
       showToast('Conversation cleared', 'info')
     } catch {

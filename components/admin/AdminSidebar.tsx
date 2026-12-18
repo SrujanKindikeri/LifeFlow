@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, Bell, RefreshCw, Activity,
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
   UserCog, Settings, LogOut, Layers, Wallet, GraduationCap,
-  UserCircle, Terminal, UserSearch, Briefcase, KeyRound,
+  UserCircle, Terminal, UserSearch, Briefcase, KeyRound, Download,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -46,6 +46,7 @@ const NAV_GROUPS = [
       { href: '/admin/academic-verification', icon: Shield,   label: 'Academic Verification', roles: ['super_admin', 'admin', 'academic_reviewer'] },
       { href: '/admin/placement',             icon: Briefcase, label: 'Placement Management', roles: ['super_admin', 'admin', 'placement_admin'] },
       { href: '/admin/notifications', icon: Bell,           label: 'Notifications',        roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/releases',      icon: Download,       label: 'App Releases',         roles: ['super_admin', 'admin'] },
       { href: '/admin/sync',          icon: RefreshCw,    label: 'Data Sync',      roles: ['super_admin', 'admin'] },
       { href: '/admin/announcements', icon: Megaphone,    label: 'Announcements',  roles: ['super_admin', 'admin'] },
       { href: '/admin/support',       icon: HeadphonesIcon, label: 'Support',      roles: ['super_admin', 'admin', 'support'] },

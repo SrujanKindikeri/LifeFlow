@@ -5,6 +5,7 @@ import type {
   AdminOperatorItem,
   AdminRole,
   AiChatMessageItem,
+  AiConversationSummary,
   AiQueryResponse,
   AiProviderStatus,
   AssistantPeriod,
@@ -726,11 +727,22 @@ export const vaultApi = {
 // ── LifeFlow AI Assistant (Central Personal AI Agent) ─────────────────────────
 
 export const aiAssistantApi = {
-  getContext(period: AssistantPeriod = 'monthly') {
+  getContext(
+    input:
+      | AssistantPeriod
+      | { period?: AssistantPeriod; conversationId?: string | null; newChat?: boolean } = 'monthly',
+  ) {
+    const opts = typeof input === 'string' ? { period: input } : input
+    const params = new URLSearchParams()
+    params.set('period', opts.period ?? 'monthly')
+    if (opts.conversationId) params.set('conversationId', opts.conversationId)
+    if (opts.newChat) params.set('newChat', '1')
     return apiRequest<{
       userId?: string
       context: PersonalAiContext
       providerStatus: AiProviderStatus
+      conversations?: AiConversationSummary[]
+      activeConversationId?: string | null
       messages?: AiChatMessageItem[]
       pendingActions?: Array<{
         id: string
@@ -738,11 +750,13 @@ export const aiAssistantApi = {
         summary: string
         affectedPreview?: string
       }>
-    }>(`/api/ai-assistant?period=${period}`, { method: 'GET' })
+    }>(`/api/ai-assistant?${params.toString()}`, { method: 'GET' })
   },
   ask(input: {
     question?: string
     period: AssistantPeriod
+    conversationId?: string | null
+    regenerate?: boolean
     summaryOnly?: boolean
     docTickets?: Record<string, string>
     folderTickets?: Record<string, string>
@@ -757,6 +771,7 @@ export const aiAssistantApi = {
     confirmPendingActionId: string
     decision: 'confirm' | 'cancel'
     period?: AssistantPeriod
+    conversationId?: string | null
   }) {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
@@ -765,6 +780,7 @@ export const aiAssistantApi = {
         confirmPendingActionId: input.confirmPendingActionId,
         decision: input.decision,
         period: input.period ?? 'monthly',
+        conversationId: input.conversationId ?? undefined,
       },
     })
   },
@@ -776,12 +792,14 @@ export const aiAssistantApi = {
     scope: 'request' | 'conversation'
     originalQuestion?: string
     period?: AssistantPeriod
+    conversationId?: string | null
   }) {
     return apiRequest<AiQueryResponse>('/api/ai-assistant', {
       method: 'POST',
       timeoutMs: 65_000,
       body: {
         period: input.period ?? 'monthly',
+        conversationId: input.conversationId ?? undefined,
         vaultPermissionDecision: {
           decision: input.decision,
           documentIds: input.documentIds,
@@ -793,8 +811,25 @@ export const aiAssistantApi = {
       },
     })
   },
-  clearHistory() {
-    return apiRequest<{ cleared: boolean; messages: AiChatMessageItem[] }>('/api/ai-assistant', {
+  renameConversation(input: { conversationId: string; title: string }) {
+    return apiRequest<{
+      renamed: boolean
+      conversationId: string
+      title: string
+      conversations: AiConversationSummary[]
+    }>('/api/ai-assistant', {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  clearHistory(conversationId?: string) {
+    const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
+    return apiRequest<{
+      cleared: boolean
+      deletedConversationId?: string
+      conversations?: AiConversationSummary[]
+      messages: AiChatMessageItem[]
+    }>(`/api/ai-assistant${qs}`, {
       method: 'DELETE',
     })
   },
@@ -1692,5 +1727,53 @@ export const goalsApi = {
   },
   remove(id: string) {
     return apiRequest<{ message?: string }>(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+}
+
+export interface MobileAppUpdateCheckResponse {
+  platform: 'windows' | 'android'
+  deviceId: string
+  installedVersion: string
+  buildNumber: number
+  lastCheckedAt: string
+  updateAvailable: boolean
+  shouldShowPopup: boolean
+  mandatory: boolean
+  mandatoryReason: string | null
+  latestRelease: {
+    version: string
+    buildNumber: number
+    title: string
+    releaseNotes: string[]
+    releaseDate: string
+    downloadUrl: string
+    minimumSupportedVersion: string
+    mandatory: boolean
+  } | null
+}
+
+export const appUpdatesApi = {
+  check(input: {
+    platform: 'android' | 'windows'
+    installedVersion: string
+    buildNumber: number
+    deviceId: string
+    manual?: boolean
+  }) {
+    return apiRequest<MobileAppUpdateCheckResponse>('/api/app-updates/check', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  action(input: {
+    platform: 'android' | 'windows'
+    deviceId: string
+    action: 'dismiss' | 'download_started'
+    version: string
+  }) {
+    return apiRequest<{ ok: boolean }>('/api/app-updates/action', {
+      method: 'POST',
+      body: input,
+    })
   },
 }

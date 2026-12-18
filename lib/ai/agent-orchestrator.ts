@@ -1,5 +1,5 @@
 import 'server-only'
-import { isValidObjectId } from 'mongoose'
+import mongoose, { isValidObjectId } from 'mongoose'
 import AiChatMessage from '@/models/AiChatMessage'
 import AiPendingAction from '@/models/AiPendingAction'
 import { getCentralAiConfig } from '@/lib/ai/ai-config'
@@ -38,11 +38,39 @@ export interface AgentRunResult {
   executedTools: Array<{ toolName: string; ok: boolean }>
 }
 
+export function buildConversationHistoryMessages(
+  historyDesc: Array<{ role: string; content: string }>,
+  maxTotalChars = 16_000,
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const chronological = [...historyDesc].reverse()
+  const selected: Array<{ role: 'user' | 'assistant'; content: string }> = []
+  let usedChars = 0
+
+  // Walk newest-to-oldest so recent messages are never silently discarded;
+  // older messages are trimmed or omitted only when the budget is exceeded.
+  for (let i = chronological.length - 1; i >= 0; i -= 1) {
+    const m = chronological[i]
+    const role = m.role === 'assistant' ? 'assistant' : 'user'
+    const raw = (m.content ?? '').trim()
+    if (!raw) continue
+    const perMsgCap = i >= chronological.length - 6 ? 3_000 : 1_200
+    const clipped = raw.length > perMsgCap ? `${raw.slice(0, perMsgCap)}…` : raw
+    if (usedChars + clipped.length > maxTotalChars && selected.length > 0) {
+      break
+    }
+    usedChars += clipped.length
+    selected.unshift({ role, content: clipped })
+  }
+
+  return selected
+}
+
 export async function runCentralLifeFlowAgent(params: {
   userId: string
   lifeFlowId: string
   question: string
   period: AssistantPeriod
+  conversationId?: string | null
   docTickets?: Record<string, string>
   folderTickets?: Record<string, string>
 }): Promise<AgentRunResult> {
@@ -57,6 +85,12 @@ export async function runCentralLifeFlowAgent(params: {
     }
   }
 
+  const now = new Date()
+  const scopedConvId =
+    params.conversationId && isValidObjectId(params.conversationId)
+      ? new mongoose.Types.ObjectId(params.conversationId)
+      : null
+
   const [context, recentHistory, activeVaultPerms] = await Promise.all([
     buildPersonalAiContext({
       userId: params.userId,
@@ -64,11 +98,17 @@ export async function runCentralLifeFlowAgent(params: {
       docTickets: params.docTickets,
       folderTickets: params.folderTickets,
     }),
-    AiChatMessage.find({ userId: params.userId })
-      .sort({ createdAt: -1 })
-      .limit(8)
-      .select('role content')
-      .lean(),
+    scopedConvId
+      ? AiChatMessage.find({
+          userId: params.userId,
+          conversationId: scopedConvId,
+          $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }],
+        })
+          .sort({ createdAt: -1, _id: -1 })
+          .limit(30)
+          .select('role content')
+          .lean()
+      : Promise.resolve([] as Array<{ role: string; content: string }>),
     getActiveVaultAiPermissions(params.userId),
   ])
   const hasVaultPermission = activeVaultPerms.length > 0
@@ -95,10 +135,7 @@ export async function runCentralLifeFlowAgent(params: {
 
   const messages: Array<Record<string, unknown>> = [
     { role: 'system', content: systemPrompt },
-    ...[...recentHistory].reverse().map((m) => ({
-      role: m.role,
-      content: m.content.slice(0, 1500),
-    })),
+    ...buildConversationHistoryMessages(recentHistory),
     { role: 'user', content: params.question.trim() },
   ]
 

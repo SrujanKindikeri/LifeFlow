@@ -484,6 +484,14 @@ export interface PersonalAiContext {
   }
 }
 
+export interface AiConversationSummary {
+  _id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  expiresAt: string
+}
+
 export interface AiChatMessageItem {
   _id: string
   role: 'user' | 'assistant'
@@ -509,6 +517,9 @@ export interface VaultPermissionRequestItem {
 
 export interface AiQueryResponse {
   userId?: string
+  conversationId?: string
+  activeConversationId?: string | null
+  conversations?: AiConversationSummary[]
   question: string
   context: PersonalAiContext
   providerStatus: AiProviderStatus

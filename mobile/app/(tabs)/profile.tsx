@@ -30,6 +30,7 @@ export default function ProfileScreen() {
     setBiometricLockEnabled,
     refreshProfile,
     syncNow,
+    checkForAppUpdates,
     signOut,
     updateUserLocal,
     setAssistantOpen,
@@ -763,6 +764,18 @@ export default function ProfileScreen() {
             </Text>
           </View>
           <Ionicons name="document-text-outline" size={18} color={palette.textMuted} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => void checkForAppUpdates(true)}
+          style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.settingTitle, { color: palette.text }]}>Check for App Updates</Text>
+            <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
+              Verify if a newer Android APK release is available
+            </Text>
+          </View>
+          <Ionicons name="cloud-download-outline" size={18} color={palette.accent} />
         </TouchableOpacity>
       </GlassCard>
 

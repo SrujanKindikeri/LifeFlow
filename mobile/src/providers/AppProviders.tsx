@@ -26,8 +26,10 @@ import {
   setOnConsentRequiredListener,
   setOnSessionExpiredListener,
 } from '../api/client'
-import { activityApi, authApi, commandCenterApi, legalApi, notificationsApi, profileApi } from '../api/domain'
+import { activityApi, appUpdatesApi, authApi, commandCenterApi, legalApi, notificationsApi, profileApi, type MobileAppUpdateCheckResponse } from '../api/domain'
+import { AppUpdateModal } from '../components/AppUpdateModal'
 import { LegalConsentModal } from '../components/LegalConsentModal'
+import { MOBILE_APP_VERSION, MOBILE_BUILD_NUMBER } from '../config/appVersion'
 import { floatingLauncher } from '../modules/floatingLauncher'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
@@ -108,6 +110,7 @@ interface AuthSyncContextValue {
   completeAdminLogin: (adminToken: string, admin: MobileAdminUser) => Promise<void>
   refreshProfile: () => Promise<MobileUser | null>
   syncNow: () => Promise<SyncState | null>
+  checkForAppUpdates: (manual?: boolean) => Promise<void>
   signOut: (reasonMessage?: string) => Promise<void>
   updateUserLocal: (user: MobileUser) => void
 }
@@ -190,6 +193,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [notifOnboardingVisible, setNotifOnboardingVisible] = useState(false)
   const [notifOnboardingDenied, setNotifOnboardingDenied] = useState(false)
   const [notifOnboardingBusy, setNotifOnboardingBusy] = useState(false)
+  const [appUpdateInfo, setAppUpdateInfo] = useState<MobileAppUpdateCheckResponse | null>(null)
+  const [appUpdateModalVisible, setAppUpdateModalVisible] = useState(false)
+  const [mobileDeviceId, setMobileDeviceId] = useState<string | null>(null)
+  const lastUpdateCheckAtRef = useRef<number>(0)
+  const lastNotifiedUpdateVersionRef = useRef<string | null>(null)
   const [db, setDb] = useState<MobileOfflineDatabase | null>(null)
   const [syncState, setSyncState] = useState<SyncState>({
     isOnline: true,
@@ -247,6 +255,63 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       setToast((curr) => (curr?.id === id ? null : curr))
     }, 3400)
   }, [])
+
+  const checkForAppUpdates = useCallback(
+    async (manual = true) => {
+      if (status !== 'authenticated') return
+      const now = Date.now()
+      if (!manual && now - lastUpdateCheckAtRef.current < 30 * 60 * 1000) return
+      lastUpdateCheckAtRef.current = now
+      try {
+        const devId = await secureStorage.getOrCreateMobileDeviceId()
+        setMobileDeviceId(devId)
+        const res = await appUpdatesApi.check({
+          platform: 'android',
+          installedVersion: MOBILE_APP_VERSION,
+          buildNumber: MOBILE_BUILD_NUMBER,
+          deviceId: devId,
+          manual,
+        })
+        setAppUpdateInfo(res)
+        if (res.updateAvailable && res.latestRelease) {
+          if (res.shouldShowPopup) {
+            setAppUpdateModalVisible(true)
+          }
+          if (lastNotifiedUpdateVersionRef.current !== res.latestRelease.version) {
+            lastNotifiedUpdateVersionRef.current = res.latestRelease.version
+            void showLocalAndroidNotification({
+              tag: `app-update-${res.latestRelease.version}`,
+              title: `LifeFlow v${res.latestRelease.version} Available`,
+              body:
+                res.latestRelease.releaseNotes[0] ||
+                `Tap to update LifeFlow from v${res.installedVersion} to v${res.latestRelease.version}.`,
+              channelId: resolveAndroidChannelForType('general'),
+              data: { route: '/notifications' },
+            }).catch(() => undefined)
+          }
+        } else if (manual) {
+          showToast(`LifeFlow is up to date (v${MOBILE_APP_VERSION})`, 'success')
+        }
+      } catch {
+        if (manual) {
+          showToast('Unable to check for updates right now', 'warning')
+        }
+      }
+    },
+    [status, showToast],
+  )
+
+  useEffect(() => {
+    if (status === 'authenticated' && !biometricLocked && !needsLegalConsent) {
+      void checkForAppUpdates(false)
+    }
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && status === 'authenticated' && !biometricLocked && !needsLegalConsent) {
+        void checkForAppUpdates(false)
+      }
+    })
+    return () => sub.remove()
+  }, [status, biometricLocked, needsLegalConsent, checkForAppUpdates])
 
   const setThemePreference = useCallback(
     async (next: AppTheme, persistToServer = true) => {
@@ -710,6 +775,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       completeAdminLogin,
       refreshProfile,
       syncNow,
+      checkForAppUpdates,
       signOut,
       updateUserLocal: (nextUser: MobileUser) => {
         setUser(nextUser)
@@ -734,6 +800,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       completeAdminLogin,
       refreshProfile,
       syncNow,
+      checkForAppUpdates,
       signOut,
       persistUserSummary,
     ],
@@ -775,6 +842,18 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
                     }
                   }}
                   onSignOut={() => signOut()}
+                />
+
+                <AppUpdateModal
+                  visible={
+                    status === 'authenticated' &&
+                    !biometricLocked &&
+                    !needsLegalConsent &&
+                    appUpdateModalVisible
+                  }
+                  updateInfo={appUpdateInfo}
+                  deviceId={mobileDeviceId}
+                  onClose={() => setAppUpdateModalVisible(false)}
                 />
 
                 {notifOnboardingVisible &&
