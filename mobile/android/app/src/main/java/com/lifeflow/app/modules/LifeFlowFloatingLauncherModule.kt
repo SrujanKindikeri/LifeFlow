@@ -151,4 +151,15 @@ class LifeFlowFloatingLauncherModule(reactContext: ReactApplicationContext) :
     val arr = FloatingLauncherPrefs.drainOfflineQueue(reactApplicationContext)
     promise.resolve(arr.toString())
   }
+
+  @ReactMethod
+  fun requeueOfflineAction(itemJson: String, promise: Promise) {
+    try {
+      val obj = org.json.JSONObject(itemJson)
+      FloatingLauncherPrefs.enqueueOfflineAction(reactApplicationContext, obj)
+      promise.resolve(true)
+    } catch (e: Throwable) {
+      promise.resolve(false)
+    }
+  }
 }

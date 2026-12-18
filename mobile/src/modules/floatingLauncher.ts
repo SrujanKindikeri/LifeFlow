@@ -1,5 +1,5 @@
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native'
-import { apiRequest } from '../api/client'
+import { ApiHttpError, apiRequest } from '../api/client'
 import { mobileConnectionManager } from '../config/connectionManager'
 
 export interface FloatingLauncherStatus {
@@ -23,6 +23,7 @@ interface NativeFloatingModule {
   resetPosition(): Promise<boolean>
   syncApiBaseUrl(url: string | null): Promise<boolean>
   drainOfflineQueue(): Promise<string>
+  requeueOfflineAction(itemJson: string): Promise<boolean>
 }
 
 function getNative(): NativeFloatingModule | null {
@@ -91,7 +92,12 @@ export const floatingLauncher = {
     const mod = getNative()
     if (!mod) return 0
     const raw = await mod.drainOfflineQueue()
-    let items: Array<{ apiPath: string; method: string; payload: Record<string, unknown> }> = []
+    let items: Array<{
+      apiPath: string
+      method: string
+      payload: Record<string, unknown>
+      idempotencyKey?: string
+    }> = []
     try {
       items = JSON.parse(raw)
     } catch {
@@ -102,13 +108,23 @@ export const floatingLauncher = {
     let flushed = 0
     for (const item of items) {
       try {
+        const headers: Record<string, string> = {}
+        if (item.idempotencyKey) {
+          headers['X-LifeFlow-Idempotency-Key'] = item.idempotencyKey
+        }
         await apiRequest(item.apiPath, {
           method: (item.method as 'POST' | 'PATCH') || 'POST',
+          headers,
           body: item.payload,
         })
         flushed++
-      } catch {
-        // Best-effort flush
+      } catch (err) {
+        // Re-queue transient network or 5xx errors so offline Quick Actions are never dropped
+        const isPermanentClientError =
+          err instanceof ApiHttpError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429
+        if (!isPermanentClientError && typeof mod.requeueOfflineAction === 'function') {
+          await mod.requeueOfflineAction(JSON.stringify(item)).catch(() => {})
+        }
       }
     }
     return flushed

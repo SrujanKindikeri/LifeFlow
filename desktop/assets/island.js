@@ -1277,26 +1277,46 @@
           }
           <div class="compact-form">
             <button id="study-ai-btn" class="btn-accent" style="flex:1" type="button">✦ AI Study Analysis</button>
-            <button class="btn-muted" data-link="/app/academic" type="button">Open Analytics</button>
+            <button class="btn-muted" data-link="/app/academic?tab=study" type="button">Open Analytics</button>
           </div>
         `
               })()
             : state.studySubTab === 'overview'
-            ? assignments.length
-              ? assignments
-                  .slice(0, 4)
+            ? (() => {
+                const upcomingExams = exams
+                  .filter((e) => !e.completed && e.status !== 'cancelled' && (!e.examDate || String(e.examDate).slice(0, 10) >= snap.todayYmd))
+                  .sort((a, b) => String(a.examDate || '9999').localeCompare(String(b.examDate || '9999')))
+                const assignHtml = assignments
+                  .slice(0, 3)
                   .map(
                     (a) => `
             <div class="compact-row">
               <button class="check-circle" data-complete-assign="${escapeHtml(a._id)}" type="button">✓</button>
-              <div class="compact-row-main" data-link="/app/academic">
+              <div class="compact-row-main" data-link="/app/academic?tab=assignments">
                 <div class="compact-row-title">${escapeHtml(a.title)}</div>
                 <div class="compact-row-sub">${escapeHtml(a.dueDate || 'No due date')} · ${escapeHtml(a.effectiveStatus || a.status)}</div>
               </div>
             </div>`,
                   )
                   .join('')
-              : `<div class="muted-note">No pending assignments · ${exams.length} exam(s)</div>`
+                const examHtml = upcomingExams
+                  .slice(0, 3)
+                  .map(
+                    (ex) => `
+            <div class="compact-row" data-link="/app/academic?tab=exams" style="cursor:pointer">
+              <div class="compact-row-main">
+                <div class="compact-row-title">📝 ${escapeHtml(ex.subjectCode ? `${ex.subjectCode} · ` : '')}${escapeHtml(ex.subjectName || ex.title || 'Exam')}</div>
+                <div class="compact-row-sub">${escapeHtml(String(ex.examDate || '').slice(0, 10))}${ex.startTime ? ` · ${escapeHtml(ex.startTime)}` : ''}${ex.roomNumber ? ` · Room ${escapeHtml(ex.roomNumber)}` : ''}</div>
+              </div>
+              <span class="mini-stat-tag">Exam</span>
+            </div>`,
+                  )
+                  .join('')
+                if (!assignHtml && !examHtml) {
+                  return `<div class="muted-note">No pending assignments or upcoming exams</div><button class="btn-muted" data-link="/app/academic?tab=exams" type="button" style="margin-top:6px">Open Exam Prep</button>`
+                }
+                return `${assignHtml}${examHtml}`
+              })()
             : state.studySubTab === 'assign'
               ? `
             <form class="compact-form" id="sa-form">

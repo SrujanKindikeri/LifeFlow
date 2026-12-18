@@ -28,6 +28,7 @@ import {
 } from '../api/client'
 import { activityApi, authApi, commandCenterApi, legalApi, notificationsApi, profileApi } from '../api/domain'
 import { LegalConsentModal } from '../components/LegalConsentModal'
+import { floatingLauncher } from '../modules/floatingLauncher'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
   getAndroidNotificationPermissionState,
@@ -293,6 +294,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     const engine = syncEngineRef.current
     const uid = userIdRef.current
     if (!engine || !uid) return null
+    await floatingLauncher.flushOfflineQueue().catch(() => 0)
     const nextState = await engine.syncNow(uid)
     void (async () => {
       try {

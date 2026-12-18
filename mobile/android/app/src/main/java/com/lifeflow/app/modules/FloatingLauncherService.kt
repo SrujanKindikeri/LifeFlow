@@ -10,18 +10,22 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -73,9 +77,19 @@ class FloatingLauncherService : Service() {
   private var isSubmitting = false
   private var selectedPriority = "medium"
   private var selectedDuePreset = "today"
+  private var selectedTaskFilter = "pending"
   private var selectedFrequency = "daily"
   private var selectedCategory = "Food"
+  private var selectedExpenseDatePreset = "today"
   private var editingNoteId: String? = null
+  private var editingTaskId: String? = null
+  private var draftNoteTitle = ""
+  private var draftNoteContent = ""
+  private var draftTaskTitle = ""
+  private var draftHabitName = ""
+  private var draftExpenseAmt = ""
+  private var draftExpenseDesc = ""
+  private var autosaveRunnable: Runnable? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -323,7 +337,7 @@ class FloatingLauncherService : Service() {
     if (!enabledTabs.contains(activeTab)) activeTab = enabledTabs.first()
 
     val dm = screenMetrics()
-    val cardWidth = dp(312).coerceAtMost(dm.widthPixels - dp(24))
+    val cardWidth = dp(320).coerceAtMost(dm.widthPixels - dp(20))
     val params = WindowManager.LayoutParams(
       cardWidth,
       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -332,11 +346,27 @@ class FloatingLauncherService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-      y = dp(40)
-      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+      y = dp(36)
+      @Suppress("DEPRECATION")
+      softInputMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+      } else {
+        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
     }
 
-    val card = LinearLayout(this).apply {
+    val card = object : LinearLayout(this) {
+      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+          collapseMenu()
+          return true
+        }
+        return super.dispatchKeyEvent(event)
+      }
+    }.apply {
       orientation = LinearLayout.VERTICAL
       setPadding(dp(14), dp(12), dp(14), dp(14))
       background = GradientDrawable().apply {
@@ -345,19 +375,16 @@ class FloatingLauncherService : Service() {
         setStroke(dp(1), Color.parseColor("#E2E8F0"))
       }
       elevation = dp(10).toFloat()
+      isFocusable = true
       isFocusableInTouchMode = true
-      setOnKeyListener { _, keyCode, event ->
-        if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-          collapseMenu()
-          true
-        } else {
-          false
-        }
-      }
-      setOnTouchListener { _, event ->
+      setOnTouchListener { view, event ->
         if (event.action == MotionEvent.ACTION_OUTSIDE) {
-          collapseMenu()
-          true
+          if (!isSubmitting && !hasFocusedEditText(view)) {
+            collapseMenu()
+            true
+          } else {
+            false
+          }
         } else {
           false
         }
@@ -431,7 +458,7 @@ class FloatingLauncherService : Service() {
       renderActiveForm(bodyContainer, statusTv)
     }
 
-    val maxScrollHeight = (dm.heightPixels * 0.42f).toInt().coerceAtLeast(dp(200))
+    var maxScrollHeight = (dm.heightPixels * 0.48f).toInt().coerceAtLeast(dp(200))
     val scrollWrap = ScrollView(this).apply {
       isFillViewport = true
       layoutParams = LinearLayout.LayoutParams(
@@ -444,6 +471,23 @@ class FloatingLauncherService : Service() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             maxScrollHeight,
           )
+        }
+      }
+    }
+    card.viewTreeObserver.addOnGlobalLayoutListener {
+      val rect = Rect()
+      card.getWindowVisibleDisplayFrame(rect)
+      val visibleH = rect.height()
+      if (visibleH > 0) {
+        val nextMax = (visibleH - dp(140)).coerceIn(dp(140), (dm.heightPixels * 0.52f).toInt())
+        if (abs(nextMax - maxScrollHeight) > dp(12)) {
+          maxScrollHeight = nextMax
+          if (scrollWrap.height > maxScrollHeight) {
+            scrollWrap.layoutParams = LinearLayout.LayoutParams(
+              LinearLayout.LayoutParams.MATCH_PARENT,
+              maxScrollHeight,
+            )
+          }
         }
       }
     }
@@ -465,11 +509,31 @@ class FloatingLauncherService : Service() {
   }
 
   private fun collapseMenu() {
+    autosaveRunnable?.let { mainHandler.removeCallbacks(it) }
+    autosaveRunnable = null
     panelView?.let { v ->
       try { windowManager.removeView(v) } catch (_: Throwable) {}
     }
     panelView = null
     panelParams = null
+  }
+
+  private fun hasFocusedEditText(root: View): Boolean {
+    if (root is EditText && root.hasFocus()) return true
+    if (root is ViewGroup) {
+      for (i in 0 until root.childCount) {
+        if (hasFocusedEditText(root.getChildAt(i))) return true
+      }
+    }
+    return false
+  }
+
+  private fun onTextChanged(input: EditText, handler: (String) -> Unit) {
+    input.addTextChangedListener(object : TextWatcher {
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+      override fun afterTextChanged(s: Editable?) { handler(s?.toString() ?: "") }
+    })
   }
 
   private fun styledInput(hintText: String, multiline: Boolean = false, numberOnly: Boolean = false): EditText =
@@ -540,9 +604,42 @@ class FloatingLauncherService : Service() {
 
     when (activeTab) {
       "note" -> {
-        val titleInput = styledInput("Note title...")
-        val contentInput = styledInput("Write a quick note...", multiline = true)
-        val saveBtn = primaryButton(if (editingNoteId != null) "Update Note" else "Save Note") {
+        val titleInput = styledInput("Note title...").apply { setText(draftNoteTitle) }
+        val contentInput = styledInput("Write a quick note...", multiline = true).apply { setText(draftNoteContent) }
+        val listWrap = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          setPadding(0, dp(8), 0, 0)
+        }
+        lateinit var saveBtn: Button
+        fun scheduleNoteAutosave() {
+          autosaveRunnable?.let { mainHandler.removeCallbacks(it) }
+          val nid = editingNoteId ?: return
+          val t = titleInput.text.toString().trim()
+          val c = contentInput.text.toString().trim()
+          if (t.isEmpty()) return
+          val r = Runnable {
+            if (activeTab != "note" || editingNoteId != nid || isSubmitting) return@Runnable
+            val body = JSONObject().apply {
+              put("title", t)
+              put("content", if (c.isEmpty()) " " else c)
+            }
+            submitToBackend("/api/notes/$nid", "PATCH", body, statusTv, "note", quietStatus = "Autosaved ✓") {
+              loadRecentNotesList(listWrap, titleInput, contentInput, saveBtn, statusTv)
+            }
+          }
+          autosaveRunnable = r
+          mainHandler.postDelayed(r, 1500L)
+        }
+        onTextChanged(titleInput) {
+          draftNoteTitle = it
+          scheduleNoteAutosave()
+        }
+        onTextChanged(contentInput) {
+          draftNoteContent = it
+          scheduleNoteAutosave()
+        }
+        saveBtn = primaryButton(if (editingNoteId != null) "Update Note" else "Save Note") {
+          autosaveRunnable?.let { mainHandler.removeCallbacks(it) }
           val title = titleInput.text.toString().trim()
           val content = contentInput.text.toString().trim()
           if (title.isEmpty()) {
@@ -559,16 +656,23 @@ class FloatingLauncherService : Service() {
           submitToBackend(path, method, body, statusTv, "note") {
             titleInput.setText("")
             contentInput.setText("")
+            draftNoteTitle = ""
+            draftNoteContent = ""
             editingNoteId = null
+            saveBtn.text = "Save Note"
+            loadRecentNotesList(listWrap, titleInput, contentInput, saveBtn, statusTv)
           }
         }
         container.addView(titleInput)
         container.addView(contentInput)
         container.addView(saveBtn)
+        container.addView(listWrap)
+        loadRecentNotesList(listWrap, titleInput, contentInput, saveBtn, statusTv)
       }
 
       "task" -> {
-        val titleInput = styledInput("Task title...")
+        val titleInput = styledInput("Task title...").apply { setText(draftTaskTitle) }
+        onTextChanged(titleInput) { draftTaskTitle = it }
         val dateChipRow = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           layoutParams = LinearLayout.LayoutParams(
@@ -616,29 +720,75 @@ class FloatingLauncherService : Service() {
           }
         }
         renderTaskChips()
-        val saveBtn = primaryButton("Save Task") {
+        val listWrap = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          setPadding(0, dp(8), 0, 0)
+        }
+        val filterRow = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          setPadding(0, dp(8), 0, dp(4))
+        }
+        lateinit var saveBtn: Button
+        fun renderTaskFilterRow() {
+          filterRow.removeAllViews()
+          listOf("pending" to "Pending", "overdue" to "Overdue", "done" to "Done").forEach { (k, lbl) ->
+            val act = selectedTaskFilter == k
+            filterRow.addView(TextView(this).apply {
+              text = lbl
+              textSize = 11f
+              setPadding(dp(9), dp(4), dp(9), dp(4))
+              setTextColor(if (act) Color.WHITE else Color.parseColor("#475569"))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(if (act) Color.parseColor("#0F172A") else Color.parseColor("#F1F5F9"))
+              }
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { marginEnd = dp(5) }
+              setOnClickListener {
+                selectedTaskFilter = k
+                renderTaskFilterRow()
+                loadTasksList(listWrap, titleInput, saveBtn, statusTv, ::renderTaskChips)
+              }
+            })
+          }
+        }
+        renderTaskFilterRow()
+        saveBtn = primaryButton(if (editingTaskId != null) "Update Task" else "Save Task") {
           val title = titleInput.text.toString().trim()
           if (title.isEmpty()) {
             setStatus(statusTv, "Task title is required.", true)
             return@primaryButton
           }
           val due = if (selectedDuePreset == "tomorrow") todayYmd(1) else todayYmd(0)
+          val tid = editingTaskId
+          val path = if (tid != null) "/api/tasks/$tid" else "/api/tasks"
+          val method = if (tid != null) "PATCH" else "POST"
           val body = JSONObject().apply {
             put("title", title)
             put("dueDate", due)
             put("priority", selectedPriority)
           }
-          submitToBackend("/api/tasks", "POST", body, statusTv, "task") {
+          submitToBackend(path, method, body, statusTv, "task") {
             titleInput.setText("")
+            draftTaskTitle = ""
+            editingTaskId = null
+            saveBtn.text = "Save Task"
+            loadTasksList(listWrap, titleInput, saveBtn, statusTv, ::renderTaskChips)
           }
         }
         container.addView(titleInput)
         container.addView(dateChipRow)
         container.addView(saveBtn)
+        container.addView(filterRow)
+        container.addView(listWrap)
+        loadTasksList(listWrap, titleInput, saveBtn, statusTv, ::renderTaskChips)
       }
 
       "habit" -> {
-        val nameInput = styledInput("New habit name...")
+        val nameInput = styledInput("New habit name...").apply { setText(draftHabitName) }
+        onTextChanged(nameInput) { draftHabitName = it }
         val freqRow = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           layoutParams = LinearLayout.LayoutParams(
@@ -668,6 +818,10 @@ class FloatingLauncherService : Service() {
           }
         }
         renderFreq()
+        val listWrap = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          setPadding(0, dp(8), 0, 0)
+        }
         val createBtn = primaryButton("Create Habit") {
           val name = nameInput.text.toString().trim()
           if (name.isEmpty()) {
@@ -680,24 +834,28 @@ class FloatingLauncherService : Service() {
           }
           submitToBackend("/api/habits", "POST", body, statusTv, "habit") {
             nameInput.setText("")
-            loadHabitsCheckinList(container, statusTv)
+            draftHabitName = ""
+            loadHabitsCheckinList(listWrap, statusTv)
           }
         }
         container.addView(nameInput)
         container.addView(freqRow)
         container.addView(createBtn)
-        loadHabitsCheckinList(container, statusTv)
+        container.addView(listWrap)
+        loadHabitsCheckinList(listWrap, statusTv)
       }
 
       "expense" -> {
-        val amtInput = styledInput("Amount (₹)", numberOnly = true)
-        val noteInput = styledInput("Optional note...")
+        val amtInput = styledInput("Amount (₹)", numberOnly = true).apply { setText(draftExpenseAmt) }
+        onTextChanged(amtInput) { draftExpenseAmt = it }
+        val noteInput = styledInput("Optional description...").apply { setText(draftExpenseDesc) }
+        onTextChanged(noteInput) { draftExpenseDesc = it }
         val catRow = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-          ).apply { bottomMargin = dp(8) }
+          ).apply { bottomMargin = dp(6) }
         }
         fun renderCats() {
           catRow.removeAllViews()
@@ -721,89 +879,356 @@ class FloatingLauncherService : Service() {
           }
         }
         renderCats()
+        val expDateRow = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+          ).apply { bottomMargin = dp(8) }
+        }
+        fun renderExpDates() {
+          expDateRow.removeAllViews()
+          listOf("today" to "Today", "yesterday" to "Yesterday").forEach { (k, lbl) ->
+            val act = selectedExpenseDatePreset == k
+            expDateRow.addView(TextView(this).apply {
+              text = lbl
+              textSize = 11f
+              setPadding(dp(9), dp(4), dp(9), dp(4))
+              setTextColor(if (act) Color.WHITE else Color.parseColor("#334155"))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(if (act) Color.parseColor("#0EA5E9") else Color.parseColor("#F1F5F9"))
+              }
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { marginEnd = dp(6) }
+              setOnClickListener { selectedExpenseDatePreset = k; renderExpDates() }
+            })
+          }
+        }
+        renderExpDates()
+        val listWrap = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          setPadding(0, dp(8), 0, 0)
+        }
         val saveBtn = primaryButton("Save Expense") {
           val amt = amtInput.text.toString().trim().toDoubleOrNull()
           if (amt == null || amt <= 0) {
             setStatus(statusTv, "Enter a valid positive amount.", true)
             return@primaryButton
           }
+          val expDate = if (selectedExpenseDatePreset == "yesterday") todayYmd(-1) else todayYmd(0)
           val body = JSONObject().apply {
             put("amount", amt)
             put("entryType", "expense")
             put("category", selectedCategory)
-            put("date", todayYmd(0))
+            put("date", expDate)
             val desc = noteInput.text.toString().trim()
             if (desc.isNotEmpty()) put("description", desc)
           }
           submitToBackend("/api/expenses", "POST", body, statusTv, "expense") {
             amtInput.setText("")
             noteInput.setText("")
+            draftExpenseAmt = ""
+            draftExpenseDesc = ""
+            loadRecentExpensesList(listWrap)
           }
         }
         container.addView(amtInput)
         container.addView(catRow)
+        container.addView(expDateRow)
         container.addView(noteInput)
         container.addView(saveBtn)
+        container.addView(listWrap)
+        loadRecentExpensesList(listWrap)
       }
     }
   }
 
-  private fun loadHabitsCheckinList(container: LinearLayout, statusTv: TextView) {
-    val token = FloatingLauncherPrefs.getSessionToken(this) ?: return
+  private fun fetchJson(apiPath: String): JSONObject? {
+    val token = FloatingLauncherPrefs.getSessionToken(this) ?: return null
     val baseUrl = FloatingLauncherPrefs.getApiBaseUrl(this)
+    val conn = (URL("$baseUrl$apiPath").openConnection() as HttpURLConnection).apply {
+      requestMethod = "GET"
+      connectTimeout = 5000
+      readTimeout = 6000
+      setRequestProperty("Authorization", "Bearer $token")
+      setRequestProperty("Accept", "application/json")
+    }
+    if (conn.responseCode !in 200..299) return null
+    val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+    return JSONObject(raw)
+  }
+
+  private fun sectionHeader(textLabel: String): TextView =
+    TextView(this).apply {
+      text = textLabel
+      textSize = 11f
+      typeface = Typeface.DEFAULT_BOLD
+      setTextColor(Color.parseColor("#64748B"))
+      setPadding(0, dp(2), 0, dp(4))
+    }
+
+  private fun loadRecentNotesList(
+    listWrap: LinearLayout,
+    titleInput: EditText,
+    contentInput: EditText,
+    saveBtn: Button,
+    statusTv: TextView,
+  ) {
     ioExecutor.execute {
       try {
-        val conn = (URL("$baseUrl/api/habits").openConnection() as HttpURLConnection).apply {
-          requestMethod = "GET"
-          connectTimeout = 5000
-          readTimeout = 5000
-          setRequestProperty("Authorization", "Bearer $token")
-          setRequestProperty("Accept", "application/json")
-        }
-        if (conn.responseCode in 200..299) {
-          val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-          val habits = JSONObject(raw).optJSONArray("habits") ?: JSONArray()
-          mainHandler.post {
-            if (activeTab != "habit") return@post
-            val listWrap = LinearLayout(this).apply {
-              orientation = LinearLayout.VERTICAL
-              setPadding(0, dp(8), 0, 0)
-            }
-            val limit = minOf(3, habits.length())
-            for (i in 0 until limit) {
-              val h = habits.getJSONObject(i)
-              val hid = h.optString("_id")
-              val hname = h.optString("name", "Habit")
-              val row = TextView(this).apply {
-                text = "✓ Check in: $hname"
-                textSize = 12f
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                setTextColor(Color.parseColor("#1E293B"))
-                background = GradientDrawable().apply {
-                  cornerRadius = dp(10).toFloat()
-                  setColor(Color.parseColor("#F1F5F9"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                  LinearLayout.LayoutParams.MATCH_PARENT,
-                  LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(4) }
-                setOnClickListener {
-                  val logBody = JSONObject().apply {
-                    put("habitId", hid)
-                    put("completed", true)
-                    put("status", "completed")
-                    put("date", todayYmd(0))
-                  }
-                  submitToBackend("/api/habits/log", "POST", logBody, statusTv, "habitLog") {}
-                }
+        val json = fetchJson("/api/notes?limit=5") ?: return@execute
+        val notes = json.optJSONArray("notes") ?: JSONArray()
+        mainHandler.post {
+          if (activeTab != "note") return@post
+          listWrap.removeAllViews()
+          if (notes.length() == 0) {
+            listWrap.addView(sectionHeader("No recent notes"))
+            return@post
+          }
+          listWrap.addView(sectionHeader("Recent notes (tap to edit)"))
+          val limit = minOf(4, notes.length())
+          for (i in 0 until limit) {
+            val n = notes.getJSONObject(i)
+            val nid = n.optString("_id")
+            val nTitle = n.optString("title", "Untitled")
+            val nContent = n.optString("content", "")
+            listWrap.addView(TextView(this).apply {
+              text = if (n.optBoolean("pinned", false)) "📌 $nTitle" else "📝 $nTitle"
+              textSize = 12f
+              maxLines = 1
+              setPadding(dp(10), dp(7), dp(10), dp(7))
+              setTextColor(Color.parseColor("#1E293B"))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#F1F5F9"))
               }
-              listWrap.addView(row)
-            }
-            container.addView(listWrap)
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { topMargin = dp(4) }
+              setOnClickListener {
+                editingNoteId = nid
+                draftNoteTitle = nTitle
+                draftNoteContent = nContent.trim()
+                titleInput.setText(nTitle)
+                contentInput.setText(nContent.trim())
+                saveBtn.text = "Update Note"
+                setStatus(statusTv, "Editing note · autosave on", false)
+              }
+            })
           }
         }
-      } catch (_: Throwable) {
-      }
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun loadTasksList(
+    listWrap: LinearLayout,
+    titleInput: EditText,
+    saveBtn: Button,
+    statusTv: TextView,
+    renderTaskChips: () -> Unit,
+  ) {
+    ioExecutor.execute {
+      try {
+        val json = fetchJson("/api/tasks?includeCompleted=true") ?: return@execute
+        val allTasks = json.optJSONArray("tasks") ?: JSONArray()
+        val today = todayYmd(0)
+        val filtered = mutableListOf<JSONObject>()
+        for (i in 0 until allTasks.length()) {
+          val t = allTasks.getJSONObject(i)
+          val done = t.optBoolean("completed", false)
+          val due = t.optString("dueDate", "").take(10)
+          val overdue = !done && due.isNotEmpty() && due < today
+          val matches = when (selectedTaskFilter) {
+            "done" -> done
+            "overdue" -> overdue
+            else -> !done
+          }
+          if (matches) filtered.add(t)
+        }
+        mainHandler.post {
+          if (activeTab != "task") return@post
+          listWrap.removeAllViews()
+          if (filtered.isEmpty()) {
+            listWrap.addView(sectionHeader("No ${selectedTaskFilter} tasks"))
+            return@post
+          }
+          listWrap.addView(sectionHeader("${filtered.size} ${selectedTaskFilter} task(s)"))
+          for (t in filtered.take(5)) {
+            val tid = t.optString("_id")
+            val tTitle = t.optString("title", "Task")
+            val tPri = t.optString("priority", "medium")
+            val tDue = t.optString("dueDate", "").take(10)
+            val tDone = t.optBoolean("completed", false)
+            val isOverdue = !tDone && tDue.isNotEmpty() && tDue < today
+
+            val row = LinearLayout(this).apply {
+              orientation = LinearLayout.HORIZONTAL
+              gravity = Gravity.CENTER_VERTICAL
+              setPadding(dp(8), dp(6), dp(8), dp(6))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor(if (isOverdue) "#FEF2F2" else "#F1F5F9"))
+              }
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { topMargin = dp(4) }
+            }
+            val toggleBtn = TextView(this).apply {
+              text = if (tDone) "↺" else "✓"
+              textSize = 13f
+              typeface = Typeface.DEFAULT_BOLD
+              gravity = Gravity.CENTER
+              setTextColor(if (tDone) Color.parseColor("#475569") else Color.parseColor("#2563EB"))
+              setPadding(dp(6), dp(4), dp(8), dp(4))
+              setOnClickListener {
+                val body = JSONObject().apply { put("completed", !tDone) }
+                submitToBackend("/api/tasks/$tid", "PATCH", body, statusTv, "task") {
+                  loadTasksList(listWrap, titleInput, saveBtn, statusTv, renderTaskChips)
+                }
+              }
+            }
+            val textCol = LinearLayout(this).apply {
+              orientation = LinearLayout.VERTICAL
+              layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+              setOnClickListener {
+                editingTaskId = tid
+                draftTaskTitle = tTitle
+                titleInput.setText(tTitle)
+                selectedPriority = if (tPri in listOf("low", "medium", "high")) tPri else "medium"
+                selectedDuePreset = if (tDue == todayYmd(1)) "tomorrow" else "today"
+                renderTaskChips()
+                saveBtn.text = "Update Task"
+                setStatus(statusTv, "Editing task", false)
+              }
+            }
+            textCol.addView(TextView(this).apply {
+              text = tTitle
+              textSize = 12f
+              maxLines = 1
+              setTextColor(Color.parseColor("#0F172A"))
+            })
+            val subParts = mutableListOf(tPri.uppercase(Locale.US))
+            if (tDue.isNotEmpty()) subParts.add(if (isOverdue) "Overdue · $tDue" else tDue)
+            textCol.addView(TextView(this).apply {
+              text = subParts.joinToString(" · ")
+              textSize = 10.5f
+              setTextColor(Color.parseColor(if (isOverdue) "#DC2626" else "#64748B"))
+            })
+            row.addView(toggleBtn)
+            row.addView(textCol)
+            listWrap.addView(row)
+          }
+        }
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun loadHabitsCheckinList(listWrap: LinearLayout, statusTv: TextView) {
+    ioExecutor.execute {
+      try {
+        val json = fetchJson("/api/habits") ?: return@execute
+        val habits = json.optJSONArray("habits") ?: JSONArray()
+        val today = todayYmd(0)
+        mainHandler.post {
+          if (activeTab != "habit") return@post
+          listWrap.removeAllViews()
+          if (habits.length() == 0) {
+            listWrap.addView(sectionHeader("No habits yet"))
+            return@post
+          }
+          var doneCount = 0
+          for (i in 0 until habits.length()) {
+            val h = habits.getJSONObject(i)
+            if (h.optBoolean("completedToday", false)) doneCount++
+          }
+          listWrap.addView(sectionHeader("Today: $doneCount/${habits.length()} completed"))
+          val limit = minOf(5, habits.length())
+          for (i in 0 until limit) {
+            val h = habits.getJSONObject(i)
+            val hid = h.optString("_id")
+            val hname = h.optString("name", "Habit")
+            val completedToday = h.optBoolean("completedToday", false)
+            val streak = h.optInt("currentStreak", h.optInt("streak", 0))
+            val row = TextView(this).apply {
+              val mark = if (completedToday) "✓" else "○"
+              val streakLabel = if (streak > 0) " · 🔥 ${streak}d" else ""
+              text = "$mark $hname$streakLabel"
+              textSize = 12f
+              setPadding(dp(10), dp(7), dp(10), dp(7))
+              setTextColor(Color.parseColor(if (completedToday) "#166534" else "#1E293B"))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor(if (completedToday) "#DCFCE7" else "#F1F5F9"))
+              }
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { topMargin = dp(4) }
+              setOnClickListener {
+                val nextCompleted = !completedToday
+                val logBody = JSONObject().apply {
+                  put("habitId", hid)
+                  put("completed", nextCompleted)
+                  put("status", if (nextCompleted) "completed" else "pending")
+                  put("date", today)
+                }
+                submitToBackend("/api/habits/log", "POST", logBody, statusTv, "habitLog") {
+                  loadHabitsCheckinList(listWrap, statusTv)
+                }
+              }
+            }
+            listWrap.addView(row)
+          }
+        }
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun loadRecentExpensesList(listWrap: LinearLayout) {
+    ioExecutor.execute {
+      try {
+        val json = fetchJson("/api/expenses?limit=4") ?: return@execute
+        val expenses = json.optJSONArray("expenses") ?: JSONArray()
+        mainHandler.post {
+          if (activeTab != "expense") return@post
+          listWrap.removeAllViews()
+          if (expenses.length() == 0) {
+            listWrap.addView(sectionHeader("No recent expenses"))
+            return@post
+          }
+          listWrap.addView(sectionHeader("Recent expenses"))
+          val limit = minOf(3, expenses.length())
+          for (i in 0 until limit) {
+            val ex = expenses.getJSONObject(i)
+            val amt = ex.optDouble("amount", 0.0)
+            val cat = ex.optString("category", "Other")
+            val dt = ex.optString("date", "").take(10)
+            val desc = ex.optString("description", "").trim()
+            val amtStr = if (amt % 1.0 == 0.0) amt.toInt().toString() else String.format(Locale.US, "%.2f", amt)
+            listWrap.addView(TextView(this).apply {
+              text = "₹$amtStr · $cat${if (desc.isNotEmpty()) " · $desc" else ""} ($dt)"
+              textSize = 11.5f
+              maxLines = 1
+              setPadding(dp(10), dp(6), dp(10), dp(6))
+              setTextColor(Color.parseColor("#1E293B"))
+              background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#F1F5F9"))
+              }
+              layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+              ).apply { topMargin = dp(4) }
+            })
+          }
+        }
+      } catch (_: Throwable) {}
     }
   }
 
@@ -813,6 +1238,7 @@ class FloatingLauncherService : Service() {
     payload: JSONObject,
     statusTv: TextView,
     entityType: String,
+    quietStatus: String? = null,
     onSuccessUi: () -> Unit,
   ) {
     if (isSubmitting) return
@@ -822,7 +1248,7 @@ class FloatingLauncherService : Service() {
       return
     }
     isSubmitting = true
-    setStatus(statusTv, "Saving...", false)
+    if (quietStatus == null) setStatus(statusTv, "Saving...", false)
     val baseUrl = FloatingLauncherPrefs.getApiBaseUrl(this)
     val idempotencyKey = UUID.randomUUID().toString()
 
@@ -847,7 +1273,7 @@ class FloatingLauncherService : Service() {
         mainHandler.post {
           isSubmitting = false
           if (code in 200..299) {
-            setStatus(statusTv, "Saved & synced ✓", false)
+            setStatus(statusTv, quietStatus ?: "Saved & synced ✓", false)
             onSuccessUi()
           } else {
             val errMsg = try {
@@ -866,6 +1292,7 @@ class FloatingLauncherService : Service() {
             put("apiPath", apiPath)
             put("method", method)
             put("payload", payload)
+            put("idempotencyKey", idempotencyKey)
             put("createdAt", Date().time)
           },
         )
