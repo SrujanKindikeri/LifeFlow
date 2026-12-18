@@ -84,6 +84,7 @@ interface MongooseCache {
 const globalWithMongoose = global as typeof globalThis & {
   _mongooseCache?: MongooseCache
   _mongooseShutdownRegistered?: boolean
+  _mongooseListenersRegistered?: boolean
 }
 
 if (!globalWithMongoose._mongooseCache) {
@@ -140,6 +141,16 @@ if (
 
 // ─── Connection options ───────────────────────────────────────────────────────
 
+function parsePositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
+}
+
+const DEFAULT_SERVER_SELECTION_TIMEOUT_MS =
+  process.env.NODE_ENV === 'development' ? 8_000 : 12_000
+
 const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   // Don't buffer model commands while connection is establishing.
   // Fail fast so the caller sees the error immediately.
@@ -162,31 +173,65 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   // This is the correct fix for Node.js v17+ / v24 + MongoDB Atlas SRV.
   family: 4,
 
-  // Abort TCP connect attempts after 10 seconds (belt-and-suspenders on top
-  // of serverSelectionTimeoutMS).  Without this, a NAT64 or firewall that
-  // accepts the TCP SYN but never completes the handshake can hold the
-  // socket open silently for the OS default (minutes).
-  connectTimeoutMS: 10_000,
+  // Configurable timeouts with responsive defaults to prevent 40s-90s request hangs
+  connectTimeoutMS: parsePositiveIntEnv('MONGODB_CONNECT_TIMEOUT_MS', 5_000),
+  serverSelectionTimeoutMS: parsePositiveIntEnv(
+    'MONGODB_SERVER_SELECTION_TIMEOUT_MS',
+    DEFAULT_SERVER_SELECTION_TIMEOUT_MS,
+  ),
+  socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 10_000),
 
-  // Fail server selection after 30 seconds.  30 s is generous enough to
-  // survive a transient Atlas primary failover (~15 s) without making the
-  // app feel permanently broken.  The previous value of 10 s was too tight
-  // for cold-starts and Atlas failover events.
-  serverSelectionTimeoutMS: 30_000,
-
-  // Close idle sockets after 45 seconds to avoid stale connection errors
-  // on platforms that enforce TCP idle timeouts (AWS, Azure load balancers).
-  socketTimeoutMS: 45_000,
+  // Recycle idle sockets proactively before Windows/NAT/Atlas drops them silently
+  maxIdleTimeMS: 20_000,
 
   // Max connection pool size. Adjust based on Atlas tier:
   //   Free (M0):   max 500 connections total across all clients → keep low
   //   Shared (M2/M5): 500 connections
   //   Dedicated: higher limits
   maxPoolSize: 10,
-  minPoolSize: 1,
+  minPoolSize: 0,
 
   // Heartbeat to detect stale connections (default 10 000 ms)
   heartbeatFrequencyMS: 10_000,
+}
+
+export function invalidateDBCache(): void {
+  cached.conn = null
+  cached.promise = null
+  if (process.env.NODE_ENV !== 'test' && mongoose.connection.readyState !== 0) {
+    void mongoose.connection.close().catch(() => {})
+  }
+}
+
+/**
+ * Classify whether an error is caused by MongoDB connectivity / timeout / server selection
+ * rather than a validation, authentication, or application logic error.
+ */
+export function isDatabaseUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; message?: string; code?: string }
+  const name = String(e.name ?? '')
+  const msg = String(e.message ?? '')
+  if (
+    name === 'MongoServerSelectionError' ||
+    name === 'MongoNetworkTimeoutError' ||
+    name === 'MongoNetworkError' ||
+    name === 'MongoNotConnectedError' ||
+    name === 'MongooseServerSelectionError'
+  ) {
+    return true
+  }
+  return (
+    msg.includes('[MongoDB] Connection failed:') ||
+    msg.includes('timed out') ||
+    msg.includes('Server selection timed out') ||
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('ENOTFOUND') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('EBADRESP') ||
+    msg.includes('Topology is closed') ||
+    msg.includes('Client must be connected')
+  )
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -242,39 +287,42 @@ export async function connectDB(): Promise<typeof mongoose> {
     cached.promise = mongoose
       .connect(uri, { ...CONNECTION_OPTIONS, dbName })
       .then((mongooseInstance) => {
-        // Register event handlers on the default connection
+        // Register event handlers on the default connection once across HMR
         const conn = mongooseInstance.connection
+        if (!globalWithMongoose._mongooseListenersRegistered) {
+          globalWithMongoose._mongooseListenersRegistered = true
 
-        conn.on('connect', () => {
-          if (process.env.NODE_ENV === 'development') {
-            logger.info('[DB DEBUG] connected', {
-              database_name:    conn.db?.databaseName ?? '(unknown)',
-              connection_state: 'connected',
-              // Confirms the correct Atlas cluster is in use
-              host:             conn.host ?? '(unknown)',
-              port:             conn.port ?? '(unknown)',
-            })
-          }
-        })
+          conn.on('connect', () => {
+            if (process.env.NODE_ENV === 'development') {
+              logger.info('[DB DEBUG] connected', {
+                database_name:    conn.db?.databaseName ?? '(unknown)',
+                connection_state: 'connected',
+                // Confirms the correct Atlas cluster is in use
+                host:             conn.host ?? '(unknown)',
+                port:             conn.port ?? '(unknown)',
+              })
+            }
+          })
 
-        conn.on('error', (err: Error) => {
-          logger.error('[MongoDB] Connection error', { errorMessage: err.message })
-          // Clear cache so the next request triggers a fresh connection attempt
-          cached.conn    = null
-          cached.promise = null
-        })
+          conn.on('error', (err: Error) => {
+            logger.error('[MongoDB] Connection error', { errorMessage: err.message })
+            // Clear cache so the next request triggers a fresh connection attempt
+            cached.conn    = null
+            cached.promise = null
+          })
 
-        conn.on('disconnected', () => {
-          if (process.env.NODE_ENV !== 'test') {
-            logger.warn('[MongoDB] Disconnected — will reconnect on next request')
-          }
-          cached.conn    = null
-          cached.promise = null
-        })
+          conn.on('disconnected', () => {
+            if (process.env.NODE_ENV !== 'test') {
+              logger.warn('[MongoDB] Disconnected — will reconnect on next request')
+            }
+            cached.conn    = null
+            cached.promise = null
+          })
 
-        conn.on('reconnected', () => {
-          logger.info('[MongoDB] Reconnected successfully')
-        })
+          conn.on('reconnected', () => {
+            logger.info('[MongoDB] Reconnected successfully')
+          })
+        }
 
         return mongooseInstance
       })

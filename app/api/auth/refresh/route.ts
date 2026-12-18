@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { connectDB } from '@/lib/db'
+import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import User from '@/models/User'
 import {
   getSession,
@@ -132,9 +132,24 @@ export async function POST(req: NextRequest) {
 
     return res
   } catch (error) {
+    const dbUnavailable = isDatabaseUnavailableError(error)
+    if (dbUnavailable) {
+      invalidateDBCache()
+    }
     logger.error('[auth/refresh]', {
       errorMessage: error instanceof Error ? error.message : String(error),
+      category: dbUnavailable ? 'database_unavailable' : 'internal_error',
     })
+    if (dbUnavailable) {
+      return NextResponse.json(
+        {
+          error: 'Database connection is temporarily unavailable. Please try again.',
+          code: 'DATABASE_UNAVAILABLE',
+          retryable: true,
+        },
+        { status: 503 },
+      )
+    }
     return NextResponse.json(
       { error: 'Unable to refresh session' },
       { status: 500 },

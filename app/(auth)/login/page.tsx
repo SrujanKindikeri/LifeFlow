@@ -48,22 +48,29 @@ function LoginPageContent() {
     if (reason === 'logged_out' || reason === 'manual') return
 
     let cancelled = false
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8_000)
     void (async () => {
       try {
         const res = await fetch('/api/auth/refresh', {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
+          signal: controller.signal,
         })
         if (res.ok && !cancelled) {
           router.replace(safeNextPath ?? '/app/dashboard')
         }
       } catch {
-        // Not signed in or offline — stay on login page
+        // Not signed in, offline, or timed out — stay on login page
+      } finally {
+        clearTimeout(timer)
       }
     })()
     return () => {
       cancelled = true
+      clearTimeout(timer)
+      controller.abort()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -148,42 +155,56 @@ function LoginPageContent() {
   async function onSubmit(data: LoginInput) {
     if (loading) return
     setLoading(true)
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 15_000)
     try {
-      const res  = await fetch('/api/auth/login', {
-        method:  'POST',
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(data),
+        body: JSON.stringify(data),
+        signal: controller.signal,
       })
-      const json = await res.json()
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>
 
       if (!res.ok) {
-        if (json.code === 'ACCOUNT_NOT_FOUND') {
+        const errCode = typeof json.code === 'string' ? json.code : ''
+        const errMsg = typeof json.error === 'string' ? json.error : ''
+
+        if (errCode === 'ACCOUNT_NOT_FOUND') {
           error("No account found. Let's create one for you.")
           setTimeout(() => {
             router.push(`/signup?email=${encodeURIComponent(data.email)}`)
           }, 1200)
           return
         }
-        if (json.code === 'EMAIL_NOT_VERIFIED') {
+        if (errCode === 'EMAIL_NOT_VERIFIED') {
           setUnverifiedEmail(data.email.toLowerCase())
           setStep('email-not-verified')
           return
         }
-        if (json.code === 'ACCOUNT_DELETED') {
+        if (errCode === 'ACCOUNT_DELETED') {
           // Account is in the 30-day recovery window — show restore screen.
           // We store the email+password so the user can restore without re-typing.
           setRecoveryEmail(data.email.toLowerCase())
           setRecoveryPassword(data.password)
-          setDeletedAt(json.deletedAt ?? null)
-          setPermanentAt(json.scheduledPermanentDeletionAt ?? null)
+          setDeletedAt(typeof json.deletedAt === 'string' ? json.deletedAt : null)
+          setPermanentAt(
+            typeof json.scheduledPermanentDeletionAt === 'string'
+              ? json.scheduledPermanentDeletionAt
+              : null,
+          )
           setStep('account-deleted')
           return
         }
-        if (res.status === 429) {
-          error(json.error ?? 'Too many attempts. Please try again later.')
+        if (res.status === 503 || errCode === 'DATABASE_UNAVAILABLE') {
+          error(errMsg || 'Service temporarily unavailable (database connection timed out). Please try again.')
           return
         }
-        error(json.error ?? 'Invalid email or password.')
+        if (res.status === 429) {
+          error(errMsg || 'Too many attempts. Please try again later.')
+          return
+        }
+        error(errMsg || 'Invalid email or password.')
         return
       }
 
@@ -191,12 +212,14 @@ function LoginPageContent() {
       if (json.twoFactorRequired) {
         if (json.twoFactorMethod === 'email_otp') {
           // Email OTP 2FA — go to dedicated OTP screen
-          setEmailMasked(json.maskedEmail ?? '')
+          setEmailMasked(typeof json.maskedEmail === 'string' ? json.maskedEmail : '')
           setEmailOtpCode('')
           setEmailOtpError(null)
           if (json.maskedEmail) {
             const fallbackExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
-            startEmailOtpCountdown(json.otpExpiresAt ?? fallbackExpiresAt)
+            startEmailOtpCountdown(
+              typeof json.otpExpiresAt === 'string' ? json.otpExpiresAt : fallbackExpiresAt,
+            )
           }
           startEmailResendCooldown()
           setStep('2fa-email')
@@ -213,10 +236,16 @@ function LoginPageContent() {
       // be in the browser jar before the next request hits the proxy.
       // The server returns redirectTo: '/admin/dashboard' for admins, or
       // '/app/dashboard' for regular users.
-      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
-    } catch {
-      error('Something went wrong. Please try again.')
+      const nextDest = typeof json.redirectTo === 'string' ? json.redirectTo : '/app/dashboard'
+      window.location.assign(safeNextPath ?? nextDest)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        error('Login request timed out. Please check your connection and try again.')
+      } else {
+        error('Unable to reach LifeFlow right now. Please try again.')
+      }
     } finally {
+      clearTimeout(timeoutId)
       setLoading(false)
     }
   }
@@ -421,12 +450,14 @@ function LoginPageContent() {
 
   // ── Card wrapper ───────────────────────────────────────────────────────────
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0,  scale: 1     }}
-      transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-      className="w-full max-w-[400px]"
-    >
+    <div className="w-full min-h-[calc(100dvh-3rem)] flex flex-col items-center">
+      <main className="w-full flex-1 flex items-center justify-center py-4">
+        <motion.div
+          initial={{ opacity: 0, y: 16, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0,  scale: 1     }}
+          transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-[400px]"
+        >
       <div
         className="glass-floating glass-catchlight relative rounded-[28px] overflow-hidden"
         style={{ boxShadow: 'var(--glass-shadow-lg)' }}
@@ -928,8 +959,10 @@ function LoginPageContent() {
           )}
         </AnimatePresence>
       </div>
-      <LegalFooter className="mt-5" />
-    </motion.div>
+        </motion.div>
+      </main>
+      <LegalFooter className="mt-auto pt-4 pb-[env(safe-area-inset-bottom,0px)] w-full max-w-[640px]" />
+    </div>
   )
 }
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
-import { connectDB } from '@/lib/db'
+import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import {
   getSession,
   initializeAuthenticatedSession,
@@ -291,6 +291,9 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
       }
     } catch (adminErr) {
+      if (isDatabaseUnavailableError(adminErr)) {
+        throw adminErr
+      }
       logger.warn('[login] Admin check skipped', {
         errorMessage: adminErr instanceof Error ? adminErr.message : String(adminErr),
       })
@@ -449,9 +452,24 @@ export async function POST(req: NextRequest) {
     setRefreshCookie(res, refreshToken, rememberMe, authSession.expiresAt, req.headers)
     return res
   } catch (error) {
+    const dbUnavailable = isDatabaseUnavailableError(error)
+    if (dbUnavailable) {
+      invalidateDBCache()
+    }
     logger.error('[login]', {
       errorMessage: error instanceof Error ? error.message : String(error),
+      category: dbUnavailable ? 'database_unavailable' : 'internal_error',
     })
+    if (dbUnavailable) {
+      return NextResponse.json(
+        {
+          error: 'Database connection timed out or is unavailable. Please try again.',
+          code: 'DATABASE_UNAVAILABLE',
+          retryable: true,
+        },
+        { status: 503 }
+      )
+    }
     return NextResponse.json(
       { error: 'Something went wrong. Please try again.' },
       { status: 500 }
