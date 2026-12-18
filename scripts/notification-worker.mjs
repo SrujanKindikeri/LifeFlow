@@ -47,9 +47,11 @@ import { setTimeout as sleep } from 'timers/promises'
 const APP_URL                  = (process.env.APP_URL ?? 'http://app:3000').replace(/\/$/, '')
 const POLL_INTERVAL_MS         = Math.max(1000, parseInt(process.env.POLL_INTERVAL_MS ?? '5000', 10))
 const SUBSCRIPTION_INTERVAL_MS = Math.max(60_000, parseInt(process.env.SUBSCRIPTION_INTERVAL_MS ?? '600000', 10))
+const AI_CLEANUP_INTERVAL_MS   = Math.max(3_600_000, parseInt(process.env.AI_CLEANUP_INTERVAL_MS ?? '86400000', 10))
 const LOG_LEVEL                = (process.env.WORKER_LOG_LEVEL ?? 'info').toLowerCase()
 const ENDPOINT                 = `${APP_URL}/api/jobs/process-notifications-precise`
 const SUBSCRIPTIONS_ENDPOINT   = `${APP_URL}/api/jobs/process-subscriptions`
+const AI_CLEANUP_ENDPOINT      = `${APP_URL}/api/jobs/cleanup-ai-conversations`
 const HEARTBEAT_FILE           = '/tmp/lifeflow-worker-heartbeat'
 
 // Secret resolution — prefer SCHEDULER_SECRET, fall back to CRON_SECRET
@@ -213,6 +215,7 @@ async function pollOnce() {
 // ── Main ───────────────────────────────────────────────────────────────────────
 
 let lastSubscriptionRunAt = 0
+let lastAiCleanupRunAt = 0
 
 function touchHeartbeat() {
   try {
@@ -242,6 +245,26 @@ async function pollSubscriptionsIfDue() {
   }
 }
 
+async function pollAiCleanupIfDue() {
+  const now = Date.now()
+  if (now - lastAiCleanupRunAt < AI_CLEANUP_INTERVAL_MS) return
+  lastAiCleanupRunAt = now
+  try {
+    const res = await fetch(AI_CLEANUP_ENDPOINT, {
+      method:  'POST',
+      headers: {
+        'Authorization': `Bearer ${SECRET}`,
+        'Content-Type':  'application/json',
+        'User-Agent':    'lifeflow-notification-worker/1.0',
+      },
+      signal: AbortSignal.timeout(30_000),
+    })
+    log('info', 'AI 30-day conversation cleanup poll complete', { statusCode: res.status })
+  } catch (err) {
+    log('warn', 'AI conversation cleanup poll skipped/failed', { error: err.message })
+  }
+}
+
 async function main() {
   // Wait for the Next.js app to be ready before starting the poll loop
   await waitForApp()
@@ -263,6 +286,7 @@ async function main() {
   await pollOnce()
   if (consecutiveErrors === 0) touchHeartbeat()
   await pollSubscriptionsIfDue()
+  await pollAiCleanupIfDue()
 
   while (running) {
     await sleep(POLL_INTERVAL_MS)
@@ -270,6 +294,7 @@ async function main() {
     await pollOnce()
     if (consecutiveErrors === 0) touchHeartbeat()
     await pollSubscriptionsIfDue()
+    await pollAiCleanupIfDue()
   }
 
   log('info', 'Worker stopped')

@@ -1,17 +1,28 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Sparkles, Send, Wallet, BarChart2,
-  Activity, StickyNote, FolderLock, TrendingUp, AlertTriangle, RefreshCw,
-  BookOpen, Paperclip, X, GraduationCap,
+  Sparkles,
+  Send,
+  Plus,
+  Search,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  Copy,
+  Check,
+  RotateCcw,
+  PanelLeftClose,
+  PanelLeftOpen,
+  MessageSquare,
+  AlertTriangle,
+  Clock,
+  X,
 } from 'lucide-react'
-import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { AiMarkdownMessage } from './AiMarkdownMessage'
-import { LearningAssistantSection } from './LearningAssistantSection'
-import type { AssistantPeriod, PersonalAiContext } from '@/lib/ai/context'
+import type { AssistantPeriod } from '@/lib/ai/context'
 import type { AiProviderStatus } from '@/lib/ai/provider'
 
 interface VaultPermissionReq {
@@ -21,106 +32,309 @@ interface VaultPermissionReq {
   scope: 'request' | 'conversation'
 }
 
-interface QaResponse {
-  question: string
-  answer: string | null
-  providerConfigured: boolean
-  providerError?: string
-  configurationMessage: string
-  mode: 'ai_provider' | 'unconfigured' | 'provider_error'
-  context: PersonalAiContext
+interface ConversationSummary {
+  _id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  expiresAt: string
+}
+
+interface ChatMessageItem {
+  _id: string
+  role: 'user' | 'assistant'
+  content: string
+  period: AssistantPeriod
+  mode?: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
+  createdAt: string
+}
+
+interface AssistantApiResponse {
+  error?: string
+  conversationId?: string
+  activeConversationId?: string | null
+  conversations?: ConversationSummary[]
+  messages?: ChatMessageItem[]
+  providerStatus?: AiProviderStatus
   vaultPermissionRequest?: VaultPermissionReq | null
 }
 
-const SAMPLE_PROMPTS = [
-  'Summarize my spending this month.',
-  'How is my budget utilization right now?',
-  'Summarize my recent tasks, habits, and activities.',
-  'What are my key notes and accessible vault documents?',
+const EXAMPLE_PROMPTS = [
+  'Help me understand a difficult academic topic.',
+  'Summarize my upcoming assignments and deadlines.',
+  'Analyze my tasks and habits.',
+  'Help me organize my study schedule.',
+  'Summarize my recent notes.',
 ]
 
+function groupConversationsByDate(convs: ConversationSummary[]): Array<{
+  label: string
+  items: ConversationSummary[]
+}> {
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const startOfYesterday = startOfToday - 86_400_000
+  const sevenDaysAgo = startOfToday - 7 * 86_400_000
+
+  const today: ConversationSummary[] = []
+  const yesterday: ConversationSummary[] = []
+  const week: ConversationSummary[] = []
+  const older: ConversationSummary[] = []
+
+  for (const c of convs) {
+    const t = new Date(c.createdAt).getTime()
+    if (t >= startOfToday) today.push(c)
+    else if (t >= startOfYesterday) yesterday.push(c)
+    else if (t >= sevenDaysAgo) week.push(c)
+    else older.push(c)
+  }
+
+  return [
+    { label: 'Today', items: today },
+    { label: 'Yesterday', items: yesterday },
+    { label: 'Previous 7 Days', items: week },
+    { label: 'Older', items: older },
+  ].filter((g) => g.items.length > 0)
+}
+
 export function AssistantClient() {
-  const { error: toastError } = useToast()
+  const { error: toastError, success: toastSuccess } = useToast()
 
   const period: AssistantPeriod = 'monthly'
-  const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<ChatMessageItem[]>([])
+  const [loadingInitial, setLoadingInitial] = useState(true)
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+
+  const [menuConvId, setMenuConvId] = useState<string | null>(null)
+  const [renamingConvId, setRenamingConvId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null)
 
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
-  const [lastAnswer, setLastAnswer] = useState<QaResponse | null>(null)
+  const [errorBanner, setErrorBanner] = useState<string | null>(null)
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+
   const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
 
-  // ── Study Guide Mode State ─────────────────────────────────────────────────
-  const [assistantMode, setAssistantMode] = useState<'personal' | 'learning' | 'study_guide'>('personal')
-  const [studyFile, setStudyFile] = useState<File | null>(null)
-  const [studyText, setStudyText] = useState('')
-  const [studySourceLabel, setStudySourceLabel] = useState('')
-  const [studyCachedSourceText, setStudyCachedSourceText] = useState('')
-  const [studyExamDate, setStudyExamDate] = useState('')
-  const [studyQuestion, setStudyQuestion] = useState('')
-  const [studyAsking, setStudyAsking] = useState(false)
-  const [studyMessages, setStudyMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
+  const chatScrollEndRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const tempMsgIdRef = useRef(0)
 
-  const loadContext = useCallback(async (selectedPeriod: AssistantPeriod) => {
-    setLoading(true)
-    try {
-      const res = await fetch(`/api/ai-assistant?period=${selectedPeriod}`, { cache: 'no-store' })
-      if (!res.ok) {
-        toastError('Unable to load personal summary.')
-        return
+  const loadWorkspace = useCallback(
+    async (conversationId?: string | null, isNewChat = false) => {
+      setLoadingInitial(true)
+      setErrorBanner(null)
+      try {
+        const qs = new URLSearchParams({ period })
+        if (isNewChat) qs.set('newChat', '1')
+        else if (conversationId) qs.set('conversationId', conversationId)
+
+        const res = await fetch(`/api/ai-assistant?${qs.toString()}`, { cache: 'no-store' })
+        if (!res.ok) {
+          setErrorBanner('Unable to load LifeFlow AI conversations.')
+          return
+        }
+        const data = (await res.json()) as AssistantApiResponse
+        if (data.providerStatus) setProviderStatus(data.providerStatus)
+        if (Array.isArray(data.conversations)) setConversations(data.conversations)
+        setActiveConversationId(isNewChat ? null : (data.activeConversationId ?? null))
+        if (Array.isArray(data.messages)) setMessages(data.messages)
+      } catch {
+        setErrorBanner('Connection error while loading LifeFlow AI.')
+      } finally {
+        setLoadingInitial(false)
       }
-      const data = (await res.json()) as {
-        context: PersonalAiContext
-        providerStatus: AiProviderStatus
-      }
-      setContext(data.context)
-      setProviderStatus(data.providerStatus)
-    } catch {
-      toastError('Failed to connect to AI Assistant service.')
-    } finally {
-      setLoading(false)
-    }
-  }, [toastError])
+    },
+    [],
+  )
 
   useEffect(() => {
-    void loadContext(period)
-  }, [period, loadContext])
+    void loadWorkspace(null, true)
+  }, [loadWorkspace])
 
-  const handleAsk = async (promptText?: string) => {
+  useEffect(() => {
+    chatScrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages.length, asking])
+
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`
+  }, [question])
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return conversations
+    return conversations.filter((c) => c.title.toLowerCase().includes(q))
+  }, [conversations, searchQuery])
+
+  const groupedConversations = useMemo(
+    () => groupConversationsByDate(filteredConversations),
+    [filteredConversations],
+  )
+
+  const handleNewChat = () => {
+    if (asking) return
+    setActiveConversationId(null)
+    setMessages([])
+    setVaultPermissionRequest(null)
+    setErrorBanner(null)
+    setMenuConvId(null)
+    setMobileDrawerOpen(false)
+    composerRef.current?.focus()
+  }
+
+  const handleSelectConversation = async (convId: string) => {
+    if (asking || renamingConvId === convId) return
+    setMenuConvId(null)
+    setConfirmDeleteId(null)
+    setMobileDrawerOpen(false)
+    await loadWorkspace(convId, false)
+  }
+
+  const handleRenameSubmit = async (convId: string) => {
+    const trimmed = renameDraft.trim()
+    if (!trimmed) {
+      setRenamingConvId(null)
+      return
+    }
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: convId, title: trimmed }),
+      })
+      if (!res.ok) {
+        toastError('Unable to rename conversation.')
+        return
+      }
+      const data = (await res.json()) as { conversations?: ConversationSummary[] }
+      if (Array.isArray(data.conversations)) setConversations(data.conversations)
+      setRenamingConvId(null)
+      toastSuccess('Conversation renamed.')
+    } catch {
+      toastError('Failed to rename conversation.')
+    }
+  }
+
+  const handleDeleteConversation = async (convId: string) => {
+    if (deletingConvId) return
+    setDeletingConvId(convId)
+    try {
+      const res = await fetch(`/api/ai-assistant?conversationId=${encodeURIComponent(convId)}`, {
+        method: 'DELETE',
+      })
+      if (!res.ok) {
+        toastError('Unable to delete conversation.')
+        return
+      }
+      const data = (await res.json()) as { conversations?: ConversationSummary[] }
+      setConversations(Array.isArray(data.conversations) ? data.conversations : [])
+      setConfirmDeleteId(null)
+      setMenuConvId(null)
+      if (activeConversationId === convId) {
+        setActiveConversationId(null)
+        setMessages([])
+      }
+      toastSuccess('Conversation deleted.')
+    } catch {
+      toastError('Failed to delete conversation.')
+    } finally {
+      setDeletingConvId(null)
+    }
+  }
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content)
+      setCopiedMsgId(msgId)
+      setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 1800)
+    } catch {
+      toastError('Unable to copy message.')
+    }
+  }
+
+  const handleSend = async (promptText?: string, regenerate = false) => {
     const q = (promptText ?? question).trim()
-    if (!q) return
+    if (!q || asking) return
+
+    setErrorBanner(null)
+    tempMsgIdRef.current += 1
+    const optimisticId = `local-${tempMsgIdRef.current}`
+
+    if (!regenerate) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          _id: optimisticId,
+          role: 'user',
+          content: q,
+          period,
+          createdAt: '',
+        },
+      ])
+      if (!promptText) setQuestion('')
+    }
+
     setAsking(true)
     try {
       const res = await fetch('/api/ai-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q, period }),
+        body: JSON.stringify({
+          question: q,
+          period,
+          ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          ...(regenerate ? { regenerate: true } : {}),
+        }),
       })
-      const data = (await res.json()) as QaResponse & { error?: string }
+      const data = (await res.json().catch(() => ({}))) as AssistantApiResponse
       if (!res.ok) {
-        toastError(data.error || 'Assistant request blocked.')
+        if (!regenerate) {
+          setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
+          if (!promptText) setQuestion(q)
+        }
+        const msg = data.error || 'LifeFlow AI could not process that request.'
+        setErrorBanner(msg)
+        toastError(msg)
         return
       }
-      setLastAnswer(data)
-      setContext(data.context)
+      if (data.activeConversationId ?? data.conversationId) {
+        setActiveConversationId(data.activeConversationId ?? data.conversationId ?? null)
+      }
+      if (Array.isArray(data.conversations)) setConversations(data.conversations)
+      if (Array.isArray(data.messages)) setMessages(data.messages)
       if (data.vaultPermissionRequest) {
         setVaultPermissionRequest(data.vaultPermissionRequest)
         setLastVaultQuestion(q)
       } else {
         setVaultPermissionRequest(null)
       }
-      if (!promptText) setQuestion('')
     } catch {
-      toastError('Failed to query AI Assistant.')
+      if (!regenerate) {
+        setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
+        if (!promptText) setQuestion(q)
+      }
+      setErrorBanner('Network error while reaching LifeFlow AI. Please try again.')
     } finally {
       setAsking(false)
     }
   }
 
-  const handleVaultDecision = async (decision: 'allow' | 'deny', scopeOverride?: 'request' | 'conversation') => {
+  const handleVaultDecision = async (
+    decision: 'allow' | 'deny',
+    scopeOverride?: 'request' | 'conversation',
+  ) => {
     if (!vaultPermissionRequest || asking) return
     setAsking(true)
     try {
@@ -129,6 +343,7 @@ export function AssistantClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           period,
+          ...(activeConversationId ? { conversationId: activeConversationId } : {}),
           vaultPermissionDecision: {
             decision,
             documentIds: vaultPermissionRequest.documents.map((d) => d.id),
@@ -139,13 +354,13 @@ export function AssistantClient() {
           },
         }),
       })
-      const data = (await res.json()) as QaResponse & { error?: string }
+      const data = (await res.json().catch(() => ({}))) as AssistantApiResponse
       if (!res.ok) {
         toastError(data.error || 'Vault permission action failed.')
         return
       }
-      setLastAnswer({ ...data, question: lastVaultQuestion })
-      if (data.context) setContext(data.context)
+      if (Array.isArray(data.messages)) setMessages(data.messages)
+      if (Array.isArray(data.conversations)) setConversations(data.conversations)
       setVaultPermissionRequest(data.vaultPermissionRequest ?? null)
     } catch {
       toastError('Failed to process Vault permission.')
@@ -154,527 +369,454 @@ export function AssistantClient() {
     }
   }
 
-  const handleStudyAsk = async (promptText?: string) => {
-    const q = (promptText ?? studyQuestion).trim()
-    if (!q) return
-    if (!studyFile && !studyCachedSourceText.trim() && !studyText.trim()) {
-      toastError('Attach a PDF/TXT file or paste study text first.')
-      return
-    }
-    setStudyAsking(true)
-    try {
-      let res: Response
-      if (studyFile && !studyCachedSourceText) {
-        const fd = new FormData()
-        fd.append('file', studyFile)
-        fd.append('question', q)
-        if (studyExamDate) fd.append('examDate', studyExamDate)
-        fd.append('history', JSON.stringify(studyMessages.slice(-8)))
-        res = await fetch('/api/ai-assistant/study-guide', { method: 'POST', body: fd })
-      } else {
-        res = await fetch('/api/ai-assistant/study-guide', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: q,
-            sourceText: studyCachedSourceText || studyText,
-            sourceLabel: studySourceLabel || studyFile?.name || 'Pasted Study Notes',
-            examDate: studyExamDate || undefined,
-            history: studyMessages.slice(-8),
-          }),
-        })
-      }
-      const data = await res.json()
-      if (!res.ok) {
-        toastError(data.error ?? 'Failed to process study guide request.')
-        return
-      }
-      if (data.sourceText) setStudyCachedSourceText(data.sourceText)
-      if (data.sourceLabel) setStudySourceLabel(data.sourceLabel)
-      setStudyMessages((prev) => [
-        ...prev,
-        { role: 'user', content: q },
-        { role: 'assistant', content: data.answer },
-      ])
-      if (!promptText) setStudyQuestion('')
-    } catch {
-      toastError('Unable to reach LifeFlow AI Study Guide.')
-    } finally {
-      setStudyAsking(false)
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Sparkles size={22} className="text-blue-500" />
-            <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              LifeFlow AI Assistant
-            </h1>
-          </div>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
-            Centralized personal AI assistant across your LifeFlow workspace.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-xl p-0.5 border" style={{ borderColor: 'var(--border)' }}>
-            <button
-              type="button"
-              onClick={() => setAssistantMode('personal')}
-              className="px-3 py-1 rounded-lg text-xs font-semibold transition-colors"
-              style={{
-                background: assistantMode === 'personal' ? 'var(--accent)' : 'transparent',
-                color: assistantMode === 'personal' ? '#fff' : 'var(--text-secondary)',
-              }}
-            >
-              Personal AI
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssistantMode('learning')}
-              className="px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
-              style={{
-                background: assistantMode === 'learning' ? 'var(--accent)' : 'transparent',
-                color: assistantMode === 'learning' ? '#fff' : 'var(--text-secondary)',
-              }}
-            >
-              <GraduationCap size={12} /> Learning
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssistantMode('study_guide')}
-              className="px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
-              style={{
-                background: assistantMode === 'study_guide' ? 'var(--accent)' : 'transparent',
-                color: assistantMode === 'study_guide' ? '#fff' : 'var(--text-secondary)',
-              }}
-            >
-              <BookOpen size={12} /> Study Guide
-            </button>
-          </div>
-          <GlassButton variant="secondary" size="sm" icon={<RefreshCw size={14} />} onClick={() => void loadContext(period)}>
-            Refresh
-          </GlassButton>
-        </div>
+  const sidebarContent = (
+    <div className="flex flex-col h-full gap-3">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-white transition-opacity hover:opacity-95"
+          style={{ background: '#3478F6' }}
+        >
+          <Plus size={14} />
+          <span>New Chat</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSidebarCollapsed(true)
+            setMobileDrawerOpen(false)
+          }}
+          className="p-2 rounded-xl border border-[#E9EBF0] bg-white hover:bg-[#F7F8FC] text-[#858B98]"
+          title="Collapse sidebar"
+          aria-label="Collapse conversation sidebar"
+        >
+          <PanelLeftClose size={15} />
+        </button>
       </div>
 
-      {/* Provider Configuration Warning (only when unconfigured) */}
-      {providerStatus && !providerStatus.configured && (
-        <GlassCard className="p-4">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                AI Natural-Language Provider Not Configured
-              </p>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {providerStatus.configurationMessage}
-              </p>
-            </div>
-          </div>
-        </GlassCard>
-      )}
-
-      {/* Learning Assistant Mode */}
-      {assistantMode === 'learning' && <LearningAssistantSection />}
-
-      {/* Study Guide Mode */}
-      {assistantMode === 'study_guide' && (
-        <GlassCard className="p-5 space-y-4">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <h2 className="text-sm font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-                <BookOpen size={15} className="text-blue-500" /> AI Study Guide
-              </h2>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Attach a PDF/TXT or paste notes to get grounded summaries, definitions, quizzes, flashcards &amp; study plans.
-              </p>
-            </div>
-            {(studyFile || studyCachedSourceText) && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                <Paperclip size={12} />
-                <span>{studySourceLabel || studyFile?.name || 'Study Source Attached'}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStudyFile(null)
-                    setStudyText('')
-                    setStudyCachedSourceText('')
-                    setStudySourceLabel('')
-                    setStudyMessages([])
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {!studyCachedSourceText && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  Attach PDF / TXT / MD (max 10 MB)
-                </label>
-                <input
-                  type="file"
-                  accept=".pdf,.txt,.md"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null
-                    setStudyFile(f)
-                    if (f) {
-                      setStudySourceLabel(f.name)
-                      setStudyCachedSourceText('')
-                    }
-                  }}
-                  className="block w-full text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  Optional Target Exam Date
-                </label>
-                <input
-                  type="date"
-                  value={studyExamDate}
-                  onChange={(e) => setStudyExamDate(e.target.value)}
-                  className="glass-input w-full px-3 py-1.5 rounded-xl text-xs"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <textarea
-                  rows={4}
-                  value={studyText}
-                  onChange={(e) => setStudyText(e.target.value)}
-                  placeholder="Or paste lecture notes, syllabus topics, or chapter text here…"
-                  className="glass-input w-full px-3 py-2 rounded-xl text-xs"
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <input
-              value={studyQuestion}
-              onChange={(e) => setStudyQuestion(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleStudyAsk() }}
-              placeholder="Ask Study Guide (e.g. Summarize key points, create a quiz, explain concept)…"
-              className="glass-input flex-1 px-3.5 py-2.5 rounded-xl text-sm"
-            />
-            <GlassButton
-              variant="primary"
-              icon={<Send size={14} />}
-              loading={studyAsking}
-              onClick={() => void handleStudyAsk()}
-            >
-              Ask
-            </GlassButton>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {[
-              'Summarize this material with key takeaways',
-              'Explain the hardest concepts step by step',
-              'Extract key definitions and terminology',
-              'Create a revision checklist & 5 practice quiz questions',
-              'Generate flashcards (Question / Answer)',
-              'Build a realistic study plan from this material',
-            ].map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  setStudyQuestion(p)
-                  void handleStudyAsk(p)
-                }}
-                className="px-3 py-1 rounded-lg text-xs glass-subtle hover:opacity-80"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
-
-          {studyMessages.length > 0 && (
-            <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-              {studyMessages.map((m, idx) => (
-                <div
-                  key={idx}
-                  className={`rounded-xl p-3 text-sm ${
-                    m.role === 'user' ? 'bg-blue-500/10 ml-6' : 'glass-subtle'
-                  }`}
-                >
-                  <p className="text-[10.5px] font-semibold uppercase mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {m.role === 'user' ? 'You' : 'LifeFlow AI Study Guide'}
-                  </p>
-                  {m.role === 'assistant' ? (
-                    <AiMarkdownMessage content={m.content} />
-                  ) : (
-                    <p style={{ color: 'var(--text-primary)' }}>{m.content}</p>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </GlassCard>
-      )}
-
-      {/* Ask Personal Data Question */}
-      {assistantMode === 'personal' && (
-      <GlassCard className="p-5 space-y-4">
-        <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-          Ask About Your Own Data
-        </h2>
-        <div className="flex gap-2">
-          <input
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void handleAsk() }}
-            placeholder="e.g. Summarize my spending this month..."
-            className="glass-input flex-1 px-3.5 py-2.5 rounded-xl text-sm"
-          />
-          <GlassButton
-            variant="primary"
-            icon={<Send size={14} />}
-            loading={asking}
-            onClick={() => void handleAsk()}
+      <div className="relative">
+        <Search
+          size={13}
+          className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-[#858B98]"
+        />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search conversations..."
+          className="w-full pl-8 pr-7 py-1.5 rounded-xl text-xs bg-white border border-[#E9EBF0] text-[#171717] placeholder:text-[#858B98] outline-none focus:border-[#3478F6]"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2"
+            style={{ color: 'var(--text-muted)' }}
+            aria-label="Clear search"
           >
-            Ask
-          </GlassButton>
-        </div>
+            <X size={12} />
+          </button>
+        )}
+      </div>
 
-        <div className="flex flex-wrap gap-2">
-          {SAMPLE_PROMPTS.map((sample) => (
-            <button
-              key={sample}
-              onClick={() => {
-                setQuestion(sample)
-                void handleAsk(sample)
-              }}
-              className="px-3 py-1 rounded-lg text-xs glass-subtle hover:opacity-80 transition-opacity"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              {sample}
-            </button>
-          ))}
-        </div>
-
-        {lastAnswer && (
-          <div className="p-4 rounded-xl glass-subtle space-y-2 border border-blue-500/15">
-            <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-              Query: {lastAnswer.question}
-            </div>
-            {lastAnswer.mode === 'ai_provider' && lastAnswer.answer ? (
-              <AiMarkdownMessage content={lastAnswer.answer} />
-            ) : lastAnswer.mode === 'provider_error' ? (
-              <p className="text-xs text-rose-500">
-                AI provider error: {lastAnswer.providerError}. See the verified computed summaries below.
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5">
+        {loadingInitial ? (
+          <p className="text-xs px-2 py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+            Loading conversations...
+          </p>
+        ) : groupedConversations.length === 0 ? (
+          <p className="text-xs px-2 py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+            {searchQuery ? 'No matching conversations.' : 'No recent conversations yet.'}
+          </p>
+        ) : (
+          groupedConversations.map((group) => (
+            <div key={group.label} className="space-y-1">
+              <p
+                className="text-[10px] font-semibold uppercase tracking-wider px-2"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {group.label}
               </p>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-amber-600">
-                  {lastAnswer.configurationMessage}
-                </p>
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Verified account calculation ({lastAnswer.context.periodLabel}): Income{' '}
-                  <strong>{lastAnswer.context.spending.incomeTotal} {lastAnswer.context.currency}</strong>, Expenses{' '}
-                  <strong>{lastAnswer.context.spending.expenseTotal} {lastAnswer.context.currency}</strong>, Budgets at{' '}
-                  <strong>{lastAnswer.context.budgets.overallUtilizationPct}%</strong>,{' '}
-                  {lastAnswer.context.notes.activeCount} notes, {lastAnswer.context.documents.accessibleCount} accessible vault documents.
-                </p>
-              </div>
+              {group.items.map((conv) => {
+                const isActive = conv._id === activeConversationId
+                const createdLabel = new Date(conv.createdAt).toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                })
+                return (
+                  <div
+                    key={conv._id}
+                    className={`relative group flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs transition-colors ${
+                      isActive
+                        ? 'bg-[#3478F6]/10'
+                        : 'hover:bg-white/80'
+                    }`}
+                  >
+                    {renamingConvId === conv._id ? (
+                      <form
+                        className="flex-1 flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          void handleRenameSubmit(conv._id)
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={() => void handleRenameSubmit(conv._id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setRenamingConvId(null)
+                          }}
+                          className="glass-input w-full px-2 py-1 rounded-lg text-xs"
+                        />
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectConversation(conv._id)}
+                          className="flex-1 min-w-0 text-left flex items-start gap-2"
+                        >
+                          <MessageSquare
+                            size={13}
+                            className="shrink-0 mt-0.5"
+                            style={{ color: isActive ? 'var(--accent)' : 'var(--text-muted)' }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {conv.title}
+                            </p>
+                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              {createdLabel}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuConvId((cur) => (cur === conv._id ? null : conv._id))
+                            setConfirmDeleteId(null)
+                          }}
+                          className="opacity-70 md:opacity-0 md:group-hover:opacity-100 p-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
+                          aria-label={`Conversation options for ${conv.title}`}
+                        >
+                          <MoreHorizontal size={13} />
+                        </button>
+                      </>
+                    )}
+
+                    {menuConvId === conv._id && (
+                      <div
+                        className="absolute right-1 top-9 z-30 w-36 rounded-xl p-1 shadow-lg border"
+                        style={{
+                          background: 'var(--glass-panel-bg)',
+                          borderColor: 'var(--glass-panel-border)',
+                          backdropFilter: 'blur(16px)',
+                        }}
+                      >
+                        {confirmDeleteId === conv._id ? (
+                          <div className="p-1.5 space-y-1.5">
+                            <p className="text-[10.5px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                              Delete this chat?
+                            </p>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={deletingConvId === conv._id}
+                                onClick={() => void handleDeleteConversation(conv._id)}
+                                className="flex-1 px-2 py-1 rounded-lg bg-rose-500 text-white text-[10.5px] font-semibold"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded-lg text-[10.5px]"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingConvId(conv._id)
+                                setRenameDraft(conv.title)
+                                setMenuConvId(null)
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              <Pencil size={12} />
+                              <span>Rename</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(conv._id)}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10"
+                            >
+                              <Trash2 size={12} />
+                              <span>Delete</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div
+        className="pt-2.5 border-t border-[#E9EBF0] flex items-center gap-2 px-1 text-[11px] text-[#858B98]"
+      >
+        <Clock size={12} className="shrink-0" />
+        <span>Chats auto-delete 30 days after creation.</span>
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="relative h-full w-full flex min-h-0">
+      {/* Desktop Collapsible Left Sidebar — seamless on main background, no outer box */}
+      {!sidebarCollapsed && (
+        <aside className="hidden md:flex w-[264px] shrink-0 p-3 flex-col min-h-0 bg-transparent border-0 outline-none shadow-none">
+          {sidebarContent}
+        </aside>
+      )}
+
+      {/* Mobile Slide-Over Sidebar Drawer */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/25"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-[280px] max-w-[85vw] h-full p-3 flex flex-col bg-white border-0 outline-none shadow-none">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Open, Flat Main Conversation Workspace */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-0">
+        {/* Minimal Header — no enclosing box or divider */}
+        <header className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="md:hidden p-1.5 rounded-lg hover:bg-black/[0.04] text-[#858B98]"
+              aria-label="Open conversations"
+            >
+              <PanelLeftOpen size={16} />
+            </button>
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="hidden md:inline-flex p-1.5 rounded-lg hover:bg-black/[0.04] text-[#858B98]"
+                title="Expand sidebar"
+                aria-label="Expand conversation sidebar"
+              >
+                <PanelLeftOpen size={16} />
+              </button>
             )}
-            {vaultPermissionRequest && (
-              <div className="mt-3 p-3 rounded-xl border border-indigo-500/35 bg-indigo-500/[0.08] space-y-2 text-xs">
-                <div className="font-semibold text-indigo-700 dark:text-indigo-300">
-                  Document Vault Permission Required ({vaultPermissionRequest.operation})
-                </div>
-                <p style={{ color: 'var(--text-secondary)' }}>{vaultPermissionRequest.purpose}</p>
-                <ul className="list-disc pl-4 text-[11px]">
-                  {vaultPermissionRequest.documents.map((doc) => (
-                    <li key={doc.id}>
-                      {doc.title}.{doc.extension}
-                    </li>
-                  ))}
-                </ul>
-                <div className="flex gap-2 pt-1">
-                  <GlassButton size="sm" variant="primary" onClick={() => void handleVaultDecision('allow', 'request')}>
-                    Allow
-                  </GlassButton>
-                  <GlassButton size="sm" variant="secondary" onClick={() => void handleVaultDecision('allow', 'conversation')}>
-                    Allow for Conversation
-                  </GlassButton>
-                  <GlassButton size="sm" variant="danger" onClick={() => void handleVaultDecision('deny')}>
-                    Deny
-                  </GlassButton>
-                </div>
-              </div>
-            )}
+            <Sparkles size={17} className="text-[#3478F6] shrink-0" />
+            <h1 className="text-sm sm:text-base font-semibold tracking-tight truncate text-[#171717]">
+              LifeFlow AI
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#3478F6] hover:bg-[#3478F6]/10"
+          >
+            <Plus size={13} />
+            <span>New Chat</span>
+          </button>
+        </header>
+
+        {/* Provider Unconfigured Notice */}
+        {providerStatus && !providerStatus.configured && (
+          <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 pt-3">
+            <div className="px-3.5 py-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.08] flex items-center gap-2 text-xs">
+              <AlertTriangle size={14} className="text-amber-500 shrink-0" />
+              <span className="text-[#171717]">{providerStatus.configurationMessage}</span>
+            </div>
           </div>
         )}
-      </GlassCard>
-      )}
 
-      {/* Personal Data Intelligence Cards */}
-      {loading || !context ? (
-        <GlassCard className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-          Analyzing your authorized LifeFlow records...
-        </GlassCard>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Spending */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-blue-500">
-                <Wallet size={15} /> Spending Summary
+        {/* Messages Scroll Region */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6" aria-live="polite">
+          {messages.length === 0 ? (
+            <div className="max-w-2xl mx-auto w-full pt-8 sm:pt-16 pb-6 flex flex-col items-center text-center space-y-5">
+              <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-[#3478F6]/10 text-[#3478F6]">
+                <Sparkles size={20} />
               </div>
-              <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                {context.spending.expenseTotal.toFixed(2)} {context.currency}
+              <div className="space-y-1.5">
+                <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#171717]">
+                  LifeFlow AI
+                </h2>
+                <p className="text-sm max-w-md mx-auto leading-relaxed text-[#858B98]">
+                  Your personal assistant for learning, planning, productivity, and everyday decisions.
+                </p>
               </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Income: {context.spending.incomeTotal.toFixed(2)} {context.currency} • Net:{' '}
-                {context.spending.netSavings.toFixed(2)} {context.currency}
-              </p>
-              <div className="space-y-1 pt-1 text-xs">
-                {context.spending.topCategories.length === 0 ? (
-                  <span style={{ color: 'var(--text-muted)' }}>No expenses in this period.</span>
-                ) : (
-                  context.spending.topCategories.slice(0, 4).map((c) => (
-                    <div key={c.category} className="flex justify-between">
-                      <span className="capitalize">{c.category}</span>
-                      <span>{c.amount.toFixed(2)} ({c.sharePct}%)</span>
-                    </div>
-                  ))
-                )}
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                {EXAMPLE_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => void handleSend(prompt)}
+                    className="px-3.5 py-1.5 rounded-full text-xs bg-white border border-[#E9EBF0] text-[#171717] hover:border-[#3478F6]/40 transition-colors text-left"
+                  >
+                    {prompt}
+                  </button>
+                ))}
               </div>
-            </GlassCard>
+            </div>
+          ) : (
+            <div className="max-w-3xl mx-auto w-full pt-3 pb-6 space-y-6">
+              {messages.map((m, idx) => {
+                const isLastAssistant = m.role === 'assistant' && idx === messages.length - 1
+                const lastUserBefore = isLastAssistant
+                  ? [...messages].slice(0, idx).reverse().find((u) => u.role === 'user')
+                  : undefined
+                return (
+                  <div
+                    key={m._id}
+                    className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    {m.role === 'user' ? (
+                      <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-blue-600 text-white">
+                        <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
+                      </div>
+                    ) : (
+                      <div className="w-full space-y-2 text-sm">
+                        <AiMarkdownMessage content={m.content} />
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(m._id, m.content)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {copiedMsgId === m._id ? <Check size={12} /> : <Copy size={12} />}
+                            <span>{copiedMsgId === m._id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          {isLastAssistant && lastUserBefore && (
+                            <button
+                              type="button"
+                              disabled={asking}
+                              onClick={() => void handleSend(lastUserBefore.content, true)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] disabled:opacity-40"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <RotateCcw size={12} />
+                              <span>Regenerate</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
 
-            {/* Budgets */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-500">
-                <BarChart2 size={15} /> Budget Utilization ({context.budgets.month})
-              </div>
-              <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                {context.budgets.overallUtilizationPct}% used
-              </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {context.budgets.totalSpent.toFixed(2)} / {context.budgets.totalBudgeted.toFixed(2)} {context.currency}
-              </p>
-              <div className="space-y-1 pt-1 text-xs">
-                {context.budgets.items.length === 0 ? (
-                  <span style={{ color: 'var(--text-muted)' }}>No active budgets set this month.</span>
-                ) : (
-                  context.budgets.items.slice(0, 4).map((b) => (
-                    <div key={b.category} className="flex justify-between">
-                      <span className="capitalize">{b.category}</span>
-                      <span className={b.overBudget ? 'text-rose-500 font-semibold' : ''}>
-                        {b.utilizationPct}%
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </GlassCard>
-
-            {/* Activity & Tasks */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-violet-500">
-                <Activity size={15} /> Activity, Tasks & Habits
-              </div>
-              <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                {context.activities.totalInPeriod} activities
-              </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Tasks: {context.tasksAndHabits.pendingTasks} open ({context.tasksAndHabits.overdueTasks} overdue),{' '}
-                {context.tasksAndHabits.completedInPeriod} completed
-              </p>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Habits: {context.tasksAndHabits.habitCheckinsInPeriod} check-ins across{' '}
-                {context.tasksAndHabits.activeHabits} habits
-              </p>
-            </GlassCard>
-
-            {/* Notes Summary */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-500">
-                <StickyNote size={15} /> Notes Summary
-              </div>
-              <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                {context.notes.activeCount} notes ({context.notes.pinnedCount} pinned)
-              </div>
-              {context.notes.topTags.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {context.notes.topTags.map((t) => (
-                    <span key={t} className="px-2 py-0.5 rounded text-[10px] glass-subtle">#{t}</span>
-                  ))}
+              {asking && (
+                <div className="text-xs py-1" style={{ color: 'var(--text-muted)' }}>
+                  LifeFlow AI is thinking…
                 </div>
               )}
-              <div className="space-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                {context.notes.recentNotes.slice(0, 3).map((n, i) => (
-                  <p key={`${n.title}-${i}`} className="truncate">• {n.title}</p>
-                ))}
-              </div>
-            </GlassCard>
+              <div ref={chatScrollEndRef} />
+            </div>
+          )}
+        </div>
 
-            {/* Authorized Vault Documents */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-cyan-500">
-                <FolderLock size={15} /> Document Vault Summary
+        {/* Vault Permission Prompt */}
+        {vaultPermissionRequest && (
+          <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 mb-2 shrink-0">
+            <div className="p-3 rounded-xl border border-indigo-500/35 bg-indigo-500/[0.08] space-y-2 text-xs">
+              <div className="font-semibold text-indigo-700 dark:text-indigo-300">
+                Document Vault Permission Required ({vaultPermissionRequest.operation})
               </div>
-              <div className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                {context.documents.accessibleCount} accessible / {context.documents.totalCount} total
-              </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {context.documents.lockedExcludedCount > 0
-                  ? `${context.documents.lockedExcludedCount} PIN-locked document(s) excluded for privacy.`
-                  : 'All vault documents unlocked for summary.'}
-              </p>
-              <div className="space-y-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                {context.documents.items.slice(0, 3).map((d, i) => (
-                  <p key={`${d.title}-${i}`} className="truncate">• {d.title} (.{d.extension})</p>
+              <p style={{ color: 'var(--text-secondary)' }}>{vaultPermissionRequest.purpose}</p>
+              <ul className="list-disc pl-4 text-[11px]">
+                {vaultPermissionRequest.documents.map((doc) => (
+                  <li key={doc.id}>
+                    {doc.title}.{doc.extension}
+                  </li>
                 ))}
-              </div>
-            </GlassCard>
-
-            {/* Trends & Observations */}
-            <GlassCard className="p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-pink-500">
-                <TrendingUp size={15} /> Personal Trends & Observations
-              </div>
-              <ul className="space-y-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {context.trends.length === 0 ? (
-                  <li style={{ color: 'var(--text-muted)' }}>Add more transactions or tasks to reveal trends.</li>
-                ) : (
-                  context.trends.map((item, idx) => (
-                    <li key={idx}>• {item}</li>
-                  ))
-                )}
               </ul>
-            </GlassCard>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <GlassButton size="sm" variant="primary" onClick={() => void handleVaultDecision('allow', 'request')}>
+                  Allow
+                </GlassButton>
+                <GlassButton size="sm" variant="secondary" onClick={() => void handleVaultDecision('allow', 'conversation')}>
+                  Allow for Conversation
+                </GlassButton>
+                <GlassButton size="sm" variant="danger" onClick={() => void handleVaultDecision('deny')}>
+                  Deny
+                </GlassButton>
+              </div>
+            </div>
           </div>
+        )}
 
-          {/* Data Transparency Footer */}
-          <GlassCard className="p-4">
-            <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
-              Data Period & Sources Used ({context.startDate} to {context.endDate})
+        {/* Error Banner */}
+        {errorBanner && (
+          <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 mb-2 shrink-0">
+            <div className="px-3.5 py-2 rounded-xl border border-rose-500/25 bg-rose-500/10 flex items-center justify-between gap-2 text-xs text-rose-600 dark:text-rose-400">
+              <span>{errorBanner}</span>
+              <button type="button" onClick={() => setErrorBanner(null)} aria-label="Dismiss error">
+                <X size={13} />
+              </button>
             </div>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {context.dataTransparency.sourcesUsed.map((s) => (
-                <span key={s.source} className="px-2.5 py-1 rounded-lg text-[11px] glass-subtle">
-                  {s.source}: {s.recordCount}
-                </span>
-              ))}
-            </div>
-            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {context.dataTransparency.note}
-            </p>
-          </GlassCard>
-        </>
-      )}
+          </div>
+        )}
+
+        {/* Simple Bottom Message Composer */}
+        <div className="px-4 sm:px-6 pb-3 pt-2 shrink-0">
+          <div
+            className="max-w-3xl mx-auto w-full rounded-2xl border border-[#E9EBF0] bg-white px-3 py-2 flex items-end gap-2"
+          >
+            <textarea
+              ref={composerRef}
+              rows={1}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void handleSend()
+                }
+              }}
+              placeholder="Message LifeFlow AI…"
+              className="flex-1 bg-transparent border-0 outline-none px-1.5 py-1.5 text-sm resize-none min-h-[38px] max-h-[220px] leading-relaxed text-[#171717] placeholder:text-[#858B98]"
+            />
+            <button
+              type="button"
+              disabled={asking || !question.trim()}
+              onClick={() => void handleSend()}
+              aria-label="Send message"
+              className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-white transition-opacity disabled:opacity-40"
+              style={{ background: '#3478F6' }}
+            >
+              <Send size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

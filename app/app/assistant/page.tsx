@@ -16,7 +16,7 @@ export default async function AssistantPage() {
   }
 
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-6xl mx-auto">
+    <div className="w-full h-[calc(100dvh-7.5rem)] lg:h-[calc(100dvh-3.5rem)]">
       <Suspense>
         <AssistantClient />
       </Suspense>

@@ -49,6 +49,7 @@ export function FloatingAssistant() {
   const [authKnownLoggedOut, setAuthKnownLoggedOut] = useState(false)
   const [context, setContext] = useState<PersonalAiContext | null>(null)
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus | null>(null)
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessageItem[]>([])
 
   const [loading, setLoading] = useState(false)
@@ -109,16 +110,19 @@ export function FloatingAssistant() {
         userId: string
         context: PersonalAiContext
         providerStatus: AiProviderStatus
+        activeConversationId?: string | null
         messages?: ChatMessageItem[]
         pendingActions?: Array<{ id: string; toolName: string; summary: string; affectedPreview: string[] }>
       }
       setAuthKnownLoggedOut(false)
       if (expectedUserId && data.userId !== expectedUserId) {
         setMessages([])
+        setActiveConversationId(null)
       }
       setCurrentUserId(data.userId)
       setContext(data.context)
       setProviderStatus(data.providerStatus)
+      setActiveConversationId(data.activeConversationId ?? null)
       setMessages(Array.isArray(data.messages) ? data.messages : [])
       setPendingAction(data.pendingActions?.[0] ?? null)
     } catch {
@@ -207,11 +211,14 @@ export function FloatingAssistant() {
           question: text,
           period: targetPeriod,
           summaryOnly: opts.summaryOnly === true,
+          ...(activeConversationId ? { conversationId: activeConversationId } : {}),
         }),
       })
       const data = (await res.json()) as {
         error?: string
         userId?: string
+        conversationId?: string
+        activeConversationId?: string
         context?: PersonalAiContext
         providerStatus?: AiProviderStatus
         messages?: ChatMessageItem[]
@@ -237,6 +244,9 @@ export function FloatingAssistant() {
       }
 
       if (data.userId) setCurrentUserId(data.userId)
+      if (data.activeConversationId ?? data.conversationId) {
+        setActiveConversationId(data.activeConversationId ?? data.conversationId ?? null)
+      }
       if (data.context) setContext(data.context)
       if (data.providerStatus) setProviderStatus(data.providerStatus)
       if (Array.isArray(data.messages)) setMessages(data.messages)
@@ -421,8 +431,12 @@ export function FloatingAssistant() {
 
   const handleClearHistory = async () => {
     try {
-      const res = await fetch('/api/ai-assistant', { method: 'DELETE' })
+      const url = activeConversationId
+        ? `/api/ai-assistant?conversationId=${encodeURIComponent(activeConversationId)}`
+        : '/api/ai-assistant'
+      const res = await fetch(url, { method: 'DELETE' })
       if (res.ok) {
+        setActiveConversationId(null)
         setMessages([])
         setErrorText(null)
       }
@@ -433,7 +447,7 @@ export function FloatingAssistant() {
 
   const firstName = context?.userFirstName || 'there'
 
-  if (!pathname?.startsWith('/app') || authKnownLoggedOut) {
+  if (!pathname?.startsWith('/app') || pathname === '/app/assistant' || authKnownLoggedOut) {
     return null
   }
 

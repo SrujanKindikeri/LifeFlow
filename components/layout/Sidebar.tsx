@@ -8,7 +8,7 @@ import {
   Flame, Wallet, BarChart3, Bell, User, LogOut,
   FolderOpen, CreditCard,
   PiggyBank, Users, Calendar, TrendingUp, Activity,
-  BarChart2, BookOpen, Mail, ShieldCheck, GraduationCap,
+  BarChart2, BookOpen, Mail, ShieldCheck, GraduationCap, Sparkles,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
@@ -93,6 +93,7 @@ const navGroups = [
     label: 'Academic',
     items: [
       { href: '/app/academic',         icon: GraduationCap, label: 'Academic'        },
+      { href: '/app/assistant',        icon: Sparkles,      label: 'LifeFlow AI'     },
     ],
   },
 ]

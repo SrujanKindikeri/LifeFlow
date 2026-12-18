@@ -7,7 +7,15 @@ import { connectDB } from '@/lib/db'
 import { resolveClientIp } from '@/lib/ip'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
 import AiChatMessage, { type AiChatMode } from '@/models/AiChatMessage'
+import AiConversation from '@/models/AiConversation'
 import AiPendingAction from '@/models/AiPendingAction'
+import {
+  createConversationForUser,
+  deleteConversationForUser,
+  findActiveOwnedConversation,
+  listActiveConversationsForUser,
+  renameConversationForUser,
+} from '@/lib/ai/conversationRetention'
 import { buildPersonalAiContext, type AssistantPeriod } from '@/lib/ai/context'
 import {
   confirmPendingAgentAction,
@@ -57,9 +65,17 @@ function serializeChatMessages(
   }))
 }
 
-async function fetchUserChatHistory(userId: string) {
+async function fetchUserChatHistory(userId: string, conversationId?: string | null) {
   const uid = new mongoose.Types.ObjectId(userId)
-  const rows = await AiChatMessage.find({ userId: uid })
+  const now = new Date()
+  const query: Record<string, unknown> = {
+    userId: uid,
+    $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }],
+  }
+  if (conversationId && mongoose.Types.ObjectId.isValid(conversationId)) {
+    query.conversationId = new mongoose.Types.ObjectId(conversationId)
+  }
+  const rows = await AiChatMessage.find(query)
     .sort({ createdAt: -1, _id: -1 })
     .limit(60)
     .select('role content period mode createdAt')
@@ -88,27 +104,55 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     }
 
     const contentLength = Number(req.headers.get('content-length') ?? 0)
-    if (contentLength > 32_768) {
-      return NextResponse.json({ error: 'Request payload too large.' }, { status: 413 })
+    if (contentLength > 256_000) {
+      return NextResponse.json({ error: 'Request payload too large (max 256 KB).' }, { status: 413 })
     }
 
     await connectDB()
     const period = normalizePeriod(req.nextUrl.searchParams.get('period'))
-    const [context, messages, pendingActions] = await Promise.all([
+    const requestedConvId = req.nextUrl.searchParams.get('conversationId')
+    const newChat = req.nextUrl.searchParams.get('newChat') === '1'
+
+    const [context, conversations, pendingActions] = await Promise.all([
       buildPersonalAiContext({ userId: auth.userId, period }),
-      fetchUserChatHistory(auth.userId),
+      listActiveConversationsForUser(auth.userId),
       AiPendingAction.find({ userId: auth.userId, status: 'pending', expiresAt: { $gt: new Date() } })
         .sort({ createdAt: -1 })
         .limit(5)
         .select('toolName summary affectedPreview expiresAt')
         .lean(),
     ])
+
+    let activeConversationId: string | null = null
+    if (!newChat) {
+      if (requestedConvId) {
+        const owned = await findActiveOwnedConversation({
+          userId: auth.userId,
+          conversationId: requestedConvId,
+        })
+        if (!owned) {
+          return NextResponse.json({ error: 'Conversation not found or expired.' }, { status: 404 })
+        }
+        activeConversationId = String(owned._id)
+      } else if (conversations.length > 0) {
+        activeConversationId = conversations[0]._id
+      }
+    }
+
+    const messages = activeConversationId
+      ? await fetchUserChatHistory(auth.userId, activeConversationId)
+      : conversations.length === 0 && !newChat
+        ? await fetchUserChatHistory(auth.userId, null)
+        : []
+
     const providerStatus = getAiProviderStatus()
 
     return NextResponse.json({
       userId: auth.userId,
       context,
       providerStatus,
+      conversations,
+      activeConversationId,
       messages,
       pendingActions: pendingActions.map((p) => ({
         id: String(p._id),
@@ -143,13 +187,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const contentLength = Number(req.headers.get('content-length') ?? 0)
-    if (contentLength > 32_768) {
-      return NextResponse.json({ error: 'Request payload too large.' }, { status: 413 })
+    if (contentLength > 256_000) {
+      return NextResponse.json({ error: 'Request payload too large (max 256 KB).' }, { status: 413 })
     }
 
     const body = (await req.json().catch(() => ({}))) as {
       question?: unknown
       period?: unknown
+      conversationId?: unknown
+      regenerate?: unknown
       summaryOnly?: unknown
       confirmPendingActionId?: unknown
       decision?: unknown
@@ -161,10 +207,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     if (typeof body.question === 'string') {
-      if (body.question.length > 2000) {
+      if (body.question.length > 100_000) {
         return NextResponse.json(
-          { error: 'Question must be 2000 characters or fewer.' },
-          { status: 400 },
+          { error: 'Message exceeds the 100,000-character safety limit. Please split very large documents into sections.' },
+          { status: 413 },
         )
       }
       if (
@@ -498,10 +544,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       ? rawQuestion || `Show my ${period} LifeFlow summary`
       : rawQuestion
 
-    if (!question || question.length > 1000) {
+    if (!question) {
       return NextResponse.json(
-        { error: 'Enter a message between 1 and 1000 characters.' },
+        { error: 'Please enter a message.' },
         { status: 400 },
+      )
+    }
+    if (question.length > 100_000) {
+      return NextResponse.json(
+        { error: 'Message exceeds the 100,000-character safety limit. Please split very large documents into sections.' },
+        { status: 413 },
       )
     }
 
@@ -631,10 +683,42 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       })
     }
 
+    // Preserve the full user message in DB, while fitting oversized prompts within provider context limits
+    const MAX_AGENT_PROMPT_CHARS = 24_000
+    const agentQuestion =
+      question.length > MAX_AGENT_PROMPT_CHARS
+        ? `[Long user input (${question.length} characters) — key beginning & ending excerpts preserved due to model context limit]\n\n--- Beginning ---\n${question.slice(0, 14_000)}\n\n--- Ending ---\n${question.slice(-9_000)}`
+        : question
+
+    const requestedConversationId =
+      typeof body.conversationId === 'string' && body.conversationId.trim()
+        ? body.conversationId.trim()
+        : null
+    let activeConv: {
+      _id: mongoose.Types.ObjectId
+      title: string
+      createdAt: Date
+      updatedAt: Date
+      expiresAt: Date
+    } | null = null
+    if (requestedConversationId) {
+      const found = await findActiveOwnedConversation({
+        userId: auth.userId,
+        conversationId: requestedConversationId,
+      })
+      if (!found) {
+        return NextResponse.json(
+          { error: 'Conversation not found or expired.' },
+          { status: 404 },
+        )
+      }
+      activeConv = found
+    }
+
     const result = await runCentralLifeFlowAgent({
       userId: auth.userId,
       lifeFlowId: auth.lifeFlowId,
-      question,
+      question: agentQuestion,
       period,
       docTickets: body.docTickets,
       folderTickets: body.folderTickets,
@@ -642,27 +726,67 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const assistantReplyText =
       result.answer || result.providerError || result.configurationMessage
 
-    await AiChatMessage.create([
-      {
-        userId: uid,
+    if (!activeConv) {
+      activeConv = await createConversationForUser({
+        userId: auth.userId,
         lifeFlowId: auth.lifeFlowId,
-        role: 'user',
-        content: question,
-        period,
-      },
-      {
-        userId: uid,
-        lifeFlowId: auth.lifeFlowId,
-        role: 'assistant',
-        content: assistantReplyText,
-        period,
-        mode: result.mode,
-      },
-    ])
+        title: question,
+      })
+    } else {
+      // Touch updatedAt for sidebar ordering ONLY — never modify expiresAt!
+      await AiConversation.updateOne(
+        { _id: activeConv._id, userId: uid },
+        { $set: { updatedAt: new Date() } },
+      )
+    }
 
-    const messages = await fetchUserChatHistory(auth.userId)
+    const convIdStr = String(activeConv._id)
+    const msgDocs = body.regenerate === true
+      ? [
+          {
+            userId: uid,
+            lifeFlowId: auth.lifeFlowId,
+            conversationId: activeConv._id,
+            role: 'assistant' as const,
+            content: assistantReplyText,
+            period,
+            mode: result.mode,
+            expiresAt: activeConv.expiresAt,
+          },
+        ]
+      : [
+          {
+            userId: uid,
+            lifeFlowId: auth.lifeFlowId,
+            conversationId: activeConv._id,
+            role: 'user' as const,
+            content: question,
+            period,
+            expiresAt: activeConv.expiresAt,
+          },
+          {
+            userId: uid,
+            lifeFlowId: auth.lifeFlowId,
+            conversationId: activeConv._id,
+            role: 'assistant' as const,
+            content: assistantReplyText,
+            period,
+            mode: result.mode,
+            expiresAt: activeConv.expiresAt,
+          },
+        ]
+
+    await AiChatMessage.create(msgDocs)
+
+    const [messages, conversations] = await Promise.all([
+      fetchUserChatHistory(auth.userId, convIdStr),
+      listActiveConversationsForUser(auth.userId),
+    ])
     return NextResponse.json({
       userId: auth.userId,
+      conversationId: convIdStr,
+      activeConversationId: convIdStr,
+      conversations,
       question,
       context,
       providerStatus,
@@ -674,12 +798,67 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 }
 
-export async function DELETE(): Promise<NextResponse> {
+export async function DELETE(req: NextRequest): Promise<NextResponse> {
   try {
     const auth = await requireAuth()
     await connectDB()
-    await AiChatMessage.deleteMany({ userId: new mongoose.Types.ObjectId(auth.userId) })
-    return NextResponse.json({ cleared: true, messages: [] })
+    const conversationId = req.nextUrl.searchParams.get('conversationId')
+    if (conversationId) {
+      const res = await deleteConversationForUser({
+        userId: auth.userId,
+        conversationId,
+      })
+      if (!res.deleted) {
+        return NextResponse.json({ error: 'Conversation not found.' }, { status: 404 })
+      }
+      const conversations = await listActiveConversationsForUser(auth.userId)
+      return NextResponse.json({
+        cleared: true,
+        deletedConversationId: conversationId,
+        conversations,
+        messages: [],
+      })
+    }
+
+    const uid = new mongoose.Types.ObjectId(auth.userId)
+    await Promise.all([
+      AiChatMessage.deleteMany({ userId: uid }),
+      AiConversation.deleteMany({ userId: uid }),
+    ])
+    return NextResponse.json({ cleared: true, conversations: [], messages: [] })
+  } catch (err) {
+    return handleApiAuthError(err)
+  }
+}
+
+export async function PATCH(req: NextRequest): Promise<NextResponse> {
+  try {
+    const auth = await requireAuth()
+    const body = (await req.json().catch(() => ({}))) as {
+      conversationId?: unknown
+      title?: unknown
+    }
+    const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : ''
+    const title = typeof body.title === 'string' ? body.title.trim() : ''
+    if (!conversationId || !title) {
+      return NextResponse.json({ error: 'Conversation ID and title are required.' }, { status: 400 })
+    }
+    await connectDB()
+    const res = await renameConversationForUser({
+      userId: auth.userId,
+      conversationId,
+      title,
+    })
+    if (!res.renamed) {
+      return NextResponse.json({ error: 'Conversation not found or expired.' }, { status: 404 })
+    }
+    const conversations = await listActiveConversationsForUser(auth.userId)
+    return NextResponse.json({
+      renamed: true,
+      conversationId,
+      title: res.title,
+      conversations,
+    })
   } catch (err) {
     return handleApiAuthError(err)
   }

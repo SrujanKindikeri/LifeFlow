@@ -1,7 +1,7 @@
 'use client'
 
-import React from 'react'
-import { AlertTriangle, CheckCircle2, Info, Lightbulb, Sparkles } from 'lucide-react'
+import React, { useState } from 'react'
+import { AlertTriangle, Check, CheckCircle2, Copy, Info, Lightbulb, Sparkles } from 'lucide-react'
 import type { Token, Tokens } from 'marked'
 import {
   classifySemanticBlock,
@@ -159,6 +159,40 @@ function renderInlineTokens(tokens: Token[] | undefined, keyPrefix: string): Rea
   })
 }
 
+function CodeBlock({ lang, code }: { lang?: string; code: string }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+  return (
+    <div className="rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.04] dark:bg-black/30">
+      <div
+        className="flex items-center justify-between px-3 py-1 text-[10px] font-mono uppercase tracking-wider border-b border-black/[0.06] dark:border-white/[0.08]"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span>{lang || 'code'}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 normal-case font-sans text-[11px] hover:opacity-80"
+        >
+          {copied ? <Check size={11} /> : <Copy size={11} />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono" style={{ color: 'var(--text-primary)' }}>
+        <code>{code}</code>
+      </pre>
+    </div>
+  )
+}
+
 function renderBlockToken(token: Token, key: string, compact: boolean): React.ReactNode {
   switch (token.type) {
     case 'space':
@@ -303,24 +337,7 @@ function renderBlockToken(token: Token, key: string, compact: boolean): React.Re
 
     case 'code': {
       const t = token as Tokens.Code
-      return (
-        <div
-          key={key}
-          className="rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.04] dark:bg-black/30"
-        >
-          {t.lang && (
-            <div
-              className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider border-b border-black/[0.06] dark:border-white/[0.08]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {t.lang}
-            </div>
-          )}
-          <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono" style={{ color: 'var(--text-primary)' }}>
-            <code>{t.text}</code>
-          </pre>
-        </div>
-      )
+      return <CodeBlock key={key} lang={t.lang} code={t.text} />
     }
 
     case 'blockquote': {
