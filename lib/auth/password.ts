@@ -17,6 +17,31 @@
  * Returns null when the password is valid, or a human-readable error string
  * describing the first failing rule.
  */
+import bcrypt from 'bcryptjs'
+
+const BCRYPT_ROUNDS = 12
+
+export async function hashPassword(plaintext: string): Promise<string> {
+  return bcrypt.hash(plaintext, BCRYPT_ROUNDS)
+}
+
+export async function verifyPasswordHash(plaintext: string, storedHash: string): Promise<boolean> {
+  if (!plaintext || typeof storedHash !== 'string' || storedHash.length < 20) {
+    return false
+  }
+  const normalizedHash = storedHash.startsWith('$2y$')
+    ? `$2a$${storedHash.slice(4)}`
+    : storedHash
+  if (
+    !normalizedHash.startsWith('$2a$') &&
+    !normalizedHash.startsWith('$2b$') &&
+    !normalizedHash.startsWith('$2x$')
+  ) {
+    return false
+  }
+  return bcrypt.compare(plaintext, normalizedHash)
+}
+
 export function validateStrongPassword(pw: string): string | null {
   if (pw.length < 12) return 'Password must be at least 12 characters.'
   if (!/[A-Z]/.test(pw)) return 'Password must include at least one uppercase letter.'

@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
+import { verifyPasswordHash } from '@/lib/auth/password'
 import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import {
   getSession,
@@ -143,6 +145,9 @@ async function issueMandatoryLoginOtpChallenge(params: {
 }
 
 export async function POST(req: NextRequest) {
+  const requestId = randomUUID()
+  const startedAt = Date.now()
+  logger.info('[login:trace]', { requestId, stage: '1_request_received' })
   const ip = getClientIp(req)
   const _ipResult = resolveClientIp(req)
   const _securityIp = isValidIp(_ipResult.ip) ? _ipResult.ip : null
@@ -151,20 +156,34 @@ export async function POST(req: NextRequest) {
   const _parsedUa = parseUserAgent(_rawUa)
 
   try {
-    const body = await req.json()
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '1b_body_parse_failed',
+        reason: 'invalid_json',
+      })
+      return NextResponse.json(
+        { error: 'Invalid request body', code: 'BAD_REQUEST' },
+        { status: 400 }
+      )
+    }
 
-    const rawIdentifier = typeof body?.email === 'string' ? body.email.trim() : ''
+    const bodyObj = body as Record<string, unknown>
+    const rawIdentifier = typeof bodyObj?.email === 'string' ? bodyObj.email.trim() : ''
     const isStaffLoginId = /^LF-[A-Z0-9-]+$/i.test(rawIdentifier)
 
     let normalizedEmail = ''
     let password = ''
 
     if (isStaffLoginId) {
-      if (typeof body?.password !== 'string' || body.password.length < 1) {
+      if (typeof bodyObj?.password !== 'string' || (bodyObj.password as string).length < 1) {
         return NextResponse.json({ error: 'Password is required' }, { status: 400 })
       }
       normalizedEmail = rawIdentifier.toLowerCase()
-      password = body.password
+      password = bodyObj.password as string
     } else {
       const parsed = loginSchema.safeParse(body)
       if (!parsed.success) {
@@ -176,18 +195,40 @@ export async function POST(req: NextRequest) {
       normalizedEmail = parsed.data.email.toLowerCase()
       password = parsed.data.password
     }
-    const rememberMe = Boolean(body?.rememberMe === true)
+    const rememberMe = Boolean(bodyObj?.rememberMe === true)
+    const emailDomain = normalizedEmail.includes('@')
+      ? normalizedEmail.split('@')[1]
+      : 'staff_id'
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '2_email_normalized',
+      isStaffLoginId,
+      emailDomain,
+      rememberMe,
+    })
 
     // ── Rate limiting by IP and account ──────────────────────────────────────
     const rateResult = checkLoginLimit(ip, normalizedEmail)
     if (!rateResult.allowed) {
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '10_response_generated',
+        status: 429,
+        reason: 'rate_limited',
+        durationMs: Date.now() - startedAt,
+      })
       return NextResponse.json(
         { error: 'Too many login attempts. Please try again later.' },
         { status: 429 }
       )
     }
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '3_db_connected',
+      durationMs: Date.now() - startedAt,
+    })
 
     // ── Admin & Staff credential check (mandatory Gmail OTP before admin session) ──
     try {
@@ -197,6 +238,7 @@ export async function POST(req: NextRequest) {
         : { email: normalizedEmail }
       const adminCandidate = await AdminUser.findOne(adminQuery)
         .select('+passwordHash')
+        .maxTimeMS(6_000)
         .lean<{
           _id: unknown
           name: string
@@ -252,7 +294,7 @@ export async function POST(req: NextRequest) {
           )
         }
 
-        const adminValid = Boolean(adminCandidate.passwordHash) && (await bcrypt.compare(password, adminCandidate.passwordHash!))
+        const adminValid = Boolean(adminCandidate.passwordHash) && (await verifyPasswordHash(password, adminCandidate.passwordHash!))
         if (!adminValid) {
           void AdminUser.findByIdAndUpdate(adminCandidate._id, { lastFailedLoginAt: new Date() }).exec()
           await writeAuditLog({
@@ -301,7 +343,19 @@ export async function POST(req: NextRequest) {
 
     // ── User lookup & password check ─────────────────────────────────────────
     const user = await User.findOne({ email: normalizedEmail })
+      .select('publicId name email passwordHash accountStatus deletedAt scheduledPermanentDeletionAt suspendedAt emailVerified emailOtpEnabled twoFactorEnabled')
+      .maxTimeMS(6_000)
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '4_user_lookup_completed',
+      durationMs: Date.now() - startedAt,
+    })
     if (!user) {
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '5_user_record_presence',
+        found: false,
+      })
       await bcrypt.compare(password, '$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234')
       void recordSecurityEvent({
         userId: null,
@@ -314,13 +368,36 @@ export async function POST(req: NextRequest) {
         browser: _parsedUa.browser,
         metadata: { reason: 'account_not_found' },
       })
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '10_response_generated',
+        status: 401,
+        reason: 'account_not_found',
+        durationMs: Date.now() - startedAt,
+      })
       return NextResponse.json(
         { error: 'Invalid email or password' },
         { status: 401 }
       )
     }
 
-    const isValid = await bcrypt.compare(password, user.passwordHash)
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '5_user_record_presence',
+      found: true,
+      hasPasswordHash: typeof user.passwordHash === 'string' && user.passwordHash.length > 0,
+      hashPrefix: typeof user.passwordHash === 'string' ? user.passwordHash.slice(0, 4) : 'none',
+    })
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '7_password_verification_started',
+    })
+    const isValid = await verifyPasswordHash(password, user.passwordHash)
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '8_password_verification_result',
+      matched: isValid,
+    })
     if (!isValid) {
       void recordSecurityEvent({
         userId: user._id.toString(),
@@ -332,6 +409,13 @@ export async function POST(req: NextRequest) {
         deviceCategory: _parsedUa.deviceCategory,
         browser: _parsedUa.browser,
         metadata: { reason: 'bad_password' },
+      })
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '10_response_generated',
+        status: 401,
+        reason: 'bad_password',
+        durationMs: Date.now() - startedAt,
       })
       return NextResponse.json(
         { error: 'Invalid email or password' },
@@ -382,6 +466,19 @@ export async function POST(req: NextRequest) {
     }
 
     if (user.emailVerified === false) {
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '6_account_status_validated',
+        passed: false,
+        reason: 'email_not_verified',
+      })
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '10_response_generated',
+        status: 403,
+        reason: 'email_not_verified',
+        durationMs: Date.now() - startedAt,
+      })
       return NextResponse.json(
         {
           error: 'Please verify your email before logging in.',
@@ -390,6 +487,14 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       )
     }
+
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '6_account_status_validated',
+      passed: true,
+      accountStatus: user.accountStatus ?? 'active',
+      emailVerified: Boolean(user.emailVerified),
+    })
 
     // ── Optional Email OTP for normal users ──────────────────────────────────
     if (user.emailOtpEnabled || user.twoFactorEnabled) {
@@ -403,6 +508,10 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '9a_session_creation_started',
+    })
     const { authSession, refreshToken, familyId } = await createAuthSession({
       userId: user._id.toString(),
       publicId: user.publicId,
@@ -421,6 +530,11 @@ export async function POST(req: NextRequest) {
       authFamilyId: familyId,
     })
     await saveSessionWithPolicy(session, req.headers)
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '9_session_creation_completed',
+      persistent: rememberMe,
+    })
 
     void recordSecurityEvent({
       userId: user._id.toString(),
@@ -450,17 +564,31 @@ export async function POST(req: NextRequest) {
       ...(isNativeClient ? { refreshToken } : {}),
     })
     setRefreshCookie(res, refreshToken, rememberMe, authSession.expiresAt, req.headers)
+    logger.info('[login:trace]', {
+      requestId,
+      stage: '10_response_generated',
+      status: 200,
+      durationMs: Date.now() - startedAt,
+    })
     return res
   } catch (error) {
     const dbUnavailable = isDatabaseUnavailableError(error)
     if (dbUnavailable) {
-      invalidateDBCache()
+      await Promise.resolve(invalidateDBCache()).catch(() => {})
     }
     logger.error('[login]', {
+      requestId,
       errorMessage: error instanceof Error ? error.message : String(error),
       category: dbUnavailable ? 'database_unavailable' : 'internal_error',
     })
     if (dbUnavailable) {
+      logger.info('[login:trace]', {
+        requestId,
+        stage: '10_response_generated',
+        status: 503,
+        reason: 'database_unavailable',
+        durationMs: Date.now() - startedAt,
+      })
       return NextResponse.json(
         {
           error: 'Database connection timed out or is unavailable. Please try again.',

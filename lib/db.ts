@@ -72,6 +72,7 @@ if (typeof process !== 'undefined' && process.env.DNS_SERVERS) {
 interface MongooseCache {
   conn: typeof mongoose | null
   promise: Promise<typeof mongoose> | null
+  closingPromise: Promise<void> | null
 }
 
 /**
@@ -88,7 +89,7 @@ const globalWithMongoose = global as typeof globalThis & {
 }
 
 if (!globalWithMongoose._mongooseCache) {
-  globalWithMongoose._mongooseCache = { conn: null, promise: null }
+  globalWithMongoose._mongooseCache = { conn: null, promise: null, closingPromise: null }
 }
 
 const cached = globalWithMongoose._mongooseCache
@@ -149,7 +150,7 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
 }
 
 const DEFAULT_SERVER_SELECTION_TIMEOUT_MS =
-  process.env.NODE_ENV === 'development' ? 8_000 : 12_000
+  process.env.NODE_ENV === 'development' ? 8_000 : 8_000
 
 const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   // Don't buffer model commands while connection is establishing.
@@ -179,10 +180,11 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
     'MONGODB_SERVER_SELECTION_TIMEOUT_MS',
     DEFAULT_SERVER_SELECTION_TIMEOUT_MS,
   ),
-  socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 10_000),
+  socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 8_000),
+  waitQueueTimeoutMS: parsePositiveIntEnv('MONGODB_WAIT_QUEUE_TIMEOUT_MS', 5_000),
 
-  // Recycle idle sockets proactively before Windows/NAT/Atlas drops them silently
-  maxIdleTimeMS: 20_000,
+  // Recycle idle sockets proactively before Azure SNAT / NAT / Atlas drops them silently
+  maxIdleTimeMS: 8_000,
 
   // Max connection pool size. Adjust based on Atlas tier:
   //   Free (M0):   max 500 connections total across all clients → keep low
@@ -195,11 +197,19 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   heartbeatFrequencyMS: 10_000,
 }
 
-export function invalidateDBCache(): void {
+export async function invalidateDBCache(): Promise<void> {
   cached.conn = null
   cached.promise = null
   if (process.env.NODE_ENV !== 'test' && mongoose.connection.readyState !== 0) {
-    void mongoose.connection.close().catch(() => {})
+    if (!cached.closingPromise) {
+      cached.closingPromise = mongoose.connection
+        .close()
+        .catch(() => {})
+        .finally(() => {
+          cached.closingPromise = null
+        })
+    }
+    await cached.closingPromise
   }
 }
 
@@ -217,6 +227,8 @@ export function isDatabaseUnavailableError(err: unknown): boolean {
     name === 'MongoNetworkTimeoutError' ||
     name === 'MongoNetworkError' ||
     name === 'MongoNotConnectedError' ||
+    name === 'MongoPoolClearedError' ||
+    name === 'MongoWaitQueueTimeoutError' ||
     name === 'MongooseServerSelectionError'
   ) {
     return true
@@ -226,12 +238,36 @@ export function isDatabaseUnavailableError(err: unknown): boolean {
     msg.includes('timed out') ||
     msg.includes('Server selection timed out') ||
     msg.includes('ECONNREFUSED') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('EPIPE') ||
+    msg.includes('EHOSTUNREACH') ||
+    msg.includes('ENETUNREACH') ||
     msg.includes('ENOTFOUND') ||
     msg.includes('ETIMEDOUT') ||
     msg.includes('EBADRESP') ||
+    msg.includes('Socket closed') ||
+    msg.includes('buffering timed out') ||
     msg.includes('Topology is closed') ||
     msg.includes('Client must be connected')
   )
+}
+
+async function pingActiveConnection(timeoutMs: number): Promise<boolean> {
+  const db = mongoose.connection.db
+  if (!db) return false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const pingPromise = db.admin().ping()
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('ping timeout')), timeoutMs)
+    })
+    await Promise.race([pingPromise, timeoutPromise])
+    return true
+  } catch {
+    return false
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -242,12 +278,28 @@ export function isDatabaseUnavailableError(err: unknown): boolean {
  * Calling this multiple times is safe — subsequent calls return the cached
  * connection without creating a new one.
  *
+ * When `options.verifySocket` is true (used by critical auth paths like login),
+ * an existing cached connection is verified with a quick ping and transparently
+ * recycled once if its pooled TCP socket was dropped by Azure SNAT/NAT.
+ *
  * @throws {Error} with a descriptive message if the connection fails.
  */
-export async function connectDB(): Promise<typeof mongoose> {
+export async function connectDB(options?: { verifySocket?: boolean }): Promise<typeof mongoose> {
+  if (cached.closingPromise) {
+    await cached.closingPromise
+  }
+
   // Return cached connection if available and still connected
   if (cached.conn && mongoose.connection.readyState === 1) {
-    return cached.conn
+    if (!options?.verifySocket || process.env.NODE_ENV === 'test') {
+      return cached.conn
+    }
+    const alive = await pingActiveConnection(2_500)
+    if (alive) {
+      return cached.conn
+    }
+    logger.warn('[MongoDB] Stale pooled connection detected on auth check — recycling pool')
+    await invalidateDBCache()
   }
   // If mongoose is already connected externally (e.g. in tests via startDb)
   if (mongoose.connection.readyState === 1) {
