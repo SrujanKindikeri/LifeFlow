@@ -1307,8 +1307,10 @@ button, a, [role="button"] {
 
 }
 
-.pb-mobile-nav {
-  padding-bottom: var(--mobile-nav-pad);
+@media (max-width: 1023px) {
+  .pb-mobile-nav {
+    padding-bottom: var(--mobile-nav-pad);
+  }
 }
 
 /*
