@@ -10,6 +10,8 @@ import { NextRequest, NextResponse } from 'next/server'
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/db', () => ({
   connectDB: vi.fn().mockResolvedValue(undefined),
+  invalidateDBCache: vi.fn().mockResolvedValue(undefined),
+  isDatabaseUnavailableError: vi.fn(() => false),
 }))
 
 let lastOtpCode = ''
@@ -40,6 +42,7 @@ vi.mock('iron-session', async () => {
       const target = isAdmin ? mockAdminSessionStore : mockSessionStore
       return {
         ...target,
+        updateConfig: () => {},
         save: async function (this: Record<string, unknown>) {
           if (isAdmin) mockAdminSessionStore = { ...this }
           else mockSessionStore = { ...this }
@@ -70,6 +73,10 @@ import User from '@/models/User'
 let mongod: MongoMemoryServer
 
 describe('Shared Auth, Admin/User Login, CORS & Desktop Runtime', () => {
+  const origAppUrl = process.env.NEXT_PUBLIC_APP_URL
+  const origSessionSecret = process.env.SESSION_SECRET
+  const origAdminSecret = process.env.ADMIN_SESSION_SECRET
+
   beforeAll(async () => {
     mongod = await MongoMemoryServer.create()
     await mongoose.connect(mongod.getUri())
@@ -79,6 +86,12 @@ describe('Shared Auth, Admin/User Login, CORS & Desktop Runtime', () => {
   })
 
   afterAll(async () => {
+    if (origAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL
+    else process.env.NEXT_PUBLIC_APP_URL = origAppUrl
+    if (origSessionSecret === undefined) delete process.env.SESSION_SECRET
+    else process.env.SESSION_SECRET = origSessionSecret
+    if (origAdminSecret === undefined) delete process.env.ADMIN_SESSION_SECRET
+    else process.env.ADMIN_SESSION_SECRET = origAdminSecret
     await mongoose.disconnect()
     await mongod.stop()
   })
