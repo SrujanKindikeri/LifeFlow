@@ -1,8 +1,8 @@
 import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import bcrypt from 'bcryptjs'
+import { hashPassword } from '@/lib/auth/password'
 import { z } from 'zod'
-import { connectDB } from '@/lib/db'
+import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import User from '@/models/User'
 import AdminUser from '@/models/AdminUser'
 import UserSession from '@/models/UserSession'
@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
     const rawLegacyToken = parsed.data.token
     const password = parsed.data.password
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
     const now = new Date()
 
     if (rawResetToken) {
@@ -73,33 +73,51 @@ export async function POST(req: NextRequest) {
         )
       }
 
-      // Atomically consume the verified password-reset challenge
-      const challenge = await AuthOtpChallenge.findOneAndUpdate(
-        {
-          verifiedTokenHash,
-          purpose: 'password_reset',
-          used: true,
-          verifiedTokenExpiresAt: { $gt: now },
-        },
-        {
-          $set: {
-            verifiedTokenHash: null,
-            verifiedTokenExpiresAt: null,
-          },
-        },
-        { new: true }
-      )
+      // Look up the verified challenge WITHOUT consuming it yet — if the DB
+      // password write fails transiently, the user must still be able to retry.
+      const challenge = await AuthOtpChallenge.findOne({
+        verifiedTokenHash,
+        purpose: 'password_reset',
+        used: true,
+      })
+        .select('_id userId accountType verifiedTokenExpiresAt')
+        .maxTimeMS(6_000)
+        .lean<{
+          _id: string
+          userId: string
+          accountType: 'user' | 'admin'
+          verifiedTokenExpiresAt?: Date | null
+        } | null>()
 
       if (!challenge) {
         return INVALID_TOKEN_RESPONSE
       }
 
-      const newPasswordHash = await bcrypt.hash(password, 12)
+      if (!challenge.verifiedTokenExpiresAt || challenge.verifiedTokenExpiresAt <= now) {
+        await AuthOtpChallenge.updateOne(
+          { _id: challenge._id },
+          { $set: { verifiedTokenHash: null, verifiedTokenExpiresAt: null } },
+        ).catch(() => {})
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Your password reset verification has expired. Please request a new code.',
+            code: 'EXPIRED_TOKEN',
+          },
+          { status: 400 },
+        )
+      }
+
+      const newPasswordHash = await hashPassword(password)
 
       if (challenge.accountType === 'admin') {
-        await AdminUser.findByIdAndUpdate(challenge.userId, {
-          $set: { passwordHash: newPasswordHash },
-        })
+        const updateRes = await AdminUser.updateOne(
+          { _id: challenge.userId },
+          { $set: { passwordHash: newPasswordHash } },
+        ).maxTimeMS(6_000)
+        if (updateRes.matchedCount !== 1) {
+          return INVALID_TOKEN_RESPONSE
+        }
         try {
           const adminSession = await getAdminSession()
           adminSession.destroy()
@@ -107,19 +125,36 @@ export async function POST(req: NextRequest) {
           // non-fatal
         }
       } else {
-        await User.findByIdAndUpdate(challenge.userId, {
-          $set: {
-            passwordHash: newPasswordHash,
-            passwordResetTokenHash: null,
-            passwordResetExpiresAt: null,
+        const updateRes = await User.updateOne(
+          { _id: challenge.userId },
+          {
+            $set: {
+              passwordHash: newPasswordHash,
+              passwordResetTokenHash: null,
+              passwordResetExpiresAt: null,
+            },
           },
-        })
+        ).maxTimeMS(6_000)
+        if (updateRes.matchedCount !== 1) {
+          return INVALID_TOKEN_RESPONSE
+        }
         await UserSession.updateMany(
           { userId: challenge.userId, revokedAt: null },
           { $set: { revokedAt: now } }
         ).catch(() => null)
         await revokeAllUserAuthSessions(String(challenge.userId), 'password_reset').catch(() => 0)
       }
+
+      // Consume the verified token ONLY AFTER the password hash committed to MongoDB
+      await AuthOtpChallenge.updateOne(
+        { _id: challenge._id, verifiedTokenHash },
+        {
+          $set: {
+            verifiedTokenHash: null,
+            verifiedTokenExpiresAt: null,
+          },
+        },
+      ).maxTimeMS(6_000)
 
       try {
         const session = await getSession()
@@ -152,6 +187,8 @@ export async function POST(req: NextRequest) {
     }
 
     const user = await User.findOne({ passwordResetTokenHash: tokenHash })
+      .select('_id passwordResetExpiresAt')
+      .maxTimeMS(6_000)
     if (!user || !user.passwordResetExpiresAt || now > user.passwordResetExpiresAt) {
       if (user) {
         await User.updateOne(
@@ -162,7 +199,7 @@ export async function POST(req: NextRequest) {
       return INVALID_TOKEN_RESPONSE
     }
 
-    const newPasswordHash = await bcrypt.hash(password, 12)
+    const newPasswordHash = await hashPassword(password)
     await User.updateOne(
       { _id: user._id },
       {
@@ -192,9 +229,25 @@ export async function POST(req: NextRequest) {
       message: 'Your password has been reset. Please sign in with your new password.',
     })
   } catch (err) {
+    const dbUnavailable = isDatabaseUnavailableError(err)
+    if (dbUnavailable) {
+      await Promise.resolve(invalidateDBCache()).catch(() => {})
+    }
     logger.error('[reset-password]', {
       errorMessage: err instanceof Error ? err.message : String(err),
+      category: dbUnavailable ? 'database_unavailable' : 'internal_error',
     })
+    if (dbUnavailable) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Database connection timed out or is unavailable. Your verification is still valid—please try again.',
+          code: 'DATABASE_UNAVAILABLE',
+          retryable: true,
+        },
+        { status: 503 }
+      )
+    }
     return NextResponse.json(
       { success: false, error: 'Something went wrong. Please try again.' },
       { status: 500 }

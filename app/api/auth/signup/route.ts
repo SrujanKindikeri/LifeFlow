@@ -50,7 +50,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import bcrypt from 'bcryptjs'
+import { hashPassword } from '@/lib/auth/password'
 import { connectDB } from '@/lib/db'
 import { publicEnv } from '@/lib/env'
 import { signupSchema } from '@/lib/validations'
@@ -225,7 +225,7 @@ export async function POST(req: NextRequest) {
   // ── 5. Create the user ──────────────────────────────────────────────────────
   try {
     // Hash password
-    const passwordHash = await bcrypt.hash(password, 12)
+    const passwordHash = await hashPassword(password)
 
     // Generate a unique publicId — retry on the rare collision
     let publicId = generatePublicId()

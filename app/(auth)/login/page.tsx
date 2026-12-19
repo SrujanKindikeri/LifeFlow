@@ -49,7 +49,7 @@ function LoginPageContent() {
 
     let cancelled = false
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 8_000)
+    const timer = setTimeout(() => controller.abort(), 5_000)
     void (async () => {
       try {
         const res = await fetch('/api/auth/refresh', {
@@ -156,7 +156,7 @@ function LoginPageContent() {
     if (loading) return
     setLoading(true)
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 15_000)
+    const timeoutId = setTimeout(() => controller.abort(), 25_000)
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -196,15 +196,27 @@ function LoginPageContent() {
           setStep('account-deleted')
           return
         }
+        if (errCode === 'ACCOUNT_SUSPENDED') {
+          error(errMsg || 'Your account has been suspended. Please contact support.')
+          return
+        }
         if (res.status === 503 || errCode === 'DATABASE_UNAVAILABLE') {
           error(errMsg || 'Service temporarily unavailable (database connection timed out). Please try again.')
+          return
+        }
+        if (res.status >= 500) {
+          error(errMsg || 'Unable to complete login due to a server or session error. Please try again.')
           return
         }
         if (res.status === 429) {
           error(errMsg || 'Too many attempts. Please try again later.')
           return
         }
-        error(errMsg || 'Invalid email or password.')
+        if (res.status === 401) {
+          error(errMsg || 'Invalid email or password.')
+          return
+        }
+        error(errMsg || 'Unable to sign in right now. Please try again.')
         return
       }
 

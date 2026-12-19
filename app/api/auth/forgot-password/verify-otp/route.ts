@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { connectDB } from '@/lib/db'
+import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import AuthOtpChallenge from '@/models/AuthOtpChallenge'
 import { hashSubmittedOtp } from '@/lib/auth/otp'
 import { checkEmailOtpVerifyLimit, getClientIp } from '@/lib/auth/rate-limit'
@@ -39,14 +39,16 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
     const now = new Date()
 
     const latest = await AuthOtpChallenge.findOne({
       email,
       purpose: 'password_reset',
       used: false,
-    }).sort({ createdAt: -1 })
+    })
+      .sort({ createdAt: -1 })
+      .maxTimeMS(6_000)
 
     if (!latest) {
       return NextResponse.json(
@@ -139,9 +141,24 @@ export async function POST(req: NextRequest) {
       resetToken: rawResetToken,
     })
   } catch (err) {
+    const dbUnavailable = isDatabaseUnavailableError(err)
+    if (dbUnavailable) {
+      await Promise.resolve(invalidateDBCache()).catch(() => {})
+    }
     logger.error('[forgot-password/verify-otp]', {
       errorMessage: err instanceof Error ? err.message : String(err),
+      category: dbUnavailable ? 'database_unavailable' : 'internal_error',
     })
+    if (dbUnavailable) {
+      return NextResponse.json(
+        {
+          error: 'Database connection timed out or is unavailable. Please try again.',
+          code: 'DATABASE_UNAVAILABLE',
+          retryable: true,
+        },
+        { status: 503 }
+      )
+    }
     return NextResponse.json(
       { error: 'Something went wrong. Please try again.' },
       { status: 500 }

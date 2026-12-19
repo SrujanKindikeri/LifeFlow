@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import bcrypt from 'bcryptjs'
+import { hashPassword, verifyPasswordHash } from '@/lib/auth/password'
 import { z } from 'zod'
 import {
   getSession,
@@ -9,7 +9,7 @@ import {
   isIdleExpired,
   isAbsolutelyExpired,
 } from '@/lib/session'
-import { connectDB } from '@/lib/db'
+import { connectDB, isDatabaseUnavailableError } from '@/lib/db'
 import { profileUpdateSchema, changePasswordSchema, appearancePreferencesSchema } from '@/lib/validations'
 import User from '@/models/User'
 import type { IUser } from '@/models/User'
@@ -167,9 +167,20 @@ export async function GET() {
     }
 
     await connectDB()
-    const userDoc = await User.findById(session.userId)
-      .select(PROFILE_GET_PROJECTION)
-      .lean<IUser>()
+    let userDoc = null
+    try {
+      userDoc = await User.findById(session.userId)
+        .select(PROFILE_GET_PROJECTION)
+        .maxTimeMS(6_000)
+        .lean<IUser>()
+    } catch (err) {
+      if (!isDatabaseUnavailableError(err)) throw err
+      // Fallback without potentially multi-MB legacy avatar data URL so profile & auth hydration never stall
+      userDoc = await User.findById(session.userId)
+        .select(PROFILE_GET_PROJECTION.replace(/\bavatar\b\s*/g, ''))
+        .maxTimeMS(6_000)
+        .lean<IUser>()
+    }
     if (!userDoc) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
@@ -205,15 +216,15 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
       }
 
-      const user = await User.findById(userId)
+      const user = await User.findById(userId).select('passwordHash').maxTimeMS(6_000)
       if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 })
 
-      const isValid = await bcrypt.compare(parsed.data.currentPassword, user.passwordHash)
+      const isValid = await verifyPasswordHash(parsed.data.currentPassword, user.passwordHash)
       if (!isValid) {
         return NextResponse.json({ error: 'Current password is incorrect' }, { status: 400 })
       }
 
-      const newHash = await bcrypt.hash(parsed.data.newPassword, 12)
+      const newHash = await hashPassword(parsed.data.newPassword)
       user.passwordHash = newHash
       await user.save()
 

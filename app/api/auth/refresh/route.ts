@@ -134,7 +134,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     const dbUnavailable = isDatabaseUnavailableError(error)
     if (dbUnavailable) {
-      invalidateDBCache()
+      await Promise.resolve(invalidateDBCache()).catch(() => {})
     }
     logger.error('[auth/refresh]', {
       errorMessage: error instanceof Error ? error.message : String(error),

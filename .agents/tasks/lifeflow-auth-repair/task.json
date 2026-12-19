@@ -1,0 +1,7 @@
+{
+  "task_id": "task-lifeflow-auth-repair",
+  "task_description": "P0 complete authentication failure — investigate root causes across all phases and implement fixes so every existing verified user can log in successfully.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}

@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
 
     await connectDB()
 
-    const user = await User.findOne({ email })
+    const user = await User.findOne({ email }).select('-avatar').maxTimeMS(6_000)
 
     // Account not found OR already verified — return generic message.
     // Do NOT reveal which case applies.

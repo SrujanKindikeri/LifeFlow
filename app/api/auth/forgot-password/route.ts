@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
       return GENERIC_RESPONSE
     }
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
 
     let accountId: string | null = null
     let accountType: 'user' | 'admin' = 'user'
@@ -46,6 +46,7 @@ export async function POST(req: NextRequest) {
 
     const admin = await AdminUser.findOne({ email, isActive: true })
       .select('name email isActive')
+      .maxTimeMS(6_000)
       .lean<{ _id: unknown; name: string; email: string } | null>()
 
     if (admin) {
@@ -56,6 +57,7 @@ export async function POST(req: NextRequest) {
     } else {
       const user = await User.findOne({ email })
         .select('name email accountStatus')
+        .maxTimeMS(6_000)
         .lean<{ _id: unknown; name: string; email: string; accountStatus?: string } | null>()
 
       if (user && (user.accountStatus ?? 'active') === 'active') {

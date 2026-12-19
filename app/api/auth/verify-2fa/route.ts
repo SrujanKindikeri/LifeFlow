@@ -90,7 +90,7 @@ export async function POST(req: NextRequest) {
 
     await connectDB()
 
-    const user = await User.findById(pendingUserId)
+    const user = await User.findById(pendingUserId).select('-avatar').maxTimeMS(6_000)
     if (!user || !user.twoFactorEnabled) {
       // Clear invalid pending session
       session.twoFactorPending   = false
