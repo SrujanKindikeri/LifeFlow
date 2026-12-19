@@ -21,9 +21,18 @@ import bcrypt from 'bcryptjs'
 import logger from '@/lib/logger'
 
 const BCRYPT_ROUNDS = 12
+const DUMMY_BCRYPT_HASH = '$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234'
 
 export async function hashPassword(plaintext: string): Promise<string> {
   return bcrypt.hash(plaintext, BCRYPT_ROUNDS)
+}
+
+/**
+ * Constant-time dummy comparison used when no user record is found so
+ * login response timing does not leak account existence.
+ */
+export async function dummyPasswordCompare(plaintext: string): Promise<void> {
+  await bcrypt.compare(plaintext, DUMMY_BCRYPT_HASH)
 }
 
 export async function verifyPasswordHash(plaintext: string, storedHash: string): Promise<boolean> {

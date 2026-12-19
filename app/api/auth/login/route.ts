@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import bcrypt from 'bcryptjs'
-import { verifyPasswordHash } from '@/lib/auth/password'
+import { dummyPasswordCompare, verifyPasswordHash } from '@/lib/auth/password'
 import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import {
   getSession,
@@ -356,7 +355,7 @@ export async function POST(req: NextRequest) {
         stage: '5_user_record_presence',
         found: false,
       })
-      await bcrypt.compare(password, '$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234')
+      await dummyPasswordCompare(password)
       void recordSecurityEvent({
         userId: null,
         publicId: null,

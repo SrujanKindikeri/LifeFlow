@@ -9,7 +9,7 @@ import {
   isIdleExpired,
   isAbsolutelyExpired,
 } from '@/lib/session'
-import { connectDB, isDatabaseUnavailableError } from '@/lib/db'
+import { connectDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import { profileUpdateSchema, changePasswordSchema, appearancePreferencesSchema } from '@/lib/validations'
 import User from '@/models/User'
 import type { IUser } from '@/models/User'
@@ -166,7 +166,7 @@ export async function GET() {
       return NextResponse.json({ error: 'Session expired' }, { status: 401 })
     }
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
     let userDoc = null
     try {
       userDoc = await User.findById(session.userId)
@@ -175,7 +175,9 @@ export async function GET() {
         .lean<IUser>()
     } catch (err) {
       if (!isDatabaseUnavailableError(err)) throw err
-      // Fallback without potentially multi-MB legacy avatar data URL so profile & auth hydration never stall
+      // Recycle potentially dropped socket before retrying without multi-MB legacy avatar data URL
+      await invalidateDBCache().catch(() => {})
+      await connectDB({ verifySocket: true })
       userDoc = await User.findById(session.userId)
         .select(PROFILE_GET_PROJECTION.replace(/\bavatar\b\s*/g, ''))
         .maxTimeMS(6_000)
@@ -197,7 +199,24 @@ export async function GET() {
       { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } },
     )
   } catch (error) {
-    logger.error('[me GET]', { errorMessage: error instanceof Error ? error.message : String(error) })
+    const dbUnavailable = isDatabaseUnavailableError(error)
+    if (dbUnavailable) {
+      await invalidateDBCache().catch(() => {})
+    }
+    logger.error('[me GET]', {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      category: dbUnavailable ? 'database_unavailable' : 'internal_error',
+    })
+    if (dbUnavailable) {
+      return NextResponse.json(
+        {
+          error: 'Database connection timed out or is unavailable. Please try again.',
+          code: 'DATABASE_UNAVAILABLE',
+          retryable: true,
+        },
+        { status: 503 },
+      )
+    }
     return NextResponse.json({ error: 'Failed to get user' }, { status: 500 })
   }
 }

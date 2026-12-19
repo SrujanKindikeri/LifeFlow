@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    await connectDB()
+    await connectDB({ verifySocket: true })
     const ipResult = resolveClientIp(req)
     const ipAddress = isValidIp(ipResult.ip) ? ipResult.ip : null
     const parsedUa = parseUserAgent(req.headers.get('user-agent'))
