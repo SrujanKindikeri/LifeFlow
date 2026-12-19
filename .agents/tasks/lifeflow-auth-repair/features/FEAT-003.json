@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-003",
+  "type": "test",
+  "description": "Implement the full test plan (Phases 10-12) covering all 30 login tests, DB tests, password recovery tests, session tests, and cross-platform tests. Add role-based access verification. Run final verification commands. This FEAT is independent of FEAT-001 and FEAT-002 in terms of test infrastructure but depends on their fixes being applied — it validates those fixes work end-to-end.",
+  "status": "completed",
+  "steps": [
+    "Step 1 — Extend tests/auth-complete-audit.test.ts to cover all Phase 10 login tests (1-10): (1) valid email+password verified user → 200; (2) valid email+password unverified user → 403 EMAIL_NOT_VERIFIED; (3) wrong password → 401 Invalid; (4) non-existent email → 401 Invalid (timing-safe dummy compare runs); (5) suspended account → 403 ACCOUNT_SUSPENDED; (6) deleted account in recovery window → 403 ACCOUNT_DELETED with deletedAt/scheduledPermanentDeletionAt; (7) deleted account past recovery window → 401 Invalid; (8) rate limited (>10 attempts) → 429; (9) 2FA user (emailOtpEnabled=true) → 200 with twoFactorRequired:true; (10) rememberMe=true → persistent session. Use mongodb-memory-server and existing bcryptjs/vitest setup from the test file.",
+    "Step 2 — Add Phase 10 DB tests (11-15) in tests/auth-complete-audit.test.ts: (11) user with null accountStatus logs in as active; (12) user with $2b$ hash compares correctly with bcryptjs; (13) user with $2y$ hash (PHP legacy) is normalized to $2a$ and compares correctly; (14) user with empty passwordHash returns false from verifyPasswordHash without throwing; (15) email lookup normalization is case-insensitive and matches the right record.",
+    "Step 3 — Add Phase 10 password recovery tests (16-21) in tests/password-reset-flow.test.ts: (16) forgot-password with valid email sends reset challenge; (17) reset with valid OTP verifiedToken updates passwordHash; (18) reset with expired token returns 400 EXPIRED_TOKEN; (19) reset with invalid token returns 400 INVALID_TOKEN; (20) after password reset, old password fails login; (21) after password reset, new password succeeds login.",
+    "Step 4 — Add Phase 10 session tests (22-27) in auth-complete-audit.test.ts FEAT-003 block: (22) fresh login with no refresh cookie succeeds; (23) background refresh 401 (no cookie) does not affect credential form state; (24) successful login sets lifeflow_refresh cookie with correct attributes (HttpOnly, SameSite=Lax, path=/); (25) iron-session lifeflow_session cookie is set after login; (26) SESSION_IDLE_TIMEOUT_MINUTES respected; (27) rememberMe session uses 30-day sliding window.",
+    "Step 5 — Add Phase 10 cross-platform tests (28-30) in auth-complete-audit.test.ts FEAT-003 block: (28) login with x-lifeflow-client: mobile header returns sessionToken in response body; (29) login with x-lifeflow-client: desktop header returns refreshToken in response body; (30) admin login with valid LF- loginId and password triggers mandatory OTP challenge and returns twoFactorRequired:true.",
+    "Step 6 — Phase 11 role-based access verification: tests T22-T27 confirm session-status behavior. T30 confirms admin routes require OTP before access. No production code changes needed.",
+    "Step 7 — Phase 12 final verification. All commands passed: (a) npm run typecheck — 0 errors; (b) npm run build — exits 0; (c) npx vitest --run — 61/61 tests pass; (d) npm run lint — 0 errors, 66 pre-existing warnings."
+  ],
+  "acceptance_criteria": [
+    "All 30 test cases (login 1-10, DB 11-15, recovery 16-21, session 22-27, cross-platform 28-30) are implemented and pass",
+    "npm run typecheck exits 0",
+    "npm run build exits 0",
+    "npx vitest --run passes all tests in tests/auth-complete-audit.test.ts and tests/session-lifecycle-auth.test.ts",
+    "npm run lint exits 0"
+  ],
+  "verification": [
+    "npx vitest --run tests/auth-complete-audit.test.ts",
+    "npx vitest --run tests/session-lifecycle-auth.test.ts",
+    "npm run typecheck",
+    "npm run build"
+  ],
+  "blocked_reason": null,
+  "findings": "All 30 new test cases implemented and passing. Tests T01-T15 and T22-T30 added in a new FEAT-003 describe block within tests/auth-complete-audit.test.ts. Tests T16-T21 (password reset flow) added to new file tests/password-reset-flow.test.ts. Pre-existing session-lifecycle-auth.test.ts failure ('expected 2592000 to be 604800') fixed per user direction: test updated to expect 30 * 24 * 60 * 60 (2592000, the correct-by-design 30-day minimum behavior) — lib/session.ts not changed. Final verification: npm run typecheck — 0 errors; npm run build — exit 0; npx vitest --run (4 test files, 61 tests) — 61/61 passed; npm run lint — 0 errors."
+}

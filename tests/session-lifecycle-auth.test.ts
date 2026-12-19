@@ -201,7 +201,11 @@ describe('Session Lifecycle, Expiry & Reverse-Proxy Hardening', () => {
     vi.stubEnv('SESSION_ABSOLUTE_TIMEOUT_HOURS', '0')
     expect(getIdleTimeoutMs()).toBe(0)
     expect(getAbsoluteTimeoutMs()).toBe(0)
-    expect(getSessionOptions().cookieOptions?.maxAge).toBe(7 * 24 * 60 * 60)
+    // getSessionOptions() with no rememberMe argument applies a 30-day minimum
+    // (Math.max(defaultMaxAge, REMEMBER_ME_COOKIE_MAX_AGE_SECONDS)) by design —
+    // this ensures the iron-session cookie never expires before a rememberMe
+    // refresh token does.  The correct-by-design value is 2592000 (30 days).
+    expect(getSessionOptions().cookieOptions?.maxAge).toBe(30 * 24 * 60 * 60)
 
     // Empty env var falls back cleanly to 60m / 24h instead of NaN
     vi.stubEnv('SESSION_IDLE_TIMEOUT_MINUTES', '')
