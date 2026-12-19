@@ -344,6 +344,20 @@ export async function POST(req: NextRequest) {
     const user = await User.findOne({ email: normalizedEmail })
       .select('publicId name email passwordHash accountStatus deletedAt scheduledPermanentDeletionAt suspendedAt emailVerified emailOtpEnabled twoFactorEnabled')
       .maxTimeMS(6_000)
+      .lean<{
+        _id: { toString(): string }
+        publicId: string
+        name: string
+        email: string
+        passwordHash: string
+        accountStatus?: string
+        deletedAt?: Date | null
+        scheduledPermanentDeletionAt?: Date | null
+        suspendedAt?: Date | null
+        emailVerified?: boolean
+        emailOtpEnabled?: boolean
+        twoFactorEnabled?: boolean
+      } | null>()
     logger.info('[login:trace]', {
       requestId,
       stage: '4_user_lookup_completed',
