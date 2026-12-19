@@ -18,6 +18,7 @@
  * describing the first failing rule.
  */
 import bcrypt from 'bcryptjs'
+import logger from '@/lib/logger'
 
 const BCRYPT_ROUNDS = 12
 
@@ -37,6 +38,9 @@ export async function verifyPasswordHash(plaintext: string, storedHash: string):
     !normalizedHash.startsWith('$2b$') &&
     !normalizedHash.startsWith('$2x$')
   ) {
+    logger.warn('[password] Unrecognized hash prefix — rejecting comparison', {
+      hashPrefix: normalizedHash.slice(0, 7),
+    })
     return false
   }
   return bcrypt.compare(plaintext, normalizedHash)
