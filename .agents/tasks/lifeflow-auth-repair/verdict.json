@@ -1,0 +1,10 @@
+{
+  "verdict": "APPROVED",
+  "summary": "Auth fixes are correct and complete: maxIdleTimeMS reduced, password operations centralised, two-phase reset-token commit, full 30-test coverage, and no credential exposure in logs; three non-blocking findings noted.",
+  "findings": [
+    "Dual bcrypt import in login route: 'import bcrypt from bcryptjs' remains alongside verifyPasswordHash — the raw import is used only for the timing-safe dummy compare on unknown-email paths, which is intentional. Add a comment at the import site or extract a named helper to prevent future misreading.",
+    "me GET route fallback retries the same DB query on the same connection after a maxTimeMS error, without calling invalidateDBCache() first. If Atlas is truly down the second query also throws and the outer catch returns a plain 500 with no DATABASE_UNAVAILABLE code or retryable flag — inconsistent with every other auth route.",
+    "heartbeatFrequencyMS (10 000 ms) is higher than maxIdleTimeMS (8 000 ms): idle sockets may be recycled two seconds before the heartbeat would confirm them healthy. Background routes without verifySocket:true (refresh, session-status) can still hit ECONNRESET in this window."
+  ],
+  "reviewDoc": ".agents/tasks/lifeflow-auth-repair/2026-12-19-142454-review.md"
+}

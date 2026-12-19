@@ -34,7 +34,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
-import { requireAdmin, getAdminSession, writeAuditLog } from '@/lib/admin-auth'
+import { requireAdmin, getAdminSession, writeAuditLog, handleAdminAuthError } from '@/lib/admin-auth'
 import { connectDB } from '@/lib/db'
 import AdminUser from '@/models/AdminUser'
 import PushSubscription from '@/models/PushSubscription'
@@ -177,12 +177,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       if (
         error.message === 'AdminUnauthorized' ||
         error.message === 'AdminNotFound' ||
-        error.message === 'AdminSessionExpired'
+        error.message === 'AdminSessionExpired' ||
+        error.message === 'AdminForbidden' ||
+        error.message === 'AdminConsentRequired'
       ) {
-        return NextResponse.json({ error: 'Admin authentication required.' }, { status: 401 })
-      }
-      if (error.message === 'AdminForbidden') {
-        return NextResponse.json({ error: 'Insufficient permissions.' }, { status: 403 })
+        return handleAdminAuthError(error)
       }
     }
     logger.error('[admin/delete-account] Unexpected error', {
