@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { TasksClient } from '@/components/tasks/TasksClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function TasksPage() {
   try { await requireAuth({ skipActivityUpdate: true }) } catch (err) {
@@ -10,7 +11,7 @@ export default async function TasksPage() {
   }
   return (
     <div className="w-full py-6">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={4} />}>
         <TasksClient />
       </Suspense>
     </div>

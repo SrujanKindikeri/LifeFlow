@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { NotesClient } from '@/components/notes/NotesClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function NotesPage() {
   try { await requireAuth({ skipActivityUpdate: true }) } catch (err) {
@@ -10,7 +11,7 @@ export default async function NotesPage() {
   }
   return (
     <div className="px-3 sm:px-6 py-4 max-w-[1440px] mx-auto">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={6} />}>
         <NotesClient />
       </Suspense>
     </div>

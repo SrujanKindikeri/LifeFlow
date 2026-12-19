@@ -14,6 +14,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { getFeatureByHref } from '@/lib/features/catalog'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 
 const mainNav = [
   { href: '/app/dashboard', icon: LayoutDashboard, label: 'Home'     },
@@ -48,14 +49,11 @@ export function BottomNav() {
   const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => r.ok ? r.json() : null)
-      .then((d) => {
-        if (Array.isArray(d?.user?.enabledFeatures)) {
-          setEnabledFeatures(new Set(d.user.enabledFeatures))
-        }
-      })
-      .catch(() => {})
+    void fetchAuthMeOnce().then(({ data: d }) => {
+      if (Array.isArray(d?.user?.enabledFeatures)) {
+        setEnabledFeatures(new Set(d.user.enabledFeatures))
+      }
+    })
 
     function onFeaturesUpdated(e: Event) {
       const detail = (e as CustomEvent<{ enabledFeatures?: string[] }>).detail

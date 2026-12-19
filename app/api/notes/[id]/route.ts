@@ -8,50 +8,12 @@ import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
 import { recordTombstone } from '@/lib/sync/tombstones'
 import { enforceFeatureEnabled } from '@/lib/features/server'
-
-function serializeNote(n: {
-  _id: { toString(): string }
-  userId: { toString(): string }
-  title: string
-  content: string
-  tags: string[]
-  color?: string
-  folder?: string
-  noteType?: string
-  checklist?: Array<{ id: string; text: string; checked: boolean }>
-  boardOrder?: number
-  pinned: boolean
-  archived: boolean
-  deleted?: boolean
-  deletedAt?: Date | string | null
-  projectId?: { toString(): string } | null
-  reminderAt?: Date | string | null
-  reminderSent?: boolean
-  createdAt: Date
-  updatedAt: Date
-}) {
-  return {
-    _id: n._id.toString(),
-    userId: n.userId.toString(),
-    title: n.title,
-    content: n.content,
-    tags: n.tags,
-    color: n.color ?? 'default',
-    folder: n.folder ?? '',
-    noteType: n.noteType ?? 'plain',
-    checklist: Array.isArray(n.checklist) ? n.checklist : [],
-    boardOrder: n.boardOrder ?? 0,
-    pinned: n.pinned,
-    archived: n.archived,
-    deleted: Boolean(n.deleted),
-    deletedAt: n.deletedAt ? (n.deletedAt instanceof Date ? n.deletedAt.toISOString() : new Date(String(n.deletedAt)).toISOString()) : null,
-    projectId: n.projectId ? n.projectId.toString() : null,
-    reminderAt: n.reminderAt ? (n.reminderAt instanceof Date ? n.reminderAt.toISOString() : new Date(String(n.reminderAt)).toISOString()) : null,
-    reminderSent: n.reminderSent ?? false,
-    createdAt: n.createdAt.toISOString(),
-    updatedAt: n.updatedAt.toISOString(),
-  }
-}
+import {
+  isNoteAuthError,
+  sanitizeNoteChecklist,
+  sanitizeNoteTags,
+  serializeNote,
+} from '@/lib/notes/server'
 
 export async function GET(
   req: NextRequest,
@@ -75,7 +37,7 @@ export async function GET(
 
     return NextResponse.json({ note: serializeNote(note) })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
+    if (isNoteAuthError(error)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     console.error('[note GET]', error)
@@ -95,7 +57,12 @@ export async function PATCH(
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return NextResponse.json({ error: 'Note not found' }, { status: 404 })
     }
-    const body = await req.json()
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 })
+    }
 
     const parsed = noteSchema.partial().safeParse(body)
     if (!parsed.success) {
@@ -108,7 +75,20 @@ export async function PATCH(
     const blocked = await enforceFeatureEnabled({ userId, lifeFlowId, featureKey: 'notes', headers: req.headers })
     if (blocked) return blocked
 
-    const updateData: Record<string, unknown> = { ...parsed.data }
+    const { clientMutationId, ...restPatch } = parsed.data
+    const updateData: Record<string, unknown> = { ...restPatch }
+    if (clientMutationId) {
+      updateData.lastMutationId = clientMutationId
+    }
+    if (parsed.data.tags !== undefined) {
+      updateData.tags = sanitizeNoteTags(parsed.data.tags)
+    }
+    if (parsed.data.checklist !== undefined) {
+      updateData.checklist = sanitizeNoteChecklist(parsed.data.checklist)
+    }
+    if (parsed.data.folder !== undefined) {
+      updateData.folder = parsed.data.folder.trim()
+    }
     if (typeof parsed.data.title === 'string' && !parsed.data.title.trim()) {
       const contentFallback = typeof parsed.data.content === 'string' ? parsed.data.content.split(/\r?\n/)[0]?.trim().slice(0, 80) : ''
       if (contentFallback) {
@@ -158,8 +138,13 @@ export async function PATCH(
 
     return NextResponse.json({ note: serializeNote(note) })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
+    if (isNoteAuthError(error)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (error instanceof mongoose.Error.ValidationError) {
+      const firstErr = Object.values(error.errors)[0]?.message ?? 'Invalid note data'
+      if (userId) trackFailure({ userId, publicId: lifeFlowId, module: 'notes', operation: 'validation_failed', httpStatus: 400 }, error, 400)
+      return NextResponse.json({ error: firstErr }, { status: 400 })
     }
     if (userId) trackFailure({ userId, publicId: lifeFlowId, module: 'notes', operation: 'save_failed', httpStatus: 500 }, error, 500)
     console.error('[note PATCH]', error)
@@ -210,7 +195,7 @@ export async function DELETE(
     trackSuccess({ userId, publicId: lifeFlowId, module: 'notes', operation: 'delete', httpStatus: 200, durationMs: Date.now() - t0 })
     return NextResponse.json({ message: 'Note moved to Recently Deleted', note: serializeNote(note) })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
+    if (isNoteAuthError(error)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     if (userId) trackFailure({ userId, publicId: lifeFlowId, module: 'notes', operation: 'save_failed', httpStatus: 500 }, error, 500)

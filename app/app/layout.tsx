@@ -6,7 +6,7 @@ import { isDesktopShellMode }       from '@/lib/desktopBridge'
 import { Sidebar }                  from '@/components/layout/Sidebar'
 import { BottomNav }                 from '@/components/layout/BottomNav'
 import { AppHeader }                 from '@/components/layout/AppHeader'
-import { CommandPalette }            from '@/components/ui/CommandPalette'
+import { CommandPaletteShell }       from '@/components/ui/CommandPaletteShell'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
 import { NotificationPermissionOnboarding } from '@/components/notifications/NotificationPermissionOnboarding'
 import { InactivityMonitor }         from '@/components/providers/InactivityMonitor'
@@ -15,7 +15,7 @@ import { DesktopUpdateBanner }          from '@/components/desktop/DesktopUpdate
 import { SessionHeartbeat }             from '@/components/providers/SessionHeartbeat'
 import { SyncProvider }              from '@/components/sync/SyncProvider'
 import { ClientConflictBridge }      from '@/components/sync/ClientConflictBridge'
-import { FloatingAssistant }         from '@/components/ai/FloatingAssistant'
+import { FloatingAssistantShell }    from '@/components/ai/FloatingAssistantShell'
 import { LegalFooter }               from '@/components/legal/LegalFooter'
 import { UpdatedTermsBanner }        from '@/components/legal/UpdatedTermsBanner'
 
@@ -79,9 +79,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           {/*
             Page content scroll container.
           */}
-          <main className="flex-1 min-h-0 w-full pb-mobile-nav lg:pb-8">
-            {children}
-            <LegalFooter className="py-6 px-4" />
+          <main className="flex-1 flex flex-col min-h-0 w-full pb-mobile-nav lg:pb-8">
+            <div className="flex-1 w-full min-h-0">
+              {children}
+            </div>
+            <LegalFooter className="mt-auto py-6 px-4 shrink-0" />
           </main>
         </div>
 
@@ -89,11 +91,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <BottomNav />
       </div>
 
-      {/* Global command palette — overlay portal, outside the flex row */}
-      <CommandPalette />
+      {/* Global command palette — loaded lazily on Cmd/Ctrl+K */}
+      <CommandPaletteShell />
 
-      {/* Globally accessible floating LifeFlow AI Assistant */}
-      <FloatingAssistant />
+      {/* Globally accessible floating LifeFlow AI Assistant — loaded lazily on open */}
+      <FloatingAssistantShell />
 
       {/*
         Service worker registration.

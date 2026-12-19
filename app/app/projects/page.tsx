@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { ProjectsClient } from '@/components/projects/ProjectsClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function ProjectsPage() {
   try {
@@ -12,7 +13,7 @@ export default async function ProjectsPage() {
   }
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-5xl mx-auto">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={4} />}>
         <ProjectsClient />
       </Suspense>
     </div>

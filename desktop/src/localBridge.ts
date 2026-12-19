@@ -470,8 +470,14 @@ export class DesktopLocalBridge {
         return
       }
       if (pathname.startsWith('/api/notes/')) {
-        const id = decodeURIComponent(pathname.slice('/api/notes/'.length))
-        this.handleNoteItem(res, session, method, id, jsonBody)
+        const rest = pathname.slice('/api/notes/'.length)
+        if (rest.endsWith('/restore') && method === 'POST') {
+          const id = decodeURIComponent(rest.slice(0, -'/restore'.length))
+          this.handleNoteRestore(res, session, id)
+          return
+        }
+        const id = decodeURIComponent(rest)
+        this.handleNoteItem(res, session, method, url, id, jsonBody)
         return
       }
 
@@ -1193,15 +1199,25 @@ export class DesktopLocalBridge {
   ): void {
     const userId = session.userId
     if (method === 'GET') {
+      const allParam = url.searchParams.get('all') === 'true'
       const archivedParam = url.searchParams.get('archived')
+      const deletedParam = url.searchParams.get('deleted') === 'true'
+      const includeDeleted = url.searchParams.get('includeDeleted') === 'true'
       const pinnedParam = url.searchParams.get('pinned')
       const projectId = url.searchParams.get('projectId')
       const search = url.searchParams.get('search')?.toLowerCase().trim()
 
       let notes = this.store.listEntities(userId, 'note')
-      if (archivedParam !== null) {
-        const wantArchived = archivedParam === 'true'
-        notes = notes.filter((n) => Boolean(n.archived) === wantArchived)
+      if (deletedParam) {
+        notes = notes.filter((n) => Boolean(n.deleted))
+      } else if (!includeDeleted) {
+        notes = notes.filter((n) => !n.deleted)
+        if (archivedParam !== null) {
+          const wantArchived = archivedParam === 'true'
+          notes = notes.filter((n) => Boolean(n.archived) === wantArchived)
+        } else if (!allParam) {
+          notes = notes.filter((n) => !n.archived)
+        }
       }
       if (pinnedParam === 'true') {
         notes = notes.filter((n) => Boolean(n.pinned))
@@ -1225,24 +1241,47 @@ export class DesktopLocalBridge {
     }
 
     if (method === 'POST') {
-      const title = String(jsonBody?.title ?? '').trim()
-      if (!title) {
-        sendJson(res, 400, { error: 'Title is required' })
+      const rawTitle = String(jsonBody?.title ?? '').trim()
+      const rawContent = String(jsonBody?.content ?? '')
+      const rawChecklist = Array.isArray(jsonBody?.checklist)
+        ? (jsonBody.checklist as Array<{ id?: unknown; text?: unknown; checked?: unknown }>)
+            .map((c) => ({
+              id: String(c.id ?? '').trim().slice(0, 60),
+              text: String(c.text ?? '').trim().slice(0, 300),
+              checked: Boolean(c.checked),
+            }))
+            .filter((c) => c.id.length > 0 && c.text.length > 0)
+        : []
+      if (!rawTitle && !rawContent.trim() && rawChecklist.length === 0) {
+        sendJson(res, 400, { error: 'Add note content, a title, or a checklist item.' })
         return
       }
+      const title =
+        rawTitle.slice(0, 100) ||
+        rawContent.trim().split(/\r?\n/)[0]?.trim().slice(0, 80) ||
+        rawChecklist[0]?.text?.trim().slice(0, 80) ||
+        'Untitled Note'
       const id = newLocalId()
       const nowIso = new Date().toISOString()
       const note = {
         _id: id,
         userId,
         title,
-        content: String(jsonBody?.content ?? ''),
+        content: rawContent,
         color: String(jsonBody?.color ?? 'default'),
+        folder: String(jsonBody?.folder ?? '').trim().slice(0, 60),
+        noteType: String(jsonBody?.noteType ?? 'plain'),
+        checklist: rawChecklist,
+        boardOrder: typeof jsonBody?.boardOrder === 'number' ? jsonBody.boardOrder : 0,
         pinned: Boolean(jsonBody?.pinned),
         archived: Boolean(jsonBody?.archived),
-        tags: Array.isArray(jsonBody?.tags) ? jsonBody.tags : [],
-        ...(jsonBody?.projectId ? { projectId: String(jsonBody.projectId) } : {}),
-        ...(jsonBody?.reminderAt ? { reminderAt: String(jsonBody.reminderAt) } : {}),
+        deleted: false,
+        deletedAt: null,
+        tags: Array.isArray(jsonBody?.tags)
+          ? jsonBody.tags.map((t) => String(t).trim().slice(0, 30)).filter(Boolean).slice(0, 20)
+          : [],
+        ...(jsonBody?.projectId ? { projectId: String(jsonBody.projectId) } : { projectId: null }),
+        reminderAt: jsonBody?.reminderAt ? String(jsonBody.reminderAt) : null,
         reminderSent: false,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1264,10 +1303,42 @@ export class DesktopLocalBridge {
     sendJson(res, 405, { error: 'Method not allowed' })
   }
 
+  private handleNoteRestore(
+    res: http.ServerResponse,
+    session: DesktopSessionRecord,
+    id: string,
+  ): void {
+    const userId = session.userId
+    const existing = this.store.getEntity(userId, 'note', id)
+    if (!existing) {
+      sendJson(res, 404, { error: 'Deleted note not found' })
+      return
+    }
+    const resolvedId = existing._id
+    const updated = {
+      ...existing,
+      deleted: false,
+      deletedAt: null,
+      updatedAt: new Date().toISOString(),
+    }
+    this.store.queueLocalMutation({
+      userId,
+      entityType: 'note',
+      entityId: resolvedId,
+      operation: 'update',
+      recordData: updated,
+      outboxPayload: { deleted: false, deletedAt: null },
+      baseRevision: existing.serverRevision,
+    })
+    void this.syncWorker.syncNow(session.sid)
+    sendJson(res, 200, { note: updated })
+  }
+
   private handleNoteItem(
     res: http.ServerResponse,
     session: DesktopSessionRecord,
     method: string,
+    url: URL,
     id: string,
     jsonBody: Record<string, unknown> | null,
   ): void {
@@ -1305,17 +1376,39 @@ export class DesktopLocalBridge {
       return
     }
     if (method === 'DELETE') {
+      const permanent = url.searchParams.get('permanent') === 'true'
+      if (permanent) {
+        this.store.queueLocalMutation({
+          userId,
+          entityType: 'note',
+          entityId: resolvedId,
+          operation: 'delete',
+          recordData: existing,
+          outboxPayload: {},
+          baseRevision: existing.serverRevision,
+        })
+        void this.syncWorker.syncNow(session.sid)
+        sendJson(res, 200, { message: 'Note permanently deleted' })
+        return
+      }
+      const trashed = {
+        ...existing,
+        deleted: true,
+        deletedAt: new Date().toISOString(),
+        pinned: false,
+        updatedAt: new Date().toISOString(),
+      }
       this.store.queueLocalMutation({
         userId,
         entityType: 'note',
         entityId: resolvedId,
-        operation: 'delete',
-        recordData: existing,
-        outboxPayload: {},
+        operation: 'update',
+        recordData: trashed,
+        outboxPayload: { deleted: true, deletedAt: trashed.deletedAt, pinned: false },
         baseRevision: existing.serverRevision,
       })
       void this.syncWorker.syncNow(session.sid)
-      sendJson(res, 200, { message: 'Note deleted' })
+      sendJson(res, 200, { message: 'Note moved to Recently Deleted', note: trashed })
       return
     }
     sendJson(res, 405, { error: 'Method not allowed' })

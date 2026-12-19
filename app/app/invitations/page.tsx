@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { InvitationsClient } from '@/components/projects/InvitationsClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function InvitationsPage({
   searchParams,
@@ -22,7 +23,7 @@ export default async function InvitationsPage({
   const sp = await searchParams
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-3xl mx-auto">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={3} />}>
         <InvitationsClient
           autoToken={sp.token ?? null}
           autoAction={(sp.action === 'accept' || sp.action === 'decline') ? sp.action : null}

@@ -37,11 +37,11 @@ const SUGGESTED_QUESTIONS = [
   'Summarize my recent notes and accessible vault documents',
 ]
 
-export function FloatingAssistant() {
+export function FloatingAssistant({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
   const pathname = usePathname()
   const { error: toastError } = useToast()
 
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const [expanded, setExpanded] = useState(false)
   const period: AssistantPeriod = 'monthly'
 
@@ -132,12 +132,7 @@ export function FloatingAssistant() {
     }
   }, [])
 
-  // Initialize user identity
-  useEffect(() => {
-    void syncStateForUser('monthly')
-  }, [syncStateForUser])
-
-  // Global custom event & Escape shortcut
+  // Re-verify active user and load AI context only when the assistant is opened
   useEffect(() => {
     function handleOpenEvent() {
       setOpen(true)

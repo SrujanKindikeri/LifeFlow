@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { CalendarClient } from '@/components/calendar/CalendarClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function CalendarPage() {
   try { await requireAuth({ skipActivityUpdate: true }) } catch (err) {
@@ -10,7 +11,7 @@ export default async function CalendarPage() {
   }
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-7xl mx-auto">
-      <Suspense><CalendarClient /></Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={6} />}><CalendarClient /></Suspense>
     </div>
   )
 }

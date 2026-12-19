@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { FocusModeClient } from '@/components/focus/FocusModeClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function FocusPage({ params }: { params: Promise<{ id: string }> }) {
   try { await requireAuth({ skipActivityUpdate: true }) } catch (err) {
@@ -10,7 +11,7 @@ export default async function FocusPage({ params }: { params: Promise<{ id: stri
   }
   const { id } = await params
   return (
-    <Suspense>
+    <Suspense fallback={<PageLoadingSkeleton cards={2} />}>
       <FocusModeClient taskId={id} />
     </Suspense>
   )

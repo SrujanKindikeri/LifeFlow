@@ -28,6 +28,7 @@
 import { useEffect, useRef } from 'react'
 import { initSyncEngine, teardownSyncEngine } from '@/lib/sync/engine'
 import { setActiveUser } from '@/lib/sync/account-guard'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 
 export function SyncProvider({ children }: { children: React.ReactNode }) {
   // Set to true once initSyncEngine has been successfully called so we never
@@ -41,15 +42,13 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
      */
     async function tryInit(): Promise<boolean> {
       try {
-        const res = await fetch('/api/auth/me', { credentials: 'same-origin' })
+        const { data, status } = await fetchAuthMeOnce()
 
         // 401 → session expired; the middleware will redirect to /login on the
         // next navigation. Don't retry automatically.
-        if (res.status === 401) return true   // permanent — stop retrying
+        if (status === 401) return true   // permanent — stop retrying
 
-        if (!res.ok) return false   // transient server error — may retry
-
-        const data = await res.json()
+        if (!data) return false   // transient server error — may retry
 
         // /api/auth/me returns { user: { _id, publicId, name, … } }.
         // BUG HISTORY: this previously read data?.user?.userId which is

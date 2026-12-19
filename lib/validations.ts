@@ -69,7 +69,7 @@ export const noteChecklistItemSchema = z.object({
 export const noteSchema = z.object({
   title: z.string().max(100, 'Title is too long').optional().default(''),
   content: z.string().max(10000, 'Content is too long').optional().default(''),
-  tags: z.array(z.string()).optional().default([]),
+  tags: z.array(z.string().max(50, 'Tag is too long')).max(30).optional().default([]),
   color: z.enum(['default', 'amber', 'sky', 'mint', 'rose', 'lavender']).optional().default('default'),
   folder: z.string().max(60).optional().default(''),
   noteType: z.enum(['plain', 'checklist', 'important', 'study', 'work', 'ideas']).optional().default('plain'),
@@ -79,6 +79,7 @@ export const noteSchema = z.object({
   archived: z.boolean().optional().default(false),
   projectId: z.string().nullable().optional(),
   reminderAt: z.coerce.date().nullable().optional(),
+  clientMutationId: z.string().max(100).optional(),
 })
 
 export const taskSchema = z.object({

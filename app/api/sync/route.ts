@@ -56,6 +56,12 @@ import logger        from '@/lib/logger'
 import { z }         from 'zod'
 import { recordTombstone } from '@/lib/sync/tombstones'
 import {
+  deriveNoteTitle,
+  sanitizeNoteChecklist,
+  sanitizeNoteTags,
+  serializeNote as serializeCanonicalNote,
+} from '@/lib/notes/server'
+import {
   applyGroupBillMutation,
   applyMoneyPaymentMutation,
   applyMoneyRecordMutation,
@@ -221,14 +227,38 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
       return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
     }
 
+    const cleanChecklist = sanitizeNoteChecklist(parsed.data.checklist)
+    const cleanTags = sanitizeNoteTags(parsed.data.tags)
+    const rawTitle = (parsed.data.title ?? '').trim()
+    const rawContent = (parsed.data.content ?? '').trim()
+    if (!rawTitle && !rawContent && cleanChecklist.length === 0) {
+      return { mutationId, entityId, status: 'rejected', reason: 'Note must have title, content, or checklist item' }
+    }
+
     // Idempotency: check if a note with this mutationId already exists
     const existing = await Note.findOne({ userId, lastMutationId: mutationId })
     if (existing) {
       return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: existing.serverRevision ?? 1 }
     }
 
-    const noteData: Record<string, unknown> = { ...parsed.data, userId, lifeFlowId, serverRevision: 1, lastMutationId: mutationId }
+    const { clientMutationId: _ignored, ...restData } = parsed.data
+    void _ignored
+    const noteData: Record<string, unknown> = {
+      ...restData,
+      title: deriveNoteTitle(rawTitle, parsed.data.content, cleanChecklist),
+      tags: cleanTags,
+      checklist: cleanChecklist,
+      folder: (parsed.data.folder ?? '').trim(),
+      userId,
+      lifeFlowId: lifeFlowId?.trim() || 'LEGACY',
+      serverRevision: 1,
+      lastMutationId: mutationId,
+    }
     if (parsed.data.projectId === '' || parsed.data.projectId === null) noteData.projectId = null
+    if (parsed.data.reminderAt !== undefined) {
+      noteData.reminderAt = parsed.data.reminderAt ? new Date(parsed.data.reminderAt) : null
+      noteData.reminderSent = false
+    }
     const note = await Note.create(noteData)
     return { mutationId, entityId, serverId: note._id.toString(), status: 'accepted', newRevision: 1, serverUpdatedAt: note.updatedAt.toISOString() }
   }
@@ -252,13 +282,25 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
     // Conflict detection
     const currentRev = current.serverRevision ?? 0
     if (serverRevision !== undefined && currentRev > serverRevision) {
-      const serverRecord = serializeNote(current)
+      const serverRecord = serializeCanonicalNote(current)
       return { mutationId, entityId, status: 'conflict', reason: 'Concurrent modification', serverRecord, newRevision: currentRev }
     }
 
     const newRev = currentRev + 1
-    const updateSet: Record<string, unknown> = { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId }
+    const { clientMutationId: _ignored, ...restPatch } = parsed.data
+    void _ignored
+    const updateSet: Record<string, unknown> = { ...restPatch, serverRevision: newRev, lastMutationId: mutationId }
+    if (parsed.data.tags !== undefined) updateSet.tags = sanitizeNoteTags(parsed.data.tags)
+    if (parsed.data.checklist !== undefined) updateSet.checklist = sanitizeNoteChecklist(parsed.data.checklist)
+    if (parsed.data.folder !== undefined) updateSet.folder = parsed.data.folder.trim()
+    if (typeof parsed.data.title === 'string' && !parsed.data.title.trim()) {
+      delete updateSet.title
+    }
     if (parsed.data.projectId === '' || parsed.data.projectId === null) updateSet.projectId = null
+    if (parsed.data.reminderAt !== undefined) {
+      updateSet.reminderAt = parsed.data.reminderAt ? new Date(parsed.data.reminderAt) : null
+      updateSet.reminderSent = false
+    }
     const updated = await Note.findOneAndUpdate(
       { _id: entityId, userId },
       { $set: updateSet },
@@ -590,23 +632,6 @@ async function applyProject(mutationId: string, entityId: string, op: string, pa
 }
 
 // ─── Serialisers (for conflict responses) ────────────────────────────────────
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function serializeNote(n: any) {
-  return {
-    _id: n._id.toString(),
-    title: n.title,
-    content: n.content,
-    tags: n.tags,
-    pinned: n.pinned,
-    archived: n.archived,
-    projectId: n.projectId ? n.projectId.toString() : null,
-    reminderAt: n.reminderAt ? (n.reminderAt instanceof Date ? n.reminderAt.toISOString() : String(n.reminderAt)) : null,
-    reminderSent: n.reminderSent ?? false,
-    serverRevision: n.serverRevision ?? 0,
-    updatedAt: n.updatedAt?.toISOString(),
-  }
-}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serializeTask(t: any) {
   return {

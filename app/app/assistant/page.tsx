@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { AssistantClient } from '@/components/ai/AssistantClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function AssistantPage() {
   try {
@@ -17,7 +18,7 @@ export default async function AssistantPage() {
 
   return (
     <div className="w-full h-[calc(100dvh-7.5rem)] lg:h-[calc(100dvh-3.5rem)]">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={3} />}>
         <AssistantClient />
       </Suspense>
     </div>

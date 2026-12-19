@@ -8,6 +8,13 @@ import Note from '@/models/Note'
 import Project from '@/models/Project'
 import { trackSuccess, trackFailure } from '@/lib/moduleEvents'
 import { enforceFeatureEnabled } from '@/lib/features/server'
+import {
+  deriveNoteTitle,
+  isNoteAuthError,
+  sanitizeNoteChecklist,
+  sanitizeNoteTags,
+  serializeNote,
+} from '@/lib/notes/server'
 
 export async function GET(req: NextRequest) {
   try {
@@ -45,30 +52,10 @@ export async function GET(req: NextRequest) {
       .lean()
 
     return NextResponse.json({
-      notes: notes.map((n) => ({
-        _id: n._id.toString(),
-        userId: n.userId.toString(),
-        title: n.title,
-        content: n.content,
-        tags: n.tags,
-        color: n.color ?? 'default',
-        folder: n.folder ?? '',
-        noteType: n.noteType ?? 'plain',
-        checklist: Array.isArray(n.checklist) ? n.checklist : [],
-        boardOrder: n.boardOrder ?? 0,
-        pinned: n.pinned,
-        archived: n.archived,
-        deleted: Boolean(n.deleted),
-        deletedAt: n.deletedAt ? (n.deletedAt instanceof Date ? n.deletedAt.toISOString() : new Date(String(n.deletedAt)).toISOString()) : null,
-        projectId: n.projectId ? n.projectId.toString() : null,
-        reminderAt: n.reminderAt ? (n.reminderAt instanceof Date ? n.reminderAt.toISOString() : new Date(String(n.reminderAt)).toISOString()) : null,
-        reminderSent: n.reminderSent ?? false,
-        createdAt: n.createdAt.toISOString(),
-        updatedAt: n.updatedAt.toISOString(),
-      })),
+      notes: notes.map((n) => serializeNote(n)),
     })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
+    if (isNoteAuthError(error)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     console.error('[notes GET]', error)
@@ -81,7 +68,12 @@ export async function POST(req: NextRequest) {
   let userId = '', lifeFlowId = ''
   try {
     ;({ userId, lifeFlowId } = await requireAuth())
-    const body = await req.json()
+    let body: unknown
+    try {
+      body = await req.json()
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 })
+    }
 
     const parsed = noteSchema.safeParse(body)
     if (!parsed.success) {
@@ -94,23 +86,37 @@ export async function POST(req: NextRequest) {
     const blocked = await enforceFeatureEnabled({ userId, lifeFlowId, featureKey: 'notes', headers: req.headers })
     if (blocked) return blocked
 
+    const cleanChecklist = sanitizeNoteChecklist(parsed.data.checklist)
+    const cleanTags = sanitizeNoteTags(parsed.data.tags)
     const rawTitle = (parsed.data.title ?? '').trim()
     const rawContent = (parsed.data.content ?? '').trim()
-    const rawChecklist = parsed.data.checklist ?? []
-    if (!rawTitle && !rawContent && rawChecklist.length === 0) {
+    if (!rawTitle && !rawContent && cleanChecklist.length === 0) {
       return NextResponse.json({ error: 'Add note content, a title, or a checklist item.' }, { status: 400 })
     }
-    const derivedTitle =
-      rawTitle ||
-      rawContent.split(/\r?\n/)[0]?.trim().slice(0, 80) ||
-      rawChecklist[0]?.text?.trim().slice(0, 80) ||
-      'Untitled Note'
 
+    const clientMutationId = parsed.data.clientMutationId?.trim() || undefined
+    if (clientMutationId) {
+      const existing = await Note.findOne({ userId, lastMutationId: clientMutationId }).lean()
+      if (existing) {
+        return NextResponse.json({ note: serializeNote(existing) }, { status: 200 })
+      }
+    }
+
+    const derivedTitle = deriveNoteTitle(rawTitle, parsed.data.content, cleanChecklist)
+    const { clientMutationId: _ignoredMutationId, ...restData } = parsed.data
+    void _ignoredMutationId
+
+    const resolvedLifeFlowId = lifeFlowId?.trim() || 'LEGACY'
     const noteData: Record<string, unknown> = {
-      ...parsed.data,
+      ...restData,
       title: derivedTitle,
+      tags: cleanTags,
+      checklist: cleanChecklist,
+      folder: (parsed.data.folder ?? '').trim(),
       userId,
-      lifeFlowId,
+      lifeFlowId: resolvedLifeFlowId,
+      serverRevision: 1,
+      ...(clientMutationId ? { lastMutationId: clientMutationId } : {}),
     }
     if (parsed.data.projectId) {
       if (!mongoose.Types.ObjectId.isValid(parsed.data.projectId)) {
@@ -133,37 +139,20 @@ export async function POST(req: NextRequest) {
 
     const note = await Note.create(noteData)
 
-    trackSuccess({ userId, publicId: lifeFlowId, module: 'notes', operation: 'create', httpStatus: 201, durationMs: Date.now() - t0 })
+    trackSuccess({ userId, publicId: resolvedLifeFlowId, module: 'notes', operation: 'create', httpStatus: 201, durationMs: Date.now() - t0 })
 
     return NextResponse.json(
-      {
-        note: {
-          _id: note._id.toString(),
-          userId: note.userId.toString(),
-          title: note.title,
-          content: note.content,
-          tags: note.tags,
-          color: note.color ?? 'default',
-          folder: note.folder ?? '',
-          noteType: note.noteType ?? 'plain',
-          checklist: Array.isArray(note.checklist) ? note.checklist : [],
-          boardOrder: note.boardOrder ?? 0,
-          pinned: note.pinned,
-          archived: note.archived,
-          deleted: Boolean(note.deleted),
-          deletedAt: note.deletedAt ? note.deletedAt.toISOString() : null,
-          projectId: note.projectId ? note.projectId.toString() : null,
-          reminderAt: note.reminderAt ? (note.reminderAt instanceof Date ? note.reminderAt.toISOString() : new Date(String(note.reminderAt)).toISOString()) : null,
-          reminderSent: note.reminderSent ?? false,
-          createdAt: note.createdAt.toISOString(),
-          updatedAt: note.updatedAt.toISOString(),
-        },
-      },
+      { note: serializeNote(note) },
       { status: 201 }
     )
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
+    if (isNoteAuthError(error)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (error instanceof mongoose.Error.ValidationError) {
+      const firstErr = Object.values(error.errors)[0]?.message ?? 'Invalid note data'
+      if (userId) trackFailure({ userId, publicId: lifeFlowId, module: 'notes', operation: 'validation_failed', httpStatus: 400 }, error, 400)
+      return NextResponse.json({ error: firstErr }, { status: 400 })
     }
     if (userId) trackFailure({ userId, publicId: lifeFlowId, module: 'notes', operation: 'save_failed', httpStatus: 500 }, error, 500)
     console.error('[notes POST]', error)

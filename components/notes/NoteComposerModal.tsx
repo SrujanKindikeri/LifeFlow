@@ -20,7 +20,16 @@ export interface NoteSavePayload {
   checklist: NoteChecklistItem[]
   pinned: boolean
   reminderAt: string | null
+  clientMutationId?: string
 }
+
+export type NoteModalSaveState =
+  | 'creating'
+  | 'saving_new'
+  | 'editing'
+  | 'saving_existing'
+  | 'saved'
+  | 'error'
 
 interface NoteComposerModalProps {
   isOpen: boolean
@@ -29,6 +38,19 @@ interface NoteComposerModalProps {
   existingFolders: string[]
   onClose: () => void
   onSaveNote: (payload: NoteSavePayload, existingId?: string) => Promise<Note | null>
+}
+
+function makeClientMutationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `note-mut-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function safeReminderIso(localValue: string): string | null {
+  if (!localValue) return null
+  const dt = new Date(localValue)
+  return Number.isNaN(dt.getTime()) ? null : dt.toISOString()
 }
 
 export function NoteComposerModal({
@@ -53,7 +75,8 @@ export function NoteComposerModal({
   const [reminderLocal, setReminderLocal] = useState('')
 
   const [currentNoteId, setCurrentNoteId] = useState<string | undefined>(undefined)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveState, setSaveState] = useState<NoteModalSaveState>('creating')
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [showChecklist, setShowChecklist] = useState(false)
 
   // AI helper state
@@ -66,17 +89,38 @@ export function NoteComposerModal({
   } | null>(null)
 
   const hydratedRef = useRef(false)
+  const wasOpenRef = useRef(false)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const itemCounterRef = useRef(0)
 
+  // Refs for single-flight save & race-condition prevention
+  const currentNoteIdRef = useRef<string | undefined>(undefined)
+  const createMutationIdRef = useRef<string>(makeClientMutationId())
+  const inFlightSaveRef = useRef<Promise<Note | null> | null>(null)
+  const editSeqRef = useRef(0)
+  const lastSavedSeqRef = useRef(0)
+  const latestPayloadRef = useRef<NoteSavePayload | null>(null)
+  const hasContentRef = useRef(false)
+
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false
       hydratedRef.current = false
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
       return
     }
 
+    // Only hydrate when the modal transitions from closed -> open.
+    // Prevents background save responses (which update `note` in parent state)
+    // from overwriting active user input or resetting modal state mid-edit.
+    if (wasOpenRef.current) return
+    wasOpenRef.current = true
+
     if (note) {
+      currentNoteIdRef.current = note._id
       setCurrentNoteId(note._id)
       setTitle(note.title ?? '')
       setContent(note.content ?? '')
@@ -88,9 +132,11 @@ export function NoteComposerModal({
       setShowChecklist(Array.isArray(note.checklist) && note.checklist.length > 0)
       setPinned(Boolean(note.pinned))
       setReminderLocal(toLocalDateTimeInput(note.reminderAt))
-      setSaveState('saved')
+      setSaveState('editing')
     } else {
       const tpl = NOTE_TEMPLATES.find((t) => t.type === initialTemplate) ?? NOTE_TEMPLATES[0]
+      currentNoteIdRef.current = undefined
+      createMutationIdRef.current = makeClientMutationId()
       setCurrentNoteId(undefined)
       setTitle(tpl.defaultTitle)
       setContent(tpl.defaultContent)
@@ -102,14 +148,18 @@ export function NoteComposerModal({
       setShowChecklist(Boolean(tpl.withChecklist))
       setPinned(tpl.defaultPinned)
       setReminderLocal('')
-      setSaveState('idle')
+      setSaveState('creating')
     }
+    editSeqRef.current = 0
+    lastSavedSeqRef.current = 0
+    setSaveError(null)
     setAiOutput(null)
     setAiPermPrompt(null)
     // Allow autosave only after initial state hydration settles
-    setTimeout(() => {
+    const hydrateTimer = setTimeout(() => {
       hydratedRef.current = true
     }, 80)
+    return () => clearTimeout(hydrateTimer)
   }, [isOpen, note, initialTemplate])
 
   const buildPayload = (): NoteSavePayload => ({
@@ -117,7 +167,7 @@ export function NoteComposerModal({
     content,
     tags: tagsText
       .split(',')
-      .map((t) => t.trim())
+      .map((t) => t.trim().slice(0, 30))
       .filter(Boolean)
       .slice(0, 12),
     color,
@@ -125,36 +175,119 @@ export function NoteComposerModal({
     noteType,
     checklist: checklist.filter((c) => c.text.trim().length > 0),
     pinned,
-    reminderAt: reminderLocal ? new Date(reminderLocal).toISOString() : null,
+    reminderAt: safeReminderIso(reminderLocal),
   })
 
   const hasContent = Boolean(
     title.trim() || content.trim() || checklist.some((c) => c.text.trim().length > 0),
   )
 
-  const persistNow = async () => {
-    if (!hasContent) return null
-    setSaveState('saving')
-    const saved = await onSaveNote(buildPayload(), currentNoteId)
-    if (saved) {
-      setCurrentNoteId(saved._id)
-      setSaveState('saved')
-      return saved
+  useEffect(() => {
+    latestPayloadRef.current = buildPayload()
+    hasContentRef.current = hasContent
+  })
+
+  const isSaving = saveState === 'saving_new' || saveState === 'saving_existing'
+
+  const runSingleSave = async (): Promise<Note | null> => {
+    if (!hasContentRef.current || !latestPayloadRef.current) return null
+
+    // If a save is already in flight, wait for it to finish first so create & update
+    // never execute concurrently for the same note.
+    if (inFlightSaveRef.current) {
+      const prior = await inFlightSaveRef.current
+      if (editSeqRef.current === lastSavedSeqRef.current) {
+        return prior
+      }
     }
-    setSaveState('error')
-    return null
+
+    const seqAtStart = editSeqRef.current
+    const existingId = currentNoteIdRef.current
+    const basePayload = latestPayloadRef.current
+    const payload: NoteSavePayload = existingId
+      ? basePayload
+      : { ...basePayload, clientMutationId: createMutationIdRef.current }
+
+    setSaveError(null)
+    setSaveState(existingId ? 'saving_existing' : 'saving_new')
+
+    let promise: Promise<Note | null> | null = null
+    promise = (async (): Promise<Note | null> => {
+      try {
+        const saved = await onSaveNote(payload, existingId)
+        if (saved) {
+          currentNoteIdRef.current = saved._id
+          setCurrentNoteId(saved._id)
+          lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seqAtStart)
+          if (editSeqRef.current === seqAtStart) {
+            setSaveState('saved')
+          }
+          setSaveError(null)
+          return saved
+        }
+        setSaveState('error')
+        setSaveError('Failed to save note. Your changes are preserved — please retry.')
+        return null
+      } catch (err) {
+        setSaveState('error')
+        setSaveError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to save note. Your changes are preserved — please retry.',
+        )
+        return null
+      } finally {
+        if (inFlightSaveRef.current === promise) {
+          inFlightSaveRef.current = null
+        }
+      }
+    })()
+
+    inFlightSaveRef.current = promise
+    const result = await promise
+
+    // If the user edited fields while the save was in flight and the save succeeded,
+    // immediately flush the newer edits using the confirmed note ID.
+    if (result && editSeqRef.current > lastSavedSeqRef.current && hasContentRef.current) {
+      return runSingleSave()
+    }
+    return result
+  }
+
+  const persistNow = async (): Promise<Note | null> => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    return runSingleSave()
   }
 
   // Debounced autosave
   useEffect(() => {
-    if (!isOpen || !hydratedRef.current || !hasContent) return
+    if (!isOpen || !hydratedRef.current) return
+    editSeqRef.current += 1
+    setSaveError(null)
+
+    if (!hasContent) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
+      setSaveState(currentNoteIdRef.current ? 'editing' : 'creating')
+      return
+    }
+
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
-    setSaveState('saving')
     autoSaveTimerRef.current = setTimeout(() => {
-      void persistNow()
+      autoSaveTimerRef.current = null
+      void runSingleSave()
     }, 900)
+
     return () => {
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [title, content, color, folder, noteType, tagsText, checklist, pinned, reminderLocal])
@@ -261,15 +394,35 @@ export function NoteComposerModal({
 
   const activeColorMeta = NOTE_COLORS.find((c) => c.key === color) ?? NOTE_COLORS[0]
 
+  const handleExplicitCancel = () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    onClose()
+  }
+
+  const handleRequestClose = async () => {
+    if (isSaving) return
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    const hasUnsavedChanges =
+      hasContentRef.current &&
+      (editSeqRef.current > lastSavedSeqRef.current || saveState === 'error')
+    if (hasUnsavedChanges) {
+      const saved = await persistNow()
+      if (!saved) return
+    }
+    onClose()
+  }
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={() => {
-        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
-        if (hasContent && saveState !== 'saved') {
-          void persistNow()
-        }
-        onClose()
+        void handleRequestClose()
       }}
       title={currentNoteId ? 'Edit Sticky Note' : 'New Sticky Note'}
       size="lg"
@@ -312,7 +465,7 @@ export function NoteComposerModal({
 
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-              {saveState === 'saving' && (
+              {isSaving && (
                 <span className="inline-flex items-center gap-1">
                   <Loader2 size={11} className="animate-spin" /> Saving…
                 </span>
@@ -603,20 +756,29 @@ export function NoteComposerModal({
           )}
         </div>
 
+        {saveState === 'error' && saveError && (
+          <div
+            role="alert"
+            className="rounded-xl px-3 py-2 text-xs font-medium bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400"
+          >
+            {saveError}
+          </div>
+        )}
+
         {/* Footer */}
         <div className="flex justify-end gap-2 pt-2">
-          <GlassButton variant="ghost" onClick={onClose}>
+          <GlassButton variant="ghost" disabled={isSaving} onClick={handleExplicitCancel}>
             Close
           </GlassButton>
           <GlassButton
             variant="primary"
-            disabled={!hasContent || saveState === 'saving'}
+            disabled={!hasContent || isSaving}
             onClick={async () => {
               const saved = await persistNow()
               if (saved) onClose()
             }}
           >
-            Save &amp; Done
+            {isSaving ? 'Saving…' : 'Save & Done'}
           </GlassButton>
         </div>
       </div>

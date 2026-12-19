@@ -49,6 +49,7 @@ import { serializeCalendarEvent } from '@/lib/calendar/server'
 import { serializeDoc } from '@/lib/academic/server'
 import { serializeHabit, serializeHabitLog, serializeRoutine, serializeRoutineLog } from '@/lib/habits/server'
 import { pullTombstones } from '@/lib/sync/tombstones'
+import { serializeNote } from '@/lib/notes/server'
 import {
   serializeGroupBillForSync,
   serializeMoneyPaymentForSync,
@@ -182,21 +183,7 @@ async function pullEntityType(
   switch (entityType) {
     case 'note': {
       const docs = await Note.find(baseQuery).sort({ updatedAt: 1 }).limit(fetchLimit).lean()
-      return paginate(docs, limit, (d) => ({
-        _id: d._id.toString(),
-        userId: d.userId.toString(),
-        title: d.title,
-        content: d.content,
-        tags: d.tags,
-        pinned: d.pinned,
-        archived: d.archived,
-        projectId: d.projectId ? d.projectId.toString() : null,
-        reminderAt: d.reminderAt ? (d.reminderAt instanceof Date ? d.reminderAt.toISOString() : new Date(String(d.reminderAt)).toISOString()) : null,
-        reminderSent: d.reminderSent ?? false,
-        serverRevision: d.serverRevision ?? 0,
-        createdAt: d.createdAt.toISOString(),
-        updatedAt: d.updatedAt.toISOString(),
-      }))
+      return paginate(docs, limit, (d) => serializeNote(d))
     }
 
     case 'task': {

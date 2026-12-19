@@ -387,10 +387,10 @@ describe('POST /api/sync', () => {
         mutationId: crypto.randomUUID(), entityType: 'note', entityId: 'local_batch_ok',
         op: 'create', payload: { title: 'Batch OK', content: '', tags: [], pinned: false, archived: false },
       },
-      // Invalid: missing required field "title"
+      // Invalid: empty note (no title, content, or checklist)
       {
         mutationId: crypto.randomUUID(), entityType: 'note', entityId: 'local_batch_bad',
-        op: 'create', payload: { content: 'no title' },
+        op: 'create', payload: { title: '', content: '' },
       },
     ])
 

@@ -1,3 +1,4 @@
+import { cache } from 'react'
 import { getIronSession, IronSession, SessionOptions, sealData, unsealData } from 'iron-session'
 import { cookies, headers } from 'next/headers'
 import { getServerEnv, getSessionSecret, serverEnv } from '@/lib/env'
@@ -704,7 +705,20 @@ export async function updateSessionActivity(
  * @param options.skipActivityUpdate  Pass true for background/polling routes
  *   that should NOT reset the inactivity timer (e.g. /api/notifications).
  */
+const getCachedSkipActivityAuth = cache(async (allowMissingConsent: boolean): Promise<AuthUser> => {
+  return requireAuthImpl({ skipActivityUpdate: true, allowMissingConsent })
+})
+
 export async function requireAuth(
+  options?: { skipActivityUpdate?: boolean; allowMissingConsent?: boolean }
+): Promise<AuthUser> {
+  if (options?.skipActivityUpdate) {
+    return getCachedSkipActivityAuth(Boolean(options.allowMissingConsent))
+  }
+  return requireAuthImpl(options)
+}
+
+async function requireAuthImpl(
   options?: { skipActivityUpdate?: boolean; allowMissingConsent?: boolean }
 ): Promise<AuthUser> {
   const { isDesktopShellMode, requireDesktopBridgeAuth } = await import('@/lib/desktopBridge')

@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { BudgetsClient } from '@/components/budgets/BudgetsClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function BudgetsPage() {
   try { await requireAuth({ skipActivityUpdate: true }) } catch (err) {
@@ -10,7 +11,7 @@ export default async function BudgetsPage() {
   }
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-5xl mx-auto">
-      <Suspense><BudgetsClient /></Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={4} />}><BudgetsClient /></Suspense>
     </div>
   )
 }

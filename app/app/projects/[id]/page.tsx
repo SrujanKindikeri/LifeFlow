@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { ProjectDetailClient } from '@/components/projects/ProjectDetailClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
   try {
@@ -13,7 +14,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const { id } = await params
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-5xl mx-auto">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={4} />}>
         <ProjectDetailClient id={id} />
       </Suspense>
     </div>

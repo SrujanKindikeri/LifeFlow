@@ -19,10 +19,13 @@ import {
   NOTE_TEMPLATES,
   formatReminderLabel,
 } from '@/components/notes/noteThemes'
-import {
-  NoteComposerModal,
-  type NoteSavePayload,
-} from '@/components/notes/NoteComposerModal'
+import dynamic from 'next/dynamic'
+import type { NoteSavePayload } from '@/components/notes/NoteComposerModal'
+
+const LazyNoteComposerModal = dynamic(
+  () => import('@/components/notes/NoteComposerModal').then((m) => m.NoteComposerModal),
+  { ssr: false },
+)
 
 type QuickView = 'all' | 'pinned' | 'recent' | 'reminders' | 'archived' | 'trash'
 type ViewMode = 'grid' | 'list'
@@ -145,10 +148,10 @@ export function NotesClient() {
           const res = await fetch('/api/notes', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(op.payload ?? {}),
+            body: JSON.stringify({ ...(op.payload ?? {}), clientMutationId: op.id }),
           })
           if (!res.ok) throw new Error('Sync create failed')
-          const data = await res.json()
+          const data = await res.json().catch(() => ({}))
           if (data.note?._id) {
             tempIdMap.set(op.targetId, data.note._id)
           }
@@ -257,19 +260,26 @@ export function NotesClient() {
   const saveNoteOffline = useCallback(
     (payload: NoteSavePayload, existingId?: string): Note | null => {
       const nowIso = new Date().toISOString()
+      const derivedTitle =
+        payload.title.trim() ||
+        payload.content.trim().split(/\r?\n/)[0]?.trim().slice(0, 80) ||
+        payload.checklist[0]?.text?.trim().slice(0, 80) ||
+        'Untitled Note'
+      const normalizedPayload = { ...payload, title: derivedTitle }
+
       if (existingId) {
         let updatedNote: Note | null = null
         setNotes((prev) =>
           prev.map((n) => {
             if (n._id !== existingId) return n
-            updatedNote = { ...n, ...payload, updatedAt: nowIso }
+            updatedNote = { ...n, ...normalizedPayload, updatedAt: nowIso }
             return updatedNote
           })
         )
         enqueueOfflineOp({
           kind: 'update',
           targetId: existingId,
-          payload: { ...payload },
+          payload: { ...normalizedPayload },
         })
         return updatedNote
       }
@@ -277,18 +287,18 @@ export function NotesClient() {
       const created: Note = {
         _id: tempId,
         userId: 'offline',
-        title: payload.title,
-        content: payload.content,
-        tags: payload.tags,
-        color: payload.color,
-        folder: payload.folder,
-        noteType: payload.noteType,
-        checklist: payload.checklist,
-        pinned: payload.pinned,
+        title: normalizedPayload.title,
+        content: normalizedPayload.content,
+        tags: normalizedPayload.tags,
+        color: normalizedPayload.color,
+        folder: normalizedPayload.folder,
+        noteType: normalizedPayload.noteType,
+        checklist: normalizedPayload.checklist,
+        pinned: normalizedPayload.pinned,
         archived: false,
         deleted: false,
         deletedAt: null,
-        reminderAt: payload.reminderAt,
+        reminderAt: normalizedPayload.reminderAt,
         reminderSent: false,
         boardOrder: 0,
         createdAt: nowIso,
@@ -298,7 +308,7 @@ export function NotesClient() {
       enqueueOfflineOp({
         kind: 'create',
         targetId: tempId,
-        payload: { ...payload },
+        payload: { ...normalizedPayload },
       })
       return created
     },
@@ -307,8 +317,12 @@ export function NotesClient() {
 
   const handleSaveNote = useCallback(
     async (payload: NoteSavePayload, existingId?: string): Promise<Note | null> => {
-      if (!isOnline) {
-        return saveNoteOffline(payload, existingId)
+      if (!isOnline || existingId?.startsWith('offline-')) {
+        const offlineSaved = saveNoteOffline(payload, existingId)
+        if (isOnline && offlineSaved) {
+          void flushOfflineQueue()
+        }
+        return offlineSaved
       }
 
       try {
@@ -318,7 +332,7 @@ export function NotesClient() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           })
-          const data = await res.json()
+          const data = await res.json().catch(() => ({}))
           if (!res.ok) throw new Error(data.error ?? 'Failed to save note')
           const saved = data.note as Note
           setNotes((prev) => prev.map((n) => (n._id === existingId ? saved : n)))
@@ -330,10 +344,10 @@ export function NotesClient() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         })
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.error ?? 'Failed to create note')
         const created = data.note as Note
-        setNotes((prev) => [created, ...prev])
+        setNotes((prev) => [created, ...prev.filter((n) => n._id !== created._id)])
         setEditingNote(created)
         return created
       } catch (err) {
@@ -348,7 +362,7 @@ export function NotesClient() {
         return null
       }
     },
-    [isOnline, saveNoteOffline]
+    [flushOfflineQueue, isOnline, saveNoteOffline]
   )
 
   const handleTogglePin = async (note: Note) => {
@@ -1059,17 +1073,19 @@ export function NotesClient() {
         </section>
       </div>
 
-      <NoteComposerModal
-        isOpen={composerOpen}
-        note={editingNote}
-        initialTemplate={initialTemplate}
-        existingFolders={folders.map(([name]) => name)}
-        onClose={() => {
-          setComposerOpen(false)
-          setEditingNote(null)
-        }}
-        onSaveNote={handleSaveNote}
-      />
+      {composerOpen && (
+        <LazyNoteComposerModal
+          isOpen={composerOpen}
+          note={editingNote}
+          initialTemplate={initialTemplate}
+          existingFolders={folders.map(([name]) => name)}
+          onClose={() => {
+            setComposerOpen(false)
+            setEditingNote(null)
+          }}
+          onSaveNote={handleSaveNote}
+        />
+      )}
 
       <ConfirmDialog
         isOpen={Boolean(permanentDeleteTarget)}

@@ -14,14 +14,25 @@ import { useToast } from '@/components/ui/Toast'
 import { cn, formatCurrency, formatRelativeTime } from '@/lib/utils'
 import type { DashboardData, DashboardSectionPref } from '@/lib/dashboard'
 import type { LifeFlowFeatureKey } from '@/lib/features/catalog'
-import { QuickAddModal } from '@/components/dashboard/QuickAddModal'
+import dynamic from 'next/dynamic'
 import { FocusForToday } from '@/components/dashboard/FocusForToday'
 import { TodayTimeline } from '@/components/dashboard/TodayTimeline'
 import { WeeklyReview } from '@/components/dashboard/WeeklyReview'
-import { GlobalSearch } from '@/components/dashboard/GlobalSearch'
 import { GroupBillReminders } from '@/components/dashboard/GroupBillReminders'
-import { DashboardCustomize } from '@/components/dashboard/DashboardCustomize'
 import { LifeFlowScore } from '@/components/score/LifeFlowScore'
+
+const LazyQuickAddModal = dynamic(
+  () => import('@/components/dashboard/QuickAddModal').then((m) => m.QuickAddModal),
+  { ssr: false },
+)
+const LazyGlobalSearch = dynamic(
+  () => import('@/components/dashboard/GlobalSearch').then((m) => m.GlobalSearch),
+  { ssr: false },
+)
+const LazyDashboardCustomize = dynamic(
+  () => import('@/components/dashboard/DashboardCustomize').then((m) => m.DashboardCustomize),
+  { ssr: false },
+)
 
 const fadeUp: Variants = {
   hidden: { opacity: 0, y: 10 },
@@ -985,28 +996,34 @@ export function DashboardClient({ data }: Props) {
         )}
       </div>
 
-      {/* EXISTING MODALS & SEARCH */}
-      <QuickAddModal
-        type={quickAdd}
-        onClose={() => setQuickAdd(null)}
-        onTaskAdded={(task) => {
-          setTasks((p) => [...p, task])
-          setScoreRefreshKey((k) => k + 1)
-        }}
-      />
+      {/* EXISTING MODALS & SEARCH — loaded on demand when opened */}
+      {quickAdd !== null && (
+        <LazyQuickAddModal
+          type={quickAdd}
+          onClose={() => setQuickAdd(null)}
+          onTaskAdded={(task) => {
+            setTasks((p) => [...p, task])
+            setScoreRefreshKey((k) => k + 1)
+          }}
+        />
+      )}
 
-      <GlobalSearch
-        isOpen={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        onQuickAdd={(type) => setQuickAdd(type)}
-      />
+      {searchOpen && (
+        <LazyGlobalSearch
+          isOpen={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onQuickAdd={(type) => setQuickAdd(type)}
+        />
+      )}
 
-      <DashboardCustomize
-        isOpen={customizeOpen}
-        onClose={() => setCustomizeOpen(false)}
-        initialSections={sectionPrefs}
-        onSaved={(updated) => setSectionPrefs(updated)}
-      />
+      {customizeOpen && (
+        <LazyDashboardCustomize
+          isOpen={customizeOpen}
+          onClose={() => setCustomizeOpen(false)}
+          initialSections={sectionPrefs}
+          onSaved={(updated) => setSectionPrefs(updated)}
+        />
+      )}
     </>
   )
 }

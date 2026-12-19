@@ -34,6 +34,8 @@ import {
 } from '@/app/api/notes/[id]/route'
 import { POST as restoreNoteRoute } from '@/app/api/notes/[id]/restore/route'
 import { POST as postNotesAiRoute } from '@/app/api/notes/ai/route'
+import { POST as postSyncRoute } from '@/app/api/sync/route'
+import { GET as getSyncPullRoute } from '@/app/api/sync/pull/route'
 import { PATCH as patchFeaturesRoute } from '@/app/api/profile/features/route'
 import { POST as postAiPermissionRoute } from '@/app/api/profile/ai-permissions/route'
 
@@ -308,5 +310,240 @@ describe('Notes Sticky Workspace API, Reminders, Trash & AI Isolation', () => {
     const blockedAiJson = await blockedAiRes.json()
     expect(blockedAiJson.code).toBe('FEATURE_DISABLED')
     expect(mockRunCentralAiCompletion).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents duplicate note creation via clientMutationId, sanitizes long tags/empty checklist items, and handles legacy empty lifeFlowId', async () => {
+    mockRequireAuth.mockResolvedValue({
+      userId: userA.id,
+      lifeFlowId: '',
+      name: userA.name,
+      email: userA.email,
+      sessionId: 'sess-legacy',
+    })
+
+    const mutationId = '11111111-1111-4111-8111-111111111111'
+    const payload = {
+      title: 'Sticky Note with Color',
+      content: 'Remember to ship the fix',
+      color: 'sky',
+      folder: 'Work',
+      noteType: 'plain',
+      tags: ['very-long-tag-that-exceeds-thirty-characters-limit', 'urgent', 'urgent'],
+      checklist: [
+        { id: 'c1', text: '', checked: false },
+        { id: 'c2', text: 'Verify persistence', checked: false },
+      ],
+      pinned: true,
+      reminderAt: '2026-12-25T09:00:00.000Z',
+      clientMutationId: mutationId,
+    }
+
+    const firstRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    )
+    expect(firstRes.status).toBe(201)
+    const firstJson = await firstRes.json()
+    expect(firstJson.note.title).toBe('Sticky Note with Color')
+    expect(firstJson.note.color).toBe('sky')
+    expect(firstJson.note.tags).toEqual(['very-long-tag-that-exceeds-thi', 'urgent'])
+    expect(firstJson.note.checklist).toHaveLength(1)
+    expect(firstJson.note.checklist[0].text).toBe('Verify persistence')
+
+    // Retry with same clientMutationId returns existing note without creating duplicate
+    const retryRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    )
+    expect(retryRes.status).toBe(200)
+    const retryJson = await retryRes.json()
+    expect(retryJson.note._id).toBe(firstJson.note._id)
+
+    const allNotes = await Note.find({ userId: userA.id }).lean()
+    expect(allNotes).toHaveLength(1)
+  })
+
+  it('returns 401 on SessionExpired/Unauthorized and 400 on invalid payloads without crashing', async () => {
+    mockRequireAuth.mockRejectedValueOnce(new Error('SessionExpired'))
+    const expiredRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Test', content: 'Body' }),
+      }),
+    )
+    expect(expiredRes.status).toBe(401)
+
+    asUser(userA)
+
+    const emptyRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '   ', content: '   ', checklist: [] }),
+      }),
+    )
+    expect(emptyRes.status).toBe(400)
+
+    const badJsonRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{invalid-json',
+      }),
+    )
+    expect(badJsonRes.status).toBe(400)
+
+    const badColorRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Color check', color: 'neon-pink' }),
+      }),
+    )
+    expect(badColorRes.status).toBe(400)
+  })
+
+  it('supports archive, restore from archive, soft delete, restore from trash, and permanent delete', async () => {
+    asUser(userA)
+
+    const createRes = await postNotesRoute(
+      new NextRequest('http://localhost/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Lifecycle Note', content: 'Track me', color: 'mint' }),
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const noteId = (await createRes.json()).note._id as string
+
+    // Archive
+    const archiveRes = await patchNoteByIdRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: true, pinned: false }),
+      }),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(archiveRes.status).toBe(200)
+    expect((await archiveRes.json()).note.archived).toBe(true)
+
+    // Restore from archive
+    const unarchiveRes = await patchNoteByIdRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: false }),
+      }),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(unarchiveRes.status).toBe(200)
+    expect((await unarchiveRes.json()).note.archived).toBe(false)
+
+    // Soft delete -> Trash
+    const trashRes = await deleteNoteByIdRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}`, { method: 'DELETE' }),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(trashRes.status).toBe(200)
+    expect((await trashRes.json()).note.deleted).toBe(true)
+
+    // Restore from Trash
+    const restoreRes = await restoreNoteRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}/restore`, { method: 'POST' }),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(restoreRes.status).toBe(200)
+    expect((await restoreRes.json()).note.deleted).toBe(false)
+
+    // Permanent delete
+    const permRes = await deleteNoteByIdRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}?permanent=true`, { method: 'DELETE' }),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(permRes.status).toBe(200)
+
+    const getDeleted = await getNoteByIdRoute(
+      new NextRequest(`http://localhost/api/notes/${noteId}`),
+      { params: Promise.resolve({ id: noteId }) },
+    )
+    expect(getDeleted.status).toBe(404)
+  })
+
+  it('syncs content-only offline notes via /api/sync without duplicates and preserves sticky fields in /api/sync/pull', async () => {
+    asUser(userA)
+
+    const mutationId = '22222222-2222-4222-8222-222222222222'
+    const pushBody = {
+      mutations: [
+        {
+          mutationId,
+          entityType: 'note',
+          entityId: 'local_note_1',
+          op: 'create',
+          payload: {
+            title: '',
+            content: 'Offline mobile sticky note\nLine 2',
+            color: 'rose',
+            folder: 'Ideas',
+            noteType: 'ideas',
+            checklist: [{ id: 'c1', text: 'Sync to web & desktop', checked: true }],
+            tags: ['sync', 'mobile'],
+            pinned: true,
+          },
+        },
+      ],
+    }
+
+    const pushRes1 = await postSyncRoute(
+      new NextRequest('http://localhost/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pushBody),
+      }),
+    )
+    expect(pushRes1.status).toBe(200)
+    const pushJson1 = await pushRes1.json()
+    expect(pushJson1.results[0].status).toBe('accepted')
+    const serverId = pushJson1.results[0].serverId as string
+    expect(serverId).toBeTruthy()
+
+    // Replay same mutationId -> idempotent, no duplicate
+    const pushRes2 = await postSyncRoute(
+      new NextRequest('http://localhost/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pushBody),
+      }),
+    )
+    expect(pushRes2.status).toBe(200)
+    const pushJson2 = await pushRes2.json()
+    expect(pushJson2.results[0].status).toBe('accepted')
+    expect(pushJson2.results[0].serverId).toBe(serverId)
+
+    // Pull via /api/sync/pull preserves all sticky fields
+    const pullRes = await getSyncPullRoute(
+      new NextRequest('http://localhost/api/sync/pull?entityType=note'),
+    )
+    expect(pullRes.status).toBe(200)
+    const pullJson = await pullRes.json()
+    expect(pullJson.records).toHaveLength(1)
+    expect(pullJson.records[0]).toMatchObject({
+      _id: serverId,
+      title: 'Offline mobile sticky note',
+      color: 'rose',
+      folder: 'Ideas',
+      noteType: 'ideas',
+      pinned: true,
+      tags: ['sync', 'mobile'],
+    })
+    expect(pullJson.records[0].checklist).toHaveLength(1)
   })
 })

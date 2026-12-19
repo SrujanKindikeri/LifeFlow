@@ -4,9 +4,14 @@ import { Bell, Search } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
+import dynamic from 'next/dynamic'
 import { useState } from 'react'
-import { SmartInbox } from '@/components/inbox/SmartInbox'
 import { useNotificationTone } from '@/hooks/useNotificationTone'
+
+const LazySmartInbox = dynamic(
+  () => import('@/components/inbox/SmartInbox').then((m) => m.SmartInbox),
+  { ssr: false },
+)
 
 const pageTitles: Record<string, string> = {
   '/app/dashboard':        'Dashboard',
@@ -145,7 +150,7 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
         </div>
       </motion.header>
 
-      <SmartInbox isOpen={inboxOpen} onClose={() => setInboxOpen(false)} />
+      {inboxOpen && <LazySmartInbox isOpen={inboxOpen} onClose={() => setInboxOpen(false)} />}
     </>
   )
 }

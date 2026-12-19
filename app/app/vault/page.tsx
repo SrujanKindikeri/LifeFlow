@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { VaultClient } from '@/components/vault/VaultClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function VaultPage() {
   try {
@@ -17,7 +18,7 @@ export default async function VaultPage() {
 
   return (
     <div className="px-3 sm:px-5 py-3 sm:py-4 max-w-[1440px] mx-auto">
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={6} />}>
         <VaultClient />
       </Suspense>
     </div>

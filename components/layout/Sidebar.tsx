@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { getFeatureByHref } from '@/lib/features/catalog'
+import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import { useEffect, useState } from 'react'
 
 // ── Tiny sidebar avatar ───────────────────────────────────────────────────────
@@ -117,22 +118,20 @@ export function Sidebar() {
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState<boolean>(false)
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => r.ok ? r.json() : null)
-      .then((d) => {
-        if (!d?.user) return
-        const name: string = d.user.name ?? ''
-        const initials = name.split(' ').slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || '?'
-        setUserInitials(initials)
-        setUserAvatar(d.user.avatar ?? null)
-        if (Array.isArray(d.user.enabledFeatures)) {
-          setEnabledFeatures(new Set(d.user.enabledFeatures))
-        }
-        setDesktopIntelligenceEnabled(d.desktopIntelligenceEnabled === true)
-      })
-      .catch(() => {})
+    void fetchAuthMeOnce().then(({ data: d }) => {
+      if (!d?.user) return
+      const name: string = d.user.name ?? ''
+      const initials = name.split(' ').slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || '?'
+      setUserInitials(initials)
+      setUserAvatar(d.user.avatar ?? null)
+      if (Array.isArray(d.user.enabledFeatures)) {
+        setEnabledFeatures(new Set(d.user.enabledFeatures))
+      }
+      setDesktopIntelligenceEnabled(d.desktopIntelligenceEnabled === true)
+    })
 
     function onFeaturesUpdated(e: Event) {
+      invalidateAuthMeCache()
       const detail = (e as CustomEvent<{ enabledFeatures?: string[] }>).detail
       if (Array.isArray(detail?.enabledFeatures)) {
         setEnabledFeatures(new Set(detail.enabledFeatures))
@@ -151,18 +150,24 @@ export function Sidebar() {
     return !feat || enabledFeatures.has(feat.key)
   }
 
-  // Fetch draft count for the badge
+  // Fetch draft count on mount and when drafts change (avoid fetching on every route click)
   useEffect(() => {
-    fetch('/api/drafts/count')
-      .then((r) => r.ok ? r.json() : null)
-      .then((d) => { if (d) setDraftCount(d.count) })
-      .catch(() => {})
-  }, [pathname])
+    const loadDraftCount = () => {
+      fetch('/api/drafts/count')
+        .then((r) => r.ok ? r.json() : null)
+        .then((d) => { if (d && typeof d.count === 'number') setDraftCount(d.count) })
+        .catch(() => {})
+    }
+    loadDraftCount()
+    window.addEventListener('lifeflow:drafts-updated', loadDraftCount)
+    return () => window.removeEventListener('lifeflow:drafts-updated', loadDraftCount)
+  }, [])
 
   async function handleLogout() {
     try {
       const res = await fetch('/api/auth/logout', { method: 'POST' })
       if (res.ok) {
+        invalidateAuthMeCache()
         broadcastTabAuthEvent({
           type: 'logout',
           reason: 'manual',
@@ -274,7 +279,7 @@ export function Sidebar() {
 
               <div className="flex flex-col gap-0.5">
                 {group.items.map((item) => {
-                  const isActive = pathname === item.href
+                  const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
                   return (
                     <Link
                       key={item.href}
@@ -339,7 +344,7 @@ export function Sidebar() {
             even when the nav above is very tall.  Only the nav scrolls. ── */}
         <div className="flex flex-col gap-0.5 flex-shrink-0">
           {bottomItems.filter((it) => isHrefEnabled(it.href)).map((item) => {
-            const isActive = pathname === item.href
+            const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
             const isProfile = item.href === '/app/profile'
             return (
               <Link

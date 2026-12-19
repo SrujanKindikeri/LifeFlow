@@ -2,6 +2,7 @@ import { requireAuth } from '@/lib/session'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { ExpensesPageClient } from '@/components/expenses/ExpensesPageClient'
+import { PageLoadingSkeleton } from '@/components/layout/PageLoadingSkeleton'
 
 export default async function ExpensesPage() {
   try {
@@ -14,7 +15,7 @@ export default async function ExpensesPage() {
   return (
     <div className="px-4 sm:px-6 lg:px-8 py-6 max-w-5xl mx-auto">
       {/* Suspense required because ExpensesPageClient uses useSearchParams */}
-      <Suspense>
+      <Suspense fallback={<PageLoadingSkeleton cards={4} />}>
         <ExpensesPageClient />
       </Suspense>
     </div>
