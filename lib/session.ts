@@ -815,9 +815,10 @@ async function requireAuthImpl(
     // without knowing the real login time, so we grant a grace period.)
   }
 
-  // ── Lazy imports (avoid circular dependency at module load time) ────────────
-  const { default: User }     = await import('@/models/User')
-  const { default: mongoose } = await import('mongoose')
+  const [{ default: User }, { default: mongoose }] = await Promise.all([
+    import('@/models/User'),
+    import('mongoose'),
+  ])
 
   // Guard: session.userId must be a valid 24-char hex MongoDB ObjectId.
   if (!mongoose.Types.ObjectId.isValid(session.userId)) {
@@ -829,17 +830,42 @@ async function requireAuthImpl(
   // caller so it can be distinguished from a genuine auth failure and logged
   // with its real message.
   await connectDB()
-  const user = await User.findById(session.userId)
-    .select('publicId name email accountStatus sessionsInvalidBefore acceptedTermsVersion acceptedPrivacyVersion')
-    .lean<{
-      publicId: string
-      name: string
-      email: string
-      accountStatus?: string
-      sessionsInvalidBefore?: Date | null
-      acceptedTermsVersion?: string | null
-      acceptedPrivacyVersion?: string | null
-    } | null>()
+
+  // Parallelize User lookup with AuthSession / UserSession checks to avoid
+  // 2-3 sequential MongoDB roundtrips on every authenticated request.
+  const [user, authSess, trackedSess] = await Promise.all([
+    User.findById(session.userId)
+      .select('publicId name email accountStatus sessionsInvalidBefore acceptedTermsVersion acceptedPrivacyVersion')
+      .lean<{
+        publicId: string
+        name: string
+        email: string
+        accountStatus?: string
+        sessionsInvalidBefore?: Date | null
+        acceptedTermsVersion?: string | null
+        acceptedPrivacyVersion?: string | null
+      } | null>(),
+    session.authFamilyId
+      ? import('@/models/AuthSession').then(({ default: AuthSession }) =>
+          AuthSession.findOne({
+            familyId: session.authFamilyId,
+            userId: session.userId,
+          })
+            .select('revokedAt absoluteExpiresAt')
+            .lean<{ revokedAt?: Date | null; absoluteExpiresAt?: Date } | null>(),
+        )
+      : Promise.resolve(null),
+    session.sessionId
+      ? import('@/models/UserSession').then(({ default: UserSession }) =>
+          UserSession.findOne({
+            sessionId: session.sessionId,
+            userId: session.userId,
+          })
+            .select('status lastActiveAt')
+            .lean<{ status?: string; lastActiveAt?: Date } | null>(),
+        )
+      : Promise.resolve(null),
+  ])
 
   if (!user) {
     // Session refers to a deleted or non-existent account (stale cookie).
@@ -886,32 +912,16 @@ async function requireAuthImpl(
     }
   }
 
-  if (session.authFamilyId) {
-    const { default: AuthSession } = await import('@/models/AuthSession')
-    const authSess = await AuthSession.findOne({
-      familyId: session.authFamilyId,
-      userId: session.userId,
-    })
-      .select('revokedAt absoluteExpiresAt')
-      .lean<{ revokedAt?: Date | null; absoluteExpiresAt?: Date } | null>()
-    if (authSess && (authSess.revokedAt || (authSess.absoluteExpiresAt && Date.now() > authSess.absoluteExpiresAt.getTime()))) {
-      throw new Error('SessionExpired')
-    }
+  if (authSess && (authSess.revokedAt || (authSess.absoluteExpiresAt && Date.now() > authSess.absoluteExpiresAt.getTime()))) {
+    throw new Error('SessionExpired')
   }
 
-  if (session.sessionId) {
-    const { default: UserSession } = await import('@/models/UserSession')
-    const tracked = await UserSession.findOne({
-      sessionId: session.sessionId,
-      userId: session.userId,
-    })
-      .select('status lastActiveAt')
-      .lean<{ status?: string; lastActiveAt?: Date } | null>()
-    if (tracked && tracked.status !== 'active') {
+  if (trackedSess) {
+    if (trackedSess.status !== 'active') {
       throw new Error('SessionExpired')
     }
-    if (session.isBearer && tracked?.lastActiveAt && (!session.lastActiveAt || tracked.lastActiveAt.getTime() > session.lastActiveAt)) {
-      session.lastActiveAt = tracked.lastActiveAt.getTime()
+    if (session.isBearer && trackedSess.lastActiveAt && (!session.lastActiveAt || trackedSess.lastActiveAt.getTime() > session.lastActiveAt)) {
+      session.lastActiveAt = trackedSess.lastActiveAt.getTime()
     }
   }
 

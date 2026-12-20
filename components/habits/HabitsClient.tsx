@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Plus,
@@ -308,18 +309,16 @@ export function HabitsClient() {
       let resolvedUid = userId
       let resolvedTz = timezone
       if (!resolvedUid) {
-        const meRes = await fetch('/api/auth/me').catch(() => null)
-        if (meRes?.ok) {
-          const meData = await meRes.json().catch(() => null)
-          if (meData?.user?._id) {
-            resolvedUid = String(meData.user._id)
-            setUserId(resolvedUid)
-          }
-          if (meData?.user?.timezone) {
-            resolvedTz = String(meData.user.timezone)
-            setTimezone(resolvedTz)
-            setToday(getClientToday(resolvedTz))
-          }
+        const me = await fetchAuthMeOnce().catch(() => null)
+        const meUser = me?.data?.user as { _id?: string; timezone?: string } | undefined
+        if (meUser?._id) {
+          resolvedUid = String(meUser._id)
+          setUserId(resolvedUid)
+        }
+        if (meUser?.timezone) {
+          resolvedTz = String(meUser.timezone)
+          setTimezone(resolvedTz)
+          setToday(getClientToday(resolvedTz))
         }
       }
 

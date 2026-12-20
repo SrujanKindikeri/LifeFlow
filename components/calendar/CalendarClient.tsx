@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertTriangle,
@@ -285,9 +286,8 @@ export function CalendarClient() {
   }, [viewMode, cursorDate])
 
   const loadOfflineCalendar = useCallback(async (from: string, to: string, q: string, cat: string) => {
-    const meRes = await fetch('/api/auth/me').catch(() => null)
-    const meData = meRes?.ok ? ((await meRes.json()) as { user?: { _id?: string } }) : null
-    const uid = meData?.user?._id
+    const me = await fetchAuthMeOnce().catch(() => null)
+    const uid = (me?.data?.user as { _id?: string } | undefined)?._id
     if (!uid || typeof window === 'undefined') return null
 
     const db = getOfflineDB()

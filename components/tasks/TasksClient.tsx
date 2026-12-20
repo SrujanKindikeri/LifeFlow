@@ -73,34 +73,42 @@ export function TasksClient() {
     hasMeaningfulData: () => Boolean(formRef.current.title.trim() || formRef.current.description.trim()),
   })
 
-  const fetchTasks = useCallback(async () => {
+  const fetchTasks = useCallback(async (signal?: AbortSignal) => {
     try {
       const [tasksRes, projectsRes] = await Promise.all([
-        fetch('/api/tasks'),
-        fetch('/api/projects').catch(() => null),
+        fetch('/api/tasks', { signal }),
+        fetch('/api/projects', { signal }).catch(() => null),
       ])
+      if (signal?.aborted) return
       if (tasksRes.status === 403) {
         setLoading(false)
         return
       }
       if (!tasksRes.ok) throw new Error()
       const data = await tasksRes.json()
+      if (signal?.aborted) return
       setTasks(data.tasks ?? [])
       if (projectsRes?.ok) {
         const pdata = await projectsRes.json()
-        setProjects((pdata.projects ?? []).map((p: { _id: string; title: string; status?: string }) => ({
-          _id: p._id, title: p.title,
-        })))
+        if (!signal?.aborted) {
+          setProjects((pdata.projects ?? []).map((p: { _id: string; title: string; status?: string }) => ({
+            _id: p._id, title: p.title,
+          })))
+        }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
       toastError('Failed to load tasks')
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [toastError])
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void fetchTasks() }, [fetchTasks])
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchTasks(controller.signal)
+    return () => controller.abort()
+  }, [fetchTasks])
 
   const today = localTodayString()
 

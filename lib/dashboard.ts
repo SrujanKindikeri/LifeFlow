@@ -391,17 +391,16 @@ export async function getDashboardData(
   threeDaysAgo.setDate(todayDate.getDate() - 3)
   const threeDaysAgoStr = threeDaysAgo.toISOString().split('T')[0]
 
+  const minExpenseDate = [prevMonthStart, weekStartStr, prevWeekStartStr, thirtyDaysAgoStr].sort()[0]
+  const minHabitLogDate = thirtyDaysAgoStr < weekStartStr ? thirtyDaysAgoStr : weekStartStr
+
   // ── Parallel DB fetch (strictly gated by Profile -> My Features) ─────────
   const [
     todayTasks,
     overdueTasks,
     allHabits,
-    todayHabitLogs,
-    allHabitLogsLast30,
-    todayExpenses,
-    weekExpenses,
-    monthExpenses,
-    prevMonthExpenses,
+    consolidatedHabitLogs,
+    consolidatedExpenses,
     recentNotesRaw,
     upcomingTasksRaw,
     recentGroupBillsRaw,
@@ -410,12 +409,8 @@ export async function getDashboardData(
     recentActivityRaw,
     prefDoc,
     weekTasksQuery,
-    prevWeekExpenses,
-    weekHabitLogsRaw,
-    , // prevWeekHabitLogs — reserved for future week-over-week habit comparison
     thisWeekNotes,
     thisWeekGroupBills,
-    rollingDailyExpenses,
     moneyRecordsRaw,
     todayEventsRaw,
     overdueSubsRaw,
@@ -437,29 +432,26 @@ export async function getDashboardData(
     // All habits
     has('habits') ? Habit.find({ userId }).lean() : Promise.resolve([]),
 
-    // Today's habit logs
-    has('habits') ? HabitLog.find({ userId, date: today }).lean() : Promise.resolve([]),
-
-    // Last 30 days habit logs for streak
+    // Consolidated habit logs (replaces 3 separate HabitLog queries)
     has('habits')
       ? HabitLog.find({
           userId,
-          date: { $gte: thirtyDaysAgoStr },
-          completed: true,
-        }).lean()
+          date: { $gte: minHabitLogDate, $lte: today },
+        })
+          .select('habitId date completed')
+          .lean()
       : Promise.resolve([]),
 
-    // Today's expenses
-    has('expenses') ? Expense.find({ userId, date: today, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
-
-    // This week's expenses
-    has('expenses') ? Expense.find({ userId, date: { $gte: weekStartStr, $lte: today }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
-
-    // This month's expenses
-    has('expenses') ? Expense.find({ userId, date: { $gte: monthStart, $lte: today }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
-
-    // Previous month's expenses (for spending warning comparison)
-    has('expenses') ? Expense.find({ userId, date: { $gte: prevMonthStart, $lte: prevMonthEnd }, entryType: { $ne: 'income' } }).lean() : Promise.resolve([]),
+    // Consolidated non-income expenses (replaces 6 separate Expense queries)
+    has('expenses')
+      ? Expense.find({
+          userId,
+          date: { $gte: minExpenseDate, $lte: today },
+          entryType: { $ne: 'income' },
+        })
+          .select('amount date category title entryType')
+          .lean()
+      : Promise.resolve([]),
 
     // Recent notes (not archived, not deleted)
     has('notes')
@@ -518,27 +510,6 @@ export async function getDashboardData(
         }).lean()
       : Promise.resolve([]),
 
-    // Previous week expenses
-    has('expenses')
-      ? Expense.find({
-          userId,
-          date: { $gte: prevWeekStartStr, $lte: prevWeekEndStr },
-          entryType: { $ne: 'income' },
-        }).lean()
-      : Promise.resolve([]),
-
-    // This week habit logs (for weekly review consistency)
-    has('habits')
-      ? HabitLog.find({
-          userId,
-          date: { $gte: weekStartStr, $lte: today },
-          completed: true,
-        }).lean()
-      : Promise.resolve([]),
-
-    // Previous week habit logs — kept for future comparison features
-    Promise.resolve([]),
-
     // Notes created this week
     has('notes')
       ? Note.countDocuments({
@@ -555,15 +526,6 @@ export async function getDashboardData(
           createdAt: { $gte: weekStart, $lte: now },
         })
       : Promise.resolve(0),
-
-    // Rolling 30-day daily expenses for average
-    has('expenses')
-      ? Expense.find({
-          userId,
-          date: { $gte: thirtyDaysAgoStr, $lt: today },
-          entryType: { $ne: 'income' },
-        }).lean()
-      : Promise.resolve([]),
 
     // Money records for dashboard summary
     has('money_records') ? MoneyRecord.find({ userId }).lean() : Promise.resolve([]),
@@ -613,6 +575,18 @@ export async function getDashboardData(
           .lean()
       : Promise.resolve([]),
   ])
+
+  // Partition consolidated habit logs & expenses in memory
+  const todayHabitLogs = consolidatedHabitLogs.filter((l) => l.date === today)
+  const allHabitLogsLast30 = consolidatedHabitLogs.filter((l) => l.completed && l.date >= thirtyDaysAgoStr)
+  const weekHabitLogsRaw = consolidatedHabitLogs.filter((l) => l.completed && l.date >= weekStartStr && l.date <= today)
+
+  const todayExpenses = consolidatedExpenses.filter((e) => e.date === today)
+  const weekExpenses = consolidatedExpenses.filter((e) => e.date >= weekStartStr && e.date <= today)
+  const monthExpenses = consolidatedExpenses.filter((e) => e.date >= monthStart && e.date <= today)
+  const prevMonthExpenses = consolidatedExpenses.filter((e) => e.date >= prevMonthStart && e.date <= prevMonthEnd)
+  const prevWeekExpenses = consolidatedExpenses.filter((e) => e.date >= prevWeekStartStr && e.date <= prevWeekEndStr)
+  const rollingDailyExpenses = consolidatedExpenses.filter((e) => e.date >= thirtyDaysAgoStr && e.date < today)
 
   // ── Process today's tasks ──────────────────────────────────────────────────
   const tasks: DashboardTask[] = todayTasks.map((t) => ({

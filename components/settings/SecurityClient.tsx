@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   ShieldCheck, ShieldOff, ShieldAlert, CheckCircle,
@@ -75,16 +76,20 @@ export function SecurityClient() {
   const loadUser = useCallback(async () => {
     setLoadingUser(true)
     try {
-      const res  = await fetch('/api/auth/me')
-      const json = await res.json()
-      if (res.ok && json.user) {
+      const result = await fetchAuthMeOnce()
+      const user = result.data?.user as {
+        emailVerified?: boolean
+        twoFactorEnabled?: boolean
+        twoFactorVerifiedAt?: string | null
+      } | undefined
+      if (result.status === 200 && user) {
         setUserData({
-          emailVerified:      json.user.emailVerified ?? false,
-          twoFactorEnabled:   json.user.twoFactorEnabled ?? false,
-          twoFactorVerifiedAt: json.user.twoFactorVerifiedAt ?? null,
+          emailVerified:      user.emailVerified ?? false,
+          twoFactorEnabled:   user.twoFactorEnabled ?? false,
+          twoFactorVerifiedAt: user.twoFactorVerifiedAt ?? null,
         })
         // Load remaining recovery code count if 2FA is enabled
-        if (json.user.twoFactorEnabled) {
+        if (user.twoFactorEnabled) {
           fetchCodesRemaining()
         }
       }

@@ -23,32 +23,37 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   let consentState: Awaited<ReturnType<typeof getUserConsentState>> | null = null
 
   if (!isDesktopShellMode()) {
-    let auth
+    let consentRequired = false
     try {
-      auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: true })
+      await requireAuth({ skipActivityUpdate: true, allowMissingConsent: false })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (message.includes('Dynamic server usage')) {
         throw err
       }
-      if (message === 'UserNotFound' || message === 'AccountDeleted' || message === 'SessionExpired') {
+      if (message === 'ConsentRequired') {
+        consentRequired = true
+      } else if (message === 'UserNotFound' || message === 'AccountDeleted' || message === 'SessionExpired') {
         redirect('/api/auth/clear-session?reason=session_expired')
-      }
-      if (message === 'Unauthorized') {
+      } else if (message === 'Unauthorized') {
         redirect('/login')
-      }
-      throw err
-    }
-
-    try {
-      await connectDB()
-      consentState = await getUserConsentState(auth.userId, 'user')
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('Dynamic server usage')) {
+      } else {
         throw err
       }
-      console.error('[AppLayout] consent check skipped on transient DB error:', msg)
+    }
+
+    if (consentRequired) {
+      try {
+        const auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: true })
+        await connectDB()
+        consentState = await getUserConsentState(auth.userId, 'user')
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (msg.includes('Dynamic server usage')) {
+          throw err
+        }
+        console.error('[AppLayout] consent check skipped on transient DB error:', msg)
+      }
     }
 
     if (consentState?.needsReacceptance) {

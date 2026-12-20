@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Users, Plus, Pencil, Trash2, Search, Phone, Mail,
@@ -321,9 +322,11 @@ function MyLifeFlowIdBanner() {
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => r.json())
-      .then((d) => { if (d.user?.publicId) setMyId(d.user.publicId as string) })
+    fetchAuthMeOnce()
+      .then((res) => {
+        const publicId = (res.data?.user as { publicId?: string } | undefined)?.publicId
+        if (publicId) setMyId(publicId)
+      })
       .catch(() => {/* silently ignore — banner is non-critical */})
   }, [])
 
