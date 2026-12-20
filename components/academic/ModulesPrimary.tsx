@@ -274,8 +274,8 @@ export function AcademicManagerModule({
             Manage your weekly timetable, classes, and semester details in one place.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {semesters.length > 0 && (
+        {semesters.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
             <div className="min-w-[170px]">
               <GlassSelect
                 value={activeSemesterId}
@@ -286,11 +286,8 @@ export function AcademicManagerModule({
                 }))}
               />
             </div>
-          )}
-          <GlassButton size="sm" variant="primary" onClick={() => setManageModal(true)}>
-            Manage Academic Details
-          </GlassButton>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Compact Academic Overview */}
@@ -301,7 +298,7 @@ export function AcademicManagerModule({
             {currentInst ? currentInst.name : 'Not set'}
           </p>
           <p className="text-[11px] truncate" style={{ color: 'var(--text-faint)' }}>
-            {currentInst ? [currentInst.program, currentInst.department].filter(Boolean).join(' · ') || `Scale ${currentInst.maxGpaScale}` : 'Click Manage Academic Details'}
+            {currentInst ? [currentInst.program, currentInst.department].filter(Boolean).join(' · ') || `Scale ${currentInst.maxGpaScale}` : 'Not configured'}
           </p>
         </div>
         <div>

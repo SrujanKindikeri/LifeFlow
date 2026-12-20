@@ -96,6 +96,8 @@ export function TimetableImageImport({
   const [showImageCard, setShowImageCard] = useState(true)
   const [zoom, setZoom] = useState(1)
   const [fullscreenOpen, setFullscreenOpen] = useState(false)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [deletingImage, setDeletingImage] = useState(false)
 
   // Editable AI confirmation modal
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -257,6 +259,29 @@ export function TimetableImageImport({
       toastError(e instanceof Error ? e.message : 'Retry scan failed')
     } finally {
       setUploading(false)
+    }
+  }
+
+  const handleDeleteSavedImage = async () => {
+    if (!savedImage?._id || deletingImage) return
+    setDeletingImage(true)
+    try {
+      const res = await fetch(`/api/academic/timetable/image?imageId=${encodeURIComponent(savedImage._id)}`, {
+        method: 'DELETE',
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to delete timetable image')
+      }
+      setDeleteConfirmOpen(false)
+      setFullscreenOpen(false)
+      setSavedImage(null)
+      setShowImageCard(false)
+      success('Timetable image deleted. Your saved timetable classes remain unchanged.')
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Failed to delete timetable image')
+    } finally {
+      setDeletingImage(false)
     }
   }
 
@@ -714,12 +739,21 @@ export function TimetableImageImport({
               <GlassButton
                 size="sm"
                 loading={uploading}
+                disabled={deletingImage}
                 onClick={() => {
                   setReplaceMode(true)
                   fileInputRef.current?.click()
                 }}
               >
                 <RefreshCw size={12} /> Replace
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="danger"
+                disabled={uploading || deletingImage}
+                onClick={() => setDeleteConfirmOpen(true)}
+              >
+                <Trash2 size={12} /> Delete
               </GlassButton>
             </div>
           </div>
@@ -1128,6 +1162,39 @@ export function TimetableImageImport({
             <GlassButton onClick={() => setNotifOpen(false)}>Cancel</GlassButton>
             <GlassButton variant="primary" loading={savingNotif} onClick={() => void saveNotificationPrefs()}>
               Save Preferences
+            </GlassButton>
+          </div>
+        </div>
+      </Modal>
+      {/* Delete Original Timetable Image Confirmation Modal */}
+      <Modal
+        isOpen={deleteConfirmOpen}
+        onClose={() => {
+          if (!deletingImage) setDeleteConfirmOpen(false)
+        }}
+        title="Delete Original Timetable Image?"
+        size="sm"
+      >
+        <div className="flex flex-col gap-4">
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            Are you sure you want to delete the uploaded timetable image? Your saved timetable classes will remain unchanged.
+          </p>
+          <div className="flex justify-end gap-2">
+            <GlassButton
+              size="sm"
+              variant="ghost"
+              disabled={deletingImage}
+              onClick={() => setDeleteConfirmOpen(false)}
+            >
+              Cancel
+            </GlassButton>
+            <GlassButton
+              size="sm"
+              variant="danger"
+              loading={deletingImage}
+              onClick={() => void handleDeleteSavedImage()}
+            >
+              Delete Image
             </GlassButton>
           </div>
         </div>

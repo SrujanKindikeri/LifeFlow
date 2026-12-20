@@ -55,12 +55,16 @@ interface AttendanceSummaryItem {
   totalCountedClasses: number
 }
 
-const MON_SAT_DAYS = [
+const MON_FRI_DAYS = [
   { value: '1', label: 'Monday', short: 'Mon', dayOfWeek: 1 },
   { value: '2', label: 'Tuesday', short: 'Tue', dayOfWeek: 2 },
   { value: '3', label: 'Wednesday', short: 'Wed', dayOfWeek: 3 },
   { value: '4', label: 'Thursday', short: 'Thu', dayOfWeek: 4 },
   { value: '5', label: 'Friday', short: 'Fri', dayOfWeek: 5 },
+]
+
+const MON_SAT_DAYS = [
+  ...MON_FRI_DAYS,
   { value: '6', label: 'Saturday', short: 'Sat', dayOfWeek: 6 },
 ]
 
@@ -138,6 +142,10 @@ export function WeeklyTimetableGrid({
   const [timezone, setTimezone] = useState('Asia/Kolkata')
   const [editMode, setEditMode] = useState(false)
   const [showImport, setShowImport] = useState(false)
+  const [mobileSelectedDay, setMobileSelectedDay] = useState<number>(() => {
+    const dow = new Date().getDay()
+    return dow >= 1 && dow <= 5 ? dow : 1
+  })
 
   const [classModalOpen, setClassModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -314,6 +322,22 @@ export function WeeklyTimetableGrid({
         completedTodayCount: completed,
       }
     }, [entries, timezone])
+
+  const uniqueTimeSlots = useMemo(() => {
+    const map = new Map<string, { key: string; startTime: string; endTime: string }>()
+    for (const e of entries) {
+      if (e.dayOfWeek < 1 || e.dayOfWeek > 5) continue
+      const key = `${e.startTime}-${e.endTime}`
+      if (!map.has(key)) {
+        map.set(key, { key, startTime: e.startTime, endTime: e.endTime })
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        timeToMinutes(a.startTime) - timeToMinutes(b.startTime) ||
+        timeToMinutes(a.endTime) - timeToMinutes(b.endTime),
+    )
+  }, [entries])
 
   // Real-time overlap warning across all selected days inside the Add/Edit Class modal
   const formOverlapConflicts = useMemo(() => {
@@ -620,98 +644,303 @@ export function WeeklyTimetableGrid({
         </GlassCard>
       )}
 
-      {/* Main 2-Column Layout: Left = Weekly Timetable (Mon-Sat), Right = Next Class */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-        <div className="lg:col-span-2 space-y-3">
-          {loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-36 rounded-2xl animate-pulse" style={{ background: 'rgba(0,0,0,0.04)' }} />
+      {/* Main Section: Medium-Size Responsive Weekly Timetable */}
+      <div className="min-w-0">
+        {loading ? (
+          <GlassCard padding="sm" className="space-y-2.5">
+            <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <div key={i} className="h-8 rounded-lg animate-pulse" style={{ background: 'rgba(0,0,0,0.04)' }} />
               ))}
             </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {MON_SAT_DAYS.map((day) => {
-                const dayEntries = entries
-                  .filter((e) => e.dayOfWeek === day.dayOfWeek)
-                  .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
-                return (
-                  <GlassCard key={day.dayOfWeek} padding="md" className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                        {day.label}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => openAddClassModal(day.dayOfWeek)}
-                        className="text-xs font-medium px-2 py-1 rounded-lg hover:bg-black/[0.05]"
-                        style={{ color: 'var(--accent-text)' }}
+            {[1, 2, 3].map((row) => (
+              <div key={row} className="h-16 rounded-lg animate-pulse" style={{ background: 'rgba(0,0,0,0.03)' }} />
+            ))}
+          </GlassCard>
+        ) : (
+          <GlassCard padding="none" className="overflow-hidden">
+            {/* Mobile (< 768px): Weekday Selector + Compact Daily Schedule */}
+            <div className="md:hidden">
+              <div className="grid grid-cols-5 gap-1 p-2 border-b border-black/[0.06] dark:border-white/[0.08] bg-black/[0.02] dark:bg-white/[0.03]">
+                {MON_FRI_DAYS.map((day) => {
+                  const active = mobileSelectedDay === day.dayOfWeek
+                  const count = entries.filter((e) => e.dayOfWeek === day.dayOfWeek).length
+                  return (
+                    <button
+                      key={day.dayOfWeek}
+                      type="button"
+                      onClick={() => setMobileSelectedDay(day.dayOfWeek)}
+                      className={`px-1.5 py-1.5 rounded-lg text-center transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
+                      }`}
+                      style={active ? undefined : { color: 'var(--text-primary)' }}
+                    >
+                      <span className="block text-[11px] font-bold">{day.short}</span>
+                      <span
+                        className={`block text-[10px] tabular-nums ${
+                          active ? 'text-blue-100' : ''
+                        }`}
+                        style={active ? undefined : { color: 'var(--text-muted)' }}
                       >
-                        + Add
-                      </button>
-                    </div>
+                        {count}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
 
-                    {dayEntries.length === 0 ? (
-                      <p className="text-xs py-3" style={{ color: 'var(--text-faint)' }}>
-                        No classes scheduled
+              <div className="p-2.5 space-y-2">
+                {(() => {
+                  const dayEntries = entries
+                    .filter((e) => e.dayOfWeek === mobileSelectedDay)
+                    .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
+                  if (dayEntries.length === 0) {
+                    const dayLabel = MON_FRI_DAYS.find((d) => d.dayOfWeek === mobileSelectedDay)?.label ?? 'this day'
+                    return (
+                      <p className="py-6 text-center text-xs" style={{ color: 'var(--text-faint)' }}>
+                        No classes scheduled for {dayLabel}.
                       </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {dayEntries.map((entry) => {
-                          const color = pickSubjectColor(entry.subjectCode, entry.color)
-                          return (
-                            <div
-                              key={entry._id}
-                              className="rounded-xl p-2.5 border border-black/[0.06] dark:border-white/[0.08] flex items-start justify-between gap-2"
-                              style={{ borderLeftWidth: 4, borderLeftColor: color, background: 'rgba(0,0,0,0.02)' }}
+                    )
+                  }
+                  return dayEntries.map((entry) => {
+                    const color = pickSubjectColor(entry.subjectCode, entry.color)
+                    return (
+                      <div
+                        key={entry._id}
+                        className="rounded-lg p-2.5 border border-black/[0.07] dark:border-white/[0.09] bg-white/95 dark:bg-slate-900/75 flex flex-col gap-0.5"
+                        style={{ borderLeftWidth: 3, borderLeftColor: color }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="text-xs font-semibold leading-snug break-words"
+                              style={{ color: 'var(--text-primary)' }}
                             >
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                                  {entry.subjectName ? `${entry.subjectName} (${entry.subjectCode})` : entry.subjectCode}
-                                </p>
-                                <p className="text-[11px] mt-0.5 flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                                  <Clock size={11} /> {entry.startTime} – {entry.endTime}
-                                </p>
-                                {(entry.facultyName || entry.roomNumber) && (
-                                  <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-faint)' }}>
-                                    {[entry.facultyName, entry.roomNumber].filter(Boolean).join(' · ')}
-                                  </p>
-                                )}
-                              </div>
-                              <div className={`flex items-center gap-1 shrink-0 ${editMode ? '' : 'opacity-80'}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditClassModal(entry)}
-                                  className="p-1 rounded-lg hover:bg-black/[0.06]"
-                                  style={{ color: 'var(--text-muted)' }}
-                                  aria-label={`Edit ${entry.subjectCode}`}
-                                >
-                                  <Edit3 size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteClass(entry._id)}
-                                  className="p-1 rounded-lg hover:bg-red-50"
-                                  style={{ color: 'var(--danger)' }}
-                                  aria-label={`Delete ${entry.subjectCode}`}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              </div>
-                            </div>
-                          )
-                        })}
+                              {entry.subjectName || entry.subjectCode}
+                            </p>
+                            {entry.subjectName && (
+                              <p className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                                {entry.subjectCode}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openEditClassModal(entry)}
+                              className="p-1 rounded hover:bg-black/[0.06]"
+                              style={{ color: 'var(--text-muted)' }}
+                              aria-label={`Edit ${entry.subjectCode}`}
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteClass(entry._id)}
+                              className="p-1 rounded hover:bg-red-50"
+                              style={{ color: 'var(--danger)' }}
+                              aria-label={`Delete ${entry.subjectCode}`}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] flex items-center gap-1 tabular-nums mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          <Clock size={11} className="shrink-0" /> {entry.startTime} – {entry.endTime}
+                        </p>
+                        {entry.facultyName && (
+                          <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--text-secondary)' }}>
+                            {entry.facultyName}
+                          </p>
+                        )}
+                        {entry.roomNumber && (
+                          <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--text-faint)' }}>
+                            Room {entry.roomNumber}
+                          </p>
+                        )}
                       </div>
-                    )}
-                  </GlassCard>
-                )
-              })}
+                    )
+                  })
+                })()}
+              </div>
             </div>
-          )}
-        </div>
 
-        {/* Right Column: Next Class + Subjects directly below */}
-        <div className="space-y-4">
+            {/* Tablet (768px+), Laptop (1024px+), Desktop (1200px+): Unified CSS Grid Timetable */}
+            <div className="hidden md:block overflow-x-auto scroll-smooth">
+              <div className="min-w-[790px] lg:min-w-0 divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                {/* Header Row */}
+                <div className="grid grid-cols-[70px_repeat(5,minmax(142px,1fr))] lg:grid-cols-[74px_repeat(5,minmax(0,1fr))] xl:grid-cols-[84px_repeat(5,minmax(0,1fr))] bg-black/[0.02] dark:bg-white/[0.03]">
+                  <div
+                    className="sticky left-0 z-10 px-2.5 py-2 text-[10px] font-bold uppercase tracking-wider border-r border-black/[0.06] dark:border-white/[0.08] bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm flex items-center"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Time
+                  </div>
+                  {MON_FRI_DAYS.map((day) => {
+                    const dayCount = entries.filter((e) => e.dayOfWeek === day.dayOfWeek).length
+                    return (
+                      <div
+                        key={day.dayOfWeek}
+                        className="px-2.5 py-2 border-r last:border-r-0 border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-1 min-w-0"
+                      >
+                        <span
+                          className="text-[clamp(0.7rem,0.85vw,0.78rem)] font-bold uppercase tracking-wider truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {day.label}
+                        </span>
+                        <span
+                          className="text-[10px] font-medium tabular-nums px-1.5 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.06] shrink-0"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {dayCount}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {/* Time Rows */}
+                {uniqueTimeSlots.length === 0 ? (
+                  <div className="px-6 py-8 text-center text-xs" style={{ color: 'var(--text-faint)' }}>
+                    No classes scheduled Monday–Friday. Click <strong>+ Add Class</strong> or <strong>Import Timetable</strong> to build your weekly schedule.
+                  </div>
+                ) : (
+                  uniqueTimeSlots.map((slot) => (
+                    <div
+                      key={slot.key}
+                      className="grid grid-cols-[70px_repeat(5,minmax(142px,1fr))] lg:grid-cols-[74px_repeat(5,minmax(0,1fr))] xl:grid-cols-[84px_repeat(5,minmax(0,1fr))] transition-colors hover:bg-black/[0.01] dark:hover:bg-white/[0.01]"
+                    >
+                      <div className="sticky left-0 z-10 px-2.5 py-2.5 border-r border-black/[0.06] dark:border-white/[0.08] bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm flex flex-col justify-center">
+                        <span
+                          className="text-[clamp(0.68rem,0.8vw,0.75rem)] font-semibold tabular-nums leading-tight"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {slot.startTime}
+                        </span>
+                        <span
+                          className="text-[clamp(0.625rem,0.72vw,0.7rem)] tabular-nums mt-0.5 leading-tight"
+                          style={{ color: 'var(--text-faint)' }}
+                        >
+                          {slot.endTime}
+                        </span>
+                      </div>
+
+                      {MON_FRI_DAYS.map((day) => {
+                        const cellEntries = entries
+                          .filter(
+                            (e) =>
+                              e.dayOfWeek === day.dayOfWeek &&
+                              e.startTime === slot.startTime &&
+                              e.endTime === slot.endTime,
+                          )
+                          .sort((a, b) => a.subjectCode.localeCompare(b.subjectCode))
+
+                        return (
+                          <div
+                            key={`${slot.key}-${day.dayOfWeek}`}
+                            className="p-1.5 border-r last:border-r-0 border-black/[0.06] dark:border-white/[0.08] min-w-0 flex flex-col justify-center"
+                          >
+                            {cellEntries.length === 0 ? (
+                              <div
+                                className="py-2 text-center text-[11px] select-none"
+                                style={{ color: 'var(--text-faint)' }}
+                              >
+                                —
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {cellEntries.map((entry) => {
+                                  const color = pickSubjectColor(entry.subjectCode, entry.color)
+                                  return (
+                                    <div
+                                      key={entry._id}
+                                      className="rounded-lg p-2 border border-black/[0.07] dark:border-white/[0.09] bg-white/95 dark:bg-slate-900/75 hover:shadow-sm hover:border-black/[0.12] dark:hover:border-white/[0.16] transition-all flex flex-col gap-0.5 min-w-0"
+                                      style={{ borderLeftWidth: 3, borderLeftColor: color }}
+                                    >
+                                      <div className="flex items-start justify-between gap-1">
+                                        <p
+                                          className="text-[clamp(0.7rem,0.82vw,0.78rem)] font-semibold leading-tight break-words min-w-0 flex-1"
+                                          style={{ color: 'var(--text-primary)' }}
+                                        >
+                                          {entry.subjectName || entry.subjectCode}
+                                        </p>
+                                        <div className={`flex items-center gap-0.5 shrink-0 ${editMode ? '' : 'opacity-80'}`}>
+                                          <button
+                                            type="button"
+                                            onClick={() => openEditClassModal(entry)}
+                                            className="p-0.5 rounded hover:bg-black/[0.06]"
+                                            style={{ color: 'var(--text-muted)' }}
+                                            aria-label={`Edit ${entry.subjectCode}`}
+                                          >
+                                            <Edit3 size={11} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleDeleteClass(entry._id)}
+                                            className="p-0.5 rounded hover:bg-red-50"
+                                            style={{ color: 'var(--danger)' }}
+                                            aria-label={`Delete ${entry.subjectCode}`}
+                                          >
+                                            <Trash2 size={11} />
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      {entry.subjectName && (
+                                        <p
+                                          className="text-[clamp(0.64rem,0.74vw,0.7rem)] font-medium leading-tight"
+                                          style={{ color: 'var(--text-muted)' }}
+                                        >
+                                          {entry.subjectCode}
+                                        </p>
+                                      )}
+
+                                      <p
+                                        className="text-[clamp(0.64rem,0.74vw,0.7rem)] flex items-center gap-1 tabular-nums leading-tight mt-0.5"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
+                                        <Clock size={10} className="shrink-0" /> {entry.startTime}–{entry.endTime}
+                                      </p>
+
+                                      {entry.facultyName && (
+                                        <p
+                                          className="text-[clamp(0.64rem,0.74vw,0.7rem)] leading-tight break-words"
+                                          style={{ color: 'var(--text-secondary)' }}
+                                        >
+                                          {entry.facultyName}
+                                        </p>
+                                      )}
+
+                                      {entry.roomNumber && (
+                                        <p
+                                          className="text-[clamp(0.625rem,0.7vw,0.68rem)] leading-tight break-words"
+                                          style={{ color: 'var(--text-faint)' }}
+                                        >
+                                          Room {entry.roomNumber}
+                                        </p>
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </GlassCard>
+        )}
+      </div>
+
+      {/* Supporting Panels Below Timetable: Next Class + Subjects */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           <GlassCard padding="md" className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
@@ -869,7 +1098,6 @@ export function WeeklyTimetableGrid({
               </div>
             )}
           </GlassCard>
-        </div>
       </div>
 
       {/* Add / Edit Class Modal */}
