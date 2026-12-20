@@ -239,6 +239,61 @@ export function WeeklyTimetableGrid({
     [entries],
   )
 
+  const timetableSubjectSuggestions = useMemo(() => {
+    const normCode = (v?: string | null) => (v ?? '').trim().replace(/\s+/g, '').toUpperCase()
+    const normName = (v?: string | null) => (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+
+    const byKey = new Map<
+      string,
+      {
+        key: string
+        code: string
+        name: string
+        facultyName: string
+        sessionCount: number
+      }
+    >()
+
+    for (const entry of entries) {
+      const code = (entry.subjectCode ?? '').trim().toUpperCase()
+      const name = (entry.subjectName ?? '').trim() || code
+      const nCode = normCode(code)
+      const nName = normName(name)
+      const key = nCode || nName
+      if (!key) continue
+
+      const existing = byKey.get(key)
+      const fac = (entry.facultyName ?? '').trim()
+      if (existing) {
+        existing.sessionCount += 1
+        if (!existing.facultyName && fac) existing.facultyName = fac
+        if (existing.name === existing.code && name && name !== code) existing.name = name
+      } else {
+        byKey.set(key, {
+          key,
+          code,
+          name,
+          facultyName: fac,
+          sessionCount: 1,
+        })
+      }
+    }
+
+    return Array.from(byKey.values())
+      .map((item) => {
+        const nCode = normCode(item.code)
+        const nName = normName(item.name)
+        const existingSubject =
+          subjects.find((s) => (nCode && normCode(s.code) === nCode) || (nName && normName(s.name) === nName)) ??
+          null
+        return {
+          ...item,
+          existingSubject,
+        }
+      })
+      .sort((a, b) => Number(Boolean(a.existingSubject)) - Number(Boolean(b.existingSubject)))
+  }, [entries, subjects])
+
   const { todayClasses, nextClass, nextClassCountdown, remainingClasses, completedTodayCount } =
     useMemo(() => {
       const { dayOfWeek, currentMinutes } = getNowInTimezone(timezone)
@@ -948,6 +1003,73 @@ export function WeeklyTimetableGrid({
         size="sm"
       >
         <div className="flex flex-col gap-3">
+          {!editingSubjectId && timetableSubjectSuggestions.length > 0 && (
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-900/40 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Detected from Timetable
+                </p>
+                <span className="text-[11px] text-slate-400">Click to pre-fill or edit</span>
+              </div>
+              <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                {timetableSubjectSuggestions.map((item) => {
+                  const isAdded = Boolean(item.existingSubject)
+                  const missingFaculty = isAdded && !item.existingSubject?.facultyName?.trim()
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        if (item.existingSubject) {
+                          setEditingSubjectId(item.existingSubject._id)
+                          setSubjectForm({
+                            name: item.existingSubject.name,
+                            code: item.existingSubject.code,
+                            facultyName: item.existingSubject.facultyName ?? item.facultyName ?? '',
+                          })
+                        } else {
+                          setSubjectForm({
+                            name: item.name,
+                            code: item.code,
+                            facultyName: item.facultyName,
+                          })
+                        }
+                      }}
+                      className="w-full text-left flex items-center justify-between gap-2 rounded-lg border border-slate-200/70 dark:border-slate-700/60 bg-white dark:bg-slate-800/70 px-2.5 py-1.5 hover:border-indigo-300 dark:hover:border-indigo-500/60 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {item.existingSubject?.name ?? item.name}
+                          </span>
+                          {item.code && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 shrink-0">
+                              {item.code}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.existingSubject?.facultyName || item.facultyName || 'Faculty not set'} ·{' '}
+                          {item.sessionCount} {item.sessionCount === 1 ? 'class' : 'classes'}/wk
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                          isAdded
+                            ? missingFaculty
+                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                            : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+                        }`}
+                      >
+                        {isAdded ? (missingFaculty ? 'Added · Add faculty' : 'Added') : 'Use'}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
           <GlassInput
             label="Subject Name"
             placeholder="e.g. Data Structures"

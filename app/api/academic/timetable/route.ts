@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { isValidObjectId } from 'mongoose'
+import { isValidObjectId, Types } from 'mongoose'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
@@ -20,6 +20,7 @@ import {
   findAnchorDateForWeekday,
   findSameDayTimetableOverlap,
 } from '@/lib/academic/timetable-server'
+import { normalizeSubjectCode, syncSubjectsFromTimetableEntries } from '@/lib/academic/subject-sync'
 import { localDateTimeToUtc } from '@/lib/calendar/engine'
 
 export const dynamic = 'force-dynamic'
@@ -138,11 +139,30 @@ export async function POST(req: NextRequest) {
     const createdEntries = []
     let skippedDuplicates = 0
 
+    const syncRes = await syncSubjectsFromTimetableEntries({
+      userId: auth.userId,
+      lifeFlowId: auth.lifeFlowId,
+      semesterId,
+      entries: [
+        {
+          subjectCode: resolvedSubjectCode,
+          subjectName: rawSubjectName,
+          facultyName: body?.facultyName ? String(body.facultyName) : undefined,
+          classType: body?.classType ? String(body.classType) : 'L',
+        },
+      ],
+    })
+    const effectiveSemesterId = semesterId ?? syncRes.semesterId
+    const resolvedSubjectId =
+      body?.subjectId && isValidObjectId(body.subjectId)
+        ? String(body.subjectId)
+        : syncRes.subjectIdByCode.get(resolvedSubjectCode)
+
     for (const wd of normalizedDays) {
       const res = await createTimetableEntryWithCalendar({
         userId: auth.userId,
         lifeFlowId: auth.lifeFlowId,
-        semesterId,
+        semesterId: effectiveSemesterId,
         dayOfWeek: wd.dayOfWeek,
         startTime,
         endTime,
@@ -150,7 +170,7 @@ export async function POST(req: NextRequest) {
         subjectName: rawSubjectName,
         roomNumber: body?.roomNumber ? String(body.roomNumber) : undefined,
         facultyName: body?.facultyName ? String(body.facultyName) : undefined,
-        subjectId: body?.subjectId && isValidObjectId(body.subjectId) ? String(body.subjectId) : undefined,
+        subjectId: resolvedSubjectId,
         color: body?.color ? String(body.color) : undefined,
         classType: body?.classType ? String(body.classType) : 'L',
         groupCode: body?.groupCode ? String(body.groupCode) : undefined,
@@ -250,6 +270,29 @@ export async function PATCH(req: NextRequest) {
     }
     if (body?.classType !== undefined) entry.classType = normalizeClassType(body.classType)
     if (body?.groupCode !== undefined) entry.groupCode = String(body.groupCode).trim() || undefined
+
+    const subjectInfoTouched =
+      body?.subjectCode !== undefined || body?.subjectName !== undefined || body?.facultyName !== undefined
+    if (subjectInfoTouched || !entry.subjectId) {
+      const syncRes = await syncSubjectsFromTimetableEntries({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        semesterId: entry.semesterId ? entry.semesterId.toString() : null,
+        entries: [
+          {
+            subjectCode: entry.subjectCode,
+            subjectName: entry.subjectName,
+            facultyName: entry.facultyName,
+            classType: entry.classType,
+          },
+        ],
+      })
+      const syncedId = syncRes.subjectIdByCode.get(normalizeSubjectCode(entry.subjectCode))
+      if (syncedId && isValidObjectId(syncedId)) {
+        entry.subjectId = new Types.ObjectId(syncedId)
+      }
+    }
+
     await entry.save()
 
     if (entry.calendarEventId) {

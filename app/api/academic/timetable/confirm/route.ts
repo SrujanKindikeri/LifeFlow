@@ -9,10 +9,10 @@ import { serializeDoc } from '@/lib/academic/server'
 import { detectTimetableConflicts, normalizeClassType } from '@/lib/academic/timetable'
 import { clearSemesterTimetable, createTimetableEntryWithCalendar } from '@/lib/academic/timetable-server'
 import { cleanupTemporaryTimetableImage } from '@/lib/academic/timetable-cleanup'
+import { syncSubjectsFromTimetableEntries } from '@/lib/academic/subject-sync'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
 import AcademicTimetableImage from '@/models/AcademicTimetableImage'
 import AcademicSemester from '@/models/AcademicSemester'
-import AcademicSubject from '@/models/AcademicSubject'
 import Notification from '@/models/Notification'
 import User from '@/models/User'
 
@@ -81,62 +81,17 @@ export async function POST(req: NextRequest) {
       await clearSemesterTimetable({ userId: auth.userId, semesterId: resolvedSemesterId })
     }
 
-    // Match & auto-populate Semester Subjects without overwriting existing records
-    let subjectsCreatedCount = 0
-    let subjectsMatchedCount = 0
-    const subjectsNeedingCredits: Array<{ _id: string; code: string; name: string }> = []
-    const subjectIdByCode = new Map<string, string>()
-
-    if (resolvedSemesterId) {
-      const existingSubjects = await AcademicSubject.find({
-        userId: auth.userId,
-        semesterId: resolvedSemesterId,
-      }).lean()
-
-      const byCode = new Map(existingSubjects.map((s) => [s.code.trim().toUpperCase(), s]))
-      const byName = new Map(existingSubjects.map((s) => [s.name.trim().toLowerCase(), s]))
-
-      for (const item of entries) {
-        const code =
-          item.subjectCode.trim().toUpperCase() ||
-          item.subjectName.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() ||
-          'CLASS'
-        if (subjectIdByCode.has(code)) continue
-
-        const existing =
-          byCode.get(code) ??
-          (item.subjectName.trim() ? byName.get(item.subjectName.trim().toLowerCase()) : undefined)
-
-        if (existing) {
-          subjectIdByCode.set(code, String(existing._id))
-          subjectsMatchedCount++
-          continue
-        }
-
-        const hasCredits = typeof item.credits === 'number' && Number.isFinite(item.credits) && item.credits > 0
-        const createdSub = await AcademicSubject.create({
-          userId: auth.userId,
-          lifeFlowId: auth.lifeFlowId,
-          semesterId: resolvedSemesterId,
-          name: item.subjectName.trim() || code,
-          code,
-          subjectType: item.classType.toUpperCase() === 'P' ? 'lab' : 'core',
-          credits: hasCredits ? item.credits! : 0,
-          facultyName: item.facultyName.trim() || undefined,
-          status: 'active',
-        })
-        subjectIdByCode.set(code, String(createdSub._id))
-        byCode.set(code, createdSub.toObject())
-        subjectsCreatedCount++
-        if (!hasCredits) {
-          subjectsNeedingCredits.push({
-            _id: String(createdSub._id),
-            code: createdSub.code,
-            name: createdSub.name,
-          })
-        }
-      }
-    }
+    const {
+      subjectIdByCode,
+      subjectsCreatedCount,
+      subjectsMatchedCount,
+      subjectsNeedingCredits,
+    } = await syncSubjectsFromTimetableEntries({
+      userId: auth.userId,
+      lifeFlowId: auth.lifeFlowId,
+      semesterId: resolvedSemesterId,
+      entries,
+    })
 
     let createdCount = 0
     let skippedDuplicateCount = 0

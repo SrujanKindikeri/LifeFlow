@@ -12,6 +12,7 @@ import { serializeDoc } from '@/lib/academic/server'
 import AcademicInstitution from '@/models/AcademicInstitution'
 import AcademicSemester from '@/models/AcademicSemester'
 import AcademicSubject from '@/models/AcademicSubject'
+import { normalizeSubjectCode, normalizeSubjectName } from '@/lib/academic/subject-sync'
 
 export async function GET(req: NextRequest) {
   try {
@@ -98,20 +99,29 @@ export async function POST(req: NextRequest) {
       if (!sem) {
         return NextResponse.json({ error: 'Semester not found' }, { status: 404 })
       }
-      const normalizedCode = parsed.data.code.trim().toUpperCase()
-      const dup = await AcademicSubject.findOne({
+      const normalizedCode = normalizeSubjectCode(parsed.data.code)
+      const normalizedName = normalizeSubjectName(parsed.data.name)
+      const cleanName = parsed.data.name.trim().replace(/\s+/g, ' ')
+      const existingList = await AcademicSubject.find({
         userId,
         semesterId: parsed.data.semesterId,
-        code: normalizedCode,
       })
+        .select('code name')
+        .lean()
+      const dup = existingList.find(
+        (s) =>
+          normalizeSubjectCode(s.code) === normalizedCode ||
+          (normalizedName && normalizeSubjectName(s.name) === normalizedName),
+      )
       if (dup) {
         return NextResponse.json(
-          { error: `Subject code ${normalizedCode} already exists in this semester` },
+          { error: `Subject ${dup.code} (${dup.name}) already exists in this semester` },
           { status: 409 },
         )
       }
       const created = await AcademicSubject.create({
         ...parsed.data,
+        name: cleanName,
         code: normalizedCode,
         userId,
         lifeFlowId,
