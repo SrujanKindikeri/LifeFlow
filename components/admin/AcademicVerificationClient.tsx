@@ -435,7 +435,7 @@ export function AcademicVerificationClient() {
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 flex-1">
-          <div className="relative min-w-[240px] flex-1 max-w-md">
+          <div className="relative min-w-0 w-full sm:min-w-[240px] flex-1 max-w-md">
             <Search size={13} className="absolute left-3 top-2.5 opacity-50" />
             <input
               value={search}

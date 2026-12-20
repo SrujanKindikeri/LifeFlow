@@ -350,7 +350,7 @@ export function StaffManagementClient({
 
       {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-md">
+        <div className="flex items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[240px] max-w-md">
           <GlassInput
             placeholder="Search by name, email, Login ID, or role..."
             value={search}

@@ -595,8 +595,8 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
 
   return (
     <div className="space-y-6 max-w-6xl">
-      <div className="flex items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-slate-900">
             Centralized Desktop & Android Releases
           </h2>
@@ -608,7 +608,7 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
           type="button"
           onClick={() => void loadDashboard()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+          className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] sm:min-h-0 py-1.5 rounded-xl text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 self-start sm:self-auto shrink-0"
         >
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           Refresh
@@ -733,7 +733,7 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
             </h3>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
                 Target Platform
@@ -854,18 +854,18 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
                   Windows Installer Download URL (.exe)
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     value={windowsUrl}
                     onChange={(e) => setWindowsUrl(e.target.value)}
                     placeholder="https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.3/LifeFlow-Setup-v0.5.3.exe"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
+                    className="w-full min-w-0 rounded-xl border border-slate-200 px-3 py-2.5 sm:py-2 text-xs font-mono"
                   />
                   <button
                     type="button"
                     disabled={verifyingUrl === 'windows'}
                     onClick={() => void verifyUrl('windows', windowsUrl)}
-                    className="px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 hover:bg-slate-50 shrink-0"
+                    className="px-3 py-2.5 sm:py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-medium border border-slate-200 hover:bg-slate-50 shrink-0"
                   >
                     {verifyingUrl === 'windows' ? 'Checking...' : 'Verify URL'}
                   </button>
@@ -891,18 +891,18 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
                   Android APK Download URL (HTTPS .apk)
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     value={androidUrl}
                     onChange={(e) => setAndroidUrl(e.target.value)}
                     placeholder="https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.3/LifeFlow-v0.5.3.apk"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
+                    className="w-full min-w-0 rounded-xl border border-slate-200 px-3 py-2.5 sm:py-2 text-xs font-mono"
                   />
                   <button
                     type="button"
                     disabled={verifyingUrl === 'android'}
                     onClick={() => void verifyUrl('android', androidUrl)}
-                    className="px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 hover:bg-slate-50 shrink-0"
+                    className="px-3 py-2.5 sm:py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-medium border border-slate-200 hover:bg-slate-50 shrink-0"
                   >
                     {verifyingUrl === 'android' ? 'Checking...' : 'Verify URL'}
                   </button>
@@ -912,18 +912,18 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
                   Android SHA-256 / App ID
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     value={androidSha256}
                     onChange={(e) => setAndroidSha256(e.target.value)}
                     placeholder="Optional 64-hex SHA-256"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
+                    className="w-full min-w-0 rounded-xl border border-slate-200 px-3 py-2.5 sm:py-2 text-xs font-mono"
                   />
                   <input
                     value={applicationId}
                     onChange={(e) => setApplicationId(e.target.value)}
                     placeholder="com.lifeflow.app"
-                    className="w-36 rounded-xl border border-slate-200 px-2 py-2 text-xs font-mono"
+                    className="w-full sm:w-36 rounded-xl border border-slate-200 px-2.5 py-2.5 sm:py-2 text-xs font-mono"
                   />
                 </div>
               </div>

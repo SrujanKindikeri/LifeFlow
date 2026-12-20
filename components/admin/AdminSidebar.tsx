@@ -15,6 +15,8 @@ import type { AdminRole } from '@/models/AdminUser'
 interface AdminSidebarProps {
   adminName: string
   adminRole: AdminRole
+  isDrawer?: boolean
+  onNavigate?: () => void
 }
 
 const NAV_GROUPS = [
@@ -90,11 +92,17 @@ const ROLE_COLORS: Record<string, string> = {
   auditor:           '#d97706',
 }
 
-export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {
+export function AdminSidebar({
+  adminName,
+  adminRole,
+  isDrawer = false,
+  onNavigate,
+}: AdminSidebarProps) {
   const pathname = usePathname()
   const router   = useRouter()
 
   async function handleLogout() {
+    onNavigate?.()
     await fetch('/api/admin/auth/logout', { method: 'POST' })
     router.push('/admin/login')
   }
@@ -103,12 +111,21 @@ export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {
 
   return (
     <aside
-      className="hidden lg:flex flex-col p-3"
-      style={{
-        position: 'fixed', top: 0, left: 0, bottom: 0,
-        width: 'var(--admin-sidebar-width, 240px)',
-        zIndex: 20,
-      }}
+      className={cn(
+        isDrawer ? 'flex flex-col p-2.5 h-full w-full' : 'hidden lg:flex flex-col p-3',
+      )}
+      style={
+        isDrawer
+          ? undefined
+          : {
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              bottom: 0,
+              width: 'var(--admin-sidebar-width, 240px)',
+              zIndex: 20,
+            }
+      }
     >
       <div
         className="glass-panel glass-catchlight flex flex-col rounded-2xl py-4 overflow-hidden"
@@ -166,11 +183,16 @@ export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {
                   {visibleItems.map((item) => {
                     const isActive = pathname === item.href || pathname.startsWith(item.href + '/')
                     return (
-                      <Link key={item.href} href={item.href} className="w-full">
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => onNavigate?.()}
+                        className="w-full"
+                      >
                         <div className="relative w-full">
                           {isActive && (
                             <motion.div
-                              layoutId="admin-sidebar-active-pill"
+                              layoutId={isDrawer ? 'admin-drawer-active-pill' : 'admin-sidebar-active-pill'}
                               className="absolute inset-0 rounded-xl"
                               style={{
                                 background: 'rgba(220,38,38,0.08)',
@@ -184,7 +206,7 @@ export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {
                             whileTap={{ scale: 0.97 }}
                             transition={{ type: 'spring', stiffness: 420, damping: 30 }}
                             className={cn(
-                              'relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium transition-colors',
+                              'relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium transition-colors min-h-[44px] lg:min-h-[36px]',
                               !isActive && 'nav-hover'
                             )}
                             style={{
@@ -215,7 +237,7 @@ export function AdminSidebar({ adminName, adminRole }: AdminSidebarProps) {
         {/* Admin profile + logout */}
         <div className="flex-shrink-0 px-2 space-y-1">
           {/* Avatar card — links to /admin/profile */}
-          <Link href="/admin/profile" className="block w-full">
+          <Link href="/admin/profile" onClick={() => onNavigate?.()} className="block w-full">
             <motion.div
               whileHover={{ x: 2 }}
               whileTap={{ scale: 0.97 }}

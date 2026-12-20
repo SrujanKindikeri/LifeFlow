@@ -61,7 +61,7 @@ export function AuditLogsClient() {
       {/* Filters */}
       <AdminCard padding="sm">
         <div className="flex gap-2 flex-wrap items-center">
-          <div className="relative min-w-[200px] flex-1">
+          <div className="relative min-w-0 w-full sm:min-w-[200px] flex-1">
             <Search size={13} className="absolute left-3 top-2.5 opacity-50" />
             <input
               value={search}

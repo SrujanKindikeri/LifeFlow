@@ -259,7 +259,7 @@ export function UserProfilesListClient() {
       <AdminCard padding="sm">
         <div className="flex flex-wrap items-center gap-3">
           <div
-            className="flex items-center gap-2 flex-1 min-w-[220px]"
+            className="flex items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[220px]"
             style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '6px 10px' }}
           >
             <Search size={13} style={{ color: 'var(--text-muted)' }} />

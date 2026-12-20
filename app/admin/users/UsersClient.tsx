@@ -130,7 +130,7 @@ export function UsersClient({ adminRole }: { adminRole: AdminRole }) {
       {/* Search bar */}
       <AdminCard padding="sm">
         <form onSubmit={handleSearch} className="flex gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
             <input
               value={q} onChange={(e) => setQ(e.target.value)}

@@ -64,9 +64,19 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   }
 
   if (!isDesktopShellMode()) {
-    await connectDB()
-    const consentState = await getUserConsentState(admin.adminId, 'admin')
-    if (consentState.needsReacceptance) {
+    let consentState: Awaited<ReturnType<typeof getUserConsentState>> | null = null
+    try {
+      await connectDB()
+      consentState = await getUserConsentState(admin.adminId, 'admin')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('Dynamic server usage')) {
+        throw err
+      }
+      console.error('[AdminLayout] consent check skipped on transient DB error:', msg)
+    }
+
+    if (consentState?.needsReacceptance) {
       return (
         <div className="min-h-screen w-full" style={{ background: 'var(--bg-base)' }}>
           <UpdatedTermsBanner
@@ -82,26 +92,14 @@ export default async function AdminLayout({ children }: { children: React.ReactN
 
   return (
     <div
-      className="flex min-h-screen w-full"
+      className="flex min-h-screen w-full overflow-x-hidden"
       style={{ background: 'var(--bg-base)' }}
     >
       {/* Fixed sidebar — desktop only */}
       <AdminSidebar adminName={admin.name} adminRole={admin.role} />
 
       {/* Main content area */}
-      <div
-        className="flex-1 flex flex-col min-w-0"
-        style={{
-          // Offset for sidebar on large screens
-          paddingLeft: 'var(--admin-sidebar-width, 240px)',
-        }}
-      >
-        {/* Sidebar offset removed on mobile via CSS */}
-        <style>{`
-          @media (max-width: 1023px) {
-            .flex-1.flex.flex-col.min-w-0 { padding-left: 0 !important; }
-          }
-        `}</style>
+      <div className="flex-1 flex flex-col min-w-0 w-full lg:pl-[var(--admin-sidebar-width,240px)]">
         {children}
       </div>
     </div>

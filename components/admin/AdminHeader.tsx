@@ -39,8 +39,26 @@ export function AdminHeader({ title, adminName, adminRole, breadcrumb }: AdminHe
   const dropdownRef = useRef<HTMLDivElement>(null)
   const triggerRef  = useRef<HTMLButtonElement>(null)
 
-  // Close dropdown on route change
-  useEffect(() => { setDropdownOpen(false) }, [pathname])
+  // Close dropdown and mobile drawer on route change
+  useEffect(() => {
+    setDropdownOpen(false)
+    setMobileNavOpen(false)
+  }, [pathname])
+
+  // Lock background scroll & close mobile drawer on Escape
+  useEffect(() => {
+    if (!mobileNavOpen) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMobileNavOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [mobileNavOpen])
 
   // Close dropdown on outside click / Escape
   useEffect(() => {
@@ -78,23 +96,40 @@ export function AdminHeader({ title, adminName, adminRole, breadcrumb }: AdminHe
 
   return (
     <>
-      {/* ── Mobile sidebar overlay ─────────────────────────────────── */}
-      {mobileNavOpen && (
-        <div className="lg:hidden fixed inset-0 z-40">
-          <div
-            className="absolute inset-0 bg-black/40"
-            onClick={() => setMobileNavOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="absolute left-0 top-0 bottom-0 w-64 z-50">
-            <AdminSidebar adminName={adminName} adminRole={adminRole} />
+      {/* ── Mobile / Tablet sidebar drawer overlay ─────────────────── */}
+      <AnimatePresence>
+        {mobileNavOpen && (
+          <div className="lg:hidden fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Admin navigation drawer">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
+              onClick={() => setMobileNavOpen(false)}
+              aria-hidden="true"
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 400, damping: 36 }}
+              className="absolute left-0 top-0 bottom-0 w-[272px] max-w-[85vw] z-50"
+            >
+              <AdminSidebar
+                adminName={adminName}
+                adminRole={adminRole}
+                isDrawer
+                onNavigate={() => setMobileNavOpen(false)}
+              />
+            </motion.div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
 
       {/* ── Header bar ────────────────────────────────────────────── */}
       <header
-        className="sticky top-0 z-10 flex items-center justify-between gap-3 px-4 lg:px-6 py-3"
+        className="sticky top-0 z-10 flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3"
         style={{
           background:     'var(--glass-panel-bg)',
           backdropFilter: 'blur(var(--glass-panel-blur)) saturate(var(--glass-panel-saturate))',
@@ -104,20 +139,21 @@ export function AdminHeader({ title, adminName, adminRole, breadcrumb }: AdminHe
         }}
       >
         {/* Left — mobile menu + breadcrumb/title */}
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
+            type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
-            className="lg:hidden p-1.5 rounded-lg transition-colors shrink-0"
+            className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors shrink-0 hover:bg-black/5"
             style={{ color: 'var(--text-muted)' }}
             aria-label="Toggle navigation"
             aria-expanded={mobileNavOpen}
           >
-            {mobileNavOpen ? <X size={18} /> : <Menu size={18} />}
+            {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
 
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             {breadcrumb && breadcrumb.length > 0 && (
-              <div className="flex items-center gap-1 mb-0.5">
+              <div className="hidden sm:flex items-center gap-1 mb-0.5 flex-wrap">
                 {breadcrumb.map((crumb, i) => (
                   <span key={i} className="flex items-center gap-1">
                     {i > 0 && (
@@ -144,7 +180,7 @@ export function AdminHeader({ title, adminName, adminRole, breadcrumb }: AdminHe
               </div>
             )}
             <h1
-              className="text-[17px] font-bold tracking-tight truncate"
+              className="text-[15px] sm:text-[17px] font-bold tracking-tight truncate"
               style={{ color: 'var(--text-primary)' }}
             >
               {title}
