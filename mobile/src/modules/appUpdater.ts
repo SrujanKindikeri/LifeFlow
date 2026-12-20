@@ -43,6 +43,19 @@ export function subscribeApkDownloadProgress(
   return () => sub.remove()
 }
 
+export async function getInstalledAndroidAppInfo(): Promise<{
+  packageName: string
+  versionName: string
+  versionCode: number
+} | null> {
+  if (!nativeUpdater) return null
+  try {
+    return await nativeUpdater.getInstalledAppInfo()
+  } catch {
+    return null
+  }
+}
+
 export async function canInstallApkPackages(): Promise<boolean> {
   if (!nativeUpdater) return false
   return nativeUpdater.canRequestPackageInstalls()

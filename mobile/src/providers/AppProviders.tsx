@@ -30,6 +30,7 @@ import { activityApi, appUpdatesApi, authApi, commandCenterApi, legalApi, notifi
 import { AppUpdateModal } from '../components/AppUpdateModal'
 import { LegalConsentModal } from '../components/LegalConsentModal'
 import { MOBILE_APP_VERSION, MOBILE_BUILD_NUMBER } from '../config/appVersion'
+import { getInstalledAndroidAppInfo } from '../modules/appUpdater'
 import { floatingLauncher } from '../modules/floatingLauncher'
 import { getMobileDatabase, type MobileOfflineDatabase } from '../db/sqlite'
 import {
@@ -279,17 +280,24 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         const devId = await secureStorage.getOrCreateMobileDeviceId()
         setMobileDeviceId(devId)
 
+        const osInfo = await getInstalledAndroidAppInfo()
+        const effectiveVersion = osInfo?.versionName || MOBILE_APP_VERSION
+        const effectiveBuildNumber =
+          osInfo && Number.isFinite(osInfo.versionCode) && osInfo.versionCode > 0
+            ? Math.floor(osInfo.versionCode)
+            : MOBILE_BUILD_NUMBER
+
         // Detect successful upgrade on next launch (check() below also records installedVersion on server)
         const pendingInstalled = await secureStorage.getPendingUpdateVersion().catch(() => null)
-        if (pendingInstalled && pendingInstalled === MOBILE_APP_VERSION) {
+        if (pendingInstalled && pendingInstalled === effectiveVersion) {
           await secureStorage.setPendingUpdateVersion(null).catch(() => undefined)
-          showToast(`Updated to LifeFlow v${MOBILE_APP_VERSION}`, 'success')
+          showToast(`Updated to LifeFlow v${effectiveVersion}`, 'success')
         }
 
         const res = await appUpdatesApi.check({
           platform: 'android',
-          installedVersion: MOBILE_APP_VERSION,
-          buildNumber: MOBILE_BUILD_NUMBER,
+          installedVersion: effectiveVersion,
+          buildNumber: effectiveBuildNumber,
           deviceId: devId,
           manual,
         })
@@ -312,7 +320,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
             }).catch(() => undefined)
           }
         } else if (manual) {
-          showToast(`LifeFlow is up to date (v${MOBILE_APP_VERSION})`, 'success')
+          showToast(`LifeFlow is up to date (v${effectiveVersion})`, 'success')
         }
       } catch {
         if (manual) {

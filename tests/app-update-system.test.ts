@@ -369,4 +369,83 @@ describe('LifeFlow — Centralized Desktop & Android Update Notification System'
     )
     expect(forbiddenAdminPost.status).toBe(403)
   })
+
+  it('supports universal direct upgrades (0.4.0, 0.5.0, 0.5.1 -> 0.5.2) without intermediate hops or downgrades', async () => {
+    await ensureDb()
+    const userId = new mongoose.Types.ObjectId().toString()
+
+    await publishAppRelease({
+      platforms: ['windows', 'android'],
+      version: '0.5.2',
+      buildNumber: 9,
+      title: 'LifeFlow v0.5.2',
+      releaseNotes: ['Universal upgrade support'],
+      downloadUrls: {
+        windows: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.2/LifeFlow-Setup-v0.5.2.exe',
+        android: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.2/LifeFlow-v0.5.2.apk',
+      },
+      minimumSupportedVersion: '0.5.0',
+      adminId: 'admin-1',
+      adminName: 'Release Admin',
+    })
+
+    for (const platform of ['windows', 'android'] as const) {
+      for (const oldVer of ['0.4.0', '0.5.0', '0.5.1']) {
+        const res = await checkDeviceUpdate({
+          userId,
+          lifeFlowId: 'LF-UNIV',
+          platform,
+          deviceId: `${platform}-${oldVer}`,
+          installedVersion: oldVer,
+          buildNumber: 5,
+        })
+        expect(res.updateAvailable).toBe(true)
+        expect(res.shouldShowPopup).toBe(true)
+        expect(res.latestRelease?.version).toBe('0.5.2')
+        expect(res.mandatory).toBe(oldVer === '0.4.0')
+      }
+
+      // Already on 0.5.2 -> no update
+      const onLatest = await checkDeviceUpdate({
+        userId,
+        lifeFlowId: 'LF-UNIV',
+        platform,
+        deviceId: `${platform}-0.5.2`,
+        installedVersion: '0.5.2',
+        buildNumber: 9,
+      })
+      expect(onLatest.updateAvailable).toBe(false)
+      expect(onLatest.shouldShowPopup).toBe(false)
+
+      // Newer installed version (0.6.0) -> never downgrade
+      const onNewer = await checkDeviceUpdate({
+        userId,
+        lifeFlowId: 'LF-UNIV',
+        platform,
+        deviceId: `${platform}-0.6.0`,
+        installedVersion: '0.6.0',
+        buildNumber: 12,
+      })
+      expect(onNewer.updateAvailable).toBe(false)
+      expect(onNewer.shouldShowPopup).toBe(false)
+    }
+
+    // Direct jump 0.4.0 -> 0.5.2 records lastUpdatedFromVersion cleanly
+    const upgraded = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UNIV',
+      platform: 'android',
+      deviceId: 'android-0.4.0',
+      installedVersion: '0.5.2',
+      buildNumber: 9,
+    })
+    expect(upgraded.updateAvailable).toBe(false)
+    const inst = await AppDeviceInstallation.findOne({
+      userId: new mongoose.Types.ObjectId(userId),
+      platform: 'android',
+      deviceId: 'android-0.4.0',
+    }).lean()
+    expect(inst?.lastUpdatedFromVersion).toBe('0.4.0')
+    expect(inst?.installedVersion).toBe('0.5.2')
+  })
 })
