@@ -27,6 +27,7 @@ export interface IAcademicTimetableEntry extends Document {
   roomNumber?: string
   facultyName?: string
   academicTerm?: string
+  color?: string
   activeStartDate?: string
   activeEndDate?: string
   cancelledDates?: string[]
@@ -61,6 +62,7 @@ const AcademicTimetableEntrySchema = new Schema<IAcademicTimetableEntry>(
     roomNumber: { type: String, trim: true, maxlength: 60 },
     facultyName: { type: String, trim: true, maxlength: 120 },
     academicTerm: { type: String, trim: true, maxlength: 80 },
+    color: { type: String, trim: true, maxlength: 20 },
     activeStartDate: { type: String, trim: true, maxlength: 10 },
     activeEndDate: { type: String, trim: true, maxlength: 10 },
     cancelledDates: { type: [String], default: [] },

@@ -1,0 +1,67 @@
+import mongoose, { Document, Model, Schema } from 'mongoose'
+
+export type EmailAttendanceAction = 'present' | 'absent' | 'choose'
+
+export interface IAttendanceEmailToken extends Document {
+  _id: mongoose.Types.ObjectId
+  tokenHash: string
+  userId: mongoose.Types.ObjectId
+  lifeFlowId: string
+  timetableEntryId: mongoose.Types.ObjectId
+  date: string // YYYY-MM-DD in student's timezone
+  subjectCode: string
+  subjectName?: string
+  startTime: string
+  endTime: string
+  facultyName?: string
+  roomNumber?: string
+  permittedAction: EmailAttendanceAction
+  timezone: string
+  expiresAt: Date
+  usedAt?: Date | null
+  usedStatus?: 'present' | 'absent' | null
+  usedIp?: string
+  usedUserAgent?: string
+  createdAt: Date
+  updatedAt: Date
+}
+
+const AttendanceEmailTokenSchema = new Schema<IAttendanceEmailToken>(
+  {
+    tokenHash: { type: String, required: true, unique: true, index: true },
+    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    lifeFlowId: { type: String, required: true },
+    timetableEntryId: {
+      type: Schema.Types.ObjectId,
+      ref: 'AcademicTimetableEntry',
+      required: true,
+    },
+    date: { type: String, required: true, maxlength: 10 },
+    subjectCode: { type: String, required: true, uppercase: true, maxlength: 32 },
+    subjectName: { type: String, maxlength: 140 },
+    startTime: { type: String, required: true, maxlength: 5 },
+    endTime: { type: String, required: true, maxlength: 5 },
+    facultyName: { type: String, maxlength: 120 },
+    roomNumber: { type: String, maxlength: 60 },
+    permittedAction: {
+      type: String,
+      enum: ['present', 'absent', 'choose'],
+      default: 'choose',
+    },
+    timezone: { type: String, default: 'Asia/Kolkata', maxlength: 64 },
+    expiresAt: { type: Date, required: true, index: true },
+    usedAt: { type: Date, default: null },
+    usedStatus: { type: String, enum: ['present', 'absent', null], default: null },
+    usedIp: { type: String, maxlength: 100 },
+    usedUserAgent: { type: String, maxlength: 300 },
+  },
+  { timestamps: true },
+)
+
+AttendanceEmailTokenSchema.index({ userId: 1, timetableEntryId: 1, date: 1 })
+
+const AttendanceEmailToken: Model<IAttendanceEmailToken> =
+  mongoose.models.AttendanceEmailToken ||
+  mongoose.model<IAttendanceEmailToken>('AttendanceEmailToken', AttendanceEmailTokenSchema)
+
+export default AttendanceEmailToken

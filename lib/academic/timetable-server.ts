@@ -30,6 +30,7 @@ export interface CreateTimetableEntryInput {
   roomNumber?: string
   facultyName?: string
   academicTerm?: string
+  color?: string
   activeStartDate?: string
   activeEndDate?: string
   classType?: string
@@ -202,6 +203,7 @@ export async function createTimetableEntryWithCalendar(
         ...(roomNumber ? { roomNumber } : {}),
         ...(facultyName ? { facultyName } : {}),
         ...(academicTerm ? { academicTerm } : {}),
+        ...(input.color ? { color: input.color.trim().slice(0, 20) } : {}),
         ...(input.activeStartDate ? { activeStartDate: input.activeStartDate } : {}),
         ...(input.activeEndDate ? { activeEndDate: input.activeEndDate } : {}),
         classType,

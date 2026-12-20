@@ -83,6 +83,9 @@ export async function POST(req: NextRequest) {
       subjectCode: String(body?.subjectCode ?? ''),
       subjectName: body?.subjectName ? String(body.subjectName) : undefined,
       roomNumber: body?.roomNumber ? String(body.roomNumber) : undefined,
+      facultyName: body?.facultyName ? String(body.facultyName) : undefined,
+      subjectId: body?.subjectId && isValidObjectId(body.subjectId) ? String(body.subjectId) : undefined,
+      color: body?.color ? String(body.color) : undefined,
       classType: body?.classType ? String(body.classType) : 'L',
       groupCode: body?.groupCode ? String(body.groupCode) : undefined,
     })
@@ -134,6 +137,7 @@ export async function PATCH(req: NextRequest) {
     if (body?.subjectName !== undefined) entry.subjectName = String(body.subjectName).trim() || undefined
     if (body?.roomNumber !== undefined) entry.roomNumber = String(body.roomNumber).trim() || undefined
     if (body?.facultyName !== undefined) entry.facultyName = String(body.facultyName).trim() || undefined
+    if (body?.color !== undefined) entry.color = String(body.color).trim() || undefined
     if (body?.activeStartDate !== undefined) entry.activeStartDate = String(body.activeStartDate).trim() || undefined
     if (body?.activeEndDate !== undefined) entry.activeEndDate = String(body.activeEndDate).trim() || undefined
     if (typeof body?.cancelDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.cancelDate)) {

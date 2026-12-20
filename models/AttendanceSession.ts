@@ -1,10 +1,11 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
-export type AttendanceRecordSource = 'manual' | 'timetable_prompt' | 'official_import'
+export type AttendanceRecordSource = 'manual' | 'timetable_prompt' | 'official_import' | 'email'
 
 export interface IAttendanceAuditEntry {
   previousStatus?: string
   newStatus: string
+  source?: string
   note?: string
   changedAt: Date
 }
@@ -49,7 +50,7 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
     facultyName: { type: String, trim: true, maxlength: 120 },
     source: {
       type: String,
-      enum: ['manual', 'timetable_prompt', 'official_import'],
+      enum: ['manual', 'timetable_prompt', 'official_import', 'email'],
       default: 'manual',
     },
     status: {
@@ -64,6 +65,7 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
           {
             previousStatus: { type: String },
             newStatus: { type: String, required: true },
+            source: { type: String, maxlength: 40 },
             note: { type: String, maxlength: 300 },
             changedAt: { type: Date, default: Date.now },
           },

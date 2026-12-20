@@ -1,13 +1,24 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Calendar, Clock, Edit3, Plus, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  BookOpen,
+  Calendar,
+  Clock,
+  Edit3,
+  MapPin,
+  Plus,
+  Trash2,
+  UserCheck,
+} from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
+import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import {
-  ORDERED_WEEKDAYS,
   detectTimetableConflicts,
   timeToMinutes,
   type TimetableClassType,
@@ -25,78 +36,73 @@ export interface TimetableEntryItem {
   roomNumber?: string
   facultyName?: string
   academicTerm?: string
+  color?: string
   classType: TimetableClassType
   groupCode?: string
   sourceFilename?: string
 }
 
-interface PositionedEntry extends TimetableEntryItem {
-  topPct: number
-  heightPct: number
-  lane: number
-  lanes: number
-  hasOverlap: boolean
-}
+const MON_SAT_DAYS = [
+  { value: '1', label: 'Monday', short: 'Mon', dayOfWeek: 1 },
+  { value: '2', label: 'Tuesday', short: 'Tue', dayOfWeek: 2 },
+  { value: '3', label: 'Wednesday', short: 'Wed', dayOfWeek: 3 },
+  { value: '4', label: 'Thursday', short: 'Thu', dayOfWeek: 4 },
+  { value: '5', label: 'Friday', short: 'Fri', dayOfWeek: 5 },
+  { value: '6', label: 'Saturday', short: 'Sat', dayOfWeek: 6 },
+]
 
-const TYPE_STYLES: Record<TimetableClassType, { badge: string; card: string; label: string }> = {
-  L: {
-    badge: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300',
-    card: 'border-indigo-500/35 bg-indigo-500/[0.08]',
-    label: 'Lecture',
-  },
-  P: {
-    badge: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
-    card: 'border-emerald-500/35 bg-emerald-500/[0.08]',
-    label: 'Practical',
-  },
-  T: {
-    badge: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
-    card: 'border-amber-500/35 bg-amber-500/[0.08]',
-    label: 'Tutorial',
-  },
-}
+const SUBJECT_COLOR_PALETTE = [
+  '#4f46e5',
+  '#059669',
+  '#d97706',
+  '#db2777',
+  '#0284c7',
+  '#7c3aed',
+]
 
-function layoutDayEntries(
-  dayEntries: TimetableEntryItem[],
-  gridStartMin: number,
-  totalMinutes: number,
-): PositionedEntry[] {
-  const sorted = [...dayEntries].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
-  const active: Array<{ endMin: number; lane: number }> = []
-  const placed: Array<TimetableEntryItem & { lane: number; hasOverlap: boolean }> = []
-
-  for (const entry of sorted) {
-    const startMin = timeToMinutes(entry.startTime)
-    const endMin = timeToMinutes(entry.endTime)
-    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) continue
-
-    for (let i = active.length - 1; i >= 0; i--) {
-      if (active[i].endMin <= startMin) active.splice(i, 1)
-    }
-
-    const usedLanes = new Set(active.map((a) => a.lane))
-    let lane = 0
-    while (usedLanes.has(lane)) lane++
-    const hasOverlap = active.length > 0
-    active.push({ endMin, lane })
-    placed.push({ ...entry, lane, hasOverlap })
+function pickSubjectColor(code: string, explicitColor?: string): string {
+  if (explicitColor) return explicitColor
+  let hash = 0
+  for (let i = 0; i < code.length; i++) {
+    hash = (hash * 31 + code.charCodeAt(i)) >>> 0
   }
+  return SUBJECT_COLOR_PALETTE[hash % SUBJECT_COLOR_PALETTE.length]
+}
 
-  return placed.map((item) => {
-    const startMin = timeToMinutes(item.startTime)
-    const endMin = timeToMinutes(item.endTime)
-    const overlappingPeers = placed.filter(
-      (p) => timeToMinutes(p.startTime) < endMin && startMin < timeToMinutes(p.endTime),
-    )
-    const maxLane = overlappingPeers.reduce((m, p) => Math.max(m, p.lane), 0)
+function getNowInTimezone(tz: string): { dayOfWeek: number; currentMinutes: number; ymd: string } {
+  try {
+    const now = new Date()
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now)
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00'
+    const ymd = `${get('year')}-${get('month')}-${get('day')}`
+    const dayOfWeek = new Date(`${ymd}T00:00:00Z`).getUTCDay()
+    const h = Number(get('hour')) % 24
+    const m = Number(get('minute'))
+    return { dayOfWeek, currentMinutes: h * 60 + m, ymd }
+  } catch {
+    const d = new Date()
     return {
-      ...item,
-      topPct: ((startMin - gridStartMin) / totalMinutes) * 100,
-      heightPct: Math.max(3, ((endMin - startMin) / totalMinutes) * 100),
-      lanes: maxLane + 1,
-      hasOverlap: overlappingPeers.length > 1,
+      dayOfWeek: d.getDay(),
+      currentMinutes: d.getHours() * 60 + d.getMinutes(),
+      ymd: d.toISOString().slice(0, 10),
     }
-  })
+  }
+}
+
+function formatCountdown(minsUntil: number): string {
+  if (minsUntil <= 0) return 'In progress'
+  const h = Math.floor(minsUntil / 60)
+  const m = minsUntil % 60
+  if (h > 0) return `Starts in ${h}h ${m}m`
+  return `Starts in ${m}m`
 }
 
 export function WeeklyTimetableGrid({
@@ -111,12 +117,16 @@ export function WeeklyTimetableGrid({
   const { success, error: toastError } = useToast()
   const [entries, setEntries] = useState<TimetableEntryItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedMobileDay, setSelectedMobileDay] = useState<number>(1)
+  const [timezone, setTimezone] = useState('Asia/Kolkata')
+  const [editMode, setEditMode] = useState(false)
+  const [showImport, setShowImport] = useState(false)
 
-  const [modalOpen, setModalOpen] = useState(false)
+  const [classModalOpen, setClassModalOpen] = useState(false)
+  const [subjectModalOpen, setSubjectModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false)
+
+  const [subjectForm, setSubjectForm] = useState({ name: '', code: '' })
   const [form, setForm] = useState({
     dayOfWeek: '1',
     startTime: '09:00',
@@ -124,9 +134,19 @@ export function WeeklyTimetableGrid({
     subjectCode: '',
     subjectName: '',
     roomNumber: '',
+    facultyName: '',
+    color: SUBJECT_COLOR_PALETTE[0],
     classType: 'L' as TimetableClassType,
-    groupCode: 'All',
   })
+
+  useEffect(() => {
+    fetchAuthMeOnce()
+      .then((res) => {
+        const tz = (res.data?.user as { timezone?: string } | undefined)?.timezone
+        if (tz) setTimezone(tz)
+      })
+      .catch(() => {})
+  }, [])
 
   const loadEntries = useCallback(async () => {
     setLoading(true)
@@ -168,29 +188,43 @@ export function WeeklyTimetableGrid({
     [entries],
   )
 
-  const { gridStartHour, gridEndHour, hours } = useMemo(() => {
-    if (entries.length === 0) {
-      return { gridStartHour: 8, gridEndHour: 18, hours: [8, 9, 10, 11, 12, 13, 14, 15, 16, 17] }
-    }
-    let minM = 8 * 60
-    let maxM = 17 * 60
-    for (const e of entries) {
-      const s = timeToMinutes(e.startTime)
-      const en = timeToMinutes(e.endTime)
-      if (Number.isFinite(s)) minM = Math.min(minM, s)
-      if (Number.isFinite(en)) maxM = Math.max(maxM, en)
-    }
-    const startH = Math.max(0, Math.floor(minM / 60))
-    const endH = Math.min(23, Math.ceil(maxM / 60))
-    const hrs: number[] = []
-    for (let h = startH; h < endH; h++) hrs.push(h)
-    return { gridStartHour: startH, gridEndHour: endH, hours: hrs }
-  }, [entries])
+  const { todayClasses, nextClass, nextClassCountdown, remainingClasses, completedTodayCount } =
+    useMemo(() => {
+      const { dayOfWeek, currentMinutes } = getNowInTimezone(timezone)
+      const todays = entries
+        .filter((e) => e.dayOfWeek === dayOfWeek)
+        .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
 
-  const gridStartMin = gridStartHour * 60
-  const totalMinutes = Math.max(60, (gridEndHour - gridStartHour) * 60)
+      const completed = todays.filter((e) => timeToMinutes(e.endTime) <= currentMinutes).length
+      const remaining = todays.filter((e) => timeToMinutes(e.endTime) > currentMinutes)
+      const next = remaining[0] ?? null
+      const minsUntil = next ? timeToMinutes(next.startTime) - currentMinutes : 0
 
-  const openCreate = (dayOfWeek = 1) => {
+      return {
+        todayClasses: todays,
+        nextClass: next,
+        nextClassCountdown: next ? formatCountdown(minsUntil) : null,
+        remainingClasses: remaining,
+        completedTodayCount: completed,
+      }
+    }, [entries, timezone])
+
+  // Real-time overlap warning inside the Add/Edit Class modal
+  const formOverlapWarning = useMemo(() => {
+    const startMin = timeToMinutes(form.startTime)
+    const endMin = timeToMinutes(form.endTime)
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return null
+    const dayNum = Number(form.dayOfWeek)
+    return entries.find(
+      (e) =>
+        e._id !== editingId &&
+        e.dayOfWeek === dayNum &&
+        timeToMinutes(e.startTime) < endMin &&
+        startMin < timeToMinutes(e.endTime),
+    )
+  }, [entries, form.dayOfWeek, form.startTime, form.endTime, editingId])
+
+  function openAddClassModal(dayOfWeek = 1) {
     setEditingId(null)
     setForm({
       dayOfWeek: String(dayOfWeek),
@@ -199,371 +233,442 @@ export function WeeklyTimetableGrid({
       subjectCode: '',
       subjectName: '',
       roomNumber: '',
+      facultyName: '',
+      color: SUBJECT_COLOR_PALETTE[entries.length % SUBJECT_COLOR_PALETTE.length],
       classType: 'L',
-      groupCode: 'All',
     })
-    setModalOpen(true)
+    setClassModalOpen(true)
   }
 
-  const openEdit = (entry: TimetableEntryItem) => {
+  function openEditClassModal(entry: TimetableEntryItem) {
     setEditingId(entry._id)
     setForm({
       dayOfWeek: String(entry.dayOfWeek),
       startTime: entry.startTime,
       endTime: entry.endTime,
       subjectCode: entry.subjectCode,
-      subjectName: entry.subjectName || '',
-      roomNumber: entry.roomNumber || '',
+      subjectName: entry.subjectName ?? '',
+      roomNumber: entry.roomNumber ?? '',
+      facultyName: entry.facultyName ?? '',
+      color: pickSubjectColor(entry.subjectCode, entry.color),
       classType: entry.classType,
-      groupCode: entry.groupCode || '',
     })
-    setModalOpen(true)
+    setClassModalOpen(true)
   }
 
-  const saveEntry = async () => {
+  async function handleSaveClass() {
     if (!form.subjectCode.trim()) {
-      toastError('Subject code is required.')
+      toastError('Subject code is required')
       return
     }
+    const startMin = timeToMinutes(form.startTime)
+    const endMin = timeToMinutes(form.endTime)
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+      toastError('End time must be after start time')
+      return
+    }
+
     setSaving(true)
     try {
-      const payload = {
-        ...(editingId ? { id: editingId } : {}),
-        ...(semesterId ? { semesterId } : {}),
-        dayOfWeek: Number(form.dayOfWeek),
-        startTime: form.startTime,
-        endTime: form.endTime,
-        subjectCode: form.subjectCode.trim().toUpperCase(),
-        subjectName: form.subjectName.trim(),
-        roomNumber: form.roomNumber.trim(),
-        classType: form.classType,
-        groupCode: form.groupCode.trim(),
-      }
       const res = await fetch('/api/academic/timetable', {
         method: editingId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...(editingId ? { id: editingId } : {}),
+          ...(semesterId ? { semesterId } : {}),
+          dayOfWeek: Number(form.dayOfWeek),
+          startTime: form.startTime,
+          endTime: form.endTime,
+          subjectCode: form.subjectCode.trim().toUpperCase(),
+          subjectName: form.subjectName.trim() || undefined,
+          roomNumber: form.roomNumber.trim() || undefined,
+          facultyName: form.facultyName.trim() || undefined,
+          color: form.color,
+          classType: form.classType,
+        }),
       })
-      const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'Failed to save timetable slot')
-      success(editingId ? 'Timetable slot updated & synced to Calendar' : 'Timetable slot added & synced to Calendar')
-      setModalOpen(false)
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        toastError(data?.error ?? 'Failed to save class')
+        return
+      }
+      success(editingId ? 'Class updated' : 'Class added to timetable')
+      setClassModalOpen(false)
       await loadEntries()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to save slot')
+    } catch {
+      toastError('Failed to save class')
     } finally {
       setSaving(false)
     }
   }
 
-  const deleteEntry = async (id: string) => {
+  async function handleDeleteClass(id: string) {
     try {
-      const res = await fetch(`/api/academic/timetable?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error('Failed to delete slot')
-      success('Timetable slot removed')
+      const res = await fetch(`/api/academic/timetable?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      })
+      if (!res.ok) throw new Error()
+      success('Class removed')
       await loadEntries()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Delete failed')
+    } catch {
+      toastError('Failed to delete class')
     }
   }
 
-  const clearAllTimetable = async () => {
+  async function handleCreateSubject() {
+    if (!subjectForm.name.trim() || !subjectForm.code.trim()) {
+      toastError('Subject name and code are required')
+      return
+    }
+    setSaving(true)
     try {
-      const qs = semesterId ? `&semesterId=${encodeURIComponent(semesterId)}` : ''
-      const res = await fetch(`/api/academic/timetable?replaceAll=true${qs}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error('Failed to clear timetable')
-      success('Existing timetable cleared')
-      setConfirmClearOpen(false)
-      await loadEntries()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to clear timetable')
+      const res = await fetch('/api/academic/foundation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entity: 'subject',
+          semesterId,
+          name: subjectForm.name.trim(),
+          code: subjectForm.code.trim().toUpperCase(),
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        toastError(data?.error ?? 'Failed to add subject')
+        return
+      }
+      success(`Subject ${subjectForm.code.toUpperCase()} added`)
+      setSubjectModalOpen(false)
+      setSubjectForm({ name: '', code: '' })
+    } catch {
+      toastError('Failed to add subject')
+    } finally {
+      setSaving(false)
     }
   }
-
-  const mobileDayEntries = useMemo(
-    () =>
-      entries
-        .filter((e) => e.dayOfWeek === selectedMobileDay)
-        .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
-    [entries, selectedMobileDay],
-  )
 
   return (
-    <div className="glass rounded-2xl p-4 flex flex-col gap-3">
-      <TimetableImageImport
-        semesterId={semesterId}
-        entries={entries}
-        onScheduleSaved={loadEntries}
-        onOpenAddClass={() => openCreate(1)}
-        onOpenClearAll={() => setConfirmClearOpen(true)}
-      />
-
-      {(conflicts.overlaps.length > 0 || conflicts.duplicates.length > 0) && (
-        <div className="rounded-xl px-3 py-2 border border-amber-500/35 bg-amber-500/[0.08] flex items-center gap-2 text-xs text-amber-600 dark:text-amber-300">
-          <AlertTriangle size={14} className="shrink-0" />
-          <span>
-            {conflicts.overlaps.length > 0 && `${conflicts.overlaps.length} overlapping slot(s) detected. `}
-            {conflicts.duplicates.length > 0 && `${conflicts.duplicates.length} duplicate slot(s) detected. `}
-            Review and edit or remove conflicting entries.
-          </span>
+    <div className="space-y-4">
+      {/* Simple Top Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <GlassButton size="sm" variant="primary" icon={<Plus size={14} />} onClick={() => openAddClassModal(1)}>
+            Add Class
+          </GlassButton>
+          <GlassButton size="sm" variant="secondary" icon={<BookOpen size={14} />} onClick={() => setSubjectModalOpen(true)}>
+            Add Subject
+          </GlassButton>
+          <GlassButton size="sm" variant="secondary" onClick={() => setShowImport((v) => !v)}>
+            {showImport ? 'Hide Import' : 'Import Timetable'}
+          </GlassButton>
+          <GlassButton
+            size="sm"
+            variant={editMode ? 'primary' : 'ghost'}
+            icon={<Edit3 size={14} />}
+            onClick={() => setEditMode((v) => !v)}
+          >
+            {editMode ? 'Done Editing' : 'Edit Timetable'}
+          </GlassButton>
         </div>
+        <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          Weekly classes: <strong>{entries.length}</strong> · Today: <strong>{completedTodayCount}/{todayClasses.length}</strong> completed
+        </div>
+      </div>
+
+      {showImport && (
+        <TimetableImageImport
+          semesterId={semesterId}
+          entries={entries}
+          onScheduleSaved={async () => {
+            setShowImport(false)
+            await loadEntries()
+          }}
+          onOpenAddClass={() => openAddClassModal(1)}
+        />
       )}
 
-      {loading ? (
-        <p className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-          Loading weekly timetable...
-        </p>
-      ) : entries.length === 0 ? (
-        <div className="rounded-xl p-6 text-center bg-black/[0.02] dark:bg-white/[0.02] space-y-2">
-          <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            No timetable entries saved yet.
+      {conflicts.overlaps.length > 0 && (
+        <GlassCard padding="sm" className="flex items-center gap-2.5 border border-amber-500/30 bg-amber-500/[0.06]">
+          <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+          <p className="text-xs text-amber-800 dark:text-amber-200">
+            {conflicts.overlaps.length} overlapping timetable slot{conflicts.overlaps.length === 1 ? '' : 's'} detected.
           </p>
-          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Upload your LPU timetable in Smart Scan above or add classes manually.
-          </p>
-        </div>
-      ) : (
-        <>
-          {/* Desktop & Tablet Proportional 7-Day Weekly Grid */}
-          <div className="hidden md:block overflow-x-auto">
-            <div className="min-w-[820px]">
-              {/* Day Headers */}
-              <div className="grid grid-cols-[64px_repeat(7,minmax(0,1fr))] border-b border-black/[0.08] dark:border-white/[0.08] pb-2 mb-1">
-                <div className="text-[10px] font-semibold uppercase tracking-wider px-1" style={{ color: 'var(--text-muted)' }}>
-                  Time
-                </div>
-                {ORDERED_WEEKDAYS.map((d) => {
-                  const count = entries.filter((e) => e.dayOfWeek === d.dayOfWeek).length
-                  return (
-                    <div key={d.dayOfWeek} className="px-1.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {d.short}
-                      </span>
-                      <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                        {count}
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
+        </GlassCard>
+      )}
 
-              {/* Proportional Time Canvas */}
-              <div className="grid grid-cols-[64px_repeat(7,minmax(0,1fr))]">
-                {/* Time Axis */}
-                <div className="relative" style={{ height: `${hours.length * 64}px` }}>
-                  {hours.map((h, i) => (
-                    <div
-                      key={h}
-                      className="absolute left-0 right-1 text-[10px] tabular-nums -translate-y-1.5"
-                      style={{
-                        top: `${(i / hours.length) * 100}%`,
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      {String(h).padStart(2, '0')}:00
-                    </div>
-                  ))}
-                </div>
-
-                {/* Monday..Sunday Columns */}
-                {ORDERED_WEEKDAYS.map((d) => {
-                  const dayEntries = entries.filter((e) => e.dayOfWeek === d.dayOfWeek)
-                  const positioned = layoutDayEntries(dayEntries, gridStartMin, totalMinutes)
-                  return (
-                    <div
-                      key={d.dayOfWeek}
-                      className="relative border-l border-black/[0.06] dark:border-white/[0.06]"
-                      style={{ height: `${hours.length * 64}px` }}
-                    >
-                      {/* Hourly Gridlines (empty periods visible) */}
-                      {hours.map((h, i) => (
-                        <div
-                          key={h}
-                          className="absolute left-0 right-0 border-t border-black/[0.05] dark:border-white/[0.05]"
-                          style={{ top: `${(i / hours.length) * 100}%`, height: `${(1 / hours.length) * 100}%` }}
-                        />
-                      ))}
-
-                      {positioned.map((item) => {
-                        const style = TYPE_STYLES[item.classType] ?? TYPE_STYLES.L
-                        const widthPct = 100 / item.lanes
-                        const leftPct = item.lane * widthPct
-                        return (
-                          <div
-                            key={item._id}
-                            className={`absolute rounded-xl border px-1.5 py-1 overflow-hidden flex flex-col justify-between group transition-shadow hover:shadow-md ${style.card} ${
-                              item.hasOverlap ? 'ring-1 ring-amber-500/70' : ''
-                            }`}
-                            style={{
-                              top: `calc(${item.topPct}% + 1px)`,
-                              height: `calc(${item.heightPct}% - 2px)`,
-                              left: `calc(${leftPct}% + 2px)`,
-                              width: `calc(${widthPct}% - 4px)`,
-                            }}
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                                  {item.subjectCode}
-                                </span>
-                                <span className={`text-[9px] font-bold px-1 rounded ${style.badge} shrink-0`}>
-                                  {item.classType}
-                                </span>
-                              </div>
-                              <div className="text-[10px] tabular-nums truncate" style={{ color: 'var(--text-secondary)' }}>
-                                {item.startTime}–{item.endTime}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-1 text-[9.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              <span className="truncate">
-                                {item.roomNumber ? `R:${item.roomNumber}` : ''}
-                                {item.roomNumber && item.groupCode ? ' · ' : ''}
-                                {item.groupCode ? `G:${item.groupCode}` : ''}
-                              </span>
-                              <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => openEdit(item)}
-                                  aria-label={`Edit ${item.subjectCode}`}
-                                  className="p-0.5 rounded hover:bg-black/10"
-                                >
-                                  <Edit3 size={10} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void deleteEntry(item._id)}
-                                  aria-label={`Delete ${item.subjectCode}`}
-                                  className="p-0.5 rounded hover:bg-rose-500/20 text-rose-500"
-                                >
-                                  <Trash2 size={10} />
-                                </button>
-                              </span>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )
-                })}
-              </div>
+      {/* Main 2-Column Layout: Left = Weekly Timetable (Mon-Sat), Right = Next Class */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+        <div className="lg:col-span-2 space-y-3">
+          {loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-36 rounded-2xl animate-pulse" style={{ background: 'rgba(0,0,0,0.04)' }} />
+              ))}
             </div>
-          </div>
-
-          {/* Mobile Responsive Day Selector + List */}
-          <div className="md:hidden space-y-2.5">
-            <div className="flex gap-1 overflow-x-auto pb-1">
-              {ORDERED_WEEKDAYS.map((d) => {
-                const count = entries.filter((e) => e.dayOfWeek === d.dayOfWeek).length
-                const active = selectedMobileDay === d.dayOfWeek
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {MON_SAT_DAYS.map((day) => {
+                const dayEntries = entries
+                  .filter((e) => e.dayOfWeek === day.dayOfWeek)
+                  .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime))
                 return (
-                  <button
-                    key={d.dayOfWeek}
-                    type="button"
-                    onClick={() => setSelectedMobileDay(d.dayOfWeek)}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-all ${
-                      active ? 'nav-active-pill text-indigo-600' : 'glass-subtle'
-                    }`}
-                  >
-                    {d.short} ({count})
-                  </button>
+                  <GlassCard key={day.dayOfWeek} padding="md" className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {day.label}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => openAddClassModal(day.dayOfWeek)}
+                        className="text-xs font-medium px-2 py-1 rounded-lg hover:bg-black/[0.05]"
+                        style={{ color: 'var(--accent-text)' }}
+                      >
+                        + Add
+                      </button>
+                    </div>
+
+                    {dayEntries.length === 0 ? (
+                      <p className="text-xs py-3" style={{ color: 'var(--text-faint)' }}>
+                        No classes scheduled
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {dayEntries.map((entry) => {
+                          const color = pickSubjectColor(entry.subjectCode, entry.color)
+                          return (
+                            <div
+                              key={entry._id}
+                              className="rounded-xl p-2.5 border border-black/[0.06] dark:border-white/[0.08] flex items-start justify-between gap-2"
+                              style={{ borderLeftWidth: 4, borderLeftColor: color, background: 'rgba(0,0,0,0.02)' }}
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                                  {entry.subjectName ? `${entry.subjectName} (${entry.subjectCode})` : entry.subjectCode}
+                                </p>
+                                <p className="text-[11px] mt-0.5 flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                                  <Clock size={11} /> {entry.startTime} – {entry.endTime}
+                                </p>
+                                {(entry.facultyName || entry.roomNumber) && (
+                                  <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-faint)' }}>
+                                    {[entry.facultyName, entry.roomNumber].filter(Boolean).join(' · ')}
+                                  </p>
+                                )}
+                              </div>
+                              <div className={`flex items-center gap-1 shrink-0 ${editMode ? '' : 'opacity-80'}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditClassModal(entry)}
+                                  className="p-1 rounded-lg hover:bg-black/[0.06]"
+                                  style={{ color: 'var(--text-muted)' }}
+                                  aria-label={`Edit ${entry.subjectCode}`}
+                                >
+                                  <Edit3 size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteClass(entry._id)}
+                                  className="p-1 rounded-lg hover:bg-red-50"
+                                  style={{ color: 'var(--danger)' }}
+                                  aria-label={`Delete ${entry.subjectCode}`}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </GlassCard>
                 )
               })}
             </div>
+          )}
+        </div>
 
-            {mobileDayEntries.length === 0 ? (
-              <p className="text-xs py-4 text-center" style={{ color: 'var(--text-muted)' }}>
-                No classes scheduled on {ORDERED_WEEKDAYS.find((d) => d.dayOfWeek === selectedMobileDay)?.dayName}.
+        {/* Right Section: Next Class & Today's Remaining Classes */}
+        <GlassCard padding="md" className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+              <Calendar size={15} /> Next Class
+            </h2>
+            {nextClassCountdown && (
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                {nextClassCountdown}
+              </span>
+            )}
+          </div>
+
+          {nextClass ? (
+            <div
+              className="rounded-xl p-3.5 border border-black/[0.08] space-y-1.5"
+              style={{
+                borderLeftWidth: 4,
+                borderLeftColor: pickSubjectColor(nextClass.subjectCode, nextClass.color),
+                background: 'rgba(79,70,229,0.04)',
+              }}
+            >
+              <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                {nextClass.subjectName ?? nextClass.subjectCode}
+              </p>
+              <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                {nextClass.subjectCode} · {nextClass.startTime} – {nextClass.endTime}
+              </p>
+              {nextClass.facultyName && (
+                <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  <UserCheck size={12} /> {nextClass.facultyName}
+                </p>
+              )}
+              {nextClass.roomNumber && (
+                <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  <MapPin size={12} /> {nextClass.roomNumber}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs py-2" style={{ color: 'var(--text-faint)' }}>
+              No upcoming classes remaining today.
+            </p>
+          )}
+
+          <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+              Today&apos;s Remaining ({remainingClasses.length})
+            </p>
+            {remainingClasses.length === 0 ? (
+              <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
+                All scheduled classes for today are complete.
               </p>
             ) : (
-              <div className="space-y-2">
-                {mobileDayEntries.map((item) => {
-                  const style = TYPE_STYLES[item.classType] ?? TYPE_STYLES.L
-                  return (
-                    <div key={item._id} className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${style.card}`}>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                            {item.subjectCode}
-                          </span>
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${style.badge}`}>
-                            {style.label} ({item.classType})
-                          </span>
-                        </div>
-                        <p className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                          {item.startTime} – {item.endTime}
-                          {item.roomNumber ? ` · Room ${item.roomNumber}` : ''}
-                          {item.groupCode ? ` · Group ${item.groupCode}` : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => openEdit(item)} className="p-1.5 rounded-lg glass-subtle">
-                          <Edit3 size={12} />
-                        </button>
-                        <button type="button" onClick={() => void deleteEntry(item._id)} className="p-1.5 rounded-lg glass-subtle text-rose-500">
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
+              <div className="space-y-1.5">
+                {remainingClasses.map((c) => (
+                  <div key={c._id} className="flex items-center justify-between text-xs py-1">
+                    <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                      {c.subjectName ?? c.subjectCode}
+                    </span>
+                    <span className="shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
+                      {c.startTime}–{c.endTime}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
-        </>
-      )}
+        </GlassCard>
+      </div>
 
       {/* Add / Edit Class Modal */}
-      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title={editingId ? 'Edit Timetable Class' : 'Add Timetable Class'} size="md">
+      <Modal
+        isOpen={classModalOpen}
+        onClose={() => setClassModalOpen(false)}
+        title={editingId ? 'Edit Class' : 'Add Class'}
+        size="sm"
+      >
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <GlassSelect
-              label="Weekday"
-              value={form.dayOfWeek}
-              onChange={(val) => setForm((p) => ({ ...p, dayOfWeek: val }))}
-              options={ORDERED_WEEKDAYS.map((d) => ({ value: String(d.dayOfWeek), label: d.dayName }))}
+            <GlassInput
+              label="Subject Name"
+              placeholder="e.g. Data Structures"
+              value={form.subjectName}
+              onChange={(e) => setForm((p) => ({ ...p, subjectName: e.target.value }))}
             />
-            <GlassSelect
-              label="Class Type"
-              value={form.classType}
-              onChange={(val) => setForm((p) => ({ ...p, classType: val as TimetableClassType }))}
-              options={[
-                { value: 'L', label: 'Lecture (L)' },
-                { value: 'P', label: 'Practical (P)' },
-                { value: 'T', label: 'Tutorial (T)' },
-              ]}
+            <GlassInput
+              label="Subject Code"
+              placeholder="e.g. CS201"
+              value={form.subjectCode}
+              onChange={(e) => setForm((p) => ({ ...p, subjectCode: e.target.value }))}
             />
           </div>
+          <GlassSelect
+            label="Day"
+            value={form.dayOfWeek}
+            onChange={(v) => setForm((p) => ({ ...p, dayOfWeek: v }))}
+            options={MON_SAT_DAYS.map((d) => ({ value: d.value, label: d.label }))}
+          />
           <div className="grid grid-cols-2 gap-3">
-            <GlassInput label="Start Time" type="time" value={form.startTime} onChange={(e) => setForm((p) => ({ ...p, startTime: e.target.value }))} />
-            <GlassInput label="End Time" type="time" value={form.endTime} onChange={(e) => setForm((p) => ({ ...p, endTime: e.target.value }))} />
+            <GlassInput
+              label="Start Time"
+              type="time"
+              value={form.startTime}
+              onChange={(e) => setForm((p) => ({ ...p, startTime: e.target.value }))}
+            />
+            <GlassInput
+              label="End Time"
+              type="time"
+              value={form.endTime}
+              onChange={(e) => setForm((p) => ({ ...p, endTime: e.target.value }))}
+            />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <GlassInput label="Subject Code" value={form.subjectCode} onChange={(e) => setForm((p) => ({ ...p, subjectCode: e.target.value }))} placeholder="CSE316" />
-            <GlassInput label="Subject Name (optional)" value={form.subjectName} onChange={(e) => setForm((p) => ({ ...p, subjectName: e.target.value }))} placeholder="Operating Systems" />
+            <GlassInput
+              label="Room (optional)"
+              placeholder="e.g. B-204"
+              value={form.roomNumber}
+              onChange={(e) => setForm((p) => ({ ...p, roomNumber: e.target.value }))}
+            />
+            <GlassInput
+              label="Faculty (optional)"
+              placeholder="e.g. Dr. Rao"
+              value={form.facultyName}
+              onChange={(e) => setForm((p) => ({ ...p, facultyName: e.target.value }))}
+            />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <GlassInput label="Room Number" value={form.roomNumber} onChange={(e) => setForm((p) => ({ ...p, roomNumber: e.target.value }))} placeholder="34-601" />
-            <GlassInput label="Group / Section" value={form.groupCode} onChange={(e) => setForm((p) => ({ ...p, groupCode: e.target.value }))} placeholder="All / 1 / 2" />
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Color:</span>
+            {SUBJECT_COLOR_PALETTE.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setForm((p) => ({ ...p, color: c }))}
+                className={`w-5 h-5 rounded-full ${form.color === c ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white' : ''}`}
+                style={{ backgroundColor: c }}
+                aria-label={`Select color ${c}`}
+              />
+            ))}
           </div>
+          {formOverlapWarning && (
+            <p className="text-xs text-amber-600 flex items-center gap-1">
+              <AlertTriangle size={13} /> Overlaps with {formOverlapWarning.subjectCode} ({formOverlapWarning.startTime}–{formOverlapWarning.endTime})
+            </p>
+          )}
           <div className="flex justify-end gap-2 pt-2">
-            <GlassButton variant="secondary" onClick={() => setModalOpen(false)}>Cancel</GlassButton>
-            <GlassButton variant="primary" loading={saving} onClick={saveEntry}>
+            <GlassButton size="sm" variant="ghost" onClick={() => setClassModalOpen(false)}>
+              Cancel
+            </GlassButton>
+            <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void handleSaveClass()}>
               {editingId ? 'Save Changes' : 'Add Class'}
             </GlassButton>
           </div>
         </div>
       </Modal>
 
-      {/* Confirm Clear / Replace Modal */}
-      <Modal isOpen={confirmClearOpen} onClose={() => setConfirmClearOpen(false)} title="Clear Existing Timetable?" size="sm">
-        <div className="space-y-4">
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            This will remove all {entries.length} academic timetable entries for this semester and their linked Class events from your LifeFlow Calendar. Personal events will not be affected.
-          </p>
-          <div className="flex justify-end gap-2">
-            <GlassButton variant="secondary" onClick={() => setConfirmClearOpen(false)}>Cancel</GlassButton>
-            <GlassButton variant="primary" onClick={clearAllTimetable}>Confirm Clear</GlassButton>
+      {/* Add Subject Modal */}
+      <Modal
+        isOpen={subjectModalOpen}
+        onClose={() => setSubjectModalOpen(false)}
+        title="Add Subject"
+        size="sm"
+      >
+        <div className="flex flex-col gap-3">
+          <GlassInput
+            label="Subject Name"
+            placeholder="e.g. Operating Systems"
+            value={subjectForm.name}
+            onChange={(e) => setSubjectForm((p) => ({ ...p, name: e.target.value }))}
+          />
+          <GlassInput
+            label="Subject Code"
+            placeholder="e.g. CS301"
+            value={subjectForm.code}
+            onChange={(e) => setSubjectForm((p) => ({ ...p, code: e.target.value }))}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <GlassButton size="sm" variant="ghost" onClick={() => setSubjectModalOpen(false)}>
+              Cancel
+            </GlassButton>
+            <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void handleCreateSubject()}>
+              Add Subject
+            </GlassButton>
           </div>
         </div>
       </Modal>
