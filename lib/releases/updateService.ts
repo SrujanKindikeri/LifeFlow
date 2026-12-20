@@ -52,6 +52,9 @@ export function validateReleaseDownloadUrl(rawUrl: string, platform: ReleasePlat
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Download URL must use HTTPS or HTTP.')
   }
+  if (platform === 'android' && parsed.protocol !== 'https:') {
+    throw new Error('Android release download URL must use HTTPS.')
+  }
   const lowerPath = parsed.pathname.toLowerCase()
   if (platform === 'windows' && lowerPath.endsWith('.apk')) {
     throw new Error('Windows release cannot point to an Android .apk file.')
@@ -167,13 +170,18 @@ export async function checkDeviceUpdate(params: {
     { upsert: true, returnDocument: 'after' },
   )
 
-  // Strictly query published release for THIS platform only
-  const latest = await AppRelease.findOne({
+  // Strictly query published releases for THIS platform only and select highest semver
+  const published = await AppRelease.find({
     platform: params.platform,
     status: 'published',
-  })
-    .sort({ releaseDate: -1, buildNumber: -1 })
-    .lean<IAppRelease | null>()
+  }).lean<IAppRelease[]>()
+
+  const latest =
+    published.sort((a, b) => {
+      const sv = compareSemver(b.version, a.version)
+      if (sv !== 0) return sv
+      return (b.buildNumber ?? 0) - (a.buildNumber ?? 0)
+    })[0] ?? null
 
   if (!latest) {
     return {

@@ -1,4 +1,21 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const mockRequireAuth = vi.fn()
+const mockRequireAdmin = vi.fn()
+vi.mock('@/lib/session', () => ({
+  requireAuth: (...args: unknown[]) => mockRequireAuth(...args),
+}))
+vi.mock('@/lib/admin-auth', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/admin-auth')>('@/lib/admin-auth')
+  return {
+    ...actual,
+    requireAdmin: (...args: unknown[]) => mockRequireAdmin(...args),
+    writeAuditLog: vi.fn(),
+  }
+})
+import { POST as postAppUpdatesCheck } from '@/app/api/app-updates/check/route'
+import { GET as getAdminReleases, POST as postAdminReleases } from '@/app/api/admin/releases/route'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import mongoose from 'mongoose'
 import { connectDB, closeDB } from '@/lib/db'
@@ -236,5 +253,120 @@ describe('LifeFlow — Centralized Desktop & Android Update Notification System'
     expect(win051).toBeTruthy()
     const rb = await rollbackAppRelease({ releaseId: win051!._id })
     expect(rb.rolledBack).toBe(true)
+  })
+
+  it('rejects insecure HTTP Android APK URLs, selects highest semver over releaseDate, and enforces minimumSupportedVersion', async () => {
+    await ensureDb()
+    const userId = new mongoose.Types.ObjectId().toString()
+
+    expect(() =>
+      validateReleaseDownloadUrl('http://example.com/LifeFlow-v0.5.2.apk', 'android'),
+    ).toThrow(/Android release download URL must use HTTPS/)
+
+    // Publish 0.5.2 first, then re-publish 0.5.1 later: 0.5.2 must still be selected
+    await publishAppRelease({
+      platforms: ['android'],
+      version: '0.5.2',
+      buildNumber: 9,
+      title: 'LifeFlow v0.5.2',
+      releaseNotes: ['Native APK updater'],
+      downloadUrls: {
+        android: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.2/LifeFlow-v0.5.2.apk',
+      },
+      minimumSupportedVersion: '0.5.0',
+      adminId: 'admin-1',
+      adminName: 'Release Admin',
+    })
+    await publishAppRelease({
+      platforms: ['android'],
+      version: '0.5.1',
+      buildNumber: 8,
+      title: 'LifeFlow v0.5.1',
+      releaseNotes: ['Older patch'],
+      downloadUrls: {
+        android: 'https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.1/LifeFlow-v0.5.1.apk',
+      },
+      adminId: 'admin-1',
+      adminName: 'Release Admin',
+    })
+
+    const belowMin = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD2',
+      platform: 'android',
+      deviceId: 'and-old-1',
+      installedVersion: '0.4.9',
+      buildNumber: 6,
+    })
+    expect(belowMin.updateAvailable).toBe(true)
+    expect(belowMin.latestRelease?.version).toBe('0.5.2')
+    expect(belowMin.mandatory).toBe(true)
+
+    const onLatest = await checkDeviceUpdate({
+      userId,
+      lifeFlowId: 'LF-UPD2',
+      platform: 'android',
+      deviceId: 'and-new-1',
+      installedVersion: '0.5.2',
+      buildNumber: 9,
+    })
+    expect(onLatest.updateAvailable).toBe(false)
+    expect(onLatest.shouldShowPopup).toBe(false)
+  })
+
+  it('enforces auth (401), validation (400), and admin-only access (403) on /api/app-updates/check and /api/admin/releases', async () => {
+    await ensureDb()
+
+    mockRequireAuth.mockRejectedValueOnce(new Error('Unauthorized'))
+    const unauthCheck = await postAppUpdatesCheck(
+      new NextRequest('http://localhost/api/app-updates/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          platform: 'windows',
+          installedVersion: '0.5.1',
+          deviceId: 'win-1',
+        }),
+      }),
+    )
+    expect(unauthCheck.status).toBe(401)
+
+    mockRequireAuth.mockResolvedValueOnce({
+      userId: new mongoose.Types.ObjectId().toString(),
+      lifeFlowId: 'LF-TEST1',
+      name: 'Tester',
+      email: 't@lifeflow.test',
+    })
+    const badVerCheck = await postAppUpdatesCheck(
+      new NextRequest('http://localhost/api/app-updates/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          platform: 'windows',
+          installedVersion: 'not-a-semver',
+          deviceId: 'win-1',
+        }),
+      }),
+    )
+    expect(badVerCheck.status).toBe(400)
+
+    mockRequireAdmin.mockRejectedValueOnce(new Error('AdminUnauthorized'))
+    const unauthAdminGet = await getAdminReleases()
+    expect(unauthAdminGet.status).toBe(401)
+
+    // Non-admin role (e.g. support) cannot publish releases -> 403
+    mockRequireAdmin.mockResolvedValueOnce({
+      adminId: 'staff-1',
+      name: 'Support Staff',
+      role: 'support',
+    })
+    const forbiddenAdminPost = await postAdminReleases(
+      new NextRequest('http://localhost/api/admin/releases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'windows', version: '0.5.2' }),
+      }),
+    )
+    expect(forbiddenAdminPost.status).toBe(403)
   })
 })
