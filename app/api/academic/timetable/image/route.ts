@@ -26,7 +26,7 @@ import VaultFolder from '@/models/VaultFolder'
 
 export const dynamic = 'force-dynamic'
 
-const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'pdf'])
+const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf'])
 
 async function getOrCreateTimetableFolder(userId: string, lifeFlowId: string) {
   const uid = new mongoose.Types.ObjectId(userId)

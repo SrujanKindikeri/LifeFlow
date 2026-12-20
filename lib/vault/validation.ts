@@ -11,6 +11,7 @@ export const ALLOWED_VAULT_EXTENSIONS = [
   'jpg',
   'jpeg',
   'png',
+  'webp',
   'heic',
   'txt',
   'zip',
@@ -35,6 +36,7 @@ const EXTENSION_TO_MIME: Record<AllowedVaultExtension, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
+  webp: 'image/webp',
   heic: 'image/heic',
   txt: 'text/plain; charset=utf-8',
   zip: 'application/zip',
@@ -171,6 +173,12 @@ export function validateVaultUploadFile(
     case 'jpg':
     case 'jpeg':
       validSignature = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+      break
+    case 'webp':
+      validSignature =
+        buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
       break
     case 'heic':
       validSignature = isHeicSignature(buffer)

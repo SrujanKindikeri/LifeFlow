@@ -22,7 +22,7 @@ import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
-import { ORDERED_WEEKDAYS, timeToMinutes, type TimetableClassType } from '@/lib/academic/timetable'
+import { detectTimetableConflicts, ORDERED_WEEKDAYS, timeToMinutes, type TimetableClassType } from '@/lib/academic/timetable'
 import type { TimetableEntryItem } from './WeeklyTimetableGrid'
 
 interface SavedTimetableImage {
@@ -89,6 +89,8 @@ export function TimetableImageImport({
   const [imageVersion, setImageVersion] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [replaceMode, setReplaceMode] = useState(false)
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
+  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null)
 
   // Original image viewer controls
   const [showImageCard, setShowImageCard] = useState(true)
@@ -142,13 +144,32 @@ export function TimetableImageImport({
     void loadSavedImage()
   }, [loadSavedImage])
 
-  const handleFileSelected = async (file: File | undefined, isReplace: boolean) => {
+  const clearPendingFile = useCallback(() => {
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return null
+    })
+    setPendingFile(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }, [])
+
+  const handleFileSelected = (file: File | undefined) => {
     if (!file) return
     const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
-    if (!['png', 'jpg', 'jpeg', 'pdf'].includes(ext)) {
-      toastError('Please upload a PNG, JPG, JPEG, or PDF timetable file.')
+    if (!['png', 'jpg', 'jpeg', 'webp', 'pdf'].includes(ext)) {
+      toastError('Please upload a PNG, JPG, JPEG, WEBP, or PDF timetable file.')
       return
     }
+    setPendingPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return ext === 'pdf' ? null : URL.createObjectURL(file)
+    })
+    setPendingFile(file)
+  }
+
+  const scanPendingTimetable = async (fileToScan?: File, isReplace = replaceMode) => {
+    const file = fileToScan ?? pendingFile
+    if (!file) return
 
     setUploading(true)
     try {
@@ -167,6 +188,7 @@ export function TimetableImageImport({
       setSavedImage(data.image ?? null)
       setImageVersion((v) => v + 1)
       setShowImageCard(true)
+      clearPendingFile()
 
       if (data.duplicate) {
         toastError('This exact timetable image is already uploaded. Use Replace to re-upload or re-extract.')
@@ -184,13 +206,12 @@ export function TimetableImageImport({
           : `Needs review · ${extracted.length} class slots detected (${data.aiProvider})`,
       )
       setConfirmOpen(true)
-      success('Original timetable image saved. Review extracted classes before saving.')
+      success('Timetable scanned. Review extracted classes before saving.')
     } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Upload failed')
+      toastError(e instanceof Error ? e.message : 'Scan failed')
     } finally {
       setUploading(false)
       setReplaceMode(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
 
@@ -455,9 +476,9 @@ export function TimetableImageImport({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/jpg,application/pdf,.png,.jpg,.jpeg,.pdf"
+        accept="image/png,image/jpeg,image/jpg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
         className="hidden"
-        onChange={(e) => void handleFileSelected(e.target.files?.[0], replaceMode)}
+        onChange={(e) => handleFileSelected(e.target.files?.[0])}
       />
 
       {/* Unified Timetable Header: One Primary Action + Contextual Menu */}
@@ -561,6 +582,46 @@ export function TimetableImageImport({
           )}
         </div>
       </div>
+
+      {/* Pending Image Preview + Scan Timetable Trigger */}
+      {pendingFile && (
+        <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] p-3 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Ready to scan: {pendingFile.name}
+              </p>
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {Math.round(pendingFile.size / 1024)} KB · Preview the image and click Scan Timetable
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <GlassButton size="sm" variant="ghost" onClick={clearPendingFile}>
+                Cancel
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                loading={uploading}
+                icon={<Sparkles size={13} />}
+                onClick={() => void scanPendingTimetable()}
+              >
+                Scan Timetable
+              </GlassButton>
+            </div>
+          </div>
+          {pendingPreviewUrl && (
+            <div className="overflow-auto max-h-[260px] rounded-lg border border-black/10 bg-white p-2 flex justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={pendingPreviewUrl}
+                alt="Selected timetable preview"
+                className="max-h-[240px] w-auto object-contain rounded"
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Original Timetable Image Preview (Unaltered) */}
       {savedImage && showImageCard && (
@@ -781,6 +842,44 @@ export function TimetableImageImport({
               <Plus size={12} /> Add Missing Class
             </GlassButton>
           </div>
+
+          {draftEntries.length > 0 && (() => {
+            const reviewCount = draftEntries.filter((e) => e.needsReview).length
+            const recognizedCount = draftEntries.length - reviewCount
+            const overlapCount = detectTimetableConflicts(
+              draftEntries.map((e) => ({
+                id: e.tempId,
+                dayOfWeek: e.dayOfWeek,
+                dayName: e.dayName,
+                startTime: e.startTime,
+                endTime: e.endTime,
+                subjectCode: e.subjectCode,
+                subjectName: e.subjectName,
+                roomNumber: e.roomNumber,
+                classType: e.classType,
+              })),
+            ).overlaps.length
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl border border-black/10 bg-black/[0.02] p-2">
+                  <p className="text-[10px] uppercase" style={{ color: 'var(--text-muted)' }}>Total Detected</p>
+                  <p className="text-sm font-bold">{draftEntries.length}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] p-2">
+                  <p className="text-[10px] uppercase text-emerald-700">Recognized</p>
+                  <p className="text-sm font-bold text-emerald-700">{recognizedCount}</p>
+                </div>
+                <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-2">
+                  <p className="text-[10px] uppercase text-amber-700">Needs Correction</p>
+                  <p className="text-sm font-bold text-amber-700">{reviewCount}</p>
+                </div>
+                <div className="rounded-xl border border-rose-500/20 bg-rose-500/[0.05] p-2">
+                  <p className="text-[10px] uppercase text-rose-700">Overlapping</p>
+                  <p className="text-sm font-bold text-rose-700">{overlapCount}</p>
+                </div>
+              </div>
+            )
+          })()}
 
           {aiWarnings.length > 0 && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 flex flex-col gap-1">

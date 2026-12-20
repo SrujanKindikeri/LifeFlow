@@ -87,6 +87,90 @@ function tryParseJson(raw: string): unknown {
   }
 }
 
+export function parseTimetableFromOcrText(
+  ocrText: string,
+  fallbackTerm = '',
+): ExtractedTimetableDraftEntry[] {
+  const lines = ocrText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+  const results: ExtractedTimetableDraftEntry[] = []
+  let currentDay: { dayOfWeek: number; dayName: string } | null = null
+
+  // Matches e.g. "38-914 - L - PEPS30 9W056" or "38-914-L-PEPS30"
+  const slotPattern = /([A-Za-z0-9-]+)\s*-\s*([LPT])\s*-\s*([A-Z]{2,8}[0-9]{1,5}[A-Z]?)(?:\s+([A-Z0-9]{2,12}))?/i
+  const timeRangePattern = /(\d{1,2}[:.]\d{2}\s*(?:AM|PM)?)\s*[-–to]+\s*(\d{1,2}[:.]\d{2}\s*(?:AM|PM)?)/i
+  const dayLinePattern = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/i
+
+  for (const line of lines) {
+    const dayMatch = dayLinePattern.exec(line)
+    if (dayMatch) {
+      const wd = normalizeWeekday(dayMatch[1])
+      if (wd) currentDay = wd
+    }
+
+    const trMatch = timeRangePattern.exec(line)
+    const parsedTime = trMatch ? parseTimeRange(`${trMatch[1]}-${trMatch[2]}`) : null
+    const slotMatch = slotPattern.exec(line)
+
+    if (currentDay && parsedTime && slotMatch) {
+      results.push(
+        normalizeExtractedTimetableEntry(
+          {
+            day: currentDay.dayName,
+            startTime: parsedTime.startTime,
+            endTime: parsedTime.endTime,
+            roomNumber: slotMatch[1].trim(),
+            classType: slotMatch[2].toUpperCase(),
+            subjectCode: slotMatch[3].trim().toUpperCase(),
+            groupCode: slotMatch[4]?.trim() ?? '',
+            confidence: 0.85,
+          },
+          results.length,
+          fallbackTerm,
+        ),
+      )
+      continue
+    }
+
+    // Fallback for generic "Day HH:MM-HH:MM SUBJECT_CODE Subject Name" lines
+    if (currentDay && parsedTime) {
+      const remainder = line
+        .replace(dayLinePattern, '')
+        .replace(timeRangePattern, '')
+        .replace(/[|]/g, ' ')
+        .trim()
+      if (remainder.length >= 2 && !/^(break|lunch|empty|free)$/i.test(remainder)) {
+        const codeMatch = /\b([A-Z]{2,6}\d{2,4}[A-Z]?)\b/.exec(remainder)
+        const subjectCode = codeMatch ? codeMatch[1] : ''
+        const rawName = remainder.replace(subjectCode, '').replace(/^[-:\s]+|[-:\s]+$/g, '').trim()
+        const hasReadableName = /[A-Za-z0-9]{2,}/.test(rawName)
+        const subjectName = hasReadableName ? rawName : ''
+        const isReadable = Boolean(subjectCode || hasReadableName)
+        results.push(
+          normalizeExtractedTimetableEntry(
+            {
+              day: currentDay.dayName,
+              startTime: parsedTime.startTime,
+              endTime: parsedTime.endTime,
+              subjectCode,
+              subjectName: subjectName || subjectCode,
+              confidence: isReadable ? 0.72 : 0.35,
+              unclearReason: isReadable ? '' : 'Could not read subject details clearly',
+            },
+            results.length,
+            fallbackTerm,
+          ),
+        )
+      }
+    }
+  }
+
+  return results
+}
+
 export function normalizeExtractedTimetableEntry(
   raw: {
     day: string | number
@@ -208,24 +292,30 @@ export async function extractTimetableFromImage(params: {
 
   const cfg = getCentralAiConfig()
   if (!cfg.configured || (isPdf && !ocrText.trim())) {
+    const ocrEntries = ocrText.trim() ? parseTimetableFromOcrText(ocrText) : []
     return {
-      aiProvider: 'local-manual',
-      aiStatus: 'needs_review',
+      aiProvider: ocrEntries.length > 0 ? 'local-ocr-parser' : 'local-manual',
+      aiStatus: ocrEntries.length > 0 ? (ocrEntries.some((e) => e.needsReview) ? 'needs_review' : 'extracted') : 'needs_review',
       academicTerm: '',
-      entries: [],
-      warnings: [
-        isPdf && !ocrText.trim()
-          ? 'This scanned PDF had no embedded text and OCR is not configured. Your file is saved—you can add classes manually.'
-          : 'AI Vision provider is not configured on this server. Your original timetable file has been saved securely—you can add classes manually below.',
-      ],
+      entries: ocrEntries,
+      warnings:
+        ocrEntries.length > 0
+          ? ['Extracted from OCR text. Please verify times, rooms, and subject details before saving.']
+          : [
+              isPdf && !ocrText.trim()
+                ? 'This scanned PDF had no embedded text and OCR is not configured. Your file is saved—you can add classes manually.'
+                : 'AI Vision provider is not configured on this server. Your original timetable file has been saved securely—you can add classes manually below.',
+            ],
       ocrTextPreview: ocrText.slice(0, 400),
     }
   }
 
   try {
     const prompt = [
-      'Extract every class slot from this university/college timetable image (such as LPU or other university grids).',
-      'Handle merged cells across time slots, multiple days, overlapping entries, and L/P/T class types.',
+      'Extract every class slot independently from this university/college timetable image (such as LPU or other university grids).',
+      'Handle merged cells across time slots, multiple days, overlapping entries, empty periods/breaks (omit breaks), and L/P/T class types.',
+      'For LPU-style cells like "38-914 - L - PEPS30 9W056", map roomNumber="38-914", classType="L", subjectCode="PEPS30", groupCode="9W056".',
+      'Do NOT assume repeated-looking cells across days are identical; inspect each day column/row independently.',
       'Return ONLY valid JSON matching:',
       '{',
       '  "academicTerm": "string or empty",',
