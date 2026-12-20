@@ -203,15 +203,60 @@ export function TimetableImageImport({
       setAiStatusLabel(
         data.aiStatus === 'extracted'
           ? `Extracted ${extracted.length} class slots (${data.aiProvider})`
-          : `Needs review · ${extracted.length} class slots detected (${data.aiProvider})`,
+          : data.aiStatus === 'failed' || extracted.length === 0
+            ? `Extraction failed — 0 classes detected (${data.aiProvider})`
+            : `Needs review · ${extracted.length} class slots detected (${data.aiProvider})`,
       )
       setConfirmOpen(true)
-      success('Timetable scanned. Review extracted classes before saving.')
+      if (data.aiStatus === 'failed' || extracted.length === 0) {
+        toastError('Could not extract classes automatically. Your image is preserved—click Retry Scan or add classes manually.')
+      } else {
+        success('Timetable scanned. Review extracted classes before saving.')
+      }
     } catch (e) {
       toastError(e instanceof Error ? e.message : 'Scan failed')
     } finally {
       setUploading(false)
       setReplaceMode(false)
+    }
+  }
+
+  const retryScan = async (targetImageId?: string) => {
+    const id = targetImageId ?? savedImage?._id
+    if (!id || uploading) return
+    setUploading(true)
+    try {
+      const res = await fetch('/api/academic/timetable/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageId: id, retry: true }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Retry scan failed')
+
+      setSavedImage(data.image ?? savedImage)
+      const extracted: DraftExtractedEntry[] = Array.isArray(data.extractedEntries)
+        ? data.extractedEntries
+        : []
+      setDraftEntries(extracted)
+      setAiWarnings(Array.isArray(data.warnings) ? data.warnings : [])
+      setAiStatusLabel(
+        data.aiStatus === 'extracted'
+          ? `Extracted ${extracted.length} class slots (${data.aiProvider})`
+          : data.aiStatus === 'failed' || extracted.length === 0
+            ? `Extraction failed — 0 classes detected (${data.aiProvider})`
+            : `Needs review · ${extracted.length} class slots detected (${data.aiProvider})`,
+      )
+      setConfirmOpen(true)
+      if (data.aiStatus === 'failed' || extracted.length === 0) {
+        toastError('Retry finished with 0 detected classes. You can retry again or add classes manually.')
+      } else {
+        success(`Retry succeeded: ${extracted.length} class slots detected.`)
+      }
+    } catch (e) {
+      toastError(e instanceof Error ? e.message : 'Retry scan failed')
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -307,6 +352,11 @@ export function TimetableImageImport({
         : ''
       success(`Saved ${data.createdCount} classes${extra}${needCredits}`)
       setConfirmOpen(false)
+      if (data.cleanedUpTempImage) {
+        setSavedImage(null)
+        setDraftEntries([])
+        setShowImageCard(false)
+      }
       await Promise.all([loadSavedImage(), onScheduleSaved()])
     } catch (e) {
       toastError(e instanceof Error ? e.message : 'Confirmation failed')
@@ -657,6 +707,13 @@ export function TimetableImageImport({
               <GlassButton
                 size="sm"
                 loading={uploading}
+                onClick={() => void retryScan(savedImage._id)}
+              >
+                <Sparkles size={12} /> Retry Scan
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                loading={uploading}
                 onClick={() => {
                   setReplaceMode(true)
                   fileInputRef.current?.click()
@@ -834,13 +891,20 @@ export function TimetableImageImport({
         size="xl"
       >
         <div className="flex flex-col gap-3 max-h-[75vh] overflow-y-auto pr-1">
-          <div className="rounded-xl bg-blue-500/10 px-3 py-2 text-xs text-blue-800 flex items-center justify-between gap-2">
+          <div className="rounded-xl bg-blue-500/10 px-3 py-2 text-xs text-blue-800 flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-semibold">
               <Sparkles size={14} /> {aiStatusLabel}
             </span>
-            <GlassButton size="sm" onClick={addBlankDraftRow}>
-              <Plus size={12} /> Add Missing Class
-            </GlassButton>
+            <div className="flex items-center gap-1.5">
+              {savedImage && (
+                <GlassButton size="sm" loading={uploading} onClick={() => void retryScan(savedImage._id)}>
+                  <RefreshCw size={12} /> Retry Scan
+                </GlassButton>
+              )}
+              <GlassButton size="sm" onClick={addBlankDraftRow}>
+                <Plus size={12} /> Add Missing Class
+              </GlassButton>
+            </div>
           </div>
 
           {draftEntries.length > 0 && (() => {

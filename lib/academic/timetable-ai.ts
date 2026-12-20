@@ -2,6 +2,7 @@ import 'server-only'
 import { z } from 'zod'
 import { getCentralAiConfig } from '@/lib/ai/ai-config'
 import { runCentralAiCompletion } from '@/lib/ai/ai-client'
+import logger from '@/lib/logger'
 import { callPaddleOcrService, isPaddleOcrConfigured } from './document-intelligence/ocr-client'
 import { inspectPdfBuffer } from './document-intelligence/extractor'
 import {
@@ -295,7 +296,7 @@ export async function extractTimetableFromImage(params: {
     const ocrEntries = ocrText.trim() ? parseTimetableFromOcrText(ocrText) : []
     return {
       aiProvider: ocrEntries.length > 0 ? 'local-ocr-parser' : 'local-manual',
-      aiStatus: ocrEntries.length > 0 ? (ocrEntries.some((e) => e.needsReview) ? 'needs_review' : 'extracted') : 'needs_review',
+      aiStatus: ocrEntries.length > 0 ? (ocrEntries.some((e) => e.needsReview) ? 'needs_review' : 'extracted') : 'failed',
       academicTerm: '',
       entries: ocrEntries,
       warnings:
@@ -303,96 +304,153 @@ export async function extractTimetableFromImage(params: {
           ? ['Extracted from OCR text. Please verify times, rooms, and subject details before saving.']
           : [
               isPdf && !ocrText.trim()
-                ? 'This scanned PDF had no embedded text and OCR is not configured. Your file is saved—you can add classes manually.'
-                : 'AI Vision provider is not configured on this server. Your original timetable file has been saved securely—you can add classes manually below.',
+                ? 'This scanned PDF had no embedded text and OCR is not configured. Your file is preserved—you can retry or add classes manually.'
+                : 'AI Vision provider is unavailable and no readable OCR text was found. Your original timetable image is preserved—you can retry scanning or add classes manually.',
             ],
       ocrTextPreview: ocrText.slice(0, 400),
     }
   }
 
-  try {
-    const prompt = [
-      'Extract every class slot independently from this university/college timetable image (such as LPU or other university grids).',
-      'Handle merged cells across time slots, multiple days, overlapping entries, empty periods/breaks (omit breaks), and L/P/T class types.',
-      'For LPU-style cells like "38-914 - L - PEPS30 9W056", map roomNumber="38-914", classType="L", subjectCode="PEPS30", groupCode="9W056".',
-      'Do NOT assume repeated-looking cells across days are identical; inspect each day column/row independently.',
-      'Return ONLY valid JSON matching:',
-      '{',
-      '  "academicTerm": "string or empty",',
-      '  "warnings": ["any unreadable or ambiguous parts"],',
-      '  "entries": [',
-      '    {',
-      '      "day": "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday",',
-      '      "startTime": "HH:MM (24h)",',
-      '      "endTime": "HH:MM (24h)",',
-      '      "subjectCode": "e.g. CSE101",',
-      '      "subjectName": "full subject name if visible, else empty",',
-      '      "roomNumber": "room/building if visible, else empty",',
-      '      "facultyName": "faculty name if visible, else empty",',
-      '      "classType": "L|P|T",',
-      '      "groupCode": "section/group if visible, else empty",',
-      '      "academicTerm": "term if visible, else empty",',
-      '      "confidence": 0.0_to_1.0,',
-      '      "unclearReason": "explain if any field was blurry, cropped, or ambiguous; empty if clear"',
-      '    }',
-      '  ]',
-      '}',
-      'CRITICAL: Never invent or guess missing fields. Leave missing fields as empty string and set unclearReason.',
-      ocrText ? `\nOCR Text Hint:\n${ocrText.slice(0, 6000)}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n')
+  const prompt = [
+    'Extract every class slot independently from this university/college timetable image (such as LPU or other university grids).',
+    'Handle merged cells across time slots, multiple days, overlapping entries, empty periods/breaks (omit breaks), and L/P/T class types.',
+    'For LPU-style cells like "38-914 - L - PEPS30 9W056", map roomNumber="38-914", classType="L", subjectCode="PEPS30", groupCode="9W056".',
+    'Do NOT assume repeated-looking cells across days are identical; inspect each day column/row independently.',
+    'Return ONLY valid JSON matching:',
+    '{',
+    '  "academicTerm": "string or empty",',
+    '  "warnings": ["any unreadable or ambiguous parts"],',
+    '  "entries": [',
+    '    {',
+    '      "day": "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday",',
+    '      "startTime": "HH:MM (24h)",',
+    '      "endTime": "HH:MM (24h)",',
+    '      "subjectCode": "e.g. CSE101",',
+    '      "subjectName": "full subject name if visible, else empty",',
+    '      "roomNumber": "room/building if visible, else empty",',
+    '      "facultyName": "faculty name if visible, else empty",',
+    '      "classType": "L|P|T",',
+    '      "groupCode": "section/group if visible, else empty",',
+    '      "academicTerm": "term if visible, else empty",',
+    '      "confidence": 0.0_to_1.0,',
+    '      "unclearReason": "explain if any field was blurry, cropped, or ambiguous; empty if clear"',
+    '    }',
+    '  ]',
+    '}',
+    'CRITICAL: Never invent or guess missing fields. Leave missing fields as empty string and set unclearReason.',
+    ocrText ? `\nOCR Text Hint:\n${ocrText.slice(0, 6000)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
 
-    const completion = await runCentralAiCompletion({
-      userId: params.userId,
-      operation: 'document_extraction',
-      systemPrompt:
-        'You are an accurate academic timetable parser. Output strictly valid JSON with no markdown prose.',
-      userPrompt: prompt,
-      ...(isPdf ? {} : { imageBase64: params.buffer.toString('base64'), imageMimeType: params.mimeType }),
-      temperature: 0.1,
-      maxTokens: 3500,
-    })
+  let lastErr: unknown = null
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const completion = await runCentralAiCompletion({
+        userId: params.userId,
+        operation: 'document_extraction',
+        systemPrompt:
+          'You are an accurate academic timetable parser. Output strictly valid JSON with no markdown prose.',
+        userPrompt: prompt,
+        ...(isPdf ? {} : { imageBase64: params.buffer.toString('base64'), imageMimeType: params.mimeType }),
+        temperature: 0.1,
+        maxTokens: 3500,
+      })
 
-    const parsedJson = tryParseJson(completion.text)
-    const validated = aiTimetableSchema.safeParse(parsedJson)
-    if (!validated.success) {
+      const parsedJson = tryParseJson(completion.text)
+      const validated = aiTimetableSchema.safeParse(parsedJson)
+      if (!validated.success) {
+        const ocrEntries = ocrText.trim() ? parseTimetableFromOcrText(ocrText) : []
+        return {
+          aiProvider: ocrEntries.length > 0 ? 'local-ocr-parser' : cfg.model,
+          aiStatus: ocrEntries.length > 0 ? 'needs_review' : 'failed',
+          academicTerm: '',
+          entries: ocrEntries,
+          warnings:
+            ocrEntries.length > 0
+              ? ['Used OCR fallback after unexpected AI response format. Please review entries before saving.']
+              : ['No classes could be extracted from AI response. Your image is preserved—retry or add classes manually.'],
+          ocrTextPreview: ocrText.slice(0, 400),
+        }
+      }
+
+      const fallbackTerm = validated.data.academicTerm.trim()
+      let entries = validated.data.entries.map((item, idx) =>
+        normalizeExtractedTimetableEntry(item, idx, fallbackTerm),
+      )
+      if (entries.length === 0 && ocrText.trim()) {
+        entries = parseTimetableFromOcrText(ocrText, fallbackTerm)
+      }
+
+      if (entries.length === 0) {
+        return {
+          aiProvider: cfg.model,
+          aiStatus: 'failed',
+          academicTerm: fallbackTerm,
+          entries: [],
+          warnings: [
+            ...warnings,
+            ...validated.data.warnings,
+            'No class entries were detected in this image. Your image is preserved—you can retry scanning or add classes manually.',
+          ],
+          ocrTextPreview: ocrText.slice(0, 400),
+        }
+      }
+
+      const allWarnings = [...warnings, ...validated.data.warnings]
+      const hasReview = entries.some((e) => e.needsReview)
+
       return {
         aiProvider: cfg.model,
-        aiStatus: 'needs_review',
-        academicTerm: '',
-        entries: [],
-        warnings: ['AI output format needed manual review. Please add or verify your classes below.'],
+        aiStatus: hasReview ? 'needs_review' : 'extracted',
+        academicTerm: fallbackTerm,
+        entries,
+        warnings: allWarnings,
         ocrTextPreview: ocrText.slice(0, 400),
       }
+    } catch (err) {
+      lastErr = err
+      const statusCode = (err as { statusCode?: number } | null)?.statusCode
+      const retryable = Boolean((err as { retryable?: boolean } | null)?.retryable) || statusCode === 503 || statusCode === 502 || statusCode === 429
+      logger.warn('[timetable-ai] Extraction attempt failed', {
+        attempt,
+        statusCode: statusCode ?? null,
+        retryable,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      if (retryable && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 800))
+        continue
+      }
+      break
     }
+  }
 
-    const fallbackTerm = validated.data.academicTerm.trim()
-    const entries = validated.data.entries.map((item, idx) =>
-      normalizeExtractedTimetableEntry(item, idx, fallbackTerm),
-    )
-
-    const allWarnings = [...warnings, ...validated.data.warnings]
-    const hasReview = entries.some((e) => e.needsReview) || entries.length === 0
-
+  // Final fallback: deterministic OCR text parser if OCR text was obtained
+  const ocrFallbackEntries = ocrText.trim() ? parseTimetableFromOcrText(ocrText) : []
+  if (ocrFallbackEntries.length > 0) {
     return {
-      aiProvider: cfg.model,
-      aiStatus: entries.length === 0 ? 'needs_review' : hasReview ? 'needs_review' : 'extracted',
-      academicTerm: fallbackTerm,
-      entries,
-      warnings: allWarnings,
-      ocrTextPreview: ocrText.slice(0, 400),
-    }
-  } catch (err) {
-    return {
-      aiProvider: cfg.model,
-      aiStatus: 'failed',
+      aiProvider: 'local-ocr-parser',
+      aiStatus: 'needs_review',
       academicTerm: '',
-      entries: [],
+      entries: ocrFallbackEntries,
       warnings: [
-        `AI extraction could not complete automatically (${err instanceof Error ? err.message : 'unknown error'}). Your original timetable image is saved and you can add classes manually.`,
+        ...warnings,
+        'AI Vision service was temporarily unavailable (503). Extracted classes using OCR fallback—please verify before saving.',
       ],
       ocrTextPreview: ocrText.slice(0, 400),
     }
+  }
+
+  const errMsg = lastErr instanceof Error ? lastErr.message : 'unknown error'
+  return {
+    aiProvider: cfg.model,
+    aiStatus: 'failed',
+    academicTerm: '',
+    entries: [],
+    warnings: [
+      `Timetable extraction failed (${errMsg}). Your original timetable image is preserved—click Retry Scan or add classes manually.`,
+    ],
+    ocrTextPreview: ocrText.slice(0, 400),
   }
 }

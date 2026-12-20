@@ -19,6 +19,10 @@ import { detectVaultPlatform, getUserVaultUsage, recordVaultAccess } from '@/lib
 import { readEncryptedVaultBlob, writeEncryptedVaultBlob } from '@/lib/vault/storage'
 import { validateVaultUploadFile } from '@/lib/vault/validation'
 import { extractTimetableFromImage } from '@/lib/academic/timetable-ai'
+import {
+  cleanupAbandonedTimetableUploads,
+  cleanupTemporaryTimetableImage,
+} from '@/lib/academic/timetable-cleanup'
 import AcademicTimetableImage from '@/models/AcademicTimetableImage'
 import AcademicSemester from '@/models/AcademicSemester'
 import VaultDocument from '@/models/VaultDocument'
@@ -114,6 +118,67 @@ export async function POST(req: NextRequest) {
     if (!rate.allowed) {
       return NextResponse.json({ error: 'Too many uploads. Please try again shortly.' }, { status: 429 })
     }
+
+    const contentType = req.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      const json = (await req.json().catch(() => null)) as { imageId?: string; retry?: boolean } | null
+      const retryImageId = String(json?.imageId ?? '').trim()
+      if (!json?.retry || !mongoose.isValidObjectId(retryImageId)) {
+        return NextResponse.json({ error: 'Invalid retry request' }, { status: 400 })
+      }
+      await connectDB()
+      const unverified = await requireVerifiedAcademicProfile(auth.userId)
+      if (unverified) return unverified
+
+      const uid = new mongoose.Types.ObjectId(auth.userId)
+      const img = await AcademicTimetableImage.findOne({ _id: retryImageId, userId: uid })
+      if (!img) {
+        return NextResponse.json({ error: 'Temporary timetable image not found' }, { status: 404 })
+      }
+      const doc = await VaultDocument.findOne({
+        _id: img.vaultDocumentId,
+        userId: uid,
+        deleted: false,
+      }).select('+wrappedDek')
+      if (!doc || !doc.wrappedDek) {
+        return NextResponse.json({ error: 'Stored temporary image file not found' }, { status: 404 })
+      }
+      const unwrappedDek = unwrapDocumentDek(doc.wrappedDek)
+      const cipherBuf = await readEncryptedVaultBlob({
+        userId: auth.userId,
+        storageKey: doc.storageKey,
+        provider: doc.storageProvider,
+      })
+      const plainBuf = decryptVaultBuffer(cipherBuf, unwrappedDek)
+
+      const extraction = await extractTimetableFromImage({
+        userId: auth.userId,
+        filename: img.filename,
+        mimeType: img.mimeType,
+        buffer: plainBuf,
+      })
+
+      img.aiProvider = extraction.aiProvider
+      img.aiStatus = extraction.aiStatus
+      img.aiWarnings = extraction.warnings
+      img.extractedCount = extraction.entries.length
+      if (extraction.academicTerm) img.academicTerm = extraction.academicTerm
+      await img.save()
+
+      return NextResponse.json({
+        image: serializeDoc(img),
+        duplicate: false,
+        retried: true,
+        extractedEntries: extraction.entries,
+        warnings: extraction.warnings,
+        aiStatus: extraction.aiStatus,
+        aiProvider: extraction.aiProvider,
+        academicTerm: extraction.academicTerm,
+      })
+    }
+
+    // Best-effort background cleanup of abandoned temporary uploads older than retention window
+    void connectDB().then(() => cleanupAbandonedTimetableUploads()).catch(() => undefined)
 
     const formData = await req.formData()
     const file = formData.get('file')
@@ -297,15 +362,10 @@ export async function DELETE(req: NextRequest) {
     const unverified = await requireVerifiedAcademicProfile(auth.userId)
     if (unverified) return unverified
 
-    const img = await AcademicTimetableImage.findOneAndDelete({ _id: imageId, userId: auth.userId })
-    if (!img) return NextResponse.json({ error: 'Timetable image not found' }, { status: 404 })
+    const res = await cleanupTemporaryTimetableImage({ userId: auth.userId, imageId })
+    if (!res.deleted) return NextResponse.json({ error: 'Timetable image not found' }, { status: 404 })
 
-    await VaultDocument.updateOne(
-      { _id: img.vaultDocumentId, userId: new mongoose.Types.ObjectId(auth.userId) },
-      { $set: { deleted: true } },
-    )
-
-    return NextResponse.json({ message: 'Timetable image deleted' })
+    return NextResponse.json({ message: 'Temporary timetable image deleted' })
   } catch (err) {
     return handleApiAuthError(err)
   }

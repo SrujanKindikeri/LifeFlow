@@ -8,6 +8,7 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { serializeDoc } from '@/lib/academic/server'
 import { detectTimetableConflicts, normalizeClassType } from '@/lib/academic/timetable'
 import { clearSemesterTimetable, createTimetableEntryWithCalendar } from '@/lib/academic/timetable-server'
+import { cleanupTemporaryTimetableImage } from '@/lib/academic/timetable-cleanup'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
 import AcademicTimetableImage from '@/models/AcademicTimetableImage'
 import AcademicSemester from '@/models/AcademicSemester'
@@ -210,6 +211,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    let cleanedUpTempImage = false
+    if (imageId && isValidObjectId(imageId)) {
+      const cleanupRes = await cleanupTemporaryTimetableImage({
+        userId: auth.userId,
+        imageId,
+      }).catch(() => ({ deleted: false }))
+      cleanedUpTempImage = cleanupRes.deleted
+    }
+
     return NextResponse.json(
       {
         createdCount,
@@ -217,6 +227,7 @@ export async function POST(req: NextRequest) {
         subjectsCreatedCount,
         subjectsMatchedCount,
         subjectsNeedingCredits,
+        cleanedUpTempImage,
         entries: serialized,
         conflicts,
       },
