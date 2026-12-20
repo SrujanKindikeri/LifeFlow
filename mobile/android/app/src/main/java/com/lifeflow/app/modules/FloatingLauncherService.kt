@@ -947,18 +947,29 @@ class FloatingLauncherService : Service() {
   }
 
   private fun fetchJson(apiPath: String): JSONObject? {
-    val token = FloatingLauncherPrefs.getSessionToken(this) ?: return null
+    var token = FloatingLauncherPrefs.getSessionToken(this) ?: return null
     val baseUrl = FloatingLauncherPrefs.getApiBaseUrl(this)
-    val conn = (URL("$baseUrl$apiPath").openConnection() as HttpURLConnection).apply {
-      requestMethod = "GET"
-      connectTimeout = 5000
-      readTimeout = 6000
-      setRequestProperty("Authorization", "Bearer $token")
-      setRequestProperty("Accept", "application/json")
+    for (attempt in 0..1) {
+      val conn = (URL("$baseUrl$apiPath").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 5000
+        readTimeout = 6000
+        setRequestProperty("Authorization", "Bearer $token")
+        setRequestProperty("Accept", "application/json")
+      }
+      val code = conn.responseCode
+      if (code in 200..299) {
+        val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+        return JSONObject(raw)
+      }
+      if (code == 401 && attempt == 0) {
+        val refreshed = FloatingLauncherPrefs.tryRefreshSession(this, baseUrl) ?: return null
+        token = refreshed
+        continue
+      }
+      return null
     }
-    if (conn.responseCode !in 200..299) return null
-    val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-    return JSONObject(raw)
+    return null
   }
 
   private fun sectionHeader(textLabel: String): TextView =
@@ -1254,27 +1265,42 @@ class FloatingLauncherService : Service() {
 
     ioExecutor.execute {
       try {
-        val conn = (URL("$baseUrl$apiPath").openConnection() as HttpURLConnection).apply {
-          requestMethod = method
-          connectTimeout = 6000
-          readTimeout = 8000
-          doOutput = true
-          setRequestProperty("Authorization", "Bearer $token")
-          setRequestProperty("Content-Type", "application/json")
-          setRequestProperty("Accept", "application/json")
-          setRequestProperty("X-LifeFlow-Idempotency-Key", idempotencyKey)
+        var activeToken = token
+        var code = 0
+        var respText = "{}"
+        for (attempt in 0..1) {
+          val conn = (URL("$baseUrl$apiPath").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 6000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $activeToken")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("X-LifeFlow-Idempotency-Key", idempotencyKey)
+          }
+          OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+            it.write(payload.toString())
+          }
+          code = conn.responseCode
+          if (code == 401 && attempt == 0) {
+            val refreshed = FloatingLauncherPrefs.tryRefreshSession(this, baseUrl)
+            if (!refreshed.isNullOrEmpty()) {
+              activeToken = refreshed
+              continue
+            }
+          }
+          val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+          respText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
+          break
         }
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
-          it.write(payload.toString())
-        }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val respText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
         mainHandler.post {
           isSubmitting = false
           if (code in 200..299) {
             setStatus(statusTv, quietStatus ?: "Saved & synced ✓", false)
             onSuccessUi()
+          } else if (code == 401 || code == 403) {
+            setStatus(statusTv, "Session expired. Please open LifeFlow to sign in again.", true)
           } else {
             val errMsg = try {
               JSONObject(respText).optString("error", "Request failed ($code)")

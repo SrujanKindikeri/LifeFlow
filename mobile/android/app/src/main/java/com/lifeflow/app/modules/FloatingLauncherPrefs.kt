@@ -8,9 +8,15 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -78,6 +84,40 @@ object FloatingLauncherPrefs {
   fun getSessionToken(context: Context): String? =
     readSecureValue(context, "lifeflow_session_token")
 
+  fun getRefreshToken(context: Context): String? =
+    readSecureValue(context, "lifeflow_refresh_token")
+
+  fun tryRefreshSession(context: Context, baseUrl: String): String? {
+    val refreshToken = getRefreshToken(context)
+    if (refreshToken.isNullOrBlank()) return null
+    return try {
+      val conn = (URL("${baseUrl.trimEnd('/')}/api/auth/refresh").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 5000
+        readTimeout = 6000
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        setRequestProperty("Accept", "application/json")
+      }
+      OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use {
+        it.write(JSONObject().apply { put("refreshToken", refreshToken) }.toString())
+      }
+      if (conn.responseCode !in 200..299) return null
+      val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+      val json = JSONObject(raw)
+      val newSession = json.optString("sessionToken", "").trim()
+      if (newSession.isEmpty()) return null
+      writeSecureValue(context, "lifeflow_session_token", newSession)
+      val newRefresh = json.optString("refreshToken", "").trim()
+      if (newRefresh.isNotEmpty()) {
+        writeSecureValue(context, "lifeflow_refresh_token", newRefresh)
+      }
+      newSession
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   fun enqueueOfflineAction(context: Context, item: JSONObject) {
     val p = prefs(context)
     val raw = p.getString(KEY_OFFLINE_QUEUE, "[]") ?: "[]"
@@ -93,19 +133,76 @@ object FloatingLauncherPrefs {
     return try { JSONArray(raw) } catch (_: Throwable) { JSONArray() }
   }
 
-  private fun readSecureValue(context: Context, key: String): String? {
-    return try {
-      val sp = context.applicationContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
-      val combined = sp.getString(key, null) ?: return null
-      val parts = combined.split(":", limit = 2)
+  private fun getSecretKey(createIfMissing: Boolean): SecretKey? {
+    val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+    val existing = keyStore.getKey(KEY_ALIAS, null)
+    if (existing is SecretKey) return existing
+    if (!createIfMissing) return null
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+    val spec = KeyGenParameterSpec.Builder(
+      KEY_ALIAS,
+      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+    )
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setKeySize(256)
+      .build()
+    generator.init(spec)
+    return generator.generateKey()
+  }
+
+  private fun writeSecureValue(context: Context, key: String, value: String) {
+    val secretKey = getSecretKey(createIfMissing = true) ?: return
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+    val iv = cipher.iv
+    val ciphertext = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+    val combined = ByteArray(1 + iv.size + ciphertext.size)
+    combined[0] = iv.size.toByte()
+    System.arraycopy(iv, 0, combined, 1, iv.size)
+    System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
+    val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+    context.applicationContext
+      .getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(key, encoded)
+      .apply()
+  }
+
+  internal fun decryptEncodedValue(encoded: String, secretKey: SecretKey): String? {
+    val trimmed = encoded.trim()
+    if (trimmed.isEmpty()) return null
+
+    // Legacy format: base64(IV):base64(ciphertext)
+    if (trimmed.contains(":")) {
+      val parts = trimmed.split(":", limit = 2)
       if (parts.size != 2) return null
       val iv = Base64.decode(parts[0], Base64.NO_WRAP)
       val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
-      val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-      val secretKey = keyStore.getKey(KEY_ALIAS, null) as? SecretKey ?: return null
+      if (iv.isEmpty() || ciphertext.isEmpty()) return null
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
       cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
-      String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+      return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+    }
+
+    // Current LifeFlowSecureStoreModule format: Base64([1-byte IV length][IV][ciphertext])
+    val combined = Base64.decode(trimmed, Base64.NO_WRAP)
+    if (combined.size < 2) return null
+    val ivLen = combined[0].toInt() and 0xFF
+    if (ivLen <= 0 || combined.size <= 1 + ivLen) return null
+    val iv = combined.copyOfRange(1, 1 + ivLen)
+    val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+    return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+  }
+
+  private fun readSecureValue(context: Context, key: String): String? {
+    return try {
+      val sp = context.applicationContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+      val encoded = sp.getString(key, null) ?: return null
+      val secretKey = getSecretKey(createIfMissing = false) ?: return null
+      decryptEncodedValue(encoded, secretKey)
     } catch (_: Throwable) {
       null
     }

@@ -1,0 +1,117 @@
+name: Android APK Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build & Publish LifeFlow Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Run mobile TypeScript check & tests
+        run: |
+          npm --prefix mobile run typecheck
+          npm --prefix mobile run test
+
+      - name: Validate release semver tag matches mobile version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          MOB_VER=$(node -p "require('./mobile/package.json').version")
+          if [ "$TAG_VER" != "$MOB_VER" ]; then
+            echo "Version mismatch: tag=$TAG_VER mobile=$MOB_VER"
+            exit 1
+          fi
+
+      - name: Configure production Android signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Missing required Android release signing secrets."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > mobile/android/app/lifeflow-release.keystore
+          cat > mobile/android/keystore.properties <<EOF
+          storeFile=lifeflow-release.keystore
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+      - name: Build signed release APK
+        run: |
+          cd mobile/android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK identity, version, signature & checksum
+        shell: bash
+        run: |
+          MOB_VER=$(node -p "require('./mobile/package.json').version")
+          OUT_DIR="mobile/releases/v$MOB_VER"
+          mkdir -p "$OUT_DIR"
+          APK_SRC="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          APK_DEST="$OUT_DIR/LifeFlow-v$MOB_VER.apk"
+          cp "$APK_SRC" "$APK_DEST"
+          if [ ! -s "$APK_DEST" ]; then
+            echo "APK missing or empty: $APK_DEST"
+            exit 1
+          fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_DEST"
+          fi
+          (cd "$OUT_DIR" && sha256sum "LifeFlow-v$MOB_VER.apk" > "SHA256SUMS-android.txt")
+          cat "$OUT_DIR/SHA256SUMS-android.txt"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifeflow-android-apk
+          path: |
+            mobile/releases/v*/LifeFlow-v*.apk
+            mobile/releases/v*/SHA256SUMS-android.txt
+
+      - name: Publish Android APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          generate_release_notes: true
+          files: |
+            mobile/releases/v*/LifeFlow-v*.apk
+            mobile/releases/v*/SHA256SUMS-android.txt
