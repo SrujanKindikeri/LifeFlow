@@ -565,17 +565,7 @@ export default function AcademicScreen() {
 
       {tab === 'manager' && (
         <>
-          {subjects.length === 0 ? (
-            <EmptyState icon="book-outline" title="No subjects yet" subtitle="Add a semester first, then add subjects." />
-          ) : (
-            subjects.map((s) => (
-              <GlassCard key={String(s._id)} style={{ marginBottom: 10 }}>
-                <Text style={[styles.cardTitle, { color: palette.text }]}>{String(s.code)} · {String(s.name)}</Text>
-                <Text style={[styles.cardSub, { color: palette.textMuted }]}>{String(s.credits)} credits · {String(s.progressPercent ?? 0)}%</Text>
-              </GlassCard>
-            ))
-          )}
-          <Text style={[styles.sectionTitle, { color: palette.text, marginTop: 8, marginBottom: 8 }]}>
+          <Text style={[styles.sectionTitle, { color: palette.text, marginTop: 4, marginBottom: 8 }]}>
             Weekly Timetable ({timetableEntries.length})
           </Text>
           {timetableEntries.length === 0 ? (

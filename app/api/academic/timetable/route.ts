@@ -73,6 +73,13 @@ export async function POST(req: NextRequest) {
       await clearSemesterTimetable({ userId: auth.userId, semesterId: String(body.semesterId) })
     }
 
+    const rawSubjectName = body?.subjectName ? String(body.subjectName).trim() : undefined
+    const rawSubjectCode = String(body?.subjectCode ?? '').trim().toUpperCase()
+    const resolvedSubjectCode =
+      rawSubjectCode ||
+      (rawSubjectName ? rawSubjectName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) : '') ||
+      'CLASS'
+
     const res = await createTimetableEntryWithCalendar({
       userId: auth.userId,
       lifeFlowId: auth.lifeFlowId,
@@ -80,8 +87,8 @@ export async function POST(req: NextRequest) {
       dayOfWeek: body?.dayOfWeek,
       startTime: String(body?.startTime ?? ''),
       endTime: String(body?.endTime ?? ''),
-      subjectCode: String(body?.subjectCode ?? ''),
-      subjectName: body?.subjectName ? String(body.subjectName) : undefined,
+      subjectCode: resolvedSubjectCode,
+      subjectName: rawSubjectName,
       roomNumber: body?.roomNumber ? String(body.roomNumber) : undefined,
       facultyName: body?.facultyName ? String(body.facultyName) : undefined,
       subjectId: body?.subjectId && isValidObjectId(body.subjectId) ? String(body.subjectId) : undefined,

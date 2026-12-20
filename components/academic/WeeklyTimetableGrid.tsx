@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  BookOpen,
   Calendar,
   Clock,
   Edit3,
@@ -122,11 +121,9 @@ export function WeeklyTimetableGrid({
   const [showImport, setShowImport] = useState(false)
 
   const [classModalOpen, setClassModalOpen] = useState(false)
-  const [subjectModalOpen, setSubjectModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const [subjectForm, setSubjectForm] = useState({ name: '', code: '' })
   const [form, setForm] = useState({
     dayOfWeek: '1',
     startTime: '09:00',
@@ -257,10 +254,19 @@ export function WeeklyTimetableGrid({
   }
 
   async function handleSaveClass() {
-    if (!form.subjectCode.trim()) {
-      toastError('Subject code is required')
+    const cleanName = form.subjectName.trim()
+    const rawCode = form.subjectCode.trim().toUpperCase()
+    if (!cleanName && !rawCode) {
+      toastError('Subject name is required')
       return
     }
+    const derivedCode =
+      rawCode ||
+      cleanName
+        .replace(/[^A-Za-z0-9]/g, '')
+        .toUpperCase()
+        .slice(0, 8) ||
+      'CLASS'
     const startMin = timeToMinutes(form.startTime)
     const endMin = timeToMinutes(form.endTime)
     if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
@@ -279,8 +285,8 @@ export function WeeklyTimetableGrid({
           dayOfWeek: Number(form.dayOfWeek),
           startTime: form.startTime,
           endTime: form.endTime,
-          subjectCode: form.subjectCode.trim().toUpperCase(),
-          subjectName: form.subjectName.trim() || undefined,
+          subjectCode: derivedCode,
+          subjectName: cleanName || undefined,
           roomNumber: form.roomNumber.trim() || undefined,
           facultyName: form.facultyName.trim() || undefined,
           color: form.color,
@@ -315,38 +321,6 @@ export function WeeklyTimetableGrid({
     }
   }
 
-  async function handleCreateSubject() {
-    if (!subjectForm.name.trim() || !subjectForm.code.trim()) {
-      toastError('Subject name and code are required')
-      return
-    }
-    setSaving(true)
-    try {
-      const res = await fetch('/api/academic/foundation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          entity: 'subject',
-          semesterId,
-          name: subjectForm.name.trim(),
-          code: subjectForm.code.trim().toUpperCase(),
-        }),
-      })
-      const data = await res.json().catch(() => null)
-      if (!res.ok) {
-        toastError(data?.error ?? 'Failed to add subject')
-        return
-      }
-      success(`Subject ${subjectForm.code.toUpperCase()} added`)
-      setSubjectModalOpen(false)
-      setSubjectForm({ name: '', code: '' })
-    } catch {
-      toastError('Failed to add subject')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   return (
     <div className="space-y-4">
       {/* Simple Top Actions */}
@@ -354,9 +328,6 @@ export function WeeklyTimetableGrid({
         <div className="flex flex-wrap items-center gap-2">
           <GlassButton size="sm" variant="primary" icon={<Plus size={14} />} onClick={() => openAddClassModal(1)}>
             Add Class
-          </GlassButton>
-          <GlassButton size="sm" variant="secondary" icon={<BookOpen size={14} />} onClick={() => setSubjectModalOpen(true)}>
-            Add Subject
           </GlassButton>
           <GlassButton size="sm" variant="secondary" onClick={() => setShowImport((v) => !v)}>
             {showImport ? 'Hide Import' : 'Import Timetable'}
@@ -573,7 +544,7 @@ export function WeeklyTimetableGrid({
               onChange={(e) => setForm((p) => ({ ...p, subjectName: e.target.value }))}
             />
             <GlassInput
-              label="Subject Code"
+              label="Subject Code (optional)"
               placeholder="e.g. CS201"
               value={form.subjectCode}
               onChange={(e) => setForm((p) => ({ ...p, subjectCode: e.target.value }))}
@@ -637,37 +608,6 @@ export function WeeklyTimetableGrid({
             </GlassButton>
             <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void handleSaveClass()}>
               {editingId ? 'Save Changes' : 'Add Class'}
-            </GlassButton>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Add Subject Modal */}
-      <Modal
-        isOpen={subjectModalOpen}
-        onClose={() => setSubjectModalOpen(false)}
-        title="Add Subject"
-        size="sm"
-      >
-        <div className="flex flex-col gap-3">
-          <GlassInput
-            label="Subject Name"
-            placeholder="e.g. Operating Systems"
-            value={subjectForm.name}
-            onChange={(e) => setSubjectForm((p) => ({ ...p, name: e.target.value }))}
-          />
-          <GlassInput
-            label="Subject Code"
-            placeholder="e.g. CS301"
-            value={subjectForm.code}
-            onChange={(e) => setSubjectForm((p) => ({ ...p, code: e.target.value }))}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <GlassButton size="sm" variant="ghost" onClick={() => setSubjectModalOpen(false)}>
-              Cancel
-            </GlassButton>
-            <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void handleCreateSubject()}>
-              Add Subject
             </GlassButton>
           </div>
         </div>

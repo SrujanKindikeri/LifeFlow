@@ -271,7 +271,7 @@ export function AcademicManagerModule({
             Academic Manager
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Manage your institution, semester subjects, and class timetable in one place.
+            Manage your weekly timetable, classes, and semester details in one place.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -323,82 +323,7 @@ export function AcademicManagerModule({
         </div>
       </div>
 
-      {/* Compact Subjects List */}
-      <div className="glass rounded-2xl p-4 flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-            Subjects ({subjects.length})
-          </h3>
-          <GlassButton size="sm" variant="secondary" onClick={openNewSubjectModal}>
-            <Plus size={13} /> Add Subject
-          </GlassButton>
-        </div>
-
-        {subjects.length === 0 ? (
-          <EmptyState
-            icon="📚"
-            title="No subjects in this semester"
-            description="Add a subject manually or import your timetable to auto-populate semester subjects."
-            action={
-              <GlassButton size="sm" variant="primary" onClick={openNewSubjectModal}>
-                <Plus size={13} /> Add Subject
-              </GlassButton>
-            }
-          />
-        ) : (
-          <div className="divide-y divide-black/[0.06]">
-            {subjects.map((sub) => (
-              <div
-                key={sub._id}
-                onClick={() => openEditSubjectModal(sub)}
-                className="py-2.5 px-2 -mx-2 rounded-xl hover:bg-black/[0.025] cursor-pointer flex flex-wrap items-center justify-between gap-2 transition"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 shrink-0">
-                    {sub.code}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {sub.name}
-                    </p>
-                    <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                      {sub.credits} cr{sub.facultyName ? ` · ${sub.facultyName}` : ''}{sub.section ? ` · Sec ${sub.section}` : ''}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    {sub.progressPercent}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void updateSubjectProgress(sub, Math.min(100, sub.progressPercent + 10))
-                    }}
-                    className="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-700 font-semibold"
-                  >
-                    +10%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void deleteEntity('subject', sub._id)
-                    }}
-                    className="p-1 text-rose-500 hover:bg-rose-500/10 rounded"
-                    aria-label={`Delete ${sub.code}`}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Weekly Academic Timetable */}
+      {/* Weekly Academic Timetable (Primary) */}
       <WeeklyTimetableGrid
         semesterId={activeSemesterId || undefined}
         onEntriesCountChange={setWeeklyClassCount}
