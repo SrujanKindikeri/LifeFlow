@@ -76,6 +76,17 @@ export function DesktopUpdateBanner() {
 
   const checkCentralizedUpdate = useCallback(
     async (installedVersion: string, manual = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (manual) {
+          setSawActiveCheck(true)
+          setState((prev) =>
+            prev
+              ? { ...prev, status: 'error', error: 'You are offline. Connect to the internet to check for updates.' }
+              : prev,
+          )
+        }
+        return
+      }
       try {
         const deviceId = getOrCreateDesktopDeviceId()
         const res = await fetch('/api/app-updates/check', {
@@ -134,7 +145,26 @@ export function DesktopUpdateBanner() {
     }, 30 * 60 * 1000)
 
     const onManualCheck = () => {
-      void checkCentralizedUpdate(state?.currentVersion || '0.5.0', true)
+      setDismissedKey(null)
+      setSawActiveCheck(true)
+      if (state?.currentVersion) {
+        void checkCentralizedUpdate(state.currentVersion, true)
+      }
+      void fetch('/api/desktop/updates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'check' }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((next: DesktopUpdateBannerState | null) => {
+          if (next?.desktopManaged) {
+            setState(next)
+            if (next.currentVersion && !state?.currentVersion) {
+              void checkCentralizedUpdate(next.currentVersion, true)
+            }
+          }
+        })
+        .catch(() => undefined)
     }
     window.addEventListener('lifeflow:check-app-updates', onManualCheck)
 
@@ -297,7 +327,7 @@ export function DesktopUpdateBanner() {
             className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold py-2.5 px-3 disabled:opacity-60"
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-            Update Now
+            Download Update
           </button>
           {!centralUpdate.mandatory && (
             <button
@@ -307,7 +337,7 @@ export function DesktopUpdateBanner() {
               className="rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium py-2.5 px-3"
               style={{ color: 'var(--text-secondary)' }}
             >
-              Remind Me Later
+              Later
             </button>
           )}
         </div>
@@ -403,7 +433,7 @@ export function DesktopUpdateBanner() {
             onClick={() => void triggerDesktopAction('download')}
             className="w-full py-1.5 px-3 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
           >
-            {busy ? 'Starting download...' : `Update Now (v${state.availableVersion ?? ''})`}
+            {busy ? 'Starting download...' : `Download Update (v${state.availableVersion ?? ''})`}
           </button>
         </div>
       ) : null}
@@ -417,7 +447,7 @@ export function DesktopUpdateBanner() {
             />
           </div>
           <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
-            {state.downloadPercent.toFixed(1)}% downloaded
+            Downloading update... {Math.round(state.downloadPercent)}%
           </p>
         </div>
       ) : null}
@@ -447,7 +477,7 @@ export function DesktopUpdateBanner() {
             className="w-full py-1.5 px-3 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-1.5"
           >
             <Sparkles size={13} />
-            Restart & Install Update
+            Restart & Install
           </button>
         </div>
       ) : null}

@@ -17,6 +17,7 @@ import {
   SegmentedControl,
 } from '../../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../../src/providers/AppProviders'
+import { MOBILE_APP_VERSION } from '../../src/config/appVersion'
 import type { AppTheme } from '../../src/types'
 
 export default function ProfileScreen() {
@@ -30,6 +31,10 @@ export default function ProfileScreen() {
     setBiometricLockEnabled,
     refreshProfile,
     syncNow,
+    appUpdateInfo,
+    checkingUpdates,
+    lastUpdateCheckAt,
+    openAppUpdateModal,
     checkForAppUpdates,
     signOut,
     updateUserLocal,
@@ -766,13 +771,35 @@ export default function ProfileScreen() {
           <Ionicons name="document-text-outline" size={18} color={palette.textMuted} />
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => void checkForAppUpdates(true)}
+          onPress={() => {
+            if (appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease) {
+              openAppUpdateModal()
+            } else {
+              void checkForAppUpdates(true)
+            }
+          }}
+          disabled={checkingUpdates}
           style={[styles.settingRow, styles.rowDivider, { borderTopColor: palette.border }]}
         >
           <View style={{ flex: 1 }}>
-            <Text style={[styles.settingTitle, { color: palette.text }]}>Check for App Updates</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={[styles.settingTitle, { color: palette.text }]}>
+                {checkingUpdates
+                  ? 'Checking for Updates…'
+                  : appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease
+                    ? `Update Available (v${appUpdateInfo.latestRelease.version})`
+                    : 'Check for App Updates'}
+              </Text>
+              {appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease ? (
+                <Badge label={`v${appUpdateInfo.latestRelease.version}`} tone="accent" />
+              ) : null}
+            </View>
             <Text style={[styles.settingSub, { color: palette.textMuted }]} numberOfLines={1}>
-              Verify if a newer Android APK release is available
+              {appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease
+                ? `Current: v${appUpdateInfo.installedVersion} · Tap to download update`
+                : lastUpdateCheckAt
+                  ? `Installed v${appUpdateInfo?.installedVersion ?? MOBILE_APP_VERSION} · Last checked ${new Date(lastUpdateCheckAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : `Installed v${appUpdateInfo?.installedVersion ?? MOBILE_APP_VERSION} · Verify if a newer Android APK is available`}
             </Text>
           </View>
           <Ionicons name="cloud-download-outline" size={18} color={palette.accent} />

@@ -8,7 +8,7 @@ import {
   Flame, Wallet, BarChart3, Bell, User, LogOut,
   FolderOpen, CreditCard,
   PiggyBank, Users, Calendar, TrendingUp, Activity,
-  BarChart2, BookOpen, Mail, ShieldCheck, GraduationCap, Sparkles,
+  BarChart2, BookOpen, Mail, ShieldCheck, GraduationCap, Sparkles, Monitor,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
@@ -100,6 +100,7 @@ const navGroups = [
 ]
 
 const bottomItems = [
+  { href: '/app/settings/desktop', icon: Monitor, label: 'Desktop & Updates' },
   { href: '/app/settings/desktop-intelligence', icon: Activity, label: 'Desktop Intelligence' },
   { href: '/app/notifications', icon: Bell, label: 'Notifications' },
   { href: '/app/profile',       icon: User, label: 'Profile'       },
@@ -116,6 +117,14 @@ export function Sidebar() {
   const [userInitials, setUserInitials] = useState<string>('?')
   const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState<boolean>(false)
+  const [isDesktopShell, setIsDesktopShell] = useState<boolean>(false)
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      const ua = navigator.userAgent || ''
+      setIsDesktopShell(ua.includes('Electron') || ua.includes('LifeFlowDesktop'))
+    }
+  }, [])
 
   useEffect(() => {
     void fetchAuthMeOnce().then(({ data: d }) => {
@@ -142,6 +151,9 @@ export function Sidebar() {
   }, [])
 
   const isHrefEnabled = (href: string) => {
+    if (href === '/app/settings/desktop' && !isDesktopShell) {
+      return false
+    }
     if (href === '/app/settings/desktop-intelligence' && !desktopIntelligenceEnabled) {
       return false
     }

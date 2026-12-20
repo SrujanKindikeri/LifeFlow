@@ -110,6 +110,10 @@ interface AuthSyncContextValue {
   completeAdminLogin: (adminToken: string, admin: MobileAdminUser) => Promise<void>
   refreshProfile: () => Promise<MobileUser | null>
   syncNow: () => Promise<SyncState | null>
+  appUpdateInfo: MobileAppUpdateCheckResponse | null
+  checkingUpdates: boolean
+  lastUpdateCheckAt: string | null
+  openAppUpdateModal: () => void
   checkForAppUpdates: (manual?: boolean) => Promise<void>
   signOut: (reasonMessage?: string) => Promise<void>
   updateUserLocal: (user: MobileUser) => void
@@ -195,6 +199,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [notifOnboardingBusy, setNotifOnboardingBusy] = useState(false)
   const [appUpdateInfo, setAppUpdateInfo] = useState<MobileAppUpdateCheckResponse | null>(null)
   const [appUpdateModalVisible, setAppUpdateModalVisible] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<string | null>(null)
   const [mobileDeviceId, setMobileDeviceId] = useState<string | null>(null)
   const lastUpdateCheckAtRef = useRef<number>(0)
   const lastNotifiedUpdateVersionRef = useRef<string | null>(null)
@@ -259,9 +265,16 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const checkForAppUpdates = useCallback(
     async (manual = true) => {
       if (status !== 'authenticated') return
+      if (!syncState.isOnline) {
+        if (manual) {
+          showToast('You are offline. Connect to check for updates.', 'warning')
+        }
+        return
+      }
       const now = Date.now()
       if (!manual && now - lastUpdateCheckAtRef.current < 30 * 60 * 1000) return
       lastUpdateCheckAtRef.current = now
+      setCheckingUpdates(true)
       try {
         const devId = await secureStorage.getOrCreateMobileDeviceId()
         setMobileDeviceId(devId)
@@ -281,8 +294,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           manual,
         })
         setAppUpdateInfo(res)
+        setLastUpdateCheckAt(res.lastCheckedAt || new Date().toISOString())
         if (res.updateAvailable && res.latestRelease) {
-          if (res.shouldShowPopup) {
+          if (manual || res.shouldShowPopup) {
             setAppUpdateModalVisible(true)
           }
           if (lastNotifiedUpdateVersionRef.current !== res.latestRelease.version) {
@@ -304,9 +318,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         if (manual) {
           showToast('Unable to check for updates right now', 'warning')
         }
+      } finally {
+        setCheckingUpdates(false)
       }
     },
-    [status, showToast],
+    [status, syncState.isOnline, showToast],
   )
 
   useEffect(() => {
@@ -783,6 +799,10 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       completeAdminLogin,
       refreshProfile,
       syncNow,
+      appUpdateInfo,
+      checkingUpdates,
+      lastUpdateCheckAt,
+      openAppUpdateModal: () => setAppUpdateModalVisible(true),
       checkForAppUpdates,
       signOut,
       updateUserLocal: (nextUser: MobileUser) => {
@@ -808,6 +828,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       completeAdminLogin,
       refreshProfile,
       syncNow,
+      appUpdateInfo,
+      checkingUpdates,
+      lastUpdateCheckAt,
       checkForAppUpdates,
       signOut,
       persistUserSummary,

@@ -12,7 +12,7 @@ import type { DashboardPayload, TaskRecord } from '../../src/types'
 export default function DashboardScreen() {
   const router = useAppRouter()
   const { palette } = useAppTheme()
-  const { user, userId, db, syncState, syncNow, setAssistantOpen } = useAuthSync()
+  const { user, userId, db, syncState, syncNow, setAssistantOpen, appUpdateInfo, openAppUpdateModal } = useAuthSync()
 
   const [refreshing, setRefreshing] = useState(false)
   const [overview, setOverview] = useState<DashboardPayload | null>(null)
@@ -162,6 +162,46 @@ export default function DashboardScreen() {
       </View>
 
       <SyncBanner syncState={syncState} onSyncPress={() => void handleRefresh()} />
+
+      {appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease ? (
+        <TouchableOpacity
+          activeOpacity={0.88}
+          onPress={openAppUpdateModal}
+          style={{
+            marginBottom: 12,
+            borderRadius: 14,
+            padding: 12,
+            borderWidth: 1,
+            borderColor: palette.accentSoft,
+            backgroundColor: palette.surface,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              backgroundColor: palette.accentSoft,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons name="cloud-download-outline" size={18} color={palette.accent} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: palette.text, fontSize: 13.5, fontWeight: '700' }}>
+              LifeFlow v{appUpdateInfo.latestRelease.version} Available
+            </Text>
+            <Text style={{ color: palette.textMuted, fontSize: 11.5 }} numberOfLines={1}>
+              Installed v{appUpdateInfo.installedVersion} · Tap to download &amp; install update
+            </Text>
+          </View>
+          <Badge label="Update" tone="accent" />
+        </TouchableOpacity>
+      ) : null}
 
       {/* Balance Hero */}
       <GlassCard style={[styles.heroCard, { borderColor: palette.accentSoft }]}>

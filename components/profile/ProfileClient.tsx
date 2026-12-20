@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import { User, Mail, Lock, LogOut, Trash2, Save, Eye, EyeOff, Shield, Bell, Copy, Check, Fingerprint, ChevronDown, CheckCircle2, Loader2, History, Camera, Wifi, WifiOff, RefreshCw, AlertTriangle, Clock, CloudOff, Database, SlidersHorizontal, Sparkles, Monitor, Palette } from 'lucide-react'
 import { SupportCenterSection } from '@/components/support/SupportCenterSection'
@@ -1090,13 +1091,37 @@ export function ProfileClient({
               </ProfileSection>
             </div>
 
-            <div className="lg:col-span-6">
+            <div className="lg:col-span-6 space-y-5">
               {!loading && user && (
                 <AppearanceSection
                   initialPrefs={user.appearancePreferences ?? DEFAULT_APPEARANCE}
                   timezone={user.timezone ?? 'Asia/Kolkata'}
                 />
               )}
+              {typeof navigator !== 'undefined' &&
+                (navigator.userAgent.includes('Electron') || navigator.userAgent.includes('LifeFlowDesktop')) && (
+                  <ProfileSection title="Desktop App & Updates" icon={<RefreshCw size={14} />}>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        Check for the latest LifeFlow Desktop release or manage local desktop services.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <GlassButton
+                          variant="primary"
+                          onClick={() => window.dispatchEvent(new CustomEvent('lifeflow:check-app-updates'))}
+                        >
+                          <RefreshCw size={13} /> Check for Updates
+                        </GlassButton>
+                        <Link
+                          href="/app/settings/desktop"
+                          className="text-xs font-semibold text-[#007AFF] hover:underline px-2 py-1"
+                        >
+                          Desktop Settings →
+                        </Link>
+                      </div>
+                    </div>
+                  </ProfileSection>
+                )}
             </div>
           </motion.div>
         )}
