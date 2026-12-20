@@ -1768,7 +1768,16 @@ export const appUpdatesApi = {
   action(input: {
     platform: 'android' | 'windows'
     deviceId: string
-    action: 'dismiss' | 'download_started' | 'download_succeeded' | 'download_failed'
+    action:
+      | 'dismiss'
+      | 'notification_delivered'
+      | 'notification_opened'
+      | 'download_started'
+      | 'download_succeeded'
+      | 'download_failed'
+      | 'install_started'
+      | 'install_succeeded'
+      | 'install_failed'
     version: string
     error?: string
   }) {

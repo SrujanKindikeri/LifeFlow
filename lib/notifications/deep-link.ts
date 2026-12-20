@@ -24,6 +24,8 @@ export type NotificationModule =
   | 'security'
   | 'profile'
   | 'notifications'
+  | 'app_update'
+  | 'updates'
 
 export interface NotificationTarget {
   module: NotificationModule
@@ -169,6 +171,9 @@ export function resolveNotificationWebPath(
         return '/app/profile'
       case 'notifications':
         return '/app/notifications'
+      case 'app_update':
+      case 'updates':
+        return '/app/updates'
     }
   }
 

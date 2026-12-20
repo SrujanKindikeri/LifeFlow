@@ -229,17 +229,17 @@ async function ensureInAppReleaseNotification(params: {
   userId: string
   lifeFlowId: string
   release: IAppRelease
+  campaignId?: string
 }): Promise<boolean> {
-  const { userId, lifeFlowId, release } = params
-  const key = `app-update:${release.platform}:${release.version}:${userId}`
+  const { userId, lifeFlowId, release, campaignId } = params
+  const key = campaignId
+    ? `app-update:${release.platform}:${release.version}:${campaignId}:${userId}`
+    : `app-update:${release.platform}:${release.version}:${userId}`
   const existing = await Notification.findOne({ idempotencyKey: key }).select('_id').lean()
   if (existing) return false
 
   const platformLabel = release.platform === 'windows' ? 'Windows Desktop' : 'Android'
-  const deepLink =
-    release.platform === 'windows'
-      ? '/app/settings/desktop?action=app_update'
-      : '/app/notifications?action=app_update'
+  const deepLink = `/app/updates?platform=${release.platform}&version=${encodeURIComponent(release.version)}${campaignId ? `&campaignId=${encodeURIComponent(campaignId)}` : ''}`
   try {
     await Notification.create({
       userId: new mongoose.Types.ObjectId(userId),
@@ -259,6 +259,7 @@ async function ensureInAppReleaseNotification(params: {
         platform: release.platform,
         version: release.version,
         mandatory: release.mandatory,
+        ...(campaignId ? { campaignId } : {}),
       },
     })
     return true
@@ -304,6 +305,7 @@ export async function checkDeviceUpdate(params: {
         installedVersion: cleanVersion,
         buildNumber: Math.max(1, Math.floor(params.buildNumber)),
         lastCheckedAt: now,
+        lastSeenAt: now,
         lastUpdatedFromVersion: updatedFrom,
         lastUpdatedAt: updatedAt,
       },
@@ -324,6 +326,27 @@ export async function checkDeviceUpdate(params: {
       if (sv !== 0) return sv
       return (b.buildNumber ?? 0) - (a.buildNumber ?? 0)
     })[0] ?? null
+
+  if (latest) {
+    const isInstalledLatest = compareSemver(cleanVersion, latest.version) >= 0
+    await AppDeviceInstallation.updateOne(
+      { _id: inst._id },
+      {
+        $set: {
+          latestAvailableVersion: latest.version,
+          ...(isInstalledLatest && inst.targetVersion && compareSemver(cleanVersion, inst.targetVersion) >= 0
+            ? {
+                requestStatus: 'installed',
+                installStatus: 'installed',
+                nextReminderDueAt: null,
+                reminderFailureCount: 0,
+                reminderDeadLettered: false,
+              }
+            : {}),
+        },
+      },
+    )
+  }
 
   if (!latest) {
     return {
@@ -393,9 +416,14 @@ export async function checkDeviceUpdate(params: {
 
 export type DeviceUpdateAction =
   | 'dismiss'
+  | 'notification_delivered'
+  | 'notification_opened'
   | 'download_started'
   | 'download_succeeded'
   | 'download_failed'
+  | 'install_started'
+  | 'install_succeeded'
+  | 'install_failed'
 
 export async function recordDeviceUpdateAction(params: {
   userId: string
@@ -404,62 +432,129 @@ export async function recordDeviceUpdateAction(params: {
   action: DeviceUpdateAction
   version: string
   error?: string
+  installedVersion?: string
 }): Promise<{ ok: boolean }> {
   const uid = new mongoose.Types.ObjectId(params.userId)
   const now = new Date()
   const cleanVersion = params.version.trim().replace(/^v/i, '')
+  const filter = { userId: uid, platform: params.platform, deviceId: params.deviceId }
 
   if (params.action === 'dismiss') {
-    await AppDeviceInstallation.updateOne(
-      { userId: uid, platform: params.platform, deviceId: params.deviceId },
-      { $set: { dismissedVersion: cleanVersion, dismissedAt: now } },
-    )
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: { dismissedVersion: cleanVersion, dismissedAt: now, lastSeenAt: now },
+    })
+    return { ok: true }
+  }
+
+  if (params.action === 'notification_delivered') {
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        notificationDeliveryStatus: 'sent',
+        notificationDeliveredAt: now,
+        lastNotifiedVersion: cleanVersion,
+        lastSeenAt: now,
+      },
+    })
+    return { ok: true }
+  }
+
+  if (params.action === 'notification_opened') {
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        notificationOpenedAt: now,
+        requestStatus: 'opened',
+        lastSeenAt: now,
+      },
+    })
     return { ok: true }
   }
 
   if (params.action === 'download_started') {
-    await AppDeviceInstallation.updateOne(
-      { userId: uid, platform: params.platform, deviceId: params.deviceId },
-      {
-        $set: {
-          lastDownloadedVersion: cleanVersion,
-          lastDownloadedAt: now,
-          lastDownloadStatus: 'started',
-          lastDownloadError: null,
-        },
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        lastDownloadedVersion: cleanVersion,
+        lastDownloadedAt: now,
+        lastDownloadStatus: 'started',
+        lastDownloadError: null,
+        requestStatus: 'downloading',
+        lastSeenAt: now,
       },
-    )
+    })
     return { ok: true }
   }
 
   if (params.action === 'download_succeeded') {
-    await AppDeviceInstallation.updateOne(
-      { userId: uid, platform: params.platform, deviceId: params.deviceId },
-      {
-        $set: {
-          lastDownloadedVersion: cleanVersion,
-          lastDownloadedAt: now,
-          lastDownloadStatus: 'succeeded',
-          lastDownloadError: null,
-        },
-        $inc: { downloadSuccessCount: 1 },
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        lastDownloadedVersion: cleanVersion,
+        lastDownloadedAt: now,
+        lastDownloadStatus: 'succeeded',
+        lastDownloadError: null,
+        requestStatus: 'downloaded',
+        installStatus: 'pending_user_approval',
+        lastSeenAt: now,
       },
-    )
+      $inc: { downloadSuccessCount: 1 },
+    })
     return { ok: true }
   }
 
-  await AppDeviceInstallation.updateOne(
-    { userId: uid, platform: params.platform, deviceId: params.deviceId },
-    {
+  if (params.action === 'download_failed') {
+    await AppDeviceInstallation.updateOne(filter, {
       $set: {
         lastDownloadStatus: 'failed',
         lastDownloadFailedVersion: cleanVersion,
         lastDownloadFailedAt: now,
         lastDownloadError: params.error ? params.error.slice(0, 300) : 'Download failed.',
+        requestStatus: 'failed',
+        lastSeenAt: now,
       },
       $inc: { downloadFailureCount: 1 },
+    })
+    return { ok: true }
+  }
+
+  if (params.action === 'install_started') {
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        installStatus: 'installing',
+        requestStatus: 'installing',
+        lastSeenAt: now,
+      },
+    })
+    return { ok: true }
+  }
+
+  if (params.action === 'install_failed') {
+    await AppDeviceInstallation.updateOne(filter, {
+      $set: {
+        installStatus: 'failed',
+        requestStatus: 'failed',
+        lastInstallFailureReason: params.error ? params.error.slice(0, 300) : 'Installation failed.',
+        lastInstallFailedAt: now,
+        lastSeenAt: now,
+      },
+    })
+    return { ok: true }
+  }
+
+  // install_succeeded: only mark installed if verified installedVersion >= target version
+  const verifiedInstalled = params.installedVersion?.trim().replace(/^v/i, '')
+  if (!verifiedInstalled || compareSemver(verifiedInstalled, cleanVersion) < 0) {
+    return { ok: false }
+  }
+  await AppDeviceInstallation.updateOne(filter, {
+    $set: {
+      installedVersion: verifiedInstalled,
+      installStatus: 'installed',
+      requestStatus: 'installed',
+      lastUpdatedAt: now,
+      lastSeenAt: now,
+      nextReminderDueAt: null,
+      reminderFailureCount: 0,
+      reminderDeadLettered: false,
     },
-  )
+  })
   return { ok: true }
 }
 

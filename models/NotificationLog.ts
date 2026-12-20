@@ -143,6 +143,7 @@ export type ScheduledNotificationType =
   | 'ACADEMIC_VERIFICATION_APPROVED'
   | 'ACADEMIC_VERIFICATION_REJECTED'
   | 'ACADEMIC_VERIFICATION_CHANGES_REQUESTED'
+  | 'APP_UPDATE_REMINDER'
 
 export type NotificationDeliveryStatus =
   | 'pending'
@@ -320,6 +321,7 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'ACADEMIC_VERIFICATION_APPROVED',
         'ACADEMIC_VERIFICATION_REJECTED',
         'ACADEMIC_VERIFICATION_CHANGES_REQUESTED',
+        'APP_UPDATE_REMINDER',
       ],
       required: true,
     },

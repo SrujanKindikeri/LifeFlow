@@ -161,8 +161,8 @@ describe('LifeFlow — Profile Loading & Update Notification Click Flow', () => 
 
     const winNotif = createdNotifs.find((n) => n.metadata?.platform === 'windows')!
     const andNotif = createdNotifs.find((n) => n.metadata?.platform === 'android')!
-    expect(winNotif.deepLink).toContain('action=app_update')
-    expect(andNotif.deepLink).toContain('action=app_update')
+    expect(winNotif.deepLink).toContain('/app/updates')
+    expect(andNotif.deepLink).toContain('/app/updates')
     expect(isUpdateNotificationItem(winNotif as never)).toBe(true)
     expect(isUpdateNotificationItem(andNotif as never)).toBe(true)
 

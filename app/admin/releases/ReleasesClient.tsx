@@ -99,6 +99,67 @@ interface DashboardResponse {
   stats: ReleaseStats
 }
 
+interface CampaignMetricsSummary {
+  totalEligible: number
+  requestsSent: number
+  notificationsDelivered: number
+  notificationsOpened: number
+  downloadsStarted: number
+  downloadsCompleted: number
+  installationsCompleted: number
+  installationFailures: number
+  pendingDevices: number
+  outdatedDevices: number
+  completionPct: number
+}
+
+interface CampaignRow {
+  _id: string
+  platform: 'windows' | 'android'
+  targetVersion: string
+  buildNumber: number
+  title: string
+  priority: 'normal' | 'high' | 'urgent'
+  mandatory: boolean
+  targetScope: 'all' | 'selected'
+  targetUserCount: number
+  status: 'active' | 'paused' | 'disabled' | 'completed'
+  reminderIntervalMinutes: number
+  createdByName: string
+  startedAt: string
+}
+
+interface CampaignDeviceRow {
+  _id: string
+  deviceId: string
+  platform: 'windows' | 'android'
+  userId: string
+  userName: string
+  userEmail: string
+  lifeFlowId: string
+  installedVersion: string
+  targetVersion: string | null
+  requestStatus: string
+  downloadStatus: string
+  installStatus: string
+  notificationDeliveryStatus: string
+  notificationOpenedAt: string | null
+  lastReminderSentAt: string | null
+  reminderCount: number
+  lastSeenAt: string
+  failureReason: string | null
+}
+
+interface CampaignsDashboardResponse {
+  campaigns: CampaignRow[]
+  metrics: {
+    overall: CampaignMetricsSummary
+    windows: CampaignMetricsSummary
+    android: CampaignMetricsSummary
+  }
+  devices: CampaignDeviceRow[]
+}
+
 function statusBadgeClass(status: ReleaseRow['status']) {
   if (status === 'published') return 'bg-emerald-50 text-emerald-700 border border-emerald-200'
   if (status === 'draft') return 'bg-slate-100 text-slate-700 border border-slate-200'
@@ -123,6 +184,13 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
   const [platforms, setPlatforms] = useState<DashboardResponse['platforms']>()
   const [adoptionTable, setAdoptionTable] = useState<AdoptionRow[]>([])
   const [stats, setStats] = useState<ReleaseStats | null>(null)
+  const [platformTab, setPlatformTab] = useState<'all' | 'windows' | 'android'>('all')
+  const [campaignsData, setCampaignsData] = useState<CampaignsDashboardResponse | null>(null)
+  const [campaignReleaseId, setCampaignReleaseId] = useState('')
+  const [campaignScope, setCampaignScope] = useState<'all' | 'selected'>('all')
+  const [campaignUserIds, setCampaignUserIds] = useState('')
+  const [campaignPriority, setCampaignPriority] = useState<'normal' | 'high' | 'urgent'>('high')
+  const [creatingCampaign, setCreatingCampaign] = useState(false)
 
   // Create / Draft form state
   const [target, setTarget] = useState<'windows' | 'android' | 'both'>('both')
@@ -166,13 +234,19 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
   const loadDashboard = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetch('/api/admin/releases', { cache: 'no-store' })
+      const [res, campRes] = await Promise.all([
+        fetch('/api/admin/releases', { cache: 'no-store' }),
+        fetch('/api/admin/releases/campaigns', { cache: 'no-store' }).catch(() => null),
+      ])
       if (!res.ok) {
         toastError('Failed to load release dashboard.')
         return
       }
       const data = (await res.json()) as DashboardResponse
       applyDashboardData(data)
+      if (campRes?.ok) {
+        setCampaignsData((await campRes.json()) as CampaignsDashboardResponse)
+      }
     } catch {
       toastError('Network error loading release dashboard.')
     } finally {
@@ -363,6 +437,64 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
       toastError('Network error updating release.')
     } finally {
       setSavingEdit(false)
+    }
+  }
+
+  const handleCreateCampaign = async () => {
+    if (!campaignReleaseId || creatingCampaign) return
+    setCreatingCampaign(true)
+    try {
+      const targetUserIds = campaignScope === 'selected'
+        ? campaignUserIds.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+        : []
+      const res = await fetch('/api/admin/releases/campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          releaseId: campaignReleaseId,
+          targetScope: campaignScope,
+          targetUserIds,
+          priority: campaignPriority,
+          reminderIntervalMinutes: 120,
+        }),
+      })
+      const json = (await res.json().catch(() => ({}))) as CampaignsDashboardResponse & {
+        error?: string
+        eligibleDevices?: number
+        notificationsSent?: number
+      }
+      if (!res.ok) {
+        toastError(json.error || 'Failed to launch update campaign.')
+        return
+      }
+      setCampaignsData(json)
+      success(`Campaign started (${json.eligibleDevices ?? 0} eligible, ${json.notificationsSent ?? 0} notified).`)
+    } catch {
+      toastError('Network error creating campaign.')
+    } finally {
+      setCreatingCampaign(false)
+    }
+  }
+
+  const handleCampaignAction = async (
+    action: 'pause' | 'resume' | 'disable' | 'retry_notifications',
+    campaignId?: string,
+  ) => {
+    try {
+      const res = await fetch('/api/admin/releases/campaigns', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, campaignId }),
+      })
+      const json = (await res.json().catch(() => ({}))) as CampaignsDashboardResponse & { error?: string }
+      if (!res.ok) {
+        toastError(json.error || 'Campaign action failed.')
+        return
+      }
+      setCampaignsData(json)
+      success(action === 'retry_notifications' ? 'Eligible reminders processed.' : `Campaign ${action}d.`)
+    } catch {
+      toastError('Network error updating campaign.')
     }
   }
 
@@ -674,9 +806,203 @@ export function ReleasesClient({ adminRole }: { adminRole: AdminRole }) {
         </div>
       )}
 
+      {/* Platform Filter Tabs */}
+      <div className="inline-flex p-1 rounded-xl bg-white border border-slate-200/80 gap-1">
+        {(['all', 'windows', 'android'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setPlatformTab(tab)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize ${
+              platformTab === tab ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {tab === 'all' ? 'All Platforms' : tab === 'windows' ? 'Windows Desktop' : 'Android APK'}
+          </button>
+        ))}
+      </div>
+
       {/* Separate Platform Sections */}
-      {renderPlatformSection('windows', platforms?.windows)}
-      {renderPlatformSection('android', platforms?.android)}
+      {platformTab !== 'android' && renderPlatformSection('windows', platforms?.windows)}
+      {platformTab !== 'windows' && renderPlatformSection('android', platforms?.android)}
+
+      {/* Update Campaigns & 2-Hour Reminder Tracking */}
+      <section className="rounded-2xl bg-white border border-slate-200/80 p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Update Campaigns &amp; 2-Hour Reminder Delivery
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Track delivered, opened, downloaded, installed, and pending devices across Windows and Android.
+            </p>
+          </div>
+          {canPublish && (
+            <button
+              type="button"
+              onClick={() => void handleCampaignAction('retry_notifications')}
+              className="px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 hover:bg-slate-50 self-start sm:self-auto"
+            >
+              Run Eligible 2h Reminders Now
+            </button>
+          )}
+        </div>
+
+        {campaignsData && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              {(() => {
+                const m =
+                  platformTab === 'windows'
+                    ? campaignsData.metrics.windows
+                    : platformTab === 'android'
+                      ? campaignsData.metrics.android
+                      : campaignsData.metrics.overall
+                return (
+                  <>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Eligible / Outdated</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {m.totalEligible} / <span className="text-amber-600">{m.outdatedDevices}</span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Delivered / Opened</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {m.notificationsDelivered} / {m.notificationsOpened}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Downloads (Start/Done)</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {m.downloadsStarted} / {m.downloadsCompleted}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Installs Completed</div>
+                      <div className="text-base font-bold text-emerald-600">{m.installationsCompleted}</div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Pending / Failures</div>
+                      <div className="text-base font-bold text-slate-900">
+                        {m.pendingDevices} / <span className="text-rose-600">{m.installationFailures}</span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200/80 p-3">
+                      <div className="text-[10px] text-slate-500">Completion %</div>
+                      <div className="text-base font-bold text-blue-600">{m.completionPct}%</div>
+                    </div>
+                  </>
+                )
+              })()}
+            </div>
+
+            {canPublish && (
+              <div className="rounded-xl border border-slate-200/80 p-3 space-y-2.5 bg-slate-50/50">
+                <div className="text-xs font-semibold text-slate-800">Send Update Request Campaign</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <select
+                    value={campaignReleaseId}
+                    onChange={(e) => setCampaignReleaseId(e.target.value)}
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="">Select published release…</option>
+                    {releases
+                      .filter((r) => r.status === 'published')
+                      .map((r) => (
+                        <option key={r._id} value={r._id}>
+                          {r.platform} v{r.version}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    value={campaignScope}
+                    onChange={(e) => setCampaignScope(e.target.value as 'all' | 'selected')}
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="all">All Registered Users</option>
+                    <option value="selected">Selected User IDs</option>
+                  </select>
+                  <select
+                    value={campaignPriority}
+                    onChange={(e) => setCampaignPriority(e.target.value as 'normal' | 'high' | 'urgent')}
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="normal">Normal Priority</option>
+                    <option value="high">High Priority</option>
+                    <option value="urgent">Urgent / Mandatory</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!campaignReleaseId || creatingCampaign}
+                    onClick={() => void handleCreateCampaign()}
+                    className="rounded-xl px-3 py-2 text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {creatingCampaign ? 'Sending…' : 'Send Update Campaign'}
+                  </button>
+                </div>
+                {campaignScope === 'selected' && (
+                  <input
+                    value={campaignUserIds}
+                    onChange={(e) => setCampaignUserIds(e.target.value)}
+                    placeholder="Comma-separated User ObjectIds..."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono bg-white"
+                  />
+                )}
+              </div>
+            )}
+
+            {campaignsData.campaigns.length > 0 && (
+              <div className="space-y-2">
+                {campaignsData.campaigns
+                  .filter((c) => platformTab === 'all' || c.platform === platformTab)
+                  .slice(0, 6)
+                  .map((c) => (
+                    <div
+                      key={c._id}
+                      className="rounded-xl border border-slate-200/80 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold capitalize">{c.platform}</span>{' '}
+                        <span className="font-mono font-bold">v{c.targetVersion}</span> ·{' '}
+                        <span className="capitalize">{c.status}</span> ({c.targetScope}) · every{' '}
+                        {c.reminderIntervalMinutes}m
+                      </div>
+                      {canPublish && c.status !== 'completed' && c.status !== 'disabled' && (
+                        <div className="flex gap-1.5">
+                          {c.status === 'active' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCampaignAction('pause', c._id)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50"
+                            >
+                              Pause
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handleCampaignAction('resume', c._id)}
+                              className="px-2.5 py-1 rounded-lg border border-blue-200 text-blue-700 hover:bg-blue-50"
+                            >
+                              Resume
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleCampaignAction('disable', c._id)}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50"
+                          >
+                            Disable
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
       {/* Installed Version Distribution Table */}
       <div className="rounded-2xl bg-white border border-slate-200/80 p-4">

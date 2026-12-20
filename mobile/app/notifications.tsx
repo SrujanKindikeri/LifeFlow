@@ -3,7 +3,8 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../src/navigation/navigationRef'
-import { notificationsApi } from '../src/api/domain'
+import { appUpdatesApi, notificationsApi } from '../src/api/domain'
+import { secureStorage } from '../src/security/secureStorage'
 import { resolveAndroidNotificationRoute } from '../src/notifications/push'
 import { Badge, Button, EmptyState, GlassCard, Screen, SegmentedControl } from '../src/components/ui'
 import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
@@ -107,6 +108,23 @@ export default function NotificationsScreen() {
       n.metadata?.action === 'app_update' ||
       Boolean(n.deepLink?.includes('action=app_update'))
     if (isUpdate) {
+      const targetVer =
+        typeof n.metadata?.version === 'string'
+          ? n.metadata.version
+          : appUpdateInfo?.latestRelease?.version || ''
+      if (targetVer) {
+        void secureStorage
+          .getOrCreateMobileDeviceId()
+          .then((devId) =>
+            appUpdatesApi.action({
+              platform: 'android',
+              deviceId: devId,
+              action: 'notification_opened',
+              version: targetVer,
+            }),
+          )
+          .catch(() => undefined)
+      }
       if (appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease) {
         openAppUpdateModal()
       } else {

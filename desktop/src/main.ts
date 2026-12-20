@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import {
   app,
   BrowserWindow,
+  ipcMain,
   Menu,
   Notification,
   dialog,
@@ -37,6 +38,7 @@ import { DesktopLocalBridge } from './localBridge'
 import {
   configureWindowsFirewallForPort,
   DesktopControlServer,
+  detectLanIpv4Addresses,
 } from './lanManager'
 import {
   loadDesktopRuntimeSettings,
@@ -183,6 +185,7 @@ let localBridge: DesktopLocalBridge | null = null
 let connectionManager: DesktopConnectionManager | null = null
 let standaloneServer: StandaloneServerHandle | null = null
 let controlServer: DesktopControlServer | null = null
+let activeLanToggleHandler: ((enabled: boolean) => Promise<void>) | null = null
 let runtimeSettings: DesktopRuntimeSettings = {
   port: 43921,
   lanModeEnabled: false,
@@ -422,7 +425,18 @@ function createApplicationMenu(config: ResolvedDesktopConfig): Menu {
 }
 
 function emitUpdateState(): void {
-  // Renderer polls /api/desktop/updates via authenticated loopback bridge/controlServer
+  const payload = {
+    ...updateState,
+    isPackaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('lifeflow:desktop:update-state', payload)
+    } catch {
+      // ignore closed webContents
+    }
+  }
 }
 
 async function safeQuitAndInstall(): Promise<{ ok: boolean; error?: string }> {
@@ -488,7 +502,7 @@ function initAutoUpdater(): void {
         body: 'Downloading update in the background. Click to view progress.',
       })
       n.on('click', () => {
-        focusAndNavigateNotification('/app/settings/desktop')
+        focusAndNavigateNotification('/app/updates')
       })
       n.show()
     }
@@ -547,7 +561,7 @@ function initAutoUpdater(): void {
         body: 'Click to open LifeFlow and restart to apply the update.',
       })
       n.on('click', () => {
-        focusAndNavigateNotification('/app/settings/desktop')
+        focusAndNavigateNotification('/app/updates')
       })
       n.show()
     }
@@ -1174,6 +1188,19 @@ async function initOfflineDesktopServices(config: ResolvedDesktopConfig): Promis
     return handle
   }
 
+  activeLanToggleHandler = async (enabled: boolean) => {
+    runtimeSettings = saveDesktopRuntimeSettings(userDataDir, { lanModeEnabled: enabled })
+    if (standaloneDir && process.env.LIFEFLOW_REMOTE_DEV_MODE !== '1') {
+      if (standaloneServer) {
+        await standaloneServer.stop()
+        standaloneServer = null
+      }
+      standaloneServer = await startLocalBackend(enabled)
+      activeUiUrl = standaloneServer.uiUrl
+      activeUiOrigin = standaloneServer.uiOrigin
+    }
+  }
+
   controlServer = new DesktopControlServer({
     getState: () => ({
       lanModeEnabled: runtimeSettings.lanModeEnabled,
@@ -1569,7 +1596,128 @@ if (!gotSingleInstanceLock) {
     }
   })
 
+  function registerDesktopIpcHandlers(): void {
+    const buildLanSnapshot = () => {
+      const port = standaloneServer?.port ?? runtimeSettings.port
+      const ips = detectLanIpv4Addresses()
+      const primaryLanIp = ips[0] ?? null
+      const lanUrl = runtimeSettings.lanModeEnabled && primaryLanIp ? `http://${primaryLanIp}:${port}` : null
+      const allLanUrls = runtimeSettings.lanModeEnabled ? ips.map((ip) => `http://${ip}:${port}`) : []
+      return {
+        desktopManaged: true,
+        lanModeEnabled: runtimeSettings.lanModeEnabled,
+        port,
+        primaryLanIp,
+        lanUrl,
+        allLanUrls,
+        firewallConfigured: runtimeSettings.firewallConfigured,
+        backendRunning: Boolean(standaloneServer),
+      }
+    }
+
+    ipcMain.handle('lifeflow:desktop:app-info', () => ({
+      isDesktop: true,
+      version: app.getVersion(),
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+    }))
+
+    ipcMain.handle('lifeflow:desktop:updates-get', () => ({
+      desktopManaged: true,
+      ...updateState,
+      isPackaged: app.isPackaged,
+      currentVersion: app.getVersion(),
+    }))
+
+    ipcMain.handle('lifeflow:desktop:updates-check', async () => {
+      const next = await checkForUpdates(false)
+      return { desktopManaged: true, ...next }
+    })
+
+    ipcMain.handle('lifeflow:desktop:updates-download', async () => {
+      if (!app.isPackaged) {
+        return {
+          desktopManaged: true,
+          ...updateState,
+          currentVersion: app.getVersion(),
+          error: 'Downloads only run in packaged builds.',
+        }
+      }
+      initAutoUpdater()
+      try {
+        await autoUpdater.downloadUpdate()
+        return { desktopManaged: true, ...updateState, currentVersion: app.getVersion() }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        updateState = { ...updateState, status: 'error', error: msg }
+        emitUpdateState()
+        return { desktopManaged: true, ...updateState, currentVersion: app.getVersion() }
+      }
+    })
+
+    ipcMain.handle('lifeflow:desktop:updates-install', async () => {
+      return await safeQuitAndInstall()
+    })
+
+    ipcMain.handle('lifeflow:desktop:lan-status', () => buildLanSnapshot())
+
+    ipcMain.handle('lifeflow:desktop:lan-toggle', async (_event, enabled: boolean) => {
+      const nextEnabled = Boolean(enabled)
+      if (activeLanToggleHandler) {
+        await activeLanToggleHandler(nextEnabled)
+      } else {
+        runtimeSettings = saveDesktopRuntimeSettings(app.getPath('userData'), {
+          lanModeEnabled: nextEnabled,
+        })
+      }
+      return buildLanSnapshot()
+    })
+
+    ipcMain.handle('lifeflow:desktop:lan-firewall', async () => {
+      const port = standaloneServer?.port ?? runtimeSettings.port
+      const res = await configureWindowsFirewallForPort(port)
+      if (res.ok) {
+        runtimeSettings = saveDesktopRuntimeSettings(app.getPath('userData'), {
+          firewallConfigured: true,
+        })
+      }
+      return { ...res, ...buildLanSnapshot() }
+    })
+
+    ipcMain.handle('lifeflow:desktop:lan-test', async () => {
+      const snap = buildLanSnapshot()
+      if (!snap.backendRunning) {
+        return {
+          ok: false,
+          error: 'Local desktop backend is not running in remote-connected mode. Enable local-first backend or run Desktop on localhost.',
+          ...snap,
+        }
+      }
+      const targetUrl = snap.lanUrl || `http://127.0.0.1:${snap.port}`
+      const t0 = Date.now()
+      try {
+        const res = await fetch(`${targetUrl}/api/health`, { signal: AbortSignal.timeout(2_500) })
+        return {
+          ok: res.ok,
+          reachableUrl: targetUrl,
+          latencyMs: Date.now() - t0,
+          error: res.ok ? null : `HTTP ${res.status}`,
+          ...snap,
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          reachableUrl: targetUrl,
+          latencyMs: Date.now() - t0,
+          error: err instanceof Error ? err.message : 'Connection failed',
+          ...snap,
+        }
+      }
+    })
+  }
+
   app.whenReady().then(async () => {
+    registerDesktopIpcHandlers()
     activeConfig = resolveDesktopConfig({
       isPackaged: app.isPackaged,
       userDataDir: app.getPath('userData'),

@@ -1181,6 +1181,12 @@ export function ProfileClient({
                           <RefreshCw size={13} /> Check for Updates
                         </GlassButton>
                         <Link
+                          href="/app/updates"
+                          className="text-xs font-semibold text-[#007AFF] hover:underline px-2 py-1"
+                        >
+                          Update Center →
+                        </Link>
+                        <Link
                           href="/app/settings/desktop"
                           className="text-xs font-semibold text-[#007AFF] hover:underline px-2 py-1"
                         >

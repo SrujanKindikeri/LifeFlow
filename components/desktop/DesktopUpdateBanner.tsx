@@ -10,12 +10,17 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import {
+  fetchDesktopUpdateState,
+  isElectronRenderer,
+  runDesktopUpdateAction,
+} from '@/lib/desktop/clientBridge'
 
 interface DesktopUpdateBannerState {
   desktopManaged?: boolean
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   isPackaged: boolean
-  currentVersion: string
+  currentVersion: string | null
   availableVersion: string | null
   releaseNotes?: string | null
   downloadPercent: number
@@ -112,7 +117,7 @@ export function DesktopUpdateBanner() {
   )
 
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !navigator.userAgent.includes('Electron')) {
+    if (!isElectronRenderer()) {
       return
     }
 
@@ -121,9 +126,7 @@ export function DesktopUpdateBanner() {
 
     async function poll() {
       try {
-        const res = await fetch('/api/desktop/updates', { cache: 'no-store' })
-        if (!res.ok || cancelled) return
-        const json = (await res.json()) as DesktopUpdateBannerState
+        const json = await fetchDesktopUpdateState()
         if (!cancelled && json.desktopManaged) {
           if (json.status === 'checking') setSawActiveCheck(true)
           setState(json)
@@ -154,17 +157,13 @@ export function DesktopUpdateBanner() {
       if (state?.currentVersion) {
         void checkCentralizedUpdate(state.currentVersion, true)
       }
-      void fetch('/api/desktop/updates', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'check' }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((next: DesktopUpdateBannerState | null) => {
-          if (next?.desktopManaged) {
-            setState(next)
-            if (next.currentVersion && !state?.currentVersion) {
-              void checkCentralizedUpdate(next.currentVersion, true)
+      void runDesktopUpdateAction('check')
+        .then((next) => {
+          const typed = next as DesktopUpdateBannerState
+          if (typed?.desktopManaged) {
+            setState(typed)
+            if (typed.currentVersion && !state?.currentVersion) {
+              void checkCentralizedUpdate(typed.currentVersion, true)
             }
           }
         })
@@ -202,7 +201,7 @@ export function DesktopUpdateBanner() {
     }).catch(() => undefined)
   }, [state, centralUpdate?.latestRelease?.version, reportedStatusKey])
 
-  if (typeof navigator === 'undefined' || !navigator.userAgent.includes('Electron')) {
+  if (!isElectronRenderer()) {
     return null
   }
 

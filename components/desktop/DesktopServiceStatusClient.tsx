@@ -7,6 +7,12 @@ import {
   RefreshCw, AlertCircle, CheckCircle2, GlobeLock, Smartphone, Download, RotateCw,
 } from 'lucide-react'
 import { DesktopExperiencePanel } from './DesktopExperiencePanel'
+import {
+  fetchDesktopUpdateState,
+  getElectronDesktopBridge,
+  runDesktopUpdateAction,
+  type DesktopLanTestResult,
+} from '@/lib/desktop/clientBridge'
 
 interface DesktopUpdatePayload {
   desktopManaged: boolean
@@ -85,6 +91,8 @@ export function DesktopServiceStatusClient() {
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdatePayload | null>(null)
   const [centralUpdate, setCentralUpdate] = useState<CentralizedDesktopCheck | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [testingLan, setTestingLan] = useState(false)
+  const [lanTestResult, setLanTestResult] = useState<DesktopLanTestResult | null>(null)
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState(false)
 
   useEffect(() => {
@@ -100,15 +108,28 @@ export function DesktopServiceStatusClient() {
     setLoading(true)
     setError(null)
     try {
-      const [res, updRes] = await Promise.all([
+      const bridge = getElectronDesktopBridge()
+      const [res, upd, lanIpc] = await Promise.all([
         fetch('/api/desktop/service-status', { cache: 'no-store' }),
-        fetch('/api/desktop/updates', { cache: 'no-store' }),
+        fetchDesktopUpdateState().catch(() => null),
+        bridge?.lan?.getStatus ? bridge.lan.getStatus().catch(() => null) : Promise.resolve(null),
       ])
-      const json = await res.json()
+      const json = (await res.json()) as ServiceStatusPayload & { error?: string }
       if (!res.ok) throw new Error(json.error || 'Failed to load service status')
+      if (lanIpc && lanIpc.desktopManaged) {
+        json.desktopShellManaged = true
+        json.services.lanMode = {
+          ...json.services.lanMode,
+          status: lanIpc.lanModeEnabled ? 'enabled' : 'disabled',
+          lanConnection: lanIpc.lanModeEnabled && lanIpc.lanUrl ? 'available' : 'unavailable',
+          primaryLanIp: lanIpc.primaryLanIp,
+          lanUrl: lanIpc.lanUrl,
+          allLanUrls: lanIpc.allLanUrls,
+          firewallConfigured: lanIpc.firewallConfigured,
+        }
+      }
       setData(json)
-      if (updRes.ok) {
-        const upd = (await updRes.json()) as DesktopUpdatePayload
+      if (upd) {
         setUpdateInfo(upd)
         if (upd.desktopManaged && upd.currentVersion && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
           const parts = upd.currentVersion.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
@@ -164,13 +185,7 @@ export function DesktopServiceStatusClient() {
     setCheckingUpdate(true)
     setBanner(null)
     try {
-      const res = await fetch('/api/desktop/updates', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error || `Failed to ${action} update`)
+      const json = (await runDesktopUpdateAction(action)) as DesktopUpdatePayload
       if (action === 'install') {
         setBanner('Restarting LifeFlow Desktop to install update…')
       } else {
@@ -208,6 +223,17 @@ export function DesktopServiceStatusClient() {
     setTogglingLan(true)
     setBanner(null)
     try {
+      const bridge = getElectronDesktopBridge()
+      if (bridge?.lan?.toggle) {
+        await bridge.lan.toggle(enabled)
+        setBanner(
+          enabled
+            ? 'Same-Wi-Fi LAN mode enabled. Other devices on your Wi-Fi can now connect.'
+            : 'Same-Wi-Fi LAN mode disabled. Backend is bound to localhost only.',
+        )
+        await load()
+        return
+      }
       const res = await fetch('/api/desktop/lan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -225,6 +251,41 @@ export function DesktopServiceStatusClient() {
       setBanner(e instanceof Error ? e.message : 'Failed to toggle LAN mode')
     } finally {
       setTogglingLan(false)
+    }
+  }
+
+  const testLanConnection = async () => {
+    setTestingLan(true)
+    setBanner(null)
+    try {
+      const bridge = getElectronDesktopBridge()
+      if (bridge?.lan?.testConnection) {
+        const res = await bridge.lan.testConnection()
+        setLanTestResult(res)
+        setBanner(
+          res.ok
+            ? `LAN connection test passed (${res.reachableUrl} · ${res.latencyMs ?? 0}ms)`
+            : res.error || 'LAN connection test failed.',
+        )
+        return
+      }
+      const t0 = Date.now()
+      const res = await fetch('/api/health', { cache: 'no-store' })
+      setLanTestResult({
+        desktopManaged: Boolean(data?.desktopShellManaged),
+        lanModeEnabled: data?.services.lanMode.status === 'enabled',
+        port: data?.services.localBackend.port ?? 3000,
+        primaryLanIp: data?.services.lanMode.primaryLanIp ?? null,
+        lanUrl: data?.services.lanMode.lanUrl ?? null,
+        allLanUrls: data?.services.lanMode.allLanUrls ?? [],
+        firewallConfigured: data?.services.lanMode.firewallConfigured ?? false,
+        backendRunning: data?.services.localBackend.status === 'running',
+        ok: res.ok,
+        latencyMs: Date.now() - t0,
+        error: res.ok ? null : `HTTP ${res.status}`,
+      })
+    } finally {
+      setTestingLan(false)
     }
   }
 
@@ -329,6 +390,13 @@ export function DesktopServiceStatusClient() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/app/updates"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border hover:bg-black/5"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              Update Center →
+            </Link>
             <button
               type="button"
               disabled={checkingUpdate || !updateInfo?.desktopManaged}
@@ -487,26 +555,44 @@ export function DesktopServiceStatusClient() {
             </p>
           </div>
 
-          {data.desktopShellManaged && data.isLoopbackClient ? (
-            <button
-              type="button"
-              disabled={togglingLan}
-              onClick={() => void toggleLanMode(services.lanMode.status !== 'enabled')}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50"
-              style={{ background: services.lanMode.status === 'enabled' ? '#dc2626' : 'var(--accent)' }}
-            >
-              {togglingLan
-                ? 'Applying…'
-                : services.lanMode.status === 'enabled'
-                  ? 'Disable Wi-Fi LAN Mode'
-                  : 'Enable Wi-Fi LAN Mode'}
-            </button>
+          {data.desktopShellManaged ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={testingLan}
+                onClick={() => void testLanConnection()}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold border disabled:opacity-50"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                {testingLan ? 'Testing…' : 'Test Connection'}
+              </button>
+              <button
+                type="button"
+                disabled={togglingLan}
+                onClick={() => void toggleLanMode(services.lanMode.status !== 'enabled')}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50"
+                style={{ background: services.lanMode.status === 'enabled' ? '#dc2626' : 'var(--accent)' }}
+              >
+                {togglingLan
+                  ? 'Applying…'
+                  : services.lanMode.status === 'enabled'
+                    ? 'Disable Wi-Fi LAN Mode'
+                    : 'Enable Wi-Fi LAN Mode'}
+              </button>
+            </div>
           ) : (
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
               Manage from LifeFlow Desktop on localhost
             </span>
           )}
         </div>
+        {lanTestResult && (
+          <p className={`text-xs ${lanTestResult.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+            {lanTestResult.ok
+              ? `Connection test passed (${lanTestResult.reachableUrl} · ${lanTestResult.latencyMs ?? 0}ms)`
+              : lanTestResult.error || 'LAN connection unavailable.'}
+          </p>
+        )}
 
         {services.lanMode.status === 'enabled' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t" style={{ borderColor: 'var(--border)' }}>

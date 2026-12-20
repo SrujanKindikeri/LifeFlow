@@ -432,7 +432,26 @@ function NotificationItem({ notification: n, onMarkRead, onDelete, onOpenUpdate 
       onMarkRead(n._id, false)
     }
     if (isUpdateNotificationItem(n)) {
-      onOpenUpdate(n)
+      const meta = (n as Notification & { metadata?: Record<string, unknown> }).metadata
+      const platform = meta?.platform === 'android' ? 'android' : 'windows'
+      const version = typeof meta?.version === 'string' ? meta.version : ''
+      if (version) {
+        const deviceId =
+          typeof window !== 'undefined'
+            ? window.localStorage.getItem('lifeflow:desktop:deviceId') || `web-${platform}`
+            : `web-${platform}`
+        void fetch('/api/app-updates/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform,
+            deviceId,
+            action: 'notification_opened',
+            version,
+          }),
+        }).catch(() => undefined)
+      }
+      router.push(targetPath.startsWith('/app/updates') ? targetPath : `/app/updates?platform=${platform}`)
       return
     }
     router.push(targetPath)

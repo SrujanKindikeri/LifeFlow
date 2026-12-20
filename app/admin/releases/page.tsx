@@ -13,10 +13,10 @@ export default async function AdminReleasesPage() {
   return (
     <div className="flex flex-col min-h-screen">
       <AdminHeader
-        title="App Releases & Version Adoption"
+        title="App Update Management"
         adminName={admin!.name}
         adminRole={admin!.role}
-        breadcrumb={[{ label: 'Operations' }, { label: 'App Releases' }]}
+        breadcrumb={[{ label: 'Operations' }, { label: 'App Update Management' }]}
       />
       <main className="flex-1 p-4 lg:p-6">
         <ReleasesClient adminRole={admin!.role} />
