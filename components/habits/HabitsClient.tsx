@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
+import { getCachedEntry, setCachedEntry } from '@/lib/cache/clientDataCache'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Plus,
@@ -117,6 +118,11 @@ export function HabitsClient() {
   const [today, setToday] = useState<string>(() => getClientToday('Asia/Kolkata'))
   const [activeTab, setActiveTab] = useState<ActiveTab>('today')
   const [offlineMode, setOfflineMode] = useState(false)
+
+  const userIdRef = useRef<string>('')
+  const timezoneRef = useRef<string>('Asia/Kolkata')
+  const routinesLoadedRef = useRef(false)
+  const reportLogsLoadedRef = useRef(false)
 
   const [habits, setHabits] = useState<Habit[]>([])
   const [logs, setLogs] = useState<HabitLog[]>([])
@@ -304,62 +310,139 @@ export function HabitsClient() {
     [],
   )
 
-  const fetchData = useCallback(async () => {
+  const fetchRoutinesData = useCallback(async (resolvedTz: string, resolvedUid: string, signal?: AbortSignal) => {
     try {
-      let resolvedUid = userId
-      let resolvedTz = timezone
-      if (!resolvedUid) {
-        const me = await fetchAuthMeOnce().catch(() => null)
-        const meUser = me?.data?.user as { _id?: string; timezone?: string } | undefined
-        if (meUser?._id) {
-          resolvedUid = String(meUser._id)
-          setUserId(resolvedUid)
-        }
-        if (meUser?.timezone) {
-          resolvedTz = String(meUser.timezone)
-          setTimezone(resolvedTz)
-          setToday(getClientToday(resolvedTz))
-        }
+      const [rr, rlr] = await Promise.all([
+        fetch('/api/routines', { signal }),
+        fetch(`/api/routines/log?range=30&tz=${encodeURIComponent(resolvedTz)}`, { signal }),
+      ])
+      if (signal?.aborted || !rr.ok || !rlr.ok) return null
+      const [rd, rld] = await Promise.all([rr.json(), rlr.json()])
+      if (signal?.aborted) return null
+      const rList: Routine[] = rd.routines ?? []
+      const rlList: RoutineLog[] = rld.logs ?? []
+      routinesLoadedRef.current = true
+      setRoutines(rList)
+      setRoutineLogs(rlList)
+      if (resolvedUid) {
+        setCachedEntry(resolvedUid, 'habits:routines', { routines: rList, routineLogs: rlList })
       }
+      return { routines: rList, routineLogs: rlList }
+    } catch {
+      return null
+    }
+  }, [])
 
-      const [hr, lr, rr, rlr] = await Promise.all([
-        fetch('/api/habits'),
-        fetch(`/api/habits/log?range=120&tz=${encodeURIComponent(resolvedTz)}`),
-        fetch('/api/routines'),
-        fetch(`/api/routines/log?range=30&tz=${encodeURIComponent(resolvedTz)}`),
+  const fetchReportLogs = useCallback(async (resolvedTz: string, resolvedUid: string, signal?: AbortSignal) => {
+    if (reportLogsLoadedRef.current) return
+    try {
+      const res = await fetch(`/api/habits/log?range=120&tz=${encodeURIComponent(resolvedTz)}`, { signal })
+      if (signal?.aborted || !res.ok) return
+      const data = await res.json()
+      if (signal?.aborted) return
+      const lList: HabitLog[] = data.logs ?? []
+      reportLogsLoadedRef.current = true
+      setLogs(lList)
+      if (resolvedUid) {
+        setCachedEntry(resolvedUid, 'habits:logs120', lList)
+      }
+    } catch {
+      // Keep existing 35-day logs on transient error
+    }
+  }, [])
+
+  const fetchData = useCallback(async (signal?: AbortSignal) => {
+    // Synchronously hydrate from per-user cache on mount for instant shell + data
+    const knownUid = userIdRef.current || (typeof window !== 'undefined' ? localStorage.getItem('lifeflow_last_uid') ?? '' : '')
+    if (knownUid) {
+      const cachedCore = getCachedEntry<{ habits: Habit[]; logs: HabitLog[]; today: string }>(knownUid, 'habits:core')
+      if (cachedCore) {
+        setHabits(cachedCore.data.habits)
+        setLogs(cachedCore.data.logs)
+        if (cachedCore.data.today) setToday(cachedCore.data.today)
+        setLoading(false)
+      }
+      const cachedRoutines = getCachedEntry<{ routines: Routine[]; routineLogs: RoutineLog[] }>(knownUid, 'habits:routines')
+      if (cachedRoutines) {
+        setRoutines(cachedRoutines.data.routines)
+        setRoutineLogs(cachedRoutines.data.routineLogs)
+        routinesLoadedRef.current = true
+      }
+    }
+
+    try {
+      const initialTz = timezoneRef.current
+      const logRange = reportLogsLoadedRef.current ? 120 : 35
+
+      // Run auth/me and primary Today & Habits fetches in parallel (no sequential waterfall)
+      const [me, hr, lr] = await Promise.all([
+        userIdRef.current ? Promise.resolve(null) : fetchAuthMeOnce().catch(() => null),
+        fetch('/api/habits', { signal }),
+        fetch(`/api/habits/log?range=${logRange}&tz=${encodeURIComponent(initialTz)}`, { signal }),
       ])
 
-      if (!hr.ok || !lr.ok || !rr.ok || !rlr.ok) {
+      if (signal?.aborted) return
+
+      let resolvedUid = userIdRef.current
+      let resolvedTz = timezoneRef.current
+      const meUser = me?.data?.user as { _id?: string; timezone?: string } | undefined
+      if (meUser?._id) {
+        resolvedUid = String(meUser._id)
+        userIdRef.current = resolvedUid
+        setUserId(resolvedUid)
+      }
+      if (meUser?.timezone) {
+        resolvedTz = String(meUser.timezone)
+        timezoneRef.current = resolvedTz
+        setTimezone(resolvedTz)
+        setToday(getClientToday(resolvedTz))
+      }
+
+      if (!hr.ok || !lr.ok) {
         throw new Error('Offline or unavailable')
       }
 
-      const [hd, ld, rd, rld] = await Promise.all([hr.json(), lr.json(), rr.json(), rlr.json()])
+      const [hd, ld] = await Promise.all([hr.json(), lr.json()])
+      if (signal?.aborted) return
+
       const hList: Habit[] = hd.habits ?? []
       const lList: HabitLog[] = ld.logs ?? []
-      const rList: Routine[] = rd.routines ?? []
-      const rlList: RoutineLog[] = rld.logs ?? []
+      const nextToday: string = ld.today || getClientToday(resolvedTz)
       if (ld.today) setToday(ld.today)
 
       setHabits(hList)
       setLogs(lList)
-      setRoutines(rList)
-      setRoutineLogs(rlList)
       setOfflineMode(false)
+      setLoading(false)
 
       if (resolvedUid) {
-        void cacheToOfflineDexie(resolvedUid, hList, lList, rList, rlList)
+        setCachedEntry(resolvedUid, 'habits:core', { habits: hList, logs: lList, today: nextToday })
       }
-    } catch {
+
+      // Progressive non-blocking load for Routines in background
+      void fetchRoutinesData(resolvedTz, resolvedUid, signal).then((rData) => {
+        if (resolvedUid) {
+          void cacheToOfflineDexie(
+            resolvedUid,
+            hList,
+            lList,
+            rData?.routines ?? [],
+            rData?.routineLogs ?? [],
+          )
+        }
+      })
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return
       setOfflineMode(true)
-      const uid = userId || (typeof window !== 'undefined' ? localStorage.getItem('lifeflow_last_uid') ?? '' : '')
+      const uid = userIdRef.current || (typeof window !== 'undefined' ? localStorage.getItem('lifeflow_last_uid') ?? '' : '')
       const ok = uid ? await loadFromOfflineDexie(uid) : false
       if (!ok) {
         toastError('Offline mode — unable to load cached habits')
       }
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [userId, timezone, cacheToOfflineDexie, loadFromOfflineDexie, toastError])
+  }, [cacheToOfflineDexie, fetchRoutinesData, loadFromOfflineDexie, toastError])
 
   useEffect(() => {
     if (userId && typeof window !== 'undefined') {
@@ -367,10 +450,22 @@ export function HabitsClient() {
     }
   }, [userId])
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => {
-    void fetchData()
+    const controller = new AbortController()
+    void fetchData(controller.signal)
+    return () => controller.abort()
   }, [fetchData])
+
+  // Load 120-day logs or routines on demand when switching tabs
+  useEffect(() => {
+    const controller = new AbortController()
+    if (activeTab === 'reports' && !reportLogsLoadedRef.current) {
+      void fetchReportLogs(timezoneRef.current, userIdRef.current, controller.signal)
+    } else if (activeTab === 'routines' && !routinesLoadedRef.current) {
+      void fetchRoutinesData(timezoneRef.current, userIdRef.current, controller.signal)
+    }
+    return () => controller.abort()
+  }, [activeTab, fetchReportLogs, fetchRoutinesData])
 
   // Derived stats
   const statsByHabit = useMemo(() => {
@@ -383,8 +478,10 @@ export function HabitsClient() {
   }, [habits, logs, today])
 
   const weeklyReport = useMemo(
-    () => calculateWeeklyReport(habits as HabitLike[], logs as HabitLogLike[], today),
-    [habits, logs, today],
+    () => (activeTab === 'reports'
+      ? calculateWeeklyReport(habits as HabitLike[], logs as HabitLogLike[], today)
+      : calculateWeeklyReport([], [], today)),
+    [activeTab, habits, logs, today],
   )
 
   const routineProgressMap = useMemo(() => {
@@ -571,6 +668,9 @@ export function HabitsClient() {
 
   async function handleTogglePause(habit: Habit) {
     const nextPaused = !habit.paused
+    const prevHabits = habits
+    const optimistic = habits.map((h) => (h._id === habit._id ? { ...h, paused: nextPaused } : h))
+    setHabits(optimistic)
     try {
       const res = await fetch(`/api/habits/${habit._id}`, {
         method: 'PATCH',
@@ -578,7 +678,9 @@ export function HabitsClient() {
         body: JSON.stringify({ paused: nextPaused }),
       })
       if (!res.ok) throw new Error()
-      await fetchData()
+      if (userIdRef.current) {
+        setCachedEntry(userIdRef.current, 'habits:core', { habits: optimistic, logs, today })
+      }
       success(nextPaused ? 'Habit paused' : 'Habit resumed')
     } catch {
       if (userId) {
@@ -593,10 +695,10 @@ export function HabitsClient() {
           payload: { paused: nextPaused },
           serverRevision: existing?.serverRevision,
         })
-        setHabits((prev) => prev.map((h) => (h._id === habit._id ? { ...h, paused: nextPaused } : h)))
         void triggerSync()
         success(nextPaused ? 'Paused offline' : 'Resumed offline')
       } else {
+        setHabits(prevHabits)
         toastError('Failed to update habit')
       }
     }
@@ -614,6 +716,27 @@ export function HabitsClient() {
       timezone,
     }
 
+    // Optimistic state update for immediate feedback
+    const prevLogs = logs
+    const optimisticLogs: HabitLog[] =
+      status === 'undo'
+        ? logs.filter((l) => !(l.habitId === habit._id && l.date === today))
+        : [
+            ...logs.filter((l) => !(l.habitId === habit._id && l.date === today)),
+            {
+              _id: logs.find((l) => l.habitId === habit._id && l.date === today)?._id ?? `opt-${habit._id}-${today}`,
+              userId: userIdRef.current,
+              habitId: habit._id,
+              date: today,
+              completed,
+              status,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              ...(noteText !== undefined ? { note: noteText } : {}),
+            },
+          ]
+    setLogs(optimisticLogs)
+
     try {
       const res = await fetch('/api/habits/log', {
         method: 'POST',
@@ -621,7 +744,18 @@ export function HabitsClient() {
         body: JSON.stringify(payload),
       })
       if (!res.ok) throw new Error()
-      await fetchData()
+      const data = await res.json().catch(() => null)
+      const finalLogs: HabitLog[] =
+        status === 'undo' || !data?.log
+          ? optimisticLogs
+          : [
+              ...logs.filter((l) => !(l.habitId === habit._id && l.date === today)),
+              data.log as HabitLog,
+            ]
+      setLogs(finalLogs)
+      if (userIdRef.current) {
+        setCachedEntry(userIdRef.current, 'habits:core', { habits, logs: finalLogs, today })
+      }
     } catch {
       if (userId) {
         const db = getOfflineDB()
@@ -678,6 +812,7 @@ export function HabitsClient() {
         void triggerSync()
         success('Logged offline — will sync when online')
       } else {
+        setLogs(prevLogs)
         toastError('Failed to log habit')
       }
     } finally {

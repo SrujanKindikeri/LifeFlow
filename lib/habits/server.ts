@@ -82,12 +82,16 @@ export function serializeRoutineLog(l: Record<string, any>) {
 }
 
 export async function resolveUserTimezoneAndToday(userId: string, requestedTz?: string | null) {
+  if (requestedTz && isValidIanaTimezone(requestedTz)) {
+    return {
+      timezone: requestedTz,
+      todayYmd: formatYmdInTimezone(new Date(), requestedTz),
+    }
+  }
   const user = await User.findById(userId).select('timezone').lean()
-  const rawTz = requestedTz && isValidIanaTimezone(requestedTz)
-    ? requestedTz
-    : user?.timezone && isValidIanaTimezone(user.timezone)
-      ? user.timezone
-      : 'Asia/Kolkata'
+  const rawTz = user?.timezone && isValidIanaTimezone(user.timezone)
+    ? user.timezone
+    : 'Asia/Kolkata'
   return {
     timezone: rawTz,
     todayYmd: formatYmdInTimezone(new Date(), rawTz),

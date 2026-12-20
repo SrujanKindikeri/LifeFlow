@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import {
   Server, Database, Mail, Sparkles, Wifi, Cpu, ShieldCheck,
   RefreshCw, AlertCircle, CheckCircle2, GlobeLock, Smartphone, Download, RotateCw,
@@ -96,9 +97,9 @@ export function DesktopServiceStatusClient() {
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState(false)
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
+    fetchAuthMeOnce()
+      .then((res) => {
+        const d = res.data as { desktopIntelligenceEnabled?: boolean } | null
         if (d) setDesktopIntelligenceEnabled(d.desktopIntelligenceEnabled === true)
       })
       .catch(() => {})

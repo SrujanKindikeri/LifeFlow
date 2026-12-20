@@ -13,6 +13,7 @@ import { Modal, ConfirmDialog } from '@/components/ui/Modal'
 import { SkeletonList } from '@/components/ui/Loading'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
+import { getCachedEntry, setCachedEntry } from '@/lib/cache/clientDataCache'
 import { useDraft } from '@/hooks/useDraft'
 import { UnsavedChangesDialog } from '@/components/drafts/UnsavedChangesDialog'
 import type { Task } from '@/types'
@@ -74,6 +75,15 @@ export function TasksClient() {
   })
 
   const fetchTasks = useCallback(async (signal?: AbortSignal) => {
+    const knownUid = typeof window !== 'undefined' ? localStorage.getItem('lifeflow_last_uid') ?? '' : ''
+    if (knownUid) {
+      const cached = getCachedEntry<{ tasks: Task[]; projects: ProjectOption[] }>(knownUid, 'tasks:core')
+      if (cached) {
+        setTasks(cached.data.tasks)
+        setProjects(cached.data.projects)
+        setLoading(false)
+      }
+    }
     try {
       const [tasksRes, projectsRes] = await Promise.all([
         fetch('/api/tasks', { signal }),
@@ -87,14 +97,20 @@ export function TasksClient() {
       if (!tasksRes.ok) throw new Error()
       const data = await tasksRes.json()
       if (signal?.aborted) return
-      setTasks(data.tasks ?? [])
+      const nextTasks: Task[] = data.tasks ?? []
+      setTasks(nextTasks)
+      let nextProjects: ProjectOption[] = []
       if (projectsRes?.ok) {
         const pdata = await projectsRes.json()
         if (!signal?.aborted) {
-          setProjects((pdata.projects ?? []).map((p: { _id: string; title: string; status?: string }) => ({
+          nextProjects = (pdata.projects ?? []).map((p: { _id: string; title: string; status?: string }) => ({
             _id: p._id, title: p.title,
-          })))
+          }))
+          setProjects(nextProjects)
         }
+      }
+      if (knownUid) {
+        setCachedEntry(knownUid, 'tasks:core', { tasks: nextTasks, projects: nextProjects })
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return

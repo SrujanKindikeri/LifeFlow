@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { fetchAuthMeOnce } from '@/lib/auth/clientMeCache'
 import {
   GraduationCap,
   BookOpen,
@@ -145,11 +146,12 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
     try {
       let uid = userId
       if (!uid) {
-        const me = await fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).catch(() => null)
-        if (me?.user?._id) {
-          uid = String(me.user._id)
+        const me = await fetchAuthMeOnce().catch(() => null)
+        const meUser = me?.data?.user as { _id?: string; name?: string } | undefined
+        if (meUser?._id) {
+          uid = String(meUser._id)
           setUserId(uid)
-          if (me.user.name) setUserName(String(me.user.name))
+          if (meUser.name) setUserName(String(meUser.name))
         }
       }
 

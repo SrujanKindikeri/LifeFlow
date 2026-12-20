@@ -78,7 +78,10 @@ export async function fetchAuthMeOnce(): Promise<{
   return inFlightPromise
 }
 
+import { clearAllClientDataCache } from '@/lib/cache/clientDataCache'
+
 export function invalidateAuthMeCache(): void {
   cachedResult = null
   inFlightPromise = null
+  clearAllClientDataCache()
 }
