@@ -83,6 +83,18 @@ export interface IAcademicProfile extends Document {
   idCardFrontDocId?: mongoose.Types.ObjectId | null
   idCardBackDocId?: mongoose.Types.ObjectId | null
 
+  /**
+   * Admin verification workflow for academic profile.
+   * not_submitted   → student has not submitted for review
+   * pending_verification → submitted, awaiting admin
+   * verified        → admin approved
+   * rejected        → admin rejected (see verificationNotes)
+   * changes_requested → admin wants changes before approval
+   */
+  submissionStatus: 'not_submitted' | 'pending_verification' | 'verified' | 'rejected' | 'changes_requested'
+  /** Admin notes for rejection / change requests (max 500 chars). */
+  verificationNotes?: string
+
   // Historical preservation
   previousRecords: IPreviousAcademicRecord[]
   institutionHistory: IInstitutionHistoryEntry[]
@@ -182,6 +194,13 @@ const AcademicProfileSchema = new Schema<IAcademicProfile>(
 
     idCardFrontDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
     idCardBackDocId: { type: Schema.Types.ObjectId, ref: 'VaultDocument', default: null },
+
+    submissionStatus: {
+      type: String,
+      enum: ['not_submitted', 'pending_verification', 'verified', 'rejected', 'changes_requested'],
+      default: 'not_submitted',
+    },
+    verificationNotes: { type: String, default: '', trim: true, maxlength: 500 },
 
     previousRecords: { type: [PreviousAcademicRecordSchema], default: [] },
     institutionHistory: { type: [InstitutionHistoryEntrySchema], default: [] },

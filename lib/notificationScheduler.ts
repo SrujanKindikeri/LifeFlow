@@ -2568,6 +2568,119 @@ export async function processAcademicReminders(
   return { sent }
 }
 
+// ─── 5d-extra. Placement Deadline Reminders ──────────────────────────────────
+
+/**
+ * Notify students who have saved/interested applications when a placement
+ * opportunity's deadline is 3 days or 1 day away (at 9 AM local time).
+ * Idempotency key: "<userId>:PLACEMENT_DEADLINE:<opportunityId>:<windowLabel>"
+ */
+export async function processPlacementDeadlineReminders(
+  user: UserRecord,
+  now: Date,
+  appUrl: string,
+  graceSeconds = 3600,
+): Promise<{ sent: number }> {
+  const prefs = user.notificationPreferences
+  if (!prefs.taskReminders) return { sent: 0 }
+
+  const tz = user.timezone
+  if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
+
+  const today = dateInTimezone(now, tz)
+  const targetUtc = localTimeToUtc(today, '09:00', tz)
+  if (!targetUtc || !isWithinGraceWindow(now, targetUtc, graceSeconds)) return { sent: 0 }
+
+  // Import here to avoid circular dependency at module load
+  const PlacementApplication = (await import('@/models/PlacementApplication')).default
+  const PlacementOpportunity = (await import('@/models/PlacementOpportunity')).default
+
+  // Find applications in pre-apply statuses
+  const apps = await PlacementApplication.find({
+    userId: user._id,
+    status: { $in: ['not_applied', 'interested'] },
+    saved: true,
+  }).lean()
+
+  if (apps.length === 0) return { sent: 0 }
+
+  const opportunityIds = apps.map((a) => a.opportunityId)
+  const threeDay = new Date(now)
+  threeDay.setDate(threeDay.getDate() + 3)
+  const oneDay = new Date(now)
+  oneDay.setDate(oneDay.getDate() + 1)
+
+  const dueOpps = await PlacementOpportunity.find({
+    _id: { $in: opportunityIds },
+    status: 'published',
+    applicationDeadline: { $gte: now, $lte: threeDay },
+  }).lean()
+
+  let sent = 0
+  const unsubscribeUrl = buildUnsubscribeUrl(user._id.toString(), 'taskReminders', appUrl)
+
+  for (const opp of dueOpps) {
+    const oppId = opp._id.toString()
+    const daysLeft = Math.ceil((new Date(opp.applicationDeadline!).getTime() - now.getTime()) / 86_400_000)
+    const windowLabel = daysLeft <= 1 ? '1d' : '3d'
+
+    const key = buildKey(user._id, 'PLACEMENT_DEADLINE', today, `${oppId}:${windowLabel}`)
+    const already = await checkAndRecord(
+      user._id,
+      'PLACEMENT_DEADLINE',
+      today,
+      `${oppId}:${windowLabel}`,
+      targetUtc,
+      `${opp.companyName}: ${opp.title}`,
+    )
+    if (already) continue
+
+    await NotificationLog.updateOne(
+      { key },
+      { $set: { status: 'processing', lastAttemptAt: new Date() } },
+    ).catch(() => undefined)
+
+    const daysLabel = daysLeft <= 1 ? 'tomorrow' : `in ${daysLeft} days`
+
+    await deliver({
+      userId: user._id,
+      lifeFlowId: user.publicId,
+      prefs,
+      prefKey: 'taskReminders',
+      emailPrefs: user.emailNotifications,
+      emailPrefKey: 'taskReminders',
+      userEmail: user.email,
+      emailVerified: user.emailVerified !== false,
+      unsubscribeUrl,
+      notifType: 'PLACEMENT_DEADLINE',
+      forDate: today,
+      inApp: {
+        title: `Placement Deadline ${daysLabel}: ${opp.companyName}`,
+        message: `${opp.title} — Apply before the deadline${opp.applicationDeadline ? ` (${new Date(opp.applicationDeadline).toISOString().slice(0, 10)})` : ''}.`,
+        type: 'reminder',
+      },
+      push: {
+        title: `${opp.companyName} deadline ${daysLabel}`,
+        body: `${opp.title} — don't miss this placement opportunity.`,
+        url: '/app/academic',
+        tag: `PLACEMENT_${oppId}_${windowLabel}`,
+      },
+      email: buildTaskReminderEmail({
+        toName: user.name,
+        taskTitle: `Placement Drive: ${opp.companyName} — ${opp.title}`,
+        dueLabel: opp.applicationDeadline
+          ? new Date(opp.applicationDeadline).toISOString().slice(0, 10)
+          : today,
+        priority: 'high',
+        appUrl,
+      }),
+    })
+    sent++
+  }
+
+  return { sent }
+}
+
 // ─── 5d. Timetable Post-Class Attendance Confirmations ───────────────────────
 
 export async function processTimetableAttendancePrompts(
@@ -4344,6 +4457,7 @@ async function processUser(
   await runMulti(processTimetableAttendancePrompts)
   await runMulti(processProjectDeadlines)
   await runMulti(processSubscriptionRenewals)
+  await runMulti(processPlacementDeadlineReminders)
 
   // Daily Intelligence briefings (opt-in, user.dailyIntelligence.enabled)
   await run(processDailyIntelligenceMorning as typeof processMorningBrief)

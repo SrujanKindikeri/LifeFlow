@@ -132,6 +132,35 @@ export type ScheduledNotificationType =
   | 'MONEY_PAYMENT_OVERDUE'
   | 'MONEY_EXPENSE_UPDATED'
   | 'MONEY_PERSON_REMOVED'
+  /**
+   * Reminder for exam scheduled within the next 24 hours (exam_day) or
+   * 24 hours before at 9 AM local (exam_reminder).
+   * Key format: "<userId>:EXAM_REMINDER:<examDate>:<examObjectId>:24h"
+   *             "<userId>:EXAM_DAY:<examDate>:<examObjectId>"
+   * Deduplication: one per exam per window.
+   */
+  | 'EXAM_REMINDER'
+  | 'EXAM_DAY'
+  /**
+   * Reminder when a study session is scheduled.
+   * Key format: "<userId>:STUDY_PLAN_REMINDER:<sessionDate>:<calendarEventId>"
+   */
+  | 'STUDY_PLAN_REMINDER'
+  /**
+   * Sent when a placement opportunity deadline is approaching (3 days or 1 day).
+   * Key format: "<userId>:PLACEMENT_DEADLINE:<opportunityId>:<windowLabel>"
+   * windowLabel: "3d" or "1d"
+   */
+  | 'PLACEMENT_DEADLINE'
+  /**
+   * Academic profile verification status update notifications.
+   * Key format: "<userId>:ACADEMIC_VERIFIED:<profileObjectId>"
+   *             "<userId>:ACADEMIC_REJECTED:<profileObjectId>"
+   *             "<userId>:ACADEMIC_CHANGES_REQUESTED:<profileObjectId>"
+   */
+  | 'ACADEMIC_VERIFIED'
+  | 'ACADEMIC_REJECTED'
+  | 'ACADEMIC_CHANGES_REQUESTED'
 
 export type NotificationDeliveryStatus =
   | 'pending'
@@ -281,6 +310,13 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'MONEY_PAYMENT_OVERDUE',
         'MONEY_EXPENSE_UPDATED',
         'MONEY_PERSON_REMOVED',
+        'EXAM_REMINDER',
+        'EXAM_DAY',
+        'STUDY_PLAN_REMINDER',
+        'PLACEMENT_DEADLINE',
+        'ACADEMIC_VERIFIED',
+        'ACADEMIC_REJECTED',
+        'ACADEMIC_CHANGES_REQUESTED',
       ],
       required: true,
     },
