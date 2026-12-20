@@ -52,10 +52,13 @@ describe('LifeFlow — Navigation Performance, Desktop Version & Sidebar Cleanup
     expect(mainSrc).not.toContain("currentVersion: '0.3.1'")
     expect(mainSrc).not.toContain("currentVersion: '0.2.0'")
 
+    const rootPkg = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
+    ) as { version: string }
     const desktopPkg = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'desktop/package.json'), 'utf8'),
     ) as { version: string }
-    expect(desktopPkg.version).toBe('0.5.2')
+    expect(desktopPkg.version).toBe(rootPkg.version)
 
     mockRequireAuth.mockResolvedValue({ userId: 'u1', lifeFlowId: 'LF-1' })
     vi.stubEnv('LIFEFLOW_DESKTOP_CONTROL_URL', '')
