@@ -1657,8 +1657,8 @@ body[data-more-open="true"] .more-sheet-hide-fab {
 /* ── Global Floating AI Assistant (launcher + slide-out panel) ─────────────── */
 .lf-ai-launcher {
   position: fixed;
-  right: 16px;
-  bottom: calc(var(--bottomnav-total-height, 56px) + 74px);
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--bottomnav-total-height, 56px) + 14px);
   z-index: 45;
   display: inline-flex;
   align-items: center;

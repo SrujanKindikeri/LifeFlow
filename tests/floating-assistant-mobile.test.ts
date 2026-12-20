@@ -28,4 +28,10 @@ describe('LifeFlow AI — Mobile Circular Floating Assistant', () => {
     expect(src).toContain('100dvh')
     expect(src).toContain('env(safe-area-inset-bottom)')
   })
+
+  it('positions .lf-ai-launcher cleanly 14px above --bottomnav-total-height on mobile', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'app/globals.css'), 'utf8')
+    expect(css).toContain('bottom: calc(var(--bottomnav-total-height, 56px) + 14px);')
+    expect(css).not.toContain('bottom: calc(var(--bottomnav-total-height, 56px) + 74px);')
+  })
 })
