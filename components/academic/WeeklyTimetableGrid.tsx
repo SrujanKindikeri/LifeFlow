@@ -41,6 +41,20 @@ export interface TimetableEntryItem {
   sourceFilename?: string
 }
 
+export interface TimetableSubjectItem {
+  _id: string
+  semesterId: string
+  name: string
+  code: string
+  facultyName?: string
+}
+
+interface AttendanceSummaryItem {
+  subjectId: string
+  percentage: number
+  totalCountedClasses: number
+}
+
 const MON_SAT_DAYS = [
   { value: '1', label: 'Monday', short: 'Mon', dayOfWeek: 1 },
   { value: '2', label: 'Tuesday', short: 'Tue', dayOfWeek: 2 },
@@ -124,6 +138,14 @@ export function WeeklyTimetableGrid({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
+  // Subjects panel state (displayed directly below Next Class)
+  const [subjects, setSubjects] = useState<TimetableSubjectItem[]>([])
+  const [attendanceBySubject, setAttendanceBySubject] = useState<Map<string, AttendanceSummaryItem>>(new Map())
+  const [subjectModalOpen, setSubjectModalOpen] = useState(false)
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null)
+  const [subjectForm, setSubjectForm] = useState({ name: '', code: '', facultyName: '' })
+  const [savingSubject, setSavingSubject] = useState(false)
+
   const [form, setForm] = useState({
     dayOfWeek: '1',
     startTime: '09:00',
@@ -162,9 +184,34 @@ export function WeeklyTimetableGrid({
     }
   }, [semesterId, onEntriesCountChange])
 
+  const loadSubjectsAndAttendance = useCallback(async () => {
+    try {
+      const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
+      const [foundRes, attRes] = await Promise.all([
+        fetch(`/api/academic/foundation${qs}`, { cache: 'no-store' }),
+        fetch(`/api/academic/attendance${qs}`, { cache: 'no-store' }).catch(() => null),
+      ])
+      if (foundRes.ok) {
+        const fData = (await foundRes.json()) as { subjects?: TimetableSubjectItem[] }
+        setSubjects(Array.isArray(fData.subjects) ? fData.subjects : [])
+      }
+      if (attRes?.ok) {
+        const aData = (await attRes.json()) as { summaries?: AttendanceSummaryItem[] }
+        const map = new Map<string, AttendanceSummaryItem>()
+        for (const s of aData.summaries ?? []) {
+          map.set(s.subjectId, s)
+        }
+        setAttendanceBySubject(map)
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [semesterId])
+
   useEffect(() => {
     void loadEntries()
-  }, [loadEntries, refreshKey])
+    void loadSubjectsAndAttendance()
+  }, [loadEntries, loadSubjectsAndAttendance, refreshKey])
 
   const conflicts = useMemo(
     () =>
@@ -321,6 +368,72 @@ export function WeeklyTimetableGrid({
     }
   }
 
+  async function handleSaveSubject() {
+    if (!subjectForm.name.trim() || !subjectForm.code.trim()) {
+      toastError('Subject name and code are required')
+      return
+    }
+    if (!semesterId && !editingSubjectId) {
+      toastError('Please select or create a semester first')
+      return
+    }
+    setSavingSubject(true)
+    try {
+      const res = await fetch('/api/academic/foundation', {
+        method: editingSubjectId ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          editingSubjectId
+            ? {
+                entity: 'subject',
+                id: editingSubjectId,
+                data: {
+                  name: subjectForm.name.trim(),
+                  code: subjectForm.code.trim().toUpperCase(),
+                  facultyName: subjectForm.facultyName.trim() || undefined,
+                },
+              }
+            : {
+                entity: 'subject',
+                data: {
+                  semesterId,
+                  name: subjectForm.name.trim(),
+                  code: subjectForm.code.trim().toUpperCase(),
+                  facultyName: subjectForm.facultyName.trim() || undefined,
+                },
+              },
+        ),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        toastError(data?.error ?? 'Failed to save subject')
+        return
+      }
+      success(editingSubjectId ? 'Subject updated' : 'Subject added')
+      setSubjectModalOpen(false)
+      setEditingSubjectId(null)
+      setSubjectForm({ name: '', code: '', facultyName: '' })
+      await loadSubjectsAndAttendance()
+    } catch {
+      toastError('Failed to save subject')
+    } finally {
+      setSavingSubject(false)
+    }
+  }
+
+  async function handleDeleteSubject(id: string) {
+    try {
+      const res = await fetch(`/api/academic/foundation?entity=subject&id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      })
+      if (!res.ok) throw new Error()
+      success('Subject removed')
+      await loadSubjectsAndAttendance()
+    } catch {
+      toastError('Failed to remove subject')
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Simple Top Actions */}
@@ -352,7 +465,7 @@ export function WeeklyTimetableGrid({
           entries={entries}
           onScheduleSaved={async () => {
             setShowImport(false)
-            await loadEntries()
+            await Promise.all([loadEntries(), loadSubjectsAndAttendance()])
           }}
           onOpenAddClass={() => openAddClassModal(1)}
         />
@@ -457,75 +570,166 @@ export function WeeklyTimetableGrid({
           )}
         </div>
 
-        {/* Right Section: Next Class & Today's Remaining Classes */}
-        <GlassCard padding="md" className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-              <Calendar size={15} /> Next Class
-            </h2>
-            {nextClassCountdown && (
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
-                {nextClassCountdown}
-              </span>
-            )}
-          </div>
-
-          {nextClass ? (
-            <div
-              className="rounded-xl p-3.5 border border-black/[0.08] space-y-1.5"
-              style={{
-                borderLeftWidth: 4,
-                borderLeftColor: pickSubjectColor(nextClass.subjectCode, nextClass.color),
-                background: 'rgba(79,70,229,0.04)',
-              }}
-            >
-              <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                {nextClass.subjectName ?? nextClass.subjectCode}
-              </p>
-              <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                {nextClass.subjectCode} · {nextClass.startTime} – {nextClass.endTime}
-              </p>
-              {nextClass.facultyName && (
-                <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  <UserCheck size={12} /> {nextClass.facultyName}
-                </p>
-              )}
-              {nextClass.roomNumber && (
-                <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  <MapPin size={12} /> {nextClass.roomNumber}
-                </p>
+        {/* Right Column: Next Class + Subjects directly below */}
+        <div className="space-y-4">
+          <GlassCard padding="md" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                <Calendar size={15} /> Next Class
+              </h2>
+              {nextClassCountdown && (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                  {nextClassCountdown}
+                </span>
               )}
             </div>
-          ) : (
-            <p className="text-xs py-2" style={{ color: 'var(--text-faint)' }}>
-              No upcoming classes remaining today.
-            </p>
-          )}
 
-          <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-              Today&apos;s Remaining ({remainingClasses.length})
-            </p>
-            {remainingClasses.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
-                All scheduled classes for today are complete.
+            {nextClass ? (
+              <div
+                className="rounded-xl p-3.5 border border-black/[0.08] space-y-1.5"
+                style={{
+                  borderLeftWidth: 4,
+                  borderLeftColor: pickSubjectColor(nextClass.subjectCode, nextClass.color),
+                  background: 'rgba(79,70,229,0.04)',
+                }}
+              >
+                <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {nextClass.subjectName ?? nextClass.subjectCode}
+                </p>
+                <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {nextClass.subjectCode} · {nextClass.startTime} – {nextClass.endTime}
+                </p>
+                {nextClass.facultyName && (
+                  <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <UserCheck size={12} /> {nextClass.facultyName}
+                  </p>
+                )}
+                {nextClass.roomNumber && (
+                  <p className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <MapPin size={12} /> {nextClass.roomNumber}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs py-2" style={{ color: 'var(--text-faint)' }}>
+                No upcoming classes remaining today.
+              </p>
+            )}
+
+            <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                Today&apos;s Remaining ({remainingClasses.length})
+              </p>
+              {remainingClasses.length === 0 ? (
+                <p className="text-xs" style={{ color: 'var(--text-faint)' }}>
+                  All scheduled classes for today are complete.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {remainingClasses.map((c) => (
+                    <div key={c._id} className="flex items-center justify-between text-xs py-1">
+                      <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                        {c.subjectName ?? c.subjectCode}
+                      </span>
+                      <span className="shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
+                        {c.startTime}–{c.endTime}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </GlassCard>
+
+          {/* Subjects Panel directly below Next Class */}
+          <GlassCard padding="md" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                Subjects ({subjects.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSubjectId(null)
+                  setSubjectForm({ name: '', code: '', facultyName: '' })
+                  setSubjectModalOpen(true)
+                }}
+                className="text-xs font-semibold px-2 py-1 rounded-lg hover:bg-black/[0.05] inline-flex items-center gap-1"
+                style={{ color: 'var(--accent-text)' }}
+              >
+                <Plus size={12} /> Add Subject
+              </button>
+            </div>
+
+            {subjects.length === 0 ? (
+              <p className="text-xs py-2" style={{ color: 'var(--text-faint)' }}>
+                No subjects added yet.
               </p>
             ) : (
-              <div className="space-y-1.5">
-                {remainingClasses.map((c) => (
-                  <div key={c._id} className="flex items-center justify-between text-xs py-1">
-                    <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                      {c.subjectName ?? c.subjectCode}
-                    </span>
-                    <span className="shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                      {c.startTime}–{c.endTime}
-                    </span>
-                  </div>
-                ))}
+              <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                {subjects.map((sub) => {
+                  const weeklyCount = entries.filter(
+                    (e) => e.subjectCode.toUpperCase() === sub.code.toUpperCase(),
+                  ).length
+                  const att = attendanceBySubject.get(sub._id)
+                  const hasAtt = att && att.totalCountedClasses > 0
+
+                  return (
+                    <div key={sub._id} className="py-2.5 first:pt-0 last:pb-0 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {sub.name}
+                          </span>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
+                            {sub.code}
+                          </span>
+                        </div>
+                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {[
+                            sub.facultyName || null,
+                            `${weeklyCount} ${weeklyCount === 1 ? 'class' : 'classes'}/wk`,
+                            hasAtt ? `${att.percentage}% attendance` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSubjectId(sub._id)
+                            setSubjectForm({
+                              name: sub.name,
+                              code: sub.code,
+                              facultyName: sub.facultyName ?? '',
+                            })
+                            setSubjectModalOpen(true)
+                          }}
+                          className="p-1 rounded-lg hover:bg-black/[0.05]"
+                          style={{ color: 'var(--text-muted)' }}
+                          aria-label={`Edit ${sub.code}`}
+                        >
+                          <Edit3 size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSubject(sub._id)}
+                          className="p-1 rounded-lg hover:bg-red-50"
+                          style={{ color: 'var(--danger)' }}
+                          aria-label={`Remove ${sub.code}`}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             )}
-          </div>
-        </GlassCard>
+          </GlassCard>
+        </div>
       </div>
 
       {/* Add / Edit Class Modal */}
@@ -608,6 +812,58 @@ export function WeeklyTimetableGrid({
             </GlassButton>
             <GlassButton size="sm" variant="primary" loading={saving} onClick={() => void handleSaveClass()}>
               {editingId ? 'Save Changes' : 'Add Class'}
+            </GlassButton>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Add / Edit Subject Modal */}
+      <Modal
+        isOpen={subjectModalOpen}
+        onClose={() => {
+          setSubjectModalOpen(false)
+          setEditingSubjectId(null)
+        }}
+        title={editingSubjectId ? 'Edit Subject' : 'Add Subject'}
+        size="sm"
+      >
+        <div className="flex flex-col gap-3">
+          <GlassInput
+            label="Subject Name"
+            placeholder="e.g. Data Structures"
+            value={subjectForm.name}
+            onChange={(e) => setSubjectForm((p) => ({ ...p, name: e.target.value }))}
+          />
+          <GlassInput
+            label="Subject Code"
+            placeholder="e.g. CS201"
+            value={subjectForm.code}
+            onChange={(e) => setSubjectForm((p) => ({ ...p, code: e.target.value }))}
+          />
+          <GlassInput
+            label="Faculty Name (optional)"
+            placeholder="e.g. Dr. Rao"
+            value={subjectForm.facultyName}
+            onChange={(e) => setSubjectForm((p) => ({ ...p, facultyName: e.target.value }))}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <GlassButton
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setSubjectModalOpen(false)
+                setEditingSubjectId(null)
+              }}
+            >
+              Cancel
+            </GlassButton>
+            <GlassButton
+              size="sm"
+              variant="primary"
+              loading={savingSubject}
+              onClick={() => void handleSaveSubject()}
+            >
+              {editingSubjectId ? 'Save Changes' : 'Add Subject'}
             </GlassButton>
           </div>
         </div>
