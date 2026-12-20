@@ -459,15 +459,14 @@ export function FloatingAssistant({ defaultOpen = false }: { defaultOpen?: boole
             exit={{ opacity: 0, scale: 0.9, y: 8 }}
             transition={{ duration: 0.18 }}
             onClick={() => setOpen(true)}
-            aria-label="Open LifeFlow AI Assistant"
-            title="LifeFlow AI Assistant"
-            className="more-sheet-hide-fab lf-ai-launcher transition-transform hover:scale-[1.03] active:scale-[0.97]"
+            aria-label="Open LifeFlow AI"
+            title="LifeFlow AI"
+            className="more-sheet-hide-fab lf-ai-launcher w-[58px] h-[58px] justify-center lg:w-auto lg:h-auto lg:px-3.5 lg:py-2 lg:gap-2 rounded-full border border-white/30 dark:border-white/15 transition-all duration-150 hover:scale-[1.04] active:scale-[0.94]"
             style={{
               position: 'fixed',
               zIndex: 45,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '8px',
               background: 'var(--glass-panel-bg)',
               borderColor: 'var(--glass-floating-border)',
               color: 'var(--text-primary)',
@@ -477,15 +476,15 @@ export function FloatingAssistant({ defaultOpen = false }: { defaultOpen?: boole
             }}
           >
             <span
-              className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 shadow-sm"
+              className="w-10 h-10 lg:w-7 lg:h-7 rounded-full flex items-center justify-center shrink-0 shadow-sm"
               style={{
-                background: 'linear-gradient(135deg, #2563EB, #4F46E5)',
+                background: 'linear-gradient(135deg, #2563EB 0%, #6366F1 60%, #8B5CF6 100%)',
                 color: '#FFFFFF',
               }}
             >
-              <Sparkles size={15} />
+              <Sparkles size={20} className="lg:w-[15px] lg:h-[15px]" />
             </span>
-            <span className="hidden sm:inline text-xs font-semibold tracking-tight pr-0.5">
+            <span className="hidden lg:inline text-xs font-semibold tracking-tight pr-0.5">
               LifeFlow AI
             </span>
           </motion.button>
@@ -505,12 +504,12 @@ export function FloatingAssistant({ defaultOpen = false }: { defaultOpen?: boole
             transition={{ type: 'spring', stiffness: 400, damping: 30 }}
             className={`fixed z-[80] flex flex-col rounded-2xl border overflow-hidden transition-[width,height] duration-200 ${
               expanded
-                ? 'bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-4 sm:w-[460px] h-[80vh] sm:h-[640px]'
-                : 'bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-4 sm:w-[380px] h-[72vh] max-h-[540px] sm:h-[520px]'
+                ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-3 left-3 sm:left-auto sm:bottom-4 sm:right-4 sm:w-[460px] h-[85dvh] sm:h-[640px]'
+                : 'bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-3 left-3 sm:left-auto sm:bottom-4 sm:right-4 sm:w-[380px] h-[78dvh] max-h-[560px] sm:h-[520px]'
             }`}
             style={{
               maxWidth: 'calc(100vw - 24px)',
-              maxHeight: 'calc(100vh - 24px)',
+              maxHeight: 'calc(100dvh - 24px)',
               background: 'var(--glass-panel-bg)',
               borderColor: 'var(--glass-panel-border)',
               backdropFilter: 'blur(var(--glass-panel-blur)) saturate(var(--glass-panel-saturate))',
@@ -856,7 +855,7 @@ export function FloatingAssistant({ defaultOpen = false }: { defaultOpen?: boole
             </div>
 
             {/* Instagram DM-Style Pill Input Composer */}
-            <div className="p-2.5 shrink-0">
+            <div className="p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:pb-2.5 shrink-0">
               <div
                 className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 bg-black/[0.03] dark:bg-white/[0.05]"
                 style={{ borderColor: 'var(--border)' }}
