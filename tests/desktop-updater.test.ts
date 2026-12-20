@@ -90,16 +90,21 @@ describe('Windows Desktop Auto-Updater & Release Feed', () => {
     }
   })
 
-  it('verifies dist-desktop/latest.yml sha512 matches dist-desktop/LifeFlow-Setup.exe when built', () => {
-    const exePath = path.join(process.cwd(), 'dist-desktop', 'LifeFlow-Setup.exe')
+  it('verifies dist-desktop/latest.yml sha512 matches the referenced installer when built', () => {
     const ymlPath = path.join(process.cwd(), 'dist-desktop', 'latest.yml')
-    const blockmapPath = path.join(process.cwd(), 'dist-desktop', 'LifeFlow-Setup.exe.blockmap')
-
-    expect(fs.existsSync(exePath)).toBe(true)
     expect(fs.existsSync(ymlPath)).toBe(true)
-    expect(fs.existsSync(blockmapPath)).toBe(true)
 
     const yml = fs.readFileSync(ymlPath, 'utf8')
+    const pathMatch = yml.match(/^path:\s*([^\r\n]+)/m)
+    expect(pathMatch).toBeTruthy()
+    const installerName = pathMatch![1].trim()
+
+    const exePath = path.join(process.cwd(), 'dist-desktop', installerName)
+    const blockmapPath = path.join(process.cwd(), 'dist-desktop', `${installerName}.blockmap`)
+
+    expect(fs.existsSync(exePath)).toBe(true)
+    expect(fs.existsSync(blockmapPath)).toBe(true)
+
     const match = yml.match(/sha512:\s*([^\r\n]+)/)
     expect(match).toBeTruthy()
     const expectedSha512 = match![1].trim()

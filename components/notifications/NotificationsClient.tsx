@@ -32,32 +32,141 @@ const TYPE_DOT: Record<string, string> = {
 }
 
 function emitNotificationsUpdated() {
+  invalidateNotificationsCache()
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('lifeflow:notifications-updated'))
   }
 }
 
-export function NotificationsClient() {
-  const [notifications, setNotifications] = useState<Notification[]>([])
-  const [unreadCount,   setUnreadCount]   = useState(0)
-  const [loading,       setLoading]       = useState(true)
-  const [tab,           setTab]           = useState<TabFilter>('all')
-  const [clearing,      setClearing]      = useState(false)
-  const { success, error: toastError }    = useToast()
+const PAGE_SIZE = 25
+const CACHE_TTL_MS = 30_000
 
-  const fetchNotifications = useCallback(async () => {
+interface NotificationsCacheEntry {
+  notifications: Notification[]
+  unreadCount: number
+  hasMore: boolean
+  fetchedAt: number
+}
+
+let notificationsCache: NotificationsCacheEntry | null = null
+let inFlightInitialFetch: Promise<NotificationsCacheEntry> | null = null
+
+export function invalidateNotificationsCache() {
+  notificationsCache = null
+}
+
+async function fetchInitialNotificationsPage(force = false): Promise<NotificationsCacheEntry> {
+  if (!force && notificationsCache && Date.now() - notificationsCache.fetchedAt < CACHE_TTL_MS) {
+    return notificationsCache
+  }
+  if (!force && inFlightInitialFetch) {
+    return inFlightInitialFetch
+  }
+  const req = fetch(`/api/notifications?limit=${PAGE_SIZE}&offset=0`)
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`Failed to load notifications (${res.status})`)
+      const data = (await res.json()) as {
+        notifications?: Notification[]
+        unreadCount?: number
+        hasMore?: boolean
+      }
+      const entry: NotificationsCacheEntry = {
+        notifications: data.notifications ?? [],
+        unreadCount: data.unreadCount ?? 0,
+        hasMore: Boolean(data.hasMore),
+        fetchedAt: Date.now(),
+      }
+      notificationsCache = entry
+      return entry
+    })
+    .finally(() => {
+      inFlightInitialFetch = null
+    })
+  if (!force) {
+    inFlightInitialFetch = req
+  }
+  return req
+}
+
+export function NotificationsClient() {
+  const [notifications, setNotifications] = useState<Notification[]>(
+    () => notificationsCache?.notifications ?? [],
+  )
+  const [unreadCount, setUnreadCount] = useState(
+    () => notificationsCache?.unreadCount ?? 0,
+  )
+  const [hasMore, setHasMore] = useState(
+    () => notificationsCache?.hasMore ?? false,
+  )
+  const [loading, setLoading] = useState(() => !notificationsCache)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [fetchError, setFetchError] = useState<string | null>(null)
+  const [isOffline, setIsOffline] = useState(false)
+  const [tab, setTab] = useState<TabFilter>('all')
+  const [clearing, setClearing] = useState(false)
+  const { success, error: toastError } = useToast()
+
+  const fetchNotifications = useCallback(async (force = false) => {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+    setIsOffline(offline)
+    setFetchError(null)
+    if (!notificationsCache || force) {
+      setLoading(true)
+    }
     try {
-      const res  = await fetch('/api/notifications?limit=100')
-      if (!res.ok) throw new Error()
-      const data = await res.json()
-      setNotifications(data.notifications ?? [])
-      setUnreadCount(data.unreadCount ?? 0)
-    } catch { toastError('Failed to load notifications') }
-    finally   { setLoading(false) }
+      const entry = await fetchInitialNotificationsPage(force)
+      setNotifications(entry.notifications)
+      setUnreadCount(entry.unreadCount)
+      setHasMore(entry.hasMore)
+    } catch {
+      const msg = offline
+        ? 'You are offline. Reconnect to refresh notifications.'
+        : 'Failed to load notifications.'
+      setFetchError(msg)
+      if (!notificationsCache) {
+        toastError(msg)
+      }
+    } finally {
+      setLoading(false)
+    }
   }, [toastError])
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void fetchNotifications() }, [fetchNotifications])
+  useEffect(() => {
+    void fetchNotifications(false)
+    const onUpdated = () => {
+      invalidateNotificationsCache()
+      void fetchNotifications(true)
+    }
+    window.addEventListener('lifeflow:notifications-updated', onUpdated)
+    return () => window.removeEventListener('lifeflow:notifications-updated', onUpdated)
+  }, [fetchNotifications])
+
+  async function loadMore() {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    try {
+      const res = await fetch(
+        `/api/notifications?limit=${PAGE_SIZE}&offset=${notifications.length}`,
+      )
+      if (!res.ok) throw new Error()
+      const data = (await res.json()) as {
+        notifications?: Notification[]
+        unreadCount?: number
+        hasMore?: boolean
+      }
+      const nextBatch = data.notifications ?? []
+      setNotifications((prev) => {
+        const seen = new Set(prev.map((n) => n._id))
+        return [...prev, ...nextBatch.filter((n) => !seen.has(n._id))]
+      })
+      if (typeof data.unreadCount === 'number') setUnreadCount(data.unreadCount)
+      setHasMore(Boolean(data.hasMore))
+    } catch {
+      toastError('Failed to load more notifications')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   const filtered = notifications.filter((n) => {
     if (tab === 'unread')   return !n.read
@@ -174,6 +283,19 @@ export function NotificationsClient() {
         ))}
       </div>
 
+      {/* Error / Offline Banner */}
+      {fetchError && (
+        <div
+          role="alert"
+          className="rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-3 border border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+        >
+          <span>{isOffline ? 'Offline: ' : ''}{fetchError}</span>
+          <GlassButton variant="secondary" size="sm" onClick={() => void fetchNotifications(true)}>
+            Retry
+          </GlassButton>
+        </div>
+      )}
+
       {/* List */}
       {loading ? (
         <SkeletonList lines={5} />
@@ -184,13 +306,22 @@ export function NotificationsClient() {
           description={tab === 'all' ? 'Notifications from your tasks, habits, and expenses will appear here.' : undefined}
         />
       ) : (
-        <motion.div layout className="flex flex-col gap-1.5">
-          <AnimatePresence mode="popLayout">
-            {filtered.map((notif) => (
-              <NotificationItem key={notif._id} notification={notif} onMarkRead={markRead} onDelete={deleteNotification} />
-            ))}
-          </AnimatePresence>
-        </motion.div>
+        <div className="flex flex-col gap-3">
+          <motion.div layout className="flex flex-col gap-1.5">
+            <AnimatePresence mode="popLayout">
+              {filtered.map((notif) => (
+                <NotificationItem key={notif._id} notification={notif} onMarkRead={markRead} onDelete={deleteNotification} />
+              ))}
+            </AnimatePresence>
+          </motion.div>
+          {hasMore && (
+            <div className="flex justify-center pt-1">
+              <GlassButton variant="secondary" size="sm" onClick={() => void loadMore()} loading={loadingMore}>
+                Load older notifications
+              </GlassButton>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )
@@ -270,7 +401,7 @@ function NotificationItem({ notification: n, onMarkRead, onDelete }: {
       {/* Actions */}
       <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex-shrink-0 touch-visible">
         <button
-          onClick={() => onMarkRead(n._id, n.read)}
+          onClick={(e) => { e.stopPropagation(); onMarkRead(n._id, n.read) }}
           title={n.read ? 'Mark unread' : 'Mark read'}
           aria-label={n.read ? 'Mark as unread' : 'Mark as read'}
           className="p-1.5 rounded-lg nav-hover hover:text-indigo-500 transition-colors"
@@ -279,7 +410,7 @@ function NotificationItem({ notification: n, onMarkRead, onDelete }: {
           <Check size={13} />
         </button>
         <button
-          onClick={() => onDelete(n._id)}
+          onClick={(e) => { e.stopPropagation(); onDelete(n._id) }}
           title="Delete"
           aria-label="Delete notification"
           className="p-1.5 rounded-lg nav-hover-danger hover:text-red-500 transition-colors"

@@ -50,23 +50,31 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
     const unreadOnly = searchParams.get('unread') === 'true'
     const type = searchParams.get('type')
-    const rawLimit = parseInt(searchParams.get('limit') ?? '50', 10)
-    const limit = Math.min(100, Math.max(1, isNaN(rawLimit) ? 50 : rawLimit))
+    const rawLimit = parseInt(searchParams.get('limit') ?? '25', 10)
+    const limit = Math.min(100, Math.max(1, isNaN(rawLimit) ? 25 : rawLimit))
+    const rawOffset = parseInt(searchParams.get('offset') ?? '0', 10)
+    const offset = Math.max(0, isNaN(rawOffset) ? 0 : rawOffset)
 
     const query: Record<string, unknown> = { userId }
     if (unreadOnly) query.read = false
     if (type) query.type = type
 
-    const notifications = await Notification.find(query)
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean()
-
-    const unreadCount = await Notification.countDocuments({ userId, read: false })
+    const [notifications, unreadCount, totalCount] = await Promise.all([
+      Notification.find(query)
+        .select('_id userId title message type priority category read relatedEntityId target deepLink metadata createdAt')
+        .sort({ createdAt: -1 })
+        .skip(offset)
+        .limit(limit)
+        .lean(),
+      Notification.countDocuments({ userId, read: false }),
+      Notification.countDocuments(query),
+    ])
 
     return NextResponse.json({
       notifications: notifications.map(serialize),
       unreadCount,
+      totalCount,
+      hasMore: offset + notifications.length < totalCount,
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

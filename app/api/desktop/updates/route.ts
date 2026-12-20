@@ -26,7 +26,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       desktopManaged: false,
       status: 'idle',
       isPackaged: false,
-      currentVersion: '0.2.0',
+      currentVersion: null,
       availableVersion: null,
       downloadPercent: 0,
       error: null,

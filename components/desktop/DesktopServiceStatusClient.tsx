@@ -12,11 +12,22 @@ interface DesktopUpdatePayload {
   desktopManaged: boolean
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   isPackaged: boolean
-  currentVersion: string
+  currentVersion: string | null
   availableVersion: string | null
   downloadPercent: number
   error: string | null
   lastCheckedAt?: string | null
+}
+
+interface CentralizedDesktopCheck {
+  updateAvailable: boolean
+  mandatory: boolean
+  latestRelease: {
+    version: string
+    title: string
+    releaseNotes: string[]
+    downloadUrl: string
+  } | null
 }
 
 interface ServiceStatusPayload {
@@ -72,6 +83,7 @@ export function DesktopServiceStatusClient() {
   const [configuringFw, setConfiguringFw] = useState(false)
   const [banner, setBanner] = useState<string | null>(null)
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdatePayload | null>(null)
+  const [centralUpdate, setCentralUpdate] = useState<CentralizedDesktopCheck | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState(false)
 
@@ -96,7 +108,29 @@ export function DesktopServiceStatusClient() {
       if (!res.ok) throw new Error(json.error || 'Failed to load service status')
       setData(json)
       if (updRes.ok) {
-        setUpdateInfo(await updRes.json())
+        const upd = (await updRes.json()) as DesktopUpdatePayload
+        setUpdateInfo(upd)
+        if (upd.desktopManaged && upd.currentVersion && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          const parts = upd.currentVersion.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+          const buildNumber = (parts[0] ?? 0) * 10000 + (parts[1] ?? 0) * 100 + (parts[2] ?? 0)
+          const devId = typeof window !== 'undefined'
+            ? (window.localStorage.getItem('lifeflow:desktop:deviceId') || 'win-service-status')
+            : 'win-service-status'
+          fetch('/api/app-updates/check', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              platform: 'windows',
+              installedVersion: upd.currentVersion,
+              buildNumber,
+              deviceId: devId,
+              manual: false,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((c) => { if (c) setCentralUpdate(c) })
+            .catch(() => {})
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load service status')
@@ -123,6 +157,10 @@ export function DesktopServiceStatusClient() {
   }, [updateInfo?.status])
 
   const triggerUpdateAction = async (action: 'check' | 'download' | 'install') => {
+    if (action !== 'install' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setBanner('You are offline. Connect to the internet to check for or download updates.')
+      return
+    }
     setCheckingUpdate(true)
     setBanner(null)
     try {
@@ -137,6 +175,27 @@ export function DesktopServiceStatusClient() {
         setBanner('Restarting LifeFlow Desktop to install update…')
       } else {
         setUpdateInfo(json)
+        if (action === 'check' && json.currentVersion) {
+          const parts = String(json.currentVersion).replace(/^v/i, '').split('.').map((n: string) => Number.parseInt(n, 10) || 0)
+          const buildNumber = (parts[0] ?? 0) * 10000 + (parts[1] ?? 0) * 100 + (parts[2] ?? 0)
+          const devId = typeof window !== 'undefined'
+            ? (window.localStorage.getItem('lifeflow:desktop:deviceId') || 'win-service-status')
+            : 'win-service-status'
+          const cRes = await fetch('/api/app-updates/check', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              platform: 'windows',
+              installedVersion: json.currentVersion,
+              buildNumber,
+              deviceId: devId,
+              manual: true,
+            }),
+          }).catch(() => null)
+          if (cRes?.ok) {
+            setCentralUpdate(await cRes.json())
+          }
+        }
       }
     } catch (e) {
       setBanner(e instanceof Error ? e.message : 'Update action failed')
@@ -253,8 +312,19 @@ export function DesktopServiceStatusClient() {
               <Download size={15} /> Desktop Software Updates
             </h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Current version: <strong>v{updateInfo?.currentVersion ?? '0.2.0'}</strong>
-              {updateInfo?.availableVersion ? ` · Available: v${updateInfo.availableVersion}` : ''}
+              Installed version:{' '}
+              <strong>
+                {updateInfo?.currentVersion
+                  ? `v${updateInfo.currentVersion}`
+                  : updateInfo?.desktopManaged === false
+                    ? 'Web session (Desktop app not attached)'
+                    : 'Detecting…'}
+              </strong>
+              {(updateInfo?.availableVersion || centralUpdate?.latestRelease?.version)
+                ? ` · Latest available: v${updateInfo?.availableVersion || centralUpdate?.latestRelease?.version}`
+                : updateInfo?.status === 'not-available'
+                  ? ' · Up to date'
+                  : ''}
               {updateInfo?.lastCheckedAt ? ` · Last checked: ${new Date(updateInfo.lastCheckedAt).toLocaleTimeString()}` : ''}
             </p>
           </div>

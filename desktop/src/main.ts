@@ -166,7 +166,7 @@ export interface DesktopUpdateState {
 let updateState: DesktopUpdateState = {
   status: 'idle',
   isPackaged: false,
-  currentVersion: '0.3.1',
+  currentVersion: '',
   availableVersion: null,
   releaseNotes: null,
   downloadPercent: 0,
