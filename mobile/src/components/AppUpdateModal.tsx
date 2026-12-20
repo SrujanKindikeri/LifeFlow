@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   ActivityIndicator,
   Linking,
@@ -10,6 +10,16 @@ import {
 } from 'react-native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { appUpdatesApi, type MobileAppUpdateCheckResponse } from '../api/domain'
+import {
+  cancelApkDownload,
+  canInstallApkPackages,
+  downloadAndVerifyApkUpdate,
+  isNativeApkUpdaterAvailable,
+  launchVerifiedApkInstaller,
+  openAndroidInstallSettings,
+  subscribeApkDownloadProgress,
+} from '../modules/appUpdater'
+import { secureStorage } from '../security/secureStorage'
 import { useAppTheme, useToast } from '../providers/AppProviders'
 
 interface AppUpdateModalProps {
@@ -19,6 +29,14 @@ interface AppUpdateModalProps {
   onClose: () => void
 }
 
+type UpdateStage =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'permission_required'
+  | 'ready_to_install'
+  | 'error'
+
 export function AppUpdateModal({
   visible,
   updateInfo,
@@ -27,7 +45,29 @@ export function AppUpdateModal({
 }: AppUpdateModalProps) {
   const { palette, isDark } = useAppTheme()
   const { showToast } = useToast()
-  const [busy, setBusy] = useState(false)
+
+  const [stage, setStage] = useState<UpdateStage>('idle')
+  const [progressPct, setProgressPct] = useState(0)
+  const [verifiedPath, setVerifiedPath] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!visible) {
+      setStage('idle')
+      setProgressPct(0)
+      setErrorMsg(null)
+      return
+    }
+    const unsub = subscribeApkDownloadProgress((p) => {
+      setProgressPct(Math.round(p.percent))
+      if (p.percent >= 100) {
+        setStage('verifying')
+      }
+    })
+    return () => {
+      unsub()
+    }
+  }, [visible])
 
   if (!visible || !updateInfo?.latestRelease) return null
 
@@ -35,13 +75,49 @@ export function AppUpdateModal({
   const cardBg = isDark ? palette.surface : '#FFFFFF'
   const borderCol = isDark ? palette.border : '#E9EBF0'
   const accentBlue = '#3478F6'
+  const busy = stage === 'downloading' || stage === 'verifying'
+
+  const launchInstaller = async (filePath: string) => {
+    const allowed = await canInstallApkPackages()
+    if (!allowed) {
+      setStage('permission_required')
+      return
+    }
+    await secureStorage.setPendingUpdateVersion(rel.version).catch(() => undefined)
+    await launchVerifiedApkInstaller(filePath)
+    setStage('ready_to_install')
+  }
 
   const handleUpdateNow = async () => {
     if (busy) return
-    setBusy(true)
+    setErrorMsg(null)
+
+    if (!isNativeApkUpdaterAvailable) {
+      if (!rel.downloadUrl.startsWith('https://')) {
+        setErrorMsg('Update URL must use HTTPS.')
+        setStage('error')
+        return
+      }
+      await Linking.openURL(rel.downloadUrl)
+      if (!updateInfo.mandatory) onClose()
+      return
+    }
+
+    if (verifiedPath && stage === 'permission_required') {
+      try {
+        await launchInstaller(verifiedPath)
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to start installer.')
+        setStage('error')
+      }
+      return
+    }
+
+    setStage('downloading')
+    setProgressPct(0)
     try {
       if (deviceId) {
-        await appUpdatesApi
+        void appUpdatesApi
           .action({
             platform: 'android',
             deviceId,
@@ -50,18 +126,30 @@ export function AppUpdateModal({
           })
           .catch(() => undefined)
       }
-      await Linking.openURL(rel.downloadUrl)
-      if (!updateInfo.mandatory) {
-        onClose()
+
+      const verified = await downloadAndVerifyApkUpdate(rel.downloadUrl, rel.version)
+      setVerifiedPath(verified.filePath)
+      await launchInstaller(verified.filePath)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to download APK update.'
+      if (msg.toLowerCase().includes('cancel')) {
+        setStage('idle')
+        setProgressPct(0)
+        showToast('Update download cancelled.', 'info')
+        return
       }
-    } catch {
-      showToast('Unable to open APK download link.', 'danger')
-    } finally {
-      setBusy(false)
+      setErrorMsg(msg)
+      setStage('error')
     }
   }
 
-  const handleRemindLater = async () => {
+  const handleCancelOrLater = async () => {
+    if (stage === 'downloading') {
+      cancelApkDownload()
+      setStage('idle')
+      setProgressPct(0)
+      return
+    }
     if (updateInfo.mandatory || busy) return
     onClose()
     if (deviceId) {
@@ -82,7 +170,7 @@ export function AppUpdateModal({
       transparent
       animationType="fade"
       onRequestClose={() => {
-        if (!updateInfo.mandatory) void handleRemindLater()
+        if (!updateInfo.mandatory && !busy) void handleCancelOrLater()
       }}
     >
       <View style={styles.backdrop}>
@@ -93,15 +181,15 @@ export function AppUpdateModal({
             </View>
             <View style={styles.flex}>
               <Text style={[styles.title, { color: palette.text }]}>
-                A new LifeFlow update is available!
+                {rel.title || 'A new LifeFlow update is available!'}
               </Text>
               <Text style={[styles.sub, { color: palette.textMuted }]}>
                 LifeFlow v{rel.version} · Installed v{updateInfo.installedVersion}
               </Text>
             </View>
-            {!updateInfo.mandatory ? (
+            {!updateInfo.mandatory && !busy ? (
               <TouchableOpacity
-                onPress={() => void handleRemindLater()}
+                onPress={() => void handleCancelOrLater()}
                 style={styles.closeBtn}
                 accessibilityLabel="Remind me later"
               >
@@ -129,15 +217,54 @@ export function AppUpdateModal({
             </View>
           ) : null}
 
+          {(stage === 'downloading' || stage === 'verifying') && (
+            <View style={styles.progressBox}>
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { width: `${Math.max(4, progressPct)}%`, backgroundColor: accentBlue }]} />
+              </View>
+              <Text style={[styles.progressText, { color: palette.textMuted }]}>
+                {stage === 'verifying'
+                  ? 'Verifying APK signature & integrity…'
+                  : `Downloading update… ${progressPct}%`}
+              </Text>
+            </View>
+          )}
+
+          {stage === 'permission_required' && (
+            <View style={styles.mandatoryBox}>
+              <Ionicons name="shield-checkmark-outline" size={16} color="#B45309" />
+              <View style={styles.flex}>
+                <Text style={styles.mandatoryText}>
+                  Allow &quot;Install unknown apps&quot; for LifeFlow in Android Settings, then tap Install Update.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => void openAndroidInstallSettings()}
+                  style={{ marginTop: 6 }}
+                >
+                  <Text style={{ color: accentBlue, fontSize: 12, fontWeight: '700' }}>
+                    Open Install Permission Settings →
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {stage === 'error' && errorMsg ? (
+            <View style={styles.errorBox}>
+              <Ionicons name="alert-circle-outline" size={16} color="#DC2626" />
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          ) : null}
+
           <View style={styles.actionsRow}>
-            {!updateInfo.mandatory ? (
+            {(!updateInfo.mandatory || stage === 'downloading') ? (
               <TouchableOpacity
-                onPress={() => void handleRemindLater()}
-                disabled={busy}
+                onPress={() => void handleCancelOrLater()}
+                disabled={stage === 'verifying'}
                 style={[styles.secondaryBtn, { borderColor: borderCol }]}
               >
                 <Text style={[styles.secondaryBtnText, { color: palette.textSecondary }]}>
-                  Remind Me Later
+                  {stage === 'downloading' ? 'Cancel' : 'Remind Me Later'}
                 </Text>
               </TouchableOpacity>
             ) : null}
@@ -151,7 +278,15 @@ export function AppUpdateModal({
               ) : (
                 <>
                   <Ionicons name="download-outline" size={16} color="#FFFFFF" />
-                  <Text style={styles.primaryBtnText}>Update Now</Text>
+                  <Text style={styles.primaryBtnText}>
+                    {stage === 'error'
+                      ? 'Retry Update'
+                      : stage === 'permission_required'
+                        ? 'Install Update'
+                        : stage === 'ready_to_install'
+                          ? 'Open Installer Again'
+                          : 'Update Now'}
+                  </Text>
                 </>
               )}
             </TouchableOpacity>
@@ -202,6 +337,27 @@ const styles = StyleSheet.create({
     borderColor: '#FDE68A',
   },
   mandatoryText: { flex: 1, fontSize: 12, color: '#92400E', lineHeight: 17 },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 12,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  errorText: { flex: 1, fontSize: 12, color: '#991B1B', lineHeight: 17 },
+  progressBox: { marginTop: 14, gap: 6 },
+  progressTrack: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(148, 163, 184, 0.25)',
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', borderRadius: 999 },
+  progressText: { fontSize: 11.5, fontWeight: '500' },
   notesWrap: { marginTop: 14, gap: 6 },
   notesHeading: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
   noteRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },

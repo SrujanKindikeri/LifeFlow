@@ -28,6 +28,7 @@ const KEYS = {
   NOTIF_ONBOARDING_PREFIX: 'lifeflow_notif_onboarding_',
   AI_CONV_PREFIX: 'lifeflow_ai_active_conv_',
   MOBILE_DEVICE_ID: 'lifeflow_mobile_device_id',
+  PENDING_UPDATE_VERSION: 'lifeflow_pending_update_version',
 } as const
 
 // Fallback store when running in pure Node test environments without native SecureStore
@@ -229,6 +230,18 @@ export const secureStorage = {
     const generated = `and-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     await setItem(KEYS.MOBILE_DEVICE_ID, generated)
     return generated
+  },
+
+  async getPendingUpdateVersion(): Promise<string | null> {
+    return getItem(KEYS.PENDING_UPDATE_VERSION)
+  },
+
+  async setPendingUpdateVersion(version: string | null): Promise<void> {
+    if (version) {
+      await setItem(KEYS.PENDING_UPDATE_VERSION, version)
+    } else {
+      await deleteItem(KEYS.PENDING_UPDATE_VERSION)
+    }
   },
 
   async clearAuthCredentials(): Promise<void> {

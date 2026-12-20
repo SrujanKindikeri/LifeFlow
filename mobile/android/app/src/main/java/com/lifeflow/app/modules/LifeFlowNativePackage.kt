@@ -14,7 +14,8 @@ class LifeFlowNativePackage : ReactPackage {
       LifeFlowDeviceModule(reactContext),
       LifeFlowNotificationsModule(reactContext),
       LifeFlowFileModule(reactContext),
-      LifeFlowFloatingLauncherModule(reactContext)
+      LifeFlowFloatingLauncherModule(reactContext),
+      LifeFlowAppUpdateModule(reactContext)
     )
   }
 

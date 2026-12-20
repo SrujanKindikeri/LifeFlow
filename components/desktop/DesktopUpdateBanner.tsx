@@ -44,6 +44,11 @@ interface CentralizedUpdateCheckResponse {
   latestRelease: CentralizedReleaseInfo | null
 }
 
+function deriveBuildNumber(version: string): number {
+  const parts = version.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+  return (parts[0] ?? 0) * 10000 + (parts[1] ?? 0) * 100 + (parts[2] ?? 0)
+}
+
 const DESKTOP_DEVICE_ID_KEY = 'lifeflow:desktop:deviceId'
 
 function getOrCreateDesktopDeviceId(): string {
@@ -79,7 +84,7 @@ export function DesktopUpdateBanner() {
           body: JSON.stringify({
             platform: 'windows',
             installedVersion,
-            buildNumber: 5,
+            buildNumber: deriveBuildNumber(installedVersion),
             deviceId,
             manual,
           }),
@@ -204,7 +209,7 @@ export function DesktopUpdateBanner() {
     }
   }
 
-  async function triggerDesktopAction(action: 'download' | 'install') {
+  async function triggerDesktopAction(action: 'check' | 'download' | 'install') {
     setBusy(true)
     try {
       const res = await fetch('/api/desktop/updates', {
@@ -212,7 +217,7 @@ export function DesktopUpdateBanner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       })
-      if (res.ok && action === 'download') {
+      if (res.ok && (action === 'download' || action === 'check')) {
         const next = (await res.json()) as DesktopUpdateBannerState
         setState(next)
       }
@@ -313,12 +318,14 @@ export function DesktopUpdateBanner() {
   if (!state || !state.desktopManaged) return null
 
   const showUpToDate = state.status === 'not-available' && sawActiveCheck
+  const showError = state.status === 'error' && (sawActiveCheck || Boolean(state.error))
   if (
     state.status !== 'checking' &&
     state.status !== 'available' &&
     state.status !== 'downloading' &&
     state.status !== 'downloaded' &&
-    !showUpToDate
+    !showUpToDate &&
+    !showError
   ) {
     return null
   }
@@ -346,6 +353,8 @@ export function DesktopUpdateBanner() {
               <RotateCw size={16} />
             ) : state.status === 'not-available' ? (
               <CheckCircle2 size={16} className="text-emerald-600" />
+            ) : state.status === 'error' ? (
+              <AlertTriangle size={16} className="text-rose-500" />
             ) : (
               <Download size={16} />
             )}
@@ -360,10 +369,12 @@ export function DesktopUpdateBanner() {
                     ? 'Downloading Update'
                     : state.status === 'not-available'
                       ? 'LifeFlow is Up to Date'
-                      : 'Update Available'}
+                      : state.status === 'error'
+                        ? 'Update Check Failed'
+                        : 'Update Available'}
             </p>
             <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {state.status === 'not-available' || state.status === 'checking'
+              {state.status === 'not-available' || state.status === 'checking' || state.status === 'error'
                 ? `Installed version v${state.currentVersion}`
                 : `v${state.currentVersion} → v${state.availableVersion ?? 'latest'}`}
             </p>
@@ -408,6 +419,22 @@ export function DesktopUpdateBanner() {
           <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
             {state.downloadPercent.toFixed(1)}% downloaded
           </p>
+        </div>
+      ) : null}
+
+      {state.status === 'error' ? (
+        <div className="mt-2.5 space-y-2">
+          <p className="text-[11.5px] text-rose-500">
+            {state.error || 'Could not reach the update server.'}
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void triggerDesktopAction('check')}
+            className="w-full py-1.5 px-3 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
+          >
+            {busy ? 'Retrying...' : 'Retry Update Check'}
+          </button>
         </div>
       ) : null}
 

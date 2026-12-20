@@ -265,6 +265,14 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       try {
         const devId = await secureStorage.getOrCreateMobileDeviceId()
         setMobileDeviceId(devId)
+
+        // Detect successful upgrade on next launch (check() below also records installedVersion on server)
+        const pendingInstalled = await secureStorage.getPendingUpdateVersion().catch(() => null)
+        if (pendingInstalled && pendingInstalled === MOBILE_APP_VERSION) {
+          await secureStorage.setPendingUpdateVersion(null).catch(() => undefined)
+          showToast(`Updated to LifeFlow v${MOBILE_APP_VERSION}`, 'success')
+        }
+
         const res = await appUpdatesApi.check({
           platform: 'android',
           installedVersion: MOBILE_APP_VERSION,
