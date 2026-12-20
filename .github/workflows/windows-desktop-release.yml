@@ -95,8 +95,8 @@ jobs:
             }
           }
           $yml = Get-Content "dist-desktop/latest.yml" -Raw
-          if ($yml -notmatch 'sha512:') {
-            Write-Error "latest.yml is missing sha512 integrity hash"
+          if ($yml -notmatch 'sha512:' -or $yml -notmatch "version:\s*$ver") {
+            Write-Error "latest.yml is missing sha512 integrity hash or expected version $ver"
             exit 1
           }
           $sumLines = foreach ($f in $required) {

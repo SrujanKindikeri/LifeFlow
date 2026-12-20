@@ -92,10 +92,19 @@ android {
         }
         release {
             if (keystorePropsFile.exists()) {
-                storeFile file(keystoreProps['storeFile'])
-                storePassword keystoreProps['storePassword']
-                keyAlias keystoreProps['keyAlias']
-                keyPassword keystoreProps['keyPassword']
+                def sf = keystoreProps['storeFile']
+                def sp = keystoreProps['storePassword']
+                def ka = keystoreProps['keyAlias']
+                def kp = keystoreProps['keyPassword']
+                if (!sf || !sp || !ka || !kp || !file(sf).exists()) {
+                    throw new GradleException("Invalid mobile/android/keystore.properties: missing storeFile, credentials, or keystore file.")
+                }
+                storeFile file(sf)
+                storePassword sp
+                keyAlias ka
+                keyPassword kp
+            } else if (gradle.startParameter.taskNames.any { it.toLowerCase().contains("release") }) {
+                throw new GradleException("Production release signing requires mobile/android/keystore.properties. Debug fallback is disabled for release builds.")
             }
         }
     }
@@ -104,7 +113,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
+            signingConfig signingConfigs.release
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds

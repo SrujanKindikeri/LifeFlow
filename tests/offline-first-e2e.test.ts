@@ -768,7 +768,7 @@ describe('Offline-First Windows Desktop Architecture — Full E2E Verification',
       cookie: sidCookie,
       body: { amount: 2500, reason: 'Desktop Device Edit' },
     })
-    await bridgeRequest(desk.bridge, `/api/notes/${noteToDelete._id.toString()}`, {
+    await bridgeRequest(desk.bridge, `/api/notes/${noteToDelete._id.toString()}?permanent=true`, {
       method: 'DELETE',
       cookie: sidCookie,
     })

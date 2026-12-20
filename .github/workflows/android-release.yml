@@ -59,11 +59,21 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "Missing required Android release signing secrets."
+          MISSING=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING="$MISSING ANDROID_KEY_ALIAS"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required Android release signing GitHub Actions secrets:$MISSING"
+            echo "Configure these secrets in GitHub Settings -> Secrets and variables -> Actions before running Android APK Release."
             exit 1
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > mobile/android/app/lifeflow-release.keystore
+          if [ ! -s mobile/android/app/lifeflow-release.keystore ]; then
+            echo "::error::Decoded Android release keystore is empty."
+            exit 1
+          fi
           cat > mobile/android/keystore.properties <<EOF
           storeFile=lifeflow-release.keystore
           storePassword=$ANDROID_KEYSTORE_PASSWORD
@@ -81,20 +91,46 @@ jobs:
         shell: bash
         run: |
           MOB_VER=$(node -p "require('./mobile/package.json').version")
+          MOB_CODE=$(node -p "require('./mobile/src/config/appVersion.ts').MOBILE_BUILD_NUMBER || 11" 2>/dev/null || echo "11")
           OUT_DIR="mobile/releases/v$MOB_VER"
           mkdir -p "$OUT_DIR"
           APK_SRC="mobile/android/app/build/outputs/apk/release/app-release.apk"
           APK_DEST="$OUT_DIR/LifeFlow-v$MOB_VER.apk"
           cp "$APK_SRC" "$APK_DEST"
           if [ ! -s "$APK_DEST" ]; then
-            echo "APK missing or empty: $APK_DEST"
+            echo "::error::APK missing or empty: $APK_DEST"
             exit 1
           fi
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_DEST"
+            CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_DEST")
+            echo "$CERT_OUT"
+            if echo "$CERT_OUT" | grep -qi "Android Debug"; then
+              echo "::error::APK is signed with Android Debug certificate! Aborting release."
+              exit 1
+            fi
           fi
-          (cd "$OUT_DIR" && sha256sum "LifeFlow-v$MOB_VER.apk" > "SHA256SUMS-android.txt")
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          if [ -n "$AAPT2" ]; then
+            BADGING=$("$AAPT2" dump badging "$APK_DEST")
+            echo "$BADGING" | head -n 2
+            echo "$BADGING" | grep -q "package: name='com.lifeflow.app'" || { echo "::error::Package ID mismatch"; exit 1; }
+            echo "$BADGING" | grep -q "versionName='$MOB_VER'" || { echo "::error::versionName mismatch"; exit 1; }
+          fi
+          APK_SHA=$(sha256sum "$APK_DEST" | awk '{print $1}')
+          APK_SIZE=$(wc -c < "$APK_DEST" | tr -d ' ')
+          echo "$APK_SHA  LifeFlow-v$MOB_VER.apk" > "$OUT_DIR/SHA256SUMS-android.txt"
+          cat > "$OUT_DIR/release.json" <<EOF
+          {
+            "version": "$MOB_VER",
+            "versionCode": 11,
+            "packageId": "com.lifeflow.app",
+            "filename": "LifeFlow-v$MOB_VER.apk",
+            "sizeBytes": $APK_SIZE,
+            "sha256": "$APK_SHA",
+            "downloadUrl": "https://github.com/SrujanKindikeri/LifeFlow/releases/download/v$MOB_VER/LifeFlow-v$MOB_VER.apk"
+          }
+          EOF
           cat "$OUT_DIR/SHA256SUMS-android.txt"
 
       - name: Upload Android APK artifact
@@ -104,6 +140,7 @@ jobs:
           path: |
             mobile/releases/v*/LifeFlow-v*.apk
             mobile/releases/v*/SHA256SUMS-android.txt
+            mobile/releases/v*/release.json
 
       - name: Publish Android APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -115,3 +152,4 @@ jobs:
           files: |
             mobile/releases/v*/LifeFlow-v*.apk
             mobile/releases/v*/SHA256SUMS-android.txt
+            mobile/releases/v*/release.json

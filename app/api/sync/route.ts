@@ -265,7 +265,10 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
 
   if (op === 'update') {
     if (!isValidObjectId(entityId)) return { mutationId, entityId, status: 'rejected', reason: 'Invalid note ID' }
-    const parsed = noteSchema.partial().safeParse(payload)
+    const parsed = noteSchema.partial().extend({
+      deleted: z.boolean().optional(),
+      deletedAt: z.string().nullable().optional(),
+    }).safeParse(payload)
     if (!parsed.success) return { mutationId, entityId, status: 'rejected', reason: parsed.error.issues[0]?.message }
     if (!(await verifyProjectOwnership(parsed.data.projectId, userId))) {
       return { mutationId, entityId, status: 'rejected', reason: 'Invalid projectId' }
@@ -300,6 +303,9 @@ async function applyNote(mutationId: string, entityId: string, op: string, paylo
     if (parsed.data.reminderAt !== undefined) {
       updateSet.reminderAt = parsed.data.reminderAt ? new Date(parsed.data.reminderAt) : null
       updateSet.reminderSent = false
+    }
+    if (parsed.data.deletedAt !== undefined) {
+      updateSet.deletedAt = parsed.data.deletedAt ? new Date(parsed.data.deletedAt) : null
     }
     const updated = await Note.findOneAndUpdate(
       { _id: entityId, userId },

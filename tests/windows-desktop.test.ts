@@ -92,11 +92,19 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
     expect(classifyNavigationTarget('file:///C:/Windows/System32/cmd.exe', appOrigin).action).toBe('block')
   })
 
-  it('exposes zero Node or Electron APIs in preload and bundles no DB/auth secrets', () => {
+  it('exposes only allowlisted preload bridge with strict Electron isolation and no DB/auth secrets', () => {
     const preloadSource = fs.readFileSync(path.join(process.cwd(), 'desktop', 'src', 'preload.ts'), 'utf8')
-    expect(preloadSource).not.toContain('contextBridge')
-    expect(preloadSource).not.toContain('ipcRenderer')
+    expect(preloadSource).toContain("contextBridge.exposeInMainWorld('lifeflowDesktop'")
     expect(preloadSource).not.toContain('require(')
+    expect(preloadSource).not.toContain('child_process')
+    expect(preloadSource).not.toContain('nodeIntegration')
+    expect(preloadSource).not.toMatch(/exposeInMainWorld\s*\(\s*['"][^'"]+['"]\s*,\s*ipcRenderer\b/)
+
+    const securitySource = fs.readFileSync(path.join(process.cwd(), 'desktop', 'src', 'security.ts'), 'utf8')
+    expect(securitySource).toContain('contextIsolation: true')
+    expect(securitySource).toContain('nodeIntegration: false')
+    expect(securitySource).toContain('sandbox: true')
+    expect(securitySource).toContain('webSecurity: true')
 
     const prepareSource = fs.readFileSync(path.join(process.cwd(), 'scripts', 'prepare-desktop.mjs'), 'utf8')
     expect(prepareSource).not.toContain('MONGODB_URI')
