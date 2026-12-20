@@ -83,6 +83,31 @@ export async function clearSemesterTimetable(params: {
   return res.deletedCount ?? 0
 }
 
+export async function findSameDayTimetableOverlap(params: {
+  userId: string
+  semesterId?: string | null
+  dayOfWeek: number
+  startTime: string
+  endTime: string
+  excludeEntryId?: string
+}) {
+  const newStart = timeToMinutes(params.startTime)
+  const newEnd = timeToMinutes(params.endTime)
+  const filter: Record<string, unknown> = { userId: params.userId, dayOfWeek: params.dayOfWeek }
+  if (params.semesterId) filter.semesterId = params.semesterId
+  const existing = await AcademicTimetableEntry.find(filter)
+    .select('_id dayName startTime endTime subjectCode subjectName')
+    .lean()
+  return (
+    existing.find((e) => {
+      if (params.excludeEntryId && e._id.toString() === params.excludeEntryId) return false
+      const exStart = timeToMinutes(e.startTime)
+      const exEnd = timeToMinutes(e.endTime)
+      return exStart < newEnd && newStart < exEnd
+    }) ?? null
+  )
+}
+
 export async function createTimetableEntryWithCalendar(
   input: CreateTimetableEntryInput,
   session?: mongoose.ClientSession,

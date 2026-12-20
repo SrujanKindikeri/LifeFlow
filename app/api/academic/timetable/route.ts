@@ -18,6 +18,7 @@ import {
   clearSemesterTimetable,
   createTimetableEntryWithCalendar,
   findAnchorDateForWeekday,
+  findSameDayTimetableOverlap,
 } from '@/lib/academic/timetable-server'
 import { localDateTimeToUtc } from '@/lib/calendar/engine'
 
@@ -80,28 +81,101 @@ export async function POST(req: NextRequest) {
       (rawSubjectName ? rawSubjectName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) : '') ||
       'CLASS'
 
-    const res = await createTimetableEntryWithCalendar({
-      userId: auth.userId,
-      lifeFlowId: auth.lifeFlowId,
-      semesterId: body?.semesterId && isValidObjectId(body.semesterId) ? String(body.semesterId) : null,
-      dayOfWeek: body?.dayOfWeek,
-      startTime: String(body?.startTime ?? ''),
-      endTime: String(body?.endTime ?? ''),
-      subjectCode: resolvedSubjectCode,
-      subjectName: rawSubjectName,
-      roomNumber: body?.roomNumber ? String(body.roomNumber) : undefined,
-      facultyName: body?.facultyName ? String(body.facultyName) : undefined,
-      subjectId: body?.subjectId && isValidObjectId(body.subjectId) ? String(body.subjectId) : undefined,
-      color: body?.color ? String(body.color) : undefined,
-      classType: body?.classType ? String(body.classType) : 'L',
-      groupCode: body?.groupCode ? String(body.groupCode) : undefined,
-    })
+    const rawDays: Array<number | string> =
+      Array.isArray(body?.daysOfWeek) && body.daysOfWeek.length > 0
+        ? body.daysOfWeek
+        : [body?.dayOfWeek]
 
-    if (res.skippedDuplicate || !res.entry) {
+    const normalizedDays = Array.from(
+      new Map(
+        rawDays
+          .map((d) => normalizeWeekday(d))
+          .filter((wd): wd is { dayOfWeek: number; dayName: string } => Boolean(wd))
+          .map((wd) => [wd.dayOfWeek, wd]),
+      ).values(),
+    )
+
+    if (normalizedDays.length === 0) {
+      return NextResponse.json({ error: 'Select at least one valid day of the week.' }, { status: 400 })
+    }
+
+    const startTime = String(body?.startTime ?? '').trim()
+    const endTime = String(body?.endTime ?? '').trim()
+    if (!isValidTimeHm(startTime) || !isValidTimeHm(endTime) || timeToMinutes(startTime) >= timeToMinutes(endTime)) {
+      return NextResponse.json({ error: 'Start time must be before end time.' }, { status: 400 })
+    }
+
+    const semesterId = body?.semesterId && isValidObjectId(body.semesterId) ? String(body.semesterId) : null
+
+    // Check same-day overlaps across all selected days before creating (never overwrite existing classes)
+    if (!body?.allowOverlap) {
+      for (const wd of normalizedDays) {
+        const conflict = await findSameDayTimetableOverlap({
+          userId: auth.userId,
+          semesterId,
+          dayOfWeek: wd.dayOfWeek,
+          startTime,
+          endTime,
+        })
+        if (conflict) {
+          return NextResponse.json(
+            {
+              error: `Overlaps on ${wd.dayName} with ${conflict.subjectCode} (${conflict.startTime}–${conflict.endTime}).`,
+              conflict: {
+                dayOfWeek: wd.dayOfWeek,
+                dayName: wd.dayName,
+                subjectCode: conflict.subjectCode,
+                startTime: conflict.startTime,
+                endTime: conflict.endTime,
+              },
+            },
+            { status: 409 },
+          )
+        }
+      }
+    }
+
+    const createdEntries = []
+    let skippedDuplicates = 0
+
+    for (const wd of normalizedDays) {
+      const res = await createTimetableEntryWithCalendar({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        semesterId,
+        dayOfWeek: wd.dayOfWeek,
+        startTime,
+        endTime,
+        subjectCode: resolvedSubjectCode,
+        subjectName: rawSubjectName,
+        roomNumber: body?.roomNumber ? String(body.roomNumber) : undefined,
+        facultyName: body?.facultyName ? String(body.facultyName) : undefined,
+        subjectId: body?.subjectId && isValidObjectId(body.subjectId) ? String(body.subjectId) : undefined,
+        color: body?.color ? String(body.color) : undefined,
+        classType: body?.classType ? String(body.classType) : 'L',
+        groupCode: body?.groupCode ? String(body.groupCode) : undefined,
+      })
+
+      if (res.skippedDuplicate || !res.entry) {
+        skippedDuplicates++
+      } else {
+        createdEntries.push(serializeDoc(res.entry))
+      }
+    }
+
+    if (createdEntries.length === 0) {
       return NextResponse.json({ error: 'Duplicate timetable slot already exists.', skippedDuplicate: true }, { status: 409 })
     }
 
-    return NextResponse.json({ entry: serializeDoc(res.entry) }, { status: 201 })
+    return NextResponse.json(
+      {
+        entry: createdEntries[0],
+        entries: createdEntries,
+        createdCount: createdEntries.length,
+        skippedDuplicates,
+      },
+      { status: 201 },
+    )
   } catch (err) {
     if (err instanceof Error && /Invalid|Start time/.test(err.message)) {
       return NextResponse.json({ error: err.message }, { status: 400 })
@@ -134,6 +208,25 @@ export async function PATCH(req: NextRequest) {
     const endTime = body?.endTime !== undefined ? String(body.endTime).trim() : entry.endTime
     if (!isValidTimeHm(startTime) || !isValidTimeHm(endTime) || timeToMinutes(startTime) >= timeToMinutes(endTime)) {
       return NextResponse.json({ error: 'Invalid start/end time range' }, { status: 400 })
+    }
+
+    if (!body?.allowOverlap) {
+      const conflict = await findSameDayTimetableOverlap({
+        userId: auth.userId,
+        semesterId: entry.semesterId ? entry.semesterId.toString() : null,
+        dayOfWeek: wd.dayOfWeek,
+        startTime,
+        endTime,
+        excludeEntryId: id,
+      })
+      if (conflict) {
+        return NextResponse.json(
+          {
+            error: `Overlaps on ${wd.dayName} with ${conflict.subjectCode} (${conflict.startTime}–${conflict.endTime}).`,
+          },
+          { status: 409 },
+        )
+      }
     }
 
     entry.dayOfWeek = wd.dayOfWeek

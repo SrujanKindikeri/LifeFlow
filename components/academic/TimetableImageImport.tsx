@@ -923,24 +923,58 @@ export function TimetableImageImport({
                 classType: e.classType,
               })),
             ).overlaps.length
+
+            const repeatedMap = new Map<string, { label: string; time: string; days: Set<string> }>()
+            for (const e of draftEntries) {
+              const key = `${e.startTime}|${e.endTime}|${e.subjectCode}|${e.classType}|${e.roomNumber}`
+              const existing = repeatedMap.get(key)
+              const shortDay = ORDERED_WEEKDAYS.find((d) => d.dayOfWeek === e.dayOfWeek)?.short ?? e.dayName.slice(0, 3)
+              if (existing) {
+                existing.days.add(shortDay)
+              } else {
+                repeatedMap.set(key, {
+                  label: e.subjectName || e.subjectCode,
+                  time: `${e.startTime}–${e.endTime}`,
+                  days: new Set([shortDay]),
+                })
+              }
+            }
+            const repeatedGroups = Array.from(repeatedMap.values()).filter((g) => g.days.size > 1)
+
             return (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                <div className="rounded-xl border border-black/10 bg-black/[0.02] p-2">
-                  <p className="text-[10px] uppercase" style={{ color: 'var(--text-muted)' }}>Total Detected</p>
-                  <p className="text-sm font-bold">{draftEntries.length}</p>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="rounded-xl border border-black/10 bg-black/[0.02] p-2">
+                    <p className="text-[10px] uppercase" style={{ color: 'var(--text-muted)' }}>Total Detected</p>
+                    <p className="text-sm font-bold">{draftEntries.length}</p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] p-2">
+                    <p className="text-[10px] uppercase text-emerald-700">Recognized</p>
+                    <p className="text-sm font-bold text-emerald-700">{recognizedCount}</p>
+                  </div>
+                  <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-2">
+                    <p className="text-[10px] uppercase text-amber-700">Needs Correction</p>
+                    <p className="text-sm font-bold text-amber-700">{reviewCount}</p>
+                  </div>
+                  <div className="rounded-xl border border-rose-500/20 bg-rose-500/[0.05] p-2">
+                    <p className="text-[10px] uppercase text-rose-700">Overlapping</p>
+                    <p className="text-sm font-bold text-rose-700">{overlapCount}</p>
+                  </div>
                 </div>
-                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.05] p-2">
-                  <p className="text-[10px] uppercase text-emerald-700">Recognized</p>
-                  <p className="text-sm font-bold text-emerald-700">{recognizedCount}</p>
-                </div>
-                <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-2">
-                  <p className="text-[10px] uppercase text-amber-700">Needs Correction</p>
-                  <p className="text-sm font-bold text-amber-700">{reviewCount}</p>
-                </div>
-                <div className="rounded-xl border border-rose-500/20 bg-rose-500/[0.05] p-2">
-                  <p className="text-[10px] uppercase text-rose-700">Overlapping</p>
-                  <p className="text-sm font-bold text-rose-700">{overlapCount}</p>
-                </div>
+                {repeatedGroups.length > 0 && (
+                  <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.05] px-3 py-2 text-xs">
+                    <p className="font-semibold text-indigo-800 dark:text-indigo-200 mb-1">
+                      Repeated Classes Grouped Across Weekdays ({repeatedGroups.length})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {repeatedGroups.map((g, i) => (
+                        <span key={i} className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-black/30 border border-indigo-500/20 text-[11px]">
+                          <strong>{g.label}</strong> ({g.time}): {Array.from(g.days).join(', ')}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )
           })()}

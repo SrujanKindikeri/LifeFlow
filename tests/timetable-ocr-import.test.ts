@@ -8,6 +8,10 @@ import AcademicTimetableImage from '@/models/AcademicTimetableImage'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
 import { extractTimetableFromImage, parseTimetableFromOcrText } from '@/lib/academic/timetable-ai'
 import {
+  createTimetableEntryWithCalendar,
+  findSameDayTimetableOverlap,
+} from '@/lib/academic/timetable-server'
+import {
   cleanupAbandonedTimetableUploads,
   cleanupTemporaryTimetableImage,
 } from '@/lib/academic/timetable-cleanup'
@@ -269,5 +273,77 @@ describe('LifeFlow — Timetable Image OCR Parser, Lifecycle & Cleanup', () => {
     expect(retRes.cleanedCount).toBe(1)
     expect(await AcademicTimetableImage.findById(staleImg._id)).toBeNull()
     expect(await AcademicTimetableImage.findById(freshImg._id)).not.toBeNull()
+  })
+
+  it('supports repeating one class across Mon-Fri, same time on different days, same-day overlap blocking, and independent single-day edit/delete', async () => {
+    const user = await User.create({
+      publicId: 'LF-REPEAT1',
+      name: 'Repeat Tester',
+      email: 'repeat-tester@example.com',
+      passwordHash: '$2b$10$abcdefghijklmnopqrstuv',
+      emailVerified: true,
+    })
+    const userId = user._id.toString()
+
+    // 1. Create PEPS30 at 13:30-14:20 across Mon..Fri (days 1..5)
+    for (const day of [1, 2, 3, 4, 5]) {
+      const overlap = await findSameDayTimetableOverlap({
+        userId,
+        dayOfWeek: day,
+        startTime: '13:30',
+        endTime: '14:20',
+      })
+      expect(overlap).toBeNull()
+      const created = await createTimetableEntryWithCalendar({
+        userId,
+        lifeFlowId: user.publicId,
+        dayOfWeek: day,
+        startTime: '13:30',
+        endTime: '14:20',
+        subjectCode: 'PEPS30',
+        subjectName: 'Soft Skills',
+        roomNumber: '38-914',
+      })
+      expect(created.created).toBe(true)
+    }
+
+    // 2. Different class at identical time (13:30-14:20) on Saturday (day 6) is allowed
+    const satOverlap = await findSameDayTimetableOverlap({
+      userId,
+      dayOfWeek: 6,
+      startTime: '13:30',
+      endTime: '14:20',
+    })
+    expect(satOverlap).toBeNull()
+    await createTimetableEntryWithCalendar({
+      userId,
+      lifeFlowId: user.publicId,
+      dayOfWeek: 6,
+      startTime: '13:30',
+      endTime: '14:20',
+      subjectCode: 'LAB101',
+      subjectName: 'Saturday Lab',
+    })
+
+    // 3. Same-day overlap on Monday (13:45-14:30) is detected without overwriting PEPS30
+    const monOverlap = await findSameDayTimetableOverlap({
+      userId,
+      dayOfWeek: 1,
+      startTime: '13:45',
+      endTime: '14:30',
+    })
+    expect(monOverlap).not.toBeNull()
+    expect(monOverlap?.subjectCode).toBe('PEPS30')
+
+    // 4. Edit Monday entry independently; delete Wednesday entry without removing other days
+    const monEntry = await AcademicTimetableEntry.findOne({ userId, dayOfWeek: 1, subjectCode: 'PEPS30' })
+    expect(monEntry).not.toBeNull()
+    await AcademicTimetableEntry.updateOne({ _id: monEntry!._id }, { $set: { roomNumber: '38-999' } })
+    await AcademicTimetableEntry.deleteOne({ userId, dayOfWeek: 3, subjectCode: 'PEPS30' })
+
+    const remainingPeps = await AcademicTimetableEntry.find({ userId, subjectCode: 'PEPS30' }).sort({ dayOfWeek: 1 }).lean()
+    expect(remainingPeps.map((e) => e.dayOfWeek)).toEqual([1, 2, 4, 5])
+    expect(remainingPeps.find((e) => e.dayOfWeek === 1)?.roomNumber).toBe('38-999')
+    expect(remainingPeps.find((e) => e.dayOfWeek === 2)?.roomNumber).toBe('38-914')
   })
 })

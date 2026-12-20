@@ -64,6 +64,11 @@ const MON_SAT_DAYS = [
   { value: '6', label: 'Saturday', short: 'Sat', dayOfWeek: 6 },
 ]
 
+const ALL_WEEKDAY_CHIPS = [
+  ...MON_SAT_DAYS,
+  { value: '0', label: 'Sunday', short: 'Sun', dayOfWeek: 0 },
+]
+
 const SUBJECT_COLOR_PALETTE = [
   '#4f46e5',
   '#059669',
@@ -148,6 +153,8 @@ export function WeeklyTimetableGrid({
 
   const [form, setForm] = useState({
     dayOfWeek: '1',
+    daysOfWeek: [1] as number[],
+    repeatDaysOfWeek: [] as number[],
     startTime: '09:00',
     endTime: '09:50',
     subjectCode: '',
@@ -253,25 +260,37 @@ export function WeeklyTimetableGrid({
       }
     }, [entries, timezone])
 
-  // Real-time overlap warning inside the Add/Edit Class modal
-  const formOverlapWarning = useMemo(() => {
+  // Real-time overlap warning across all selected days inside the Add/Edit Class modal
+  const formOverlapConflicts = useMemo(() => {
     const startMin = timeToMinutes(form.startTime)
     const endMin = timeToMinutes(form.endTime)
-    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return null
-    const dayNum = Number(form.dayOfWeek)
-    return entries.find(
-      (e) =>
-        e._id !== editingId &&
-        e.dayOfWeek === dayNum &&
-        timeToMinutes(e.startTime) < endMin &&
-        startMin < timeToMinutes(e.endTime),
-    )
-  }, [entries, form.dayOfWeek, form.startTime, form.endTime, editingId])
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return []
+    const targetDays = editingId
+      ? Array.from(new Set([Number(form.dayOfWeek), ...form.repeatDaysOfWeek]))
+      : form.daysOfWeek
+    const list: Array<{ dayName: string; entry: TimetableEntryItem }> = []
+    for (const dayNum of targetDays) {
+      const match = entries.find(
+        (e) =>
+          e._id !== editingId &&
+          e.dayOfWeek === dayNum &&
+          timeToMinutes(e.startTime) < endMin &&
+          startMin < timeToMinutes(e.endTime),
+      )
+      if (match) {
+        const dayLabel = ALL_WEEKDAY_CHIPS.find((d) => d.dayOfWeek === dayNum)?.label ?? `Day ${dayNum}`
+        list.push({ dayName: dayLabel, entry: match })
+      }
+    }
+    return list
+  }, [entries, form.dayOfWeek, form.daysOfWeek, form.repeatDaysOfWeek, form.startTime, form.endTime, editingId])
 
   function openAddClassModal(dayOfWeek = 1) {
     setEditingId(null)
     setForm({
       dayOfWeek: String(dayOfWeek),
+      daysOfWeek: [dayOfWeek],
+      repeatDaysOfWeek: [],
       startTime: '09:00',
       endTime: '09:50',
       subjectCode: '',
@@ -288,6 +307,8 @@ export function WeeklyTimetableGrid({
     setEditingId(entry._id)
     setForm({
       dayOfWeek: String(entry.dayOfWeek),
+      daysOfWeek: [entry.dayOfWeek],
+      repeatDaysOfWeek: [],
       startTime: entry.startTime,
       endTime: entry.endTime,
       subjectCode: entry.subjectCode,
@@ -298,6 +319,24 @@ export function WeeklyTimetableGrid({
       classType: entry.classType,
     })
     setClassModalOpen(true)
+  }
+
+  function toggleDayChip(dayNum: number) {
+    if (editingId) {
+      if (dayNum === Number(form.dayOfWeek)) return
+      setForm((p) => ({
+        ...p,
+        repeatDaysOfWeek: p.repeatDaysOfWeek.includes(dayNum)
+          ? p.repeatDaysOfWeek.filter((d) => d !== dayNum)
+          : [...p.repeatDaysOfWeek, dayNum],
+      }))
+      return
+    }
+    setForm((p) => {
+      const exists = p.daysOfWeek.includes(dayNum)
+      const next = exists ? p.daysOfWeek.filter((d) => d !== dayNum) : [...p.daysOfWeek, dayNum]
+      return { ...p, daysOfWeek: next }
+    })
   }
 
   async function handleSaveClass() {
@@ -321,6 +360,17 @@ export function WeeklyTimetableGrid({
       return
     }
 
+    const selectedDays = editingId ? [Number(form.dayOfWeek)] : form.daysOfWeek
+    if (selectedDays.length === 0) {
+      toastError('Select at least one day of the week')
+      return
+    }
+    if (formOverlapConflicts.length > 0) {
+      const first = formOverlapConflicts[0]
+      toastError(`Overlaps on ${first.dayName} with ${first.entry.subjectCode} (${first.entry.startTime}–${first.entry.endTime})`)
+      return
+    }
+
     setSaving(true)
     try {
       const res = await fetch('/api/academic/timetable', {
@@ -330,6 +380,7 @@ export function WeeklyTimetableGrid({
           ...(editingId ? { id: editingId } : {}),
           ...(semesterId ? { semesterId } : {}),
           dayOfWeek: Number(form.dayOfWeek),
+          ...(!editingId ? { daysOfWeek: form.daysOfWeek } : {}),
           startTime: form.startTime,
           endTime: form.endTime,
           subjectCode: derivedCode,
@@ -345,7 +396,41 @@ export function WeeklyTimetableGrid({
         toastError(data?.error ?? 'Failed to save class')
         return
       }
-      success(editingId ? 'Class updated' : 'Class added to timetable')
+
+      if (editingId && form.repeatDaysOfWeek.length > 0) {
+        const repeatRes = await fetch('/api/academic/timetable', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(semesterId ? { semesterId } : {}),
+            daysOfWeek: form.repeatDaysOfWeek,
+            startTime: form.startTime,
+            endTime: form.endTime,
+            subjectCode: derivedCode,
+            subjectName: cleanName || undefined,
+            roomNumber: form.roomNumber.trim() || undefined,
+            facultyName: form.facultyName.trim() || undefined,
+            color: form.color,
+            classType: form.classType,
+          }),
+        })
+        if (!repeatRes.ok) {
+          const rData = await repeatRes.json().catch(() => null)
+          toastError(rData?.error ?? 'Updated class, but could not repeat on some days')
+          await loadEntries()
+          return
+        }
+      }
+
+      success(
+        editingId
+          ? form.repeatDaysOfWeek.length > 0
+            ? `Class updated and repeated on ${form.repeatDaysOfWeek.length} more day(s)`
+            : 'Class updated'
+          : form.daysOfWeek.length > 1
+            ? `Class added across ${form.daysOfWeek.length} days`
+            : 'Class added to timetable',
+      )
       setClassModalOpen(false)
       await loadEntries()
     } catch {
@@ -754,12 +839,43 @@ export function WeeklyTimetableGrid({
               onChange={(e) => setForm((p) => ({ ...p, subjectCode: e.target.value }))}
             />
           </div>
-          <GlassSelect
-            label="Day"
-            value={form.dayOfWeek}
-            onChange={(v) => setForm((p) => ({ ...p, dayOfWeek: v }))}
-            options={MON_SAT_DAYS.map((d) => ({ value: d.value, label: d.label }))}
-          />
+          {editingId && (
+            <GlassSelect
+              label="Day"
+              value={form.dayOfWeek}
+              onChange={(v) => setForm((p) => ({ ...p, dayOfWeek: v }))}
+              options={ALL_WEEKDAY_CHIPS.map((d) => ({ value: d.value, label: d.label }))}
+            />
+          )}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
+              {editingId ? 'Also repeat this class on:' : 'Repeat this class on:'}
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_WEEKDAY_CHIPS.map((d) => {
+                const isPrimaryEditDay = Boolean(editingId) && d.dayOfWeek === Number(form.dayOfWeek)
+                const active = editingId
+                  ? isPrimaryEditDay || form.repeatDaysOfWeek.includes(d.dayOfWeek)
+                  : form.daysOfWeek.includes(d.dayOfWeek)
+                return (
+                  <button
+                    key={d.dayOfWeek}
+                    type="button"
+                    disabled={isPrimaryEditDay}
+                    onClick={() => toggleDayChip(d.dayOfWeek)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                      active
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'border-black/15 dark:border-white/15 hover:bg-black/[0.04]'
+                    } ${isPrimaryEditDay ? 'opacity-70 cursor-default' : ''}`}
+                    style={!active ? { color: 'var(--text-secondary)' } : undefined}
+                  >
+                    {d.short}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <GlassInput
               label="Start Time"
@@ -801,10 +917,14 @@ export function WeeklyTimetableGrid({
               />
             ))}
           </div>
-          {formOverlapWarning && (
-            <p className="text-xs text-amber-600 flex items-center gap-1">
-              <AlertTriangle size={13} /> Overlaps with {formOverlapWarning.subjectCode} ({formOverlapWarning.startTime}–{formOverlapWarning.endTime})
-            </p>
+          {formOverlapConflicts.length > 0 && (
+            <div className="space-y-1">
+              {formOverlapConflicts.map((c) => (
+                <p key={c.dayName} className="text-xs text-amber-600 flex items-center gap-1">
+                  <AlertTriangle size={13} /> {c.dayName}: overlaps with {c.entry.subjectCode} ({c.entry.startTime}–{c.entry.endTime})
+                </p>
+              ))}
+            </div>
           )}
           <div className="flex justify-end gap-2 pt-2">
             <GlassButton size="sm" variant="ghost" onClick={() => setClassModalOpen(false)}>
