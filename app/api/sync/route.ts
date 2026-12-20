@@ -492,6 +492,10 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
     if (existing) return { mutationId, entityId: existing._id.toString(), serverId: existing._id.toString(), status: 'accepted', newRevision: 1 }
 
     const expense = await Expense.create({ ...parsed.data, userId, lifeFlowId, source: 'personal', serverRevision: 1, lastMutationId: mutationId })
+    if (expense.entryType !== 'income') {
+      const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+      await recalculateBudgetsForExpenseChange({ userId, category: expense.category, date: expense.date, sendAlerts: true }).catch(() => undefined)
+    }
     return { mutationId, entityId, serverId: expense._id.toString(), status: 'accepted', newRevision: 1, serverUpdatedAt: expense.updatedAt.toISOString() }
   }
 
@@ -509,6 +513,11 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
     const newRev = currentRev + 1
     const updated = await Expense.findOneAndUpdate({ _id: entityId, userId }, { $set: { ...parsed.data, serverRevision: newRev, lastMutationId: mutationId } }, { returnDocument: 'after' })
     if (!updated) return { mutationId, entityId, status: 'rejected', reason: 'Expense not found' }
+    const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+    await recalculateBudgetsForExpenseChange({ userId, category: updated.category, date: updated.date, sendAlerts: true }).catch(() => undefined)
+    if (current.category !== updated.category || current.date !== updated.date) {
+      await recalculateBudgetsForExpenseChange({ userId, category: current.category, date: current.date, sendAlerts: false }).catch(() => undefined)
+    }
     return { mutationId, entityId, status: 'accepted', newRevision: newRev, serverUpdatedAt: updated.updatedAt.toISOString() }
   }
 
@@ -518,8 +527,12 @@ async function applyExpense(mutationId: string, entityId: string, op: string, pa
         ? { mutationId, entityId, status: 'accepted' }
         : { mutationId, entityId, status: 'rejected', reason: 'Invalid expense ID' }
     }
-    await Expense.findOneAndDelete({ _id: entityId, userId })
+    const deleted = await Expense.findOneAndDelete({ _id: entityId, userId })
     await recordTombstone({ userId, entityType: 'expense', entityId, mutationId })
+    if (deleted && deleted.entryType !== 'income') {
+      const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+      await recalculateBudgetsForExpenseChange({ userId, category: deleted.category, date: deleted.date, sendAlerts: false }).catch(() => undefined)
+    }
     return { mutationId, entityId, status: 'accepted' }
   }
   return { mutationId, entityId, status: 'rejected', reason: 'Unknown op' }

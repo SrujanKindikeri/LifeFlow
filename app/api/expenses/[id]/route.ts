@@ -93,6 +93,11 @@ export async function PATCH(
 
     await connectDB()
 
+    const existing = await Expense.findOne({ _id: id, userId }).lean()
+    if (!existing) {
+      return NextResponse.json({ error: 'Expense not found' }, { status: 404 })
+    }
+
     const expense = await Expense.findOneAndUpdate(
       { _id: id, userId },
       { $set: parsed.data, $inc: { serverRevision: 1 } },
@@ -101,6 +106,23 @@ export async function PATCH(
 
     if (!expense) {
       return NextResponse.json({ error: 'Expense not found' }, { status: 404 })
+    }
+
+    const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+    await recalculateBudgetsForExpenseChange({
+      userId,
+      category: expense.category,
+      date: expense.date,
+      sendAlerts: true,
+    }).catch(() => undefined)
+
+    if (existing.category !== expense.category || existing.date !== expense.date) {
+      await recalculateBudgetsForExpenseChange({
+        userId,
+        category: existing.category,
+        date: existing.date,
+        sendAlerts: false,
+      }).catch(() => undefined)
     }
 
     return NextResponse.json({ expense: serializeExpense(expense) })
@@ -133,6 +155,16 @@ export async function DELETE(
     }
     const { recordTombstone } = await import('@/lib/sync/tombstones')
     await recordTombstone({ userId, entityType: 'expense', entityId: id })
+
+    if (expense.entryType !== 'income') {
+      const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+      await recalculateBudgetsForExpenseChange({
+        userId,
+        category: expense.category,
+        date: expense.date,
+        sendAlerts: false,
+      }).catch(() => undefined)
+    }
 
     return NextResponse.json({ message: 'Expense deleted' })
   } catch (error) {

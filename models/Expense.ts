@@ -105,6 +105,8 @@ export interface IExpense extends Document {
   lifeFlowId: string
   amount: number
   entryType?: EntryType
+  refunded?: boolean
+  refundedAmount?: number
   category: ExpenseCategory
   description?: string
   date: string // YYYY-MM-DD
@@ -198,6 +200,14 @@ const ExpenseSchema = new Schema<IExpense>(
       type: String,
       enum: ['expense', 'income'],
       default: 'expense',
+    },
+    refunded: {
+      type: Boolean,
+      default: false,
+    },
+    refundedAmount: {
+      type: Number,
+      min: 0,
     },
     category: {
       type: String,

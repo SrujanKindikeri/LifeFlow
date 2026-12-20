@@ -98,16 +98,22 @@ export function PersonalExpensesClient() {
   const [deleting,       setDeleting]       = useState(false)
   const [saving,         setSaving]         = useState(false)
   const [form,           setForm]           = useState<ExpenseFormData>(defaultForm)
+  const initialCategory = searchParams.get('category') || 'all'
+  const initialFrom     = searchParams.get('from') || ''
+  const initialTo       = searchParams.get('to') || ''
+
   const [searchQuery,    setSearchQuery]    = useState('')
-  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>(initialCategory)
   const [showUnsaved,    setShowUnsaved]    = useState(false)
   const formRef = useRef<ExpenseFormData>(form)
   useEffect(() => { formRef.current = form }, [form])
 
-  // Date filter
-  const [dateFilter,   setDateFilter]   = useState<'all' | 'today' | 'week' | 'month' | 'custom' | 'calendar'>('month')
-  const [customFrom,   setCustomFrom]   = useState('')
-  const [customTo,     setCustomTo]     = useState('')
+  // Date filter — initialized from budget navigation query params when present
+  const [dateFilter,   setDateFilter]   = useState<'all' | 'today' | 'week' | 'month' | 'custom' | 'calendar'>(
+    initialFrom && initialTo ? 'custom' : 'month',
+  )
+  const [customFrom,   setCustomFrom]   = useState(initialFrom)
+  const [customTo,     setCustomTo]     = useState(initialTo)
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const calendarTriggerRef = useRef<HTMLButtonElement | null>(null)

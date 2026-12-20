@@ -144,7 +144,7 @@ export function resolveNotificationWebPath(
       case 'savings':
         return '/app/savings'
       case 'budgets':
-        return '/app/budgets'
+        return entityId ? `/app/budgets?budgetId=${entityId}` : '/app/budgets'
       case 'people':
         return '/app/people'
       case 'vault':

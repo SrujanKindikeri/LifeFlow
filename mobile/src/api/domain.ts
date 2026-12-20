@@ -277,7 +277,27 @@ export const moneyApi = {
       method: 'GET',
     })
   },
-  saveBudget(input: { category: ExpenseCategory; amount: number; currency?: string; month?: string }) {
+  getBudgetDetail(id: string) {
+    return apiRequest<{
+      budget: BudgetSummary
+      expenses: Array<{ _id: string; amount: number; eligibleAmount: number; category: string; description: string; date: string; refunded?: boolean }>
+      trend: Array<{ date: string; amount: number }>
+    }>(`/api/budgets/${id}`, {
+      method: 'GET',
+    })
+  },
+  saveBudget(input: {
+    name?: string
+    category: ExpenseCategory | 'all'
+    amount: number
+    currency?: string
+    periodType?: 'monthly' | 'weekly' | 'custom'
+    month?: string
+    startDate?: string
+    endDate?: string
+    notifyInApp?: boolean
+    notifyEmail?: boolean
+  }) {
     return apiRequest<{ budget: BudgetSummary }>('/api/budgets', {
       method: 'POST',
       body: input,

@@ -91,14 +91,24 @@ export interface TransactionRecord {
 
 export interface BudgetSummary {
   _id: string
-  category: ExpenseCategory
+  name?: string
+  category: ExpenseCategory | 'all'
   amount: number
   spent: number
   remaining: number
   pct: number
+  rawPct?: number
   overBudget: boolean
+  overAmount?: number
   currency: string
   month: string
+  periodType?: 'monthly' | 'weekly' | 'custom'
+  startDate?: string
+  endDate?: string
+  daysRemaining?: number
+  statusIndicator?: 'normal' | 'approaching' | 'nearly_exhausted' | 'limit_reached' | 'exceeded'
+  notifyInApp?: boolean
+  notifyEmail?: boolean
   status?: 'active' | 'paused'
 }
 

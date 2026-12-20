@@ -198,6 +198,16 @@ export async function POST(req: NextRequest) {
       source: 'personal',
     })
 
+    if (expense.entryType !== 'income') {
+      const { recalculateBudgetsForExpenseChange } = await import('@/lib/budgets/engine')
+      await recalculateBudgetsForExpenseChange({
+        userId,
+        category: expense.category,
+        date: expense.date,
+        sendAlerts: true,
+      }).catch(() => undefined)
+    }
+
     return NextResponse.json({ expense: serializeExpense(expense) }, { status: 201 })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
