@@ -13,6 +13,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server'
 import mongoose from 'mongoose'
 import bcrypt from 'bcryptjs'
 import { NextRequest } from 'next/server'
+import { CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION } from '@/lib/legal/documents'
 
 // ── nodemailer mock (must be before any imports that use it) ─────────────────
 const sendMailMock = vi.fn()
@@ -113,6 +114,8 @@ async function loginAsSuperAdmin() {
     isActive: true,
     otpMandatory: false,
     createdBy: 'bootstrap',
+    acceptedTermsVersion: CURRENT_TERMS_VERSION,
+    acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
   })
   mockAdminSession = {
     adminId: String(admin._id),
@@ -694,6 +697,8 @@ describe('Admin self-delete (FEAT-004)', () => {
       otpMandatory: false,
       createdBy: 'bootstrap',
       sessionVersion: 1,
+      acceptedTermsVersion: CURRENT_TERMS_VERSION,
+      acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
     })
     // Also create a second super_admin so last-super-admin guard doesn't fire
     await AdminUser.create({
@@ -772,6 +777,8 @@ describe('Admin self-delete (FEAT-004)', () => {
       otpMandatory: false,
       createdBy: 'bootstrap',
       sessionVersion: 1,
+      acceptedTermsVersion: CURRENT_TERMS_VERSION,
+      acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
     })
     mockAdminSession = {
       adminId: String(admin._id),
@@ -927,6 +934,8 @@ describe('Rate limiting — delete-account endpoint (FEAT-005)', () => {
       otpMandatory: false,
       createdBy: 'bootstrap',
       sessionVersion: 1,
+      acceptedTermsVersion: CURRENT_TERMS_VERSION,
+      acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
     })
     await AdminUser.create({
       name: 'Guard Super',

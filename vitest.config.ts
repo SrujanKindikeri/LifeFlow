@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: true,
+    setupFiles: ['tests/setup-test-consent.ts'],
     testTimeout: 60_000,   // mongo-memory-server startup can be slow
     hookTimeout: 60_000,
     // Run test files serially so the in-process MongoDB port doesn't conflict

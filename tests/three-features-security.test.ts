@@ -456,7 +456,7 @@ describe('Secure Document Vault (AES-256-GCM, PINs, Ownership & Validation)', ()
     // Owner deletes document -> encrypted blob on disk is erased
     await asUser(owner)
     const delRes = await vaultDocDelete(
-      makeNextReq(`http://localhost/api/vault/documents/${txtDocId}`, { method: 'DELETE' }),
+      makeNextReq(`http://localhost/api/vault/documents/${txtDocId}?permanent=true`, { method: 'DELETE' }),
       { params: Promise.resolve({ id: txtDocId }) },
     )
     expect(delRes.status).toBe(200)

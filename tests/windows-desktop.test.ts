@@ -444,12 +444,21 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
   })
 
   it('selects Localhost -> Dev Tunnel -> AWS cleanly, ignores 302 tunnel auth redirects, and fails over only on transport errors', async () => {
-    const candidates = resolveDesktopBackendCandidates({ isPackaged: false, includeLanCandidates: false })
-    expect(candidates.map((c) => c.origin)).toEqual([
-      DEFAULT_LOCAL_APP_URL,
-      DEFAULT_DEV_TUNNEL_URL,
-      DEFAULT_PRODUCTION_APP_URL,
-    ])
+    const prevRemoteUrl = process.env.LIFEFLOW_REMOTE_URL
+    const prevDesktopUrl = process.env.LIFEFLOW_DESKTOP_URL
+    const prevAppUrl = process.env.LIFEFLOW_APP_URL
+    const prevPublicAppUrl = process.env.NEXT_PUBLIC_APP_URL
+    delete process.env.LIFEFLOW_REMOTE_URL
+    delete process.env.LIFEFLOW_DESKTOP_URL
+    delete process.env.LIFEFLOW_APP_URL
+    delete process.env.NEXT_PUBLIC_APP_URL
+    try {
+      const candidates = resolveDesktopBackendCandidates({ isPackaged: false, includeLanCandidates: false })
+      expect(candidates.map((c) => c.origin)).toEqual([
+        DEFAULT_LOCAL_APP_URL,
+        DEFAULT_DEV_TUNNEL_URL,
+        DEFAULT_PRODUCTION_APP_URL,
+      ])
 
     // 1. Local backend healthy -> selects localhost over Dev Tunnel and AWS
     const mgrLocal = new DesktopConnectionManager({
@@ -619,6 +628,16 @@ describe('Windows Desktop Application — Security, Release API & UI Integration
       await new Promise<void>((r) => backupServer.close(() => r())).catch(() => undefined)
       await new Promise<void>((r) => primaryServer.close(() => r())).catch(() => undefined)
       fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+    } finally {
+      if (prevRemoteUrl !== undefined) process.env.LIFEFLOW_REMOTE_URL = prevRemoteUrl
+      else delete process.env.LIFEFLOW_REMOTE_URL
+      if (prevDesktopUrl !== undefined) process.env.LIFEFLOW_DESKTOP_URL = prevDesktopUrl
+      else delete process.env.LIFEFLOW_DESKTOP_URL
+      if (prevAppUrl !== undefined) process.env.LIFEFLOW_APP_URL = prevAppUrl
+      else delete process.env.LIFEFLOW_APP_URL
+      if (prevPublicAppUrl !== undefined) process.env.NEXT_PUBLIC_APP_URL = prevPublicAppUrl
+      else delete process.env.NEXT_PUBLIC_APP_URL
     }
   })
 

@@ -7,6 +7,7 @@ import mongoose from 'mongoose'
 import bcrypt from 'bcryptjs'
 import User, { generatePublicId } from '@/models/User'
 import type { IUser } from '@/models/User'
+import { CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION } from '@/lib/legal/documents'
 import Note from '@/models/Note'
 import Task from '@/models/Task'
 import Expense from '@/models/Expense'
@@ -34,6 +35,8 @@ export async function createUser(overrides: Partial<{
     twoFactorSecretEncrypted: null,
     twoFactorVerifiedAt: null,
     twoFactorRecoveryCodeHashes: [],
+    acceptedTermsVersion: CURRENT_TERMS_VERSION,
+    acceptedPrivacyVersion: CURRENT_PRIVACY_VERSION,
   })
 }
 
