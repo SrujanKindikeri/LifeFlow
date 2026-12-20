@@ -356,35 +356,38 @@ export function ProfileClient({
     try {
       let data: { user?: UserType; error?: string } | null = null
       let status = 200
+      let fetchErrMsg: string | undefined
 
       if (!force) {
         const cached = await fetchAuthMeOnce()
         status = cached.status
         data = cached.data as { user?: UserType; error?: string } | null
+        fetchErrMsg = cached.error
       } else {
         const res = await fetch('/api/auth/me', {
           credentials: 'same-origin',
           cache: 'no-store',
           signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(12_000)
+            ? AbortSignal.timeout(20_000)
             : undefined,
         })
         status = res.status
         data = (await res.json().catch(() => null)) as { user?: UserType; error?: string } | null
       }
 
-      if (status === 503 && !force) {
+      if ((status === 503 || status === 0) && !force) {
         await new Promise((resolve) => setTimeout(resolve, 600))
         invalidateAuthMeCache()
         const retryRes = await fetch('/api/auth/me', {
           credentials: 'same-origin',
           cache: 'no-store',
           signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(12_000)
+            ? AbortSignal.timeout(20_000)
             : undefined,
         })
         status = retryRes.status
         data = (await retryRes.json().catch(() => null)) as { user?: UserType; error?: string } | null
+        fetchErrMsg = undefined
       }
 
       if (status === 401) {
@@ -393,11 +396,11 @@ export function ProfileClient({
         return
       }
 
-      if (status >= 400 || !data?.user) {
+      if (status >= 400 || status === 0 || !data?.user) {
         const offline = typeof navigator !== 'undefined' && navigator.onLine === false
         const message = offline
           ? 'You are offline. Reconnect to load your profile.'
-          : data?.error || `Failed to load profile (${status || 'network error'}).`
+          : data?.error || fetchErrMsg || `Failed to load profile (HTTP ${status || 'unavailable'}).`
         setLoadError({ message, status })
         toastError(message)
         return

@@ -175,13 +175,13 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   family: 4,
 
   // Configurable timeouts with responsive defaults to prevent 40s-90s request hangs
-  connectTimeoutMS: parsePositiveIntEnv('MONGODB_CONNECT_TIMEOUT_MS', 5_000),
+  connectTimeoutMS: parsePositiveIntEnv('MONGODB_CONNECT_TIMEOUT_MS', 6_000),
   serverSelectionTimeoutMS: parsePositiveIntEnv(
     'MONGODB_SERVER_SELECTION_TIMEOUT_MS',
     DEFAULT_SERVER_SELECTION_TIMEOUT_MS,
   ),
-  socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 8_000),
-  waitQueueTimeoutMS: parsePositiveIntEnv('MONGODB_WAIT_QUEUE_TIMEOUT_MS', 5_000),
+  socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 15_000),
+  waitQueueTimeoutMS: parsePositiveIntEnv('MONGODB_WAIT_QUEUE_TIMEOUT_MS', 12_000),
 
   // Recycle idle sockets cleanly without churning on 5s background worker ticks
   maxIdleTimeMS: 30_000,
@@ -190,7 +190,7 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   //   Free (M0):   max 500 connections total across all clients → keep low
   //   Shared (M2/M5): 500 connections
   //   Dedicated: higher limits
-  maxPoolSize: 20,
+  maxPoolSize: 30,
   minPoolSize: 0,
 
   // Heartbeat to detect stale connections (default 10 000 ms)

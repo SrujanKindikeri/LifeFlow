@@ -243,4 +243,42 @@ describe('LifeFlow — Profile Loading & Update Notification Click Flow', () => 
     const meCacheSrc = fs.readFileSync(path.join(ROOT, 'lib/auth/clientMeCache.ts'), 'utf8')
     expect(meCacheSrc).toContain('AbortSignal.timeout')
   })
+
+  it('distinguishes timeout vs network errors in clientMeCache and retries transient status 0/503 in ProfileClient', async () => {
+    const { fetchAuthMeOnce, invalidateAuthMeCache } = await import('@/lib/auth/clientMeCache')
+    invalidateAuthMeCache()
+
+    const timeoutErr = Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' })
+    const fetchMock = vi.fn().mockRejectedValueOnce(timeoutErr)
+    const origFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      const timedOut = await fetchAuthMeOnce(true)
+      expect(timedOut.status).toBe(0)
+      expect(timedOut.data).toBeNull()
+      expect(timedOut.error).toBe('Profile request timed out. Please retry.')
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Database unavailable' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      const serverErr = await fetchAuthMeOnce(true)
+      expect(serverErr.status).toBe(500)
+      expect(serverErr.data).toBeNull()
+      expect(serverErr.error).toBe('Database unavailable')
+    } finally {
+      globalThis.fetch = origFetch
+      invalidateAuthMeCache()
+    }
+
+    const profileClientSrc = fs.readFileSync(
+      path.join(ROOT, 'components/profile/ProfileClient.tsx'),
+      'utf8',
+    )
+    expect(profileClientSrc).toContain('status === 503 || status === 0')
+    expect(profileClientSrc).toContain('20_000')
+  })
 })

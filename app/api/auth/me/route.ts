@@ -178,21 +178,20 @@ export async function GET() {
       return NextResponse.json({ error: 'Session expired' }, { status: 401 })
     }
 
-    await connectDB({ verifySocket: true })
+    await connectDB()
     let userDoc = null
     try {
       userDoc = await User.findById(session.userId)
         .select(PROFILE_GET_PROJECTION)
-        .maxTimeMS(6_000)
+        .maxTimeMS(8_000)
         .lean<IUser>()
     } catch (err) {
       if (!isDatabaseUnavailableError(err)) throw err
-      // Recycle potentially dropped socket before retrying without multi-MB legacy avatar data URL
-      await invalidateDBCache().catch(() => {})
+      // Retry once without multi-MB legacy avatar data URL if query timed out or socket dropped
       await connectDB({ verifySocket: true })
       userDoc = await User.findById(session.userId)
         .select(PROFILE_GET_PROJECTION.replace(/\bavatar\b\s*/g, ''))
-        .maxTimeMS(6_000)
+        .maxTimeMS(8_000)
         .lean<IUser>()
     }
     if (!userDoc) {
