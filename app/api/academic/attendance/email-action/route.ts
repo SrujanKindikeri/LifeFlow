@@ -13,6 +13,7 @@ export const dynamic = 'force-dynamic'
 const confirmSchema = z.object({
   token: z.string().min(32, 'Invalid token').max(256),
   status: z.enum(['present', 'absent']),
+  allowCorrection: z.boolean().optional().default(false),
 })
 
 export async function GET(req: NextRequest) {
@@ -60,6 +61,7 @@ export async function POST(req: NextRequest) {
   const result = await confirmAttendanceEmailToken({
     rawToken: parsed.data.token.trim(),
     chosenStatus: parsed.data.status,
+    allowCorrection: parsed.data.allowCorrection,
     ip,
     userAgent: req.headers.get('user-agent') ?? undefined,
   })
@@ -77,6 +79,7 @@ export async function POST(req: NextRequest) {
       date: result.date,
       startTime: result.startTime,
       endTime: result.endTime,
+      submittedAt: result.submittedAt,
     },
   })
 }

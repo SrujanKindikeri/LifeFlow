@@ -3,7 +3,20 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { CheckCircle2, Clock, AlertTriangle, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, AlertTriangle, XCircle, Calendar } from 'lucide-react'
+
+interface DailyClassRow {
+  entryId: string
+  subjectCode: string
+  subjectName: string
+  startTime: string
+  endTime: string
+  facultyName: string | null
+  roomNumber: string | null
+  status: 'present' | 'absent' | 'not_marked' | 'expired'
+  submittedAt: string | null
+  isSelected: boolean
+}
 
 interface TokenInspection {
   valid: true
@@ -20,6 +33,37 @@ interface TokenInspection {
   deadlinePassed: boolean
   deadlineLabel: string
   currentStatus: string | null
+  submittedAt: string | null
+  dailyTimetable: DailyClassRow[]
+}
+
+function StatusPill({ status }: { status: DailyClassRow['status'] }) {
+  switch (status) {
+    case 'present':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+          Present ✓
+        </span>
+      )
+    case 'absent':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-500/15 text-red-700 dark:text-red-300">
+          Absent ✕
+        </span>
+      )
+    case 'expired':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300">
+          Expired
+        </span>
+      )
+    default:
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+          Not Marked
+        </span>
+      )
+  }
 }
 
 export function EmailAttendanceConfirmClient() {
@@ -32,6 +76,8 @@ export function EmailAttendanceConfirmClient() {
   const [selectedStatus, setSelectedStatus] = useState<'present' | 'absent'>('present')
   const [submitting, setSubmitting] = useState(false)
   const [confirmedStatus, setConfirmedStatus] = useState<'present' | 'absent' | null>(null)
+  const [submittedAt, setSubmittedAt] = useState<string | null>(null)
+  const [correctionMode, setCorrectionMode] = useState(false)
 
   useEffect(() => {
     if (!token) {
@@ -55,9 +101,12 @@ export function EmailAttendanceConfirmClient() {
         }
         const att = data.attendance as TokenInspection
         setInfo(att)
-        if (att.permittedAction === 'absent' || att.permittedAction === 'present') {
-          setSelectedStatus(att.permittedAction)
+        if (att.currentStatus === 'absent' || att.permittedAction === 'absent') {
+          setSelectedStatus('absent')
+        } else {
+          setSelectedStatus('present')
         }
+        if (att.submittedAt) setSubmittedAt(att.submittedAt)
       } catch {
         if (!cancelled) setError('Unable to reach LifeFlow server. Please try again.')
       } finally {
@@ -71,7 +120,7 @@ export function EmailAttendanceConfirmClient() {
     }
   }, [token])
 
-  async function handleConfirm() {
+  async function handleConfirm(isCorrection = false) {
     if (!info || submitting) return
     setSubmitting(true)
     setError(null)
@@ -79,7 +128,11 @@ export function EmailAttendanceConfirmClient() {
       const res = await fetch('/api/academic/attendance/email-action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, status: selectedStatus }),
+        body: JSON.stringify({
+          token,
+          status: selectedStatus,
+          allowCorrection: isCorrection,
+        }),
       })
       const data = await res.json().catch(() => null)
       if (!res.ok) {
@@ -87,6 +140,21 @@ export function EmailAttendanceConfirmClient() {
         return
       }
       setConfirmedStatus(selectedStatus)
+      setSubmittedAt(data?.attendance?.submittedAt ?? new Date().toISOString())
+      setCorrectionMode(false)
+      setInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              alreadyUsed: true,
+              usedStatus: selectedStatus,
+              currentStatus: selectedStatus,
+              dailyTimetable: prev.dailyTimetable.map((row) =>
+                row.isSelected ? { ...row, status: selectedStatus } : row,
+              ),
+            }
+          : prev,
+      )
     } catch {
       setError('Network error while submitting attendance. Please retry.')
     } finally {
@@ -96,36 +164,15 @@ export function EmailAttendanceConfirmClient() {
 
   if (loading) {
     return (
-      <div className="w-full max-w-md rounded-2xl border border-black/10 bg-white dark:bg-slate-900 p-6 shadow-sm text-center text-sm text-slate-500">
+      <div className="w-full max-w-lg rounded-2xl border border-black/10 bg-white dark:bg-slate-900 p-6 shadow-sm text-center text-sm text-slate-500">
         Verifying your attendance link...
-      </div>
-    )
-  }
-
-  if (confirmedStatus && info) {
-    return (
-      <div className="w-full max-w-md rounded-2xl border border-emerald-500/20 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4 text-center">
-        <CheckCircle2 className="mx-auto text-emerald-500" size={40} />
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Attendance Recorded
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Marked <strong className="uppercase">{confirmedStatus}</strong> for{' '}
-          <strong>{info.subjectName}</strong> ({info.subjectCode}) on {info.date} ({info.startTime} – {info.endTime}).
-        </p>
-        <Link
-          href="/app/academic"
-          className="inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-        >
-          Open Academic Manager
-        </Link>
       </div>
     )
   }
 
   if (!info) {
     return (
-      <div className="w-full max-w-md rounded-2xl border border-red-500/20 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3 text-center">
+      <div className="w-full max-w-lg rounded-2xl border border-red-500/20 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3 text-center">
         <XCircle className="mx-auto text-red-500" size={36} />
         <h1 className="text-lg font-bold text-slate-900 dark:text-white">
           Invalid Attendance Link
@@ -143,89 +190,160 @@ export function EmailAttendanceConfirmClient() {
     )
   }
 
+  const effectiveStatus = confirmedStatus ?? (info.alreadyUsed ? info.usedStatus : null)
+
   return (
-    <div className="w-full max-w-md rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-5">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-          LifeFlow Attendance Confirmation
-        </p>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
-          {info.subjectName} ({info.subjectCode})
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 flex items-center gap-1.5">
-          <Clock size={14} /> {info.date} · {info.startTime} – {info.endTime}
-        </p>
-        {(info.facultyName || info.roomNumber) && (
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {[info.facultyName ? `Faculty: ${info.facultyName}` : null, info.roomNumber ? `Room: ${info.roomNumber}` : null]
-              .filter(Boolean)
-              .join(' · ')}
+    <div className="w-full max-w-lg space-y-4">
+      {/* Selected Class Confirmation Card */}
+      <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-5">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+            LifeFlow Academic Attendance
           </p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+            {info.subjectName} ({info.subjectCode})
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 flex items-center gap-1.5">
+            <Clock size={14} /> {info.date} · {info.startTime} – {info.endTime}
+          </p>
+          {(info.facultyName || info.roomNumber) && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {[info.facultyName ? `Faculty: ${info.facultyName}` : null, info.roomNumber ? `Room: ${info.roomNumber}` : null]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+        </div>
+
+        {info.deadlinePassed ? (
+          <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 p-4 text-sm text-red-800 dark:text-red-200 flex items-start gap-2.5">
+            <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                Attendance submission is closed for today. The deadline was {info.deadlineLabel}.
+              </p>
+              <p className="text-xs mt-1 opacity-90">
+                Existing attendance records are preserved. Corrections after {info.deadlineLabel} require LifeFlow Attendance Manager.
+              </p>
+            </div>
+          </div>
+        ) : effectiveStatus && !correctionMode ? (
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 space-y-2 text-center">
+            <CheckCircle2 className="mx-auto text-emerald-600" size={32} />
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Attendance Recorded Successfully
+            </h2>
+            <p className="text-sm text-slate-700 dark:text-slate-200">
+              Subject: <strong>{info.subjectCode}</strong> · Status:{' '}
+              <strong>{effectiveStatus === 'present' ? 'Present ✓' : 'Absent ✕'}</strong>
+            </p>
+            {submittedAt && (
+              <p className="text-xs text-slate-500">
+                Submitted at {new Date(submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </p>
+            )}
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Your attendance has been updated in LifeFlow.
+            </p>
+            <div className="pt-2 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedStatus(effectiveStatus === 'present' ? 'absent' : 'present')
+                  setCorrectionMode(true)
+                }}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-black/[0.04]"
+              >
+                Change Selection Before {info.deadlineLabel}
+              </button>
+              <Link
+                href="/app/academic"
+                className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                Open Academic Manager
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={!correctionMode && info.permittedAction === 'absent'}
+                onClick={() => setSelectedStatus('present')}
+                className={`rounded-xl border px-4 py-3.5 text-sm font-bold transition ${
+                  selectedStatus === 'present'
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-70'
+                }`}
+              >
+                ✓ Present
+              </button>
+              <button
+                type="button"
+                disabled={!correctionMode && info.permittedAction === 'present'}
+                onClick={() => setSelectedStatus('absent')}
+                className={`rounded-xl border px-4 py-3.5 text-sm font-bold transition ${
+                  selectedStatus === 'absent'
+                    ? 'border-red-600 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-70'
+                }`}
+              >
+                ✕ Absent
+              </button>
+            </div>
+
+            {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleConfirm(correctionMode)}
+              className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submitting
+                ? 'Saving...'
+                : correctionMode
+                  ? `Update to ${selectedStatus === 'present' ? 'Present ✓' : 'Absent ✕'}`
+                  : `Confirm ${selectedStatus === 'present' ? 'Present ✓' : 'Absent ✕'}`}
+            </button>
+
+            <p className="text-[11px] text-center text-slate-500">
+              Active until {info.deadlineLabel} today. No LifeFlow login required.
+            </p>
+          </>
         )}
       </div>
 
-      {info.alreadyUsed ? (
-        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3.5 text-sm text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
-          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
-          <div>
-            This link has already been used to mark <strong>{info.usedStatus ?? info.currentStatus ?? 'attendance'}</strong>.
-            To make corrections, open LifeFlow Attendance Manager.
+      {/* Full Daily Timetable Card */}
+      {info.dailyTimetable.length > 0 && (
+        <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+            <Calendar size={13} /> Today&apos;s Timetable ({info.date})
+          </h2>
+          <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+            {info.dailyTimetable.map((cls) => (
+              <div
+                key={cls.entryId}
+                className={`py-2.5 flex items-center justify-between gap-2 ${
+                  cls.isSelected ? 'bg-indigo-500/[0.05] -mx-2 px-2 rounded-xl' : ''
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {cls.subjectName} ({cls.subjectCode})
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {cls.startTime} – {cls.endTime}
+                    {cls.roomNumber ? ` · Room ${cls.roomNumber}` : ''}
+                    {cls.facultyName ? ` · ${cls.facultyName}` : ''}
+                  </p>
+                </div>
+                <StatusPill status={cls.status} />
+              </div>
+            ))}
           </div>
         </div>
-      ) : info.deadlinePassed ? (
-        <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 p-3.5 text-sm text-red-800 dark:text-red-200 flex items-start gap-2.5">
-          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
-          <div>
-            The attendance window closed at <strong>{info.deadlineLabel}</strong>.
-            Existing attendance is preserved, and corrections can only be made inside LifeFlow Attendance Manager.
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              disabled={info.permittedAction === 'absent'}
-              onClick={() => setSelectedStatus('present')}
-              className={`rounded-xl border px-4 py-3 text-sm font-semibold transition ${
-                selectedStatus === 'present'
-                  ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-60'
-              }`}
-            >
-              Present
-            </button>
-            <button
-              type="button"
-              disabled={info.permittedAction === 'present'}
-              onClick={() => setSelectedStatus('absent')}
-              className={`rounded-xl border px-4 py-3 text-sm font-semibold transition ${
-                selectedStatus === 'absent'
-                  ? 'border-red-600 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-60'
-              }`}
-            >
-              Absent
-            </button>
-          </div>
-
-          {error && (
-            <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-          )}
-
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => void handleConfirm()}
-            className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {submitting ? 'Confirming...' : `Confirm ${selectedStatus === 'present' ? 'Present' : 'Absent'}`}
-          </button>
-
-          <p className="text-[11px] text-center text-slate-500">
-            Attendance links remain active until {info.deadlineLabel} today.
-          </p>
-        </>
       )}
     </div>
   )

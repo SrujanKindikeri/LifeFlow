@@ -121,9 +121,11 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
     expect(sendRes.sent).toBe(true)
     expect(sendRes.classCount).toBe(2)
     expect(sentEmails).toHaveLength(1)
-    expect(sentEmails[0].subject).toBe("LifeFlow — Today's Timetable and Attendance")
+    expect(sentEmails[0].subject).toBe('Good Morning! Your LifeFlow Class Timetable for Today')
     expect(sentEmails[0].html).toContain('Data Structures')
     expect(sentEmails[0].html).toContain('Dr. Rao')
+    expect(sentEmails[0].html).toContain('✓ Present')
+    expect(sentEmails[0].html).toContain('✕ Absent')
 
     // Duplicate send on the same day is prevented
     const secondSend = await sendMorningTimetableEmailForUser({
@@ -143,7 +145,7 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
     const firstPresentToken = tokenMatches[0]
     const secondAbsentToken = tokenMatches[3]
 
-    // 1) Scanner-safe GET inspection does NOT mark attendance
+    // 1) Scanner-safe GET inspection does NOT mark attendance, returns dailyTimetable
     const inspected = await inspectAttendanceEmailToken(firstPresentToken, morningNow)
     expect(inspected.valid).toBe(true)
     if (inspected.valid) {
@@ -151,6 +153,8 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
       expect(inspected.alreadyUsed).toBe(false)
       expect(inspected.deadlinePassed).toBe(false)
       expect(inspected.permittedAction).toBe('present')
+      expect(inspected.dailyTimetable).toHaveLength(2)
+      expect(inspected.dailyTimetable[0].status).toBe('not_marked')
     }
     expect(await AttendanceSession.countDocuments({ userId })).toBe(0)
 
@@ -192,7 +196,7 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
     expect(summary.attendedCount).toBe(1)
     expect(summary.percentage).toBe(100)
 
-    // 4) Reusing the same token is rejected with 409
+    // 4) Reusing the same token without correction is rejected with 409
     const reused = await confirmAttendanceEmailToken({
       rawToken: firstPresentToken,
       chosenStatus: 'present',
@@ -201,22 +205,38 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
     expect(reused.ok).toBe(false)
     if (!reused.ok) expect(reused.statusCode).toBe(409)
 
-    // 5) Submission after 5:30 PM IST (2026-12-21 17:31 IST = 2026-12-21T12:01:00Z) is rejected with 410
-    const afterDeadline = new Date('2026-12-21T12:01:00.000Z')
+    // 4b) Correction before 6:30 PM IST (18:29 IST = 12:59Z) updates AttendanceSession + auditHistory
+    const before630 = new Date('2026-12-21T12:59:00.000Z')
+    const corrected = await confirmAttendanceEmailToken({
+      rawToken: firstPresentToken,
+      chosenStatus: 'absent',
+      allowCorrection: true,
+      now: before630,
+    })
+    expect(corrected.ok).toBe(true)
+    const afterCorrection = await AttendanceSession.findOne({ userId }).lean()
+    expect(afterCorrection?.status).toBe('absent')
+    expect(afterCorrection?.auditHistory.length).toBeGreaterThanOrEqual(2)
+
+    // 5) Submission at/after 6:30 PM IST (2026-12-21 18:30 IST = 2026-12-21T13:00:00Z) is rejected with 410
+    const atDeadline = new Date('2026-12-21T13:00:00.000Z')
     const lateRes = await confirmAttendanceEmailToken({
       rawToken: secondAbsentToken,
       chosenStatus: 'absent',
-      now: afterDeadline,
+      now: atDeadline,
     })
     expect(lateRes.ok).toBe(false)
-    if (!lateRes.ok) expect(lateRes.statusCode).toBe(410)
+    if (!lateRes.ok) {
+      expect(lateRes.statusCode).toBe(410)
+      expect(lateRes.error).toContain('6:30 PM')
+    }
 
-    // 6) Configurable admin deadline (6:00 PM) allows the 17:31 submission
+    // 6) Configurable admin deadline (7:00 PM) allows the 18:30 submission
     const customDeadlineRes = await confirmAttendanceEmailToken({
       rawToken: secondAbsentToken,
       chosenStatus: 'absent',
-      now: afterDeadline,
-      overrideConfig: { hour: 18, minute: 0, label: '6:00 PM' },
+      now: atDeadline,
+      overrideConfig: { hour: 19, minute: 0, label: '7:00 PM' },
     })
     expect(customDeadlineRes.ok).toBe(true)
     expect(await AttendanceSession.countDocuments({ userId })).toBe(2)

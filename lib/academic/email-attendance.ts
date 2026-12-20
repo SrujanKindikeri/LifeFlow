@@ -39,13 +39,13 @@ export async function getAttendanceDeadlineConfig(): Promise<AttendanceDeadlineC
   } catch {
     // Fall back to default 5:30 PM on DB error
   }
-  return { hour: 17, minute: 30, label: '5:30 PM' }
+  return { hour: 18, minute: 30, label: '6:30 PM' }
 }
 
 export function computeDeadlineForDate(
   dateYmd: string,
   timezone: string,
-  config: AttendanceDeadlineConfig = { hour: 17, minute: 30, label: '5:30 PM' },
+  config: AttendanceDeadlineConfig = { hour: 18, minute: 30, label: '6:30 PM' },
 ): Date {
   const safeTz = isValidIanaTimezone(timezone) ? timezone : 'Asia/Kolkata'
   const hm = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`
@@ -62,7 +62,7 @@ export async function isBeforeAttendanceDeadline(
   const safeTz = isValidIanaTimezone(timezone) ? timezone : 'Asia/Kolkata'
   const deadlineAt = computeDeadlineForDate(dateYmd, safeTz, config)
   const todayInTz = formatYmdInTimezone(now, safeTz)
-  const allowed = todayInTz === dateYmd && now.getTime() <= deadlineAt.getTime()
+  const allowed = todayInTz === dateYmd && now.getTime() < deadlineAt.getTime()
   return { allowed, deadlineAt, deadlineLabel: config.label }
 }
 
@@ -133,14 +133,64 @@ export async function inspectAttendanceEmailToken(
     overrideConfig,
   )
 
-  const expired = now.getTime() > deadline.deadlineAt.getTime() || !deadline.allowed
-  const existingSession = await AttendanceSession.findOne({
-    userId: tokenDoc.userId,
-    timetableEntryId: tokenDoc.timetableEntryId,
-    date: tokenDoc.date,
-  })
-    .select('status source updatedAt')
-    .lean()
+  const expired = now.getTime() >= deadline.deadlineAt.getTime() || !deadline.allowed
+  const dayOfWeek = new Date(`${tokenDoc.date}T00:00:00Z`).getUTCDay()
+
+  const [existingSession, dayEntries, daySessions] = await Promise.all([
+    AttendanceSession.findOne({
+      userId: tokenDoc.userId,
+      timetableEntryId: tokenDoc.timetableEntryId,
+      date: tokenDoc.date,
+    })
+      .select('status source updatedAt')
+      .lean(),
+    AcademicTimetableEntry.find({
+      userId: tokenDoc.userId,
+      dayOfWeek,
+    })
+      .sort({ startTime: 1 })
+      .lean(),
+    AttendanceSession.find({
+      userId: tokenDoc.userId,
+      date: tokenDoc.date,
+    })
+      .select('timetableEntryId status updatedAt')
+      .lean(),
+  ])
+
+  const sessionByEntryId = new Map(
+    daySessions
+      .filter((s) => s.timetableEntryId)
+      .map((s) => [s.timetableEntryId!.toString(), s]),
+  )
+
+  const dailyTimetable = dayEntries
+    .filter((c) => {
+      if (c.cancelledDates?.includes(tokenDoc.date)) return false
+      if (c.activeStartDate && tokenDoc.date < c.activeStartDate) return false
+      if (c.activeEndDate && tokenDoc.date > c.activeEndDate) return false
+      return true
+    })
+    .map((c) => {
+      const rec = sessionByEntryId.get(c._id.toString())
+      const status: 'present' | 'absent' | 'not_marked' | 'expired' = rec
+        ? (rec.status === 'absent' ? 'absent' : 'present')
+        : expired
+          ? 'expired'
+          : 'not_marked'
+      return {
+        entryId: c._id.toString(),
+        subjectCode: c.subjectCode,
+        subjectName: c.subjectName ?? c.subjectCode,
+        startTime: c.startTime,
+        endTime: c.endTime,
+        facultyName: c.facultyName ?? null,
+        roomNumber: c.roomNumber ?? null,
+        status,
+        submittedAt: rec?.updatedAt ? new Date(rec.updatedAt).toISOString() : null,
+        isSelected: c._id.toString() === tokenDoc.timetableEntryId.toString(),
+      }
+    })
 
   return {
     valid: true as const,
@@ -157,12 +207,15 @@ export async function inspectAttendanceEmailToken(
     deadlinePassed: expired,
     deadlineLabel: deadline.deadlineLabel,
     currentStatus: existingSession?.status ?? null,
+    submittedAt: existingSession?.updatedAt ? new Date(existingSession.updatedAt).toISOString() : null,
+    dailyTimetable,
   }
 }
 
 export async function confirmAttendanceEmailToken(params: {
   rawToken: string
   chosenStatus: 'present' | 'absent'
+  allowCorrection?: boolean
   ip?: string
   userAgent?: string
   now?: Date
@@ -176,22 +229,6 @@ export async function confirmAttendanceEmailToken(params: {
     return { ok: false as const, statusCode: 404, error: 'Invalid or unknown attendance link.' }
   }
 
-  if (tokenDoc.usedAt) {
-    return {
-      ok: false as const,
-      statusCode: 409,
-      error: 'This attendance link has already been used.',
-    }
-  }
-
-  if (tokenDoc.permittedAction !== 'choose' && tokenDoc.permittedAction !== params.chosenStatus) {
-    return {
-      ok: false as const,
-      statusCode: 403,
-      error: `This link is only authorized for marking ${tokenDoc.permittedAction}.`,
-    }
-  }
-
   const deadline = await isBeforeAttendanceDeadline(
     tokenDoc.date,
     tokenDoc.timezone || 'Asia/Kolkata',
@@ -199,34 +236,63 @@ export async function confirmAttendanceEmailToken(params: {
     params.overrideConfig,
   )
 
-  if (now.getTime() > deadline.deadlineAt.getTime() || !deadline.allowed) {
+  if (now.getTime() >= deadline.deadlineAt.getTime() || !deadline.allowed) {
     return {
       ok: false as const,
       statusCode: 410,
-      error: `Attendance window closed at ${deadline.deadlineLabel}. Corrections must be made in LifeFlow Attendance Manager.`,
+      error: `Attendance submission is closed for today. The deadline was ${deadline.deadlineLabel}.`,
     }
   }
 
-  // Atomic single-use claim prevents concurrent/duplicate submissions
-  const claimed = await AttendanceEmailToken.findOneAndUpdate(
-    { _id: tokenDoc._id, usedAt: null },
-    {
-      $set: {
-        usedAt: now,
-        usedStatus: params.chosenStatus,
-        usedIp: params.ip?.slice(0, 100),
-        usedUserAgent: params.userAgent?.slice(0, 300),
-      },
-    },
-    { returnDocument: 'after' },
-  ).lean()
-
-  if (!claimed) {
+  if (tokenDoc.usedAt && !params.allowCorrection) {
     return {
       ok: false as const,
       statusCode: 409,
       error: 'This attendance link has already been used.',
     }
+  }
+
+  if (!params.allowCorrection && tokenDoc.permittedAction !== 'choose' && tokenDoc.permittedAction !== params.chosenStatus) {
+    return {
+      ok: false as const,
+      statusCode: 403,
+      error: `This link is only authorized for marking ${tokenDoc.permittedAction}.`,
+    }
+  }
+
+  // Atomic claim on first use, or safe correction update before deadline
+  if (!tokenDoc.usedAt) {
+    const claimed = await AttendanceEmailToken.findOneAndUpdate(
+      { _id: tokenDoc._id, usedAt: null },
+      {
+        $set: {
+          usedAt: now,
+          usedStatus: params.chosenStatus,
+          usedIp: params.ip?.slice(0, 100),
+          usedUserAgent: params.userAgent?.slice(0, 300),
+        },
+      },
+      { returnDocument: 'after' },
+    ).lean()
+
+    if (!claimed) {
+      return {
+        ok: false as const,
+        statusCode: 409,
+        error: 'This attendance link has already been used.',
+      }
+    }
+  } else {
+    await AttendanceEmailToken.updateOne(
+      { _id: tokenDoc._id },
+      {
+        $set: {
+          usedStatus: params.chosenStatus,
+          usedIp: params.ip?.slice(0, 100),
+          usedUserAgent: params.userAgent?.slice(0, 300),
+        },
+      },
+    )
   }
 
   // Resolve subjectId & semesterId for AttendanceSession
@@ -339,5 +405,6 @@ export async function confirmAttendanceEmailToken(params: {
     date: tokenDoc.date,
     startTime: tokenDoc.startTime,
     endTime: tokenDoc.endTime,
+    submittedAt: now.toISOString(),
   }
 }

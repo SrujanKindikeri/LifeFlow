@@ -28,13 +28,25 @@ export async function defaultMorningEmailSender(payload: MorningEmailSendPayload
     return { ok: false, error: `suppressed:${suppressed.reason ?? 'unknown'}` }
   }
   const smtp = new SmtpProvider()
-  const res = await smtp.send({
-    to: payload.to,
-    subject: payload.subject,
-    html: payload.html,
-    text: payload.text,
-  })
-  return { ok: res.ok, error: (res as { error?: string }).error }
+  let lastError: string | undefined
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const res = await smtp.send({
+      to: payload.to,
+      subject: payload.subject,
+      html: payload.html,
+      text: payload.text,
+    })
+    if (res.ok) {
+      logger.info('[morning-attendance-email] Email accepted by SMTP', { attempt })
+      return { ok: true }
+    }
+    lastError = (res as { error?: string }).error ?? 'smtp_error'
+    logger.warn('[morning-attendance-email] SMTP send attempt failed', { attempt, error: lastError })
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 600))
+    }
+  }
+  return { ok: false, error: lastError }
 }
 
 export function renderMorningTimetableEmail(params: {
@@ -48,11 +60,12 @@ export function renderMorningTimetableEmail(params: {
     endTime: string
     facultyName?: string
     roomNumber?: string
+    attendanceStatus?: string
     presentUrl: string
     absentUrl: string
   }>
 }): { subject: string; html: string; text: string } {
-  const subject = "LifeFlow — Today's Timetable and Attendance"
+  const subject = 'Good Morning! Your LifeFlow Class Timetable for Today'
   const baseUrl = getAppBaseUrl()
 
   const rowsHtml = params.classes
@@ -65,15 +78,19 @@ export function renderMorningTimetableEmail(params: {
       ]
         .filter(Boolean)
         .join(' · ')
+      const statusText = c.attendanceStatus || 'Not Marked'
 
       return `
         <tr>
-          <td style="padding:14px 16px;border-bottom:1px solid #e5e7eb;">
-            <div style="font-size:15px;font-weight:600;color:#111827;margin-bottom:4px;">${title}</div>
-            <div style="font-size:13px;color:#4b5563;margin-bottom:10px;">${meta}</div>
+          <td style="padding:16px 20px;border-bottom:1px solid #e5e7eb;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <span style="font-size:15px;font-weight:700;color:#111827;">${title}</span>
+              <span style="font-size:11px;font-weight:600;color:#4b5563;background:#f3f4f6;padding:2px 8px;border-radius:999px;">${escapeEmailHtml(statusText)}</span>
+            </div>
+            <div style="font-size:13px;color:#4b5563;margin-bottom:12px;">${meta}</div>
             <div>
-              <a href="${escapeEmailHtml(c.presentUrl)}" style="display:inline-block;padding:8px 14px;margin-right:8px;background:#059669;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Present</a>
-              <a href="${escapeEmailHtml(c.absentUrl)}" style="display:inline-block;padding:8px 14px;background:#dc2626;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Absent</a>
+              <a href="${escapeEmailHtml(c.presentUrl)}" style="display:inline-block;padding:10px 16px;margin-right:8px;background:#059669;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:600;">✓ Present</a>
+              <a href="${escapeEmailHtml(c.absentUrl)}" style="display:inline-block;padding:10px 16px;background:#dc2626;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:600;">✕ Absent</a>
             </div>
           </td>
         </tr>
@@ -87,9 +104,9 @@ export function renderMorningTimetableEmail(params: {
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;">
     <tr>
       <td style="padding:24px;background:#111827;color:#ffffff;">
-        <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#93c5fd;margin-bottom:6px;">LifeFlow Academic</div>
+        <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#93c5fd;margin-bottom:6px;">LifeFlow Academic Attendance</div>
         <h1 style="margin:0;font-size:20px;font-weight:700;">Good morning${params.studentName ? `, ${escapeEmailHtml(params.studentName)}` : ''}!</h1>
-        <p style="margin:6px 0 0;font-size:14px;color:#d1d5db;">Here is your timetable for ${escapeEmailHtml(params.dateYmd)}. Submit attendance before ${escapeEmailHtml(params.deadlineLabel)}.</p>
+        <p style="margin:6px 0 0;font-size:14px;color:#d1d5db;">Here is your timetable for today (${escapeEmailHtml(params.dateYmd)}). Submit attendance before ${escapeEmailHtml(params.deadlineLabel)}.</p>
       </td>
     </tr>
     ${rowsHtml}
