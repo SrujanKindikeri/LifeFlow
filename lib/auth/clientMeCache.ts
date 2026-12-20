@@ -34,7 +34,13 @@ export async function fetchAuthMeOnce(): Promise<{ data: AuthMeResponse | null; 
 
   inFlightPromise = (async () => {
     try {
-      const res = await fetch('/api/auth/me', { credentials: 'same-origin' })
+      const res = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(12_000)
+          : undefined,
+      })
       if (!res.ok) {
         return { data: null, status: res.status }
       }

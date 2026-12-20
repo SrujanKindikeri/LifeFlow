@@ -14,7 +14,7 @@ vi.mock('@/lib/session', async () => {
 })
 
 import { GET as getAuthMe } from '@/app/api/auth/me/route'
-import { connectDB, closeDB } from '@/lib/db'
+import { connectDB, closeDB, invalidateDBCache, isDatabaseUnavailableError } from '@/lib/db'
 import User from '@/models/User'
 import Notification from '@/models/Notification'
 import AppRelease from '@/models/AppRelease'
@@ -224,5 +224,23 @@ describe('LifeFlow — Profile Loading & Update Notification Click Flow', () => 
     )
     expect(mobileNotifSrc).toContain('openAppUpdateModal')
     expect(mobileNotifSrc).toContain('checkForAppUpdates(true)')
+  })
+
+  it('prevents mid-flight MongoDB close races, handles #441 AppLayout DB errors safely, and enforces fetch timeouts', async () => {
+    await ensureDb()
+    expect(
+      isDatabaseUnavailableError(new Error('Operation interrupted because client was closed')),
+    ).toBe(true)
+
+    const closeSpy = vi.spyOn(mongoose.connection, 'close')
+    await invalidateDBCache()
+    expect(closeSpy).not.toHaveBeenCalled()
+    closeSpy.mockRestore()
+
+    const layoutSrc = fs.readFileSync(path.join(ROOT, 'app/app/layout.tsx'), 'utf8')
+    expect(layoutSrc).toContain('consent check skipped on transient DB error')
+
+    const meCacheSrc = fs.readFileSync(path.join(ROOT, 'lib/auth/clientMeCache.ts'), 'utf8')
+    expect(meCacheSrc).toContain('AbortSignal.timeout')
   })
 })

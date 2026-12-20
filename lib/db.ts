@@ -183,14 +183,14 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
   socketTimeoutMS: parsePositiveIntEnv('MONGODB_SOCKET_TIMEOUT_MS', 8_000),
   waitQueueTimeoutMS: parsePositiveIntEnv('MONGODB_WAIT_QUEUE_TIMEOUT_MS', 5_000),
 
-  // Recycle idle sockets proactively before Azure SNAT / NAT / Atlas drops them silently
-  maxIdleTimeMS: 8_000,
+  // Recycle idle sockets cleanly without churning on 5s background worker ticks
+  maxIdleTimeMS: 30_000,
 
   // Max connection pool size. Adjust based on Atlas tier:
   //   Free (M0):   max 500 connections total across all clients → keep low
   //   Shared (M2/M5): 500 connections
   //   Dedicated: higher limits
-  maxPoolSize: 10,
+  maxPoolSize: 20,
   minPoolSize: 0,
 
   // Heartbeat to detect stale connections (default 10 000 ms)
@@ -198,18 +198,13 @@ const CONNECTION_OPTIONS: mongoose.ConnectOptions = {
 }
 
 export async function invalidateDBCache(): Promise<void> {
-  cached.conn = null
-  cached.promise = null
-  if (process.env.NODE_ENV !== 'test' && mongoose.connection.readyState !== 0) {
-    if (!cached.closingPromise) {
-      cached.closingPromise = mongoose.connection
-        .close()
-        .catch(() => {})
-        .finally(() => {
-          cached.closingPromise = null
-        })
-    }
-    await cached.closingPromise
+  // Never call mongoose.connection.close() on an active shared singleton (readyState === 1)
+  // because it aborts concurrent in-flight queries across other requests and background workers
+  // with "Operation interrupted because client was closed". Only reset the cache pointers
+  // when disconnected/errored so the next connectDB() re-establishes if needed.
+  if (mongoose.connection.readyState === 0) {
+    cached.conn = null
+    cached.promise = null
   }
 }
 
@@ -229,12 +224,15 @@ export function isDatabaseUnavailableError(err: unknown): boolean {
     name === 'MongoNotConnectedError' ||
     name === 'MongoPoolClearedError' ||
     name === 'MongoWaitQueueTimeoutError' ||
+    name === 'MongoClientClosedError' ||
     name === 'MongooseServerSelectionError'
   ) {
     return true
   }
   return (
     msg.includes('[MongoDB] Connection failed:') ||
+    msg.includes('Operation interrupted because client was closed') ||
+    msg.includes('pool is draining') ||
     msg.includes('timed out') ||
     msg.includes('Server selection timed out') ||
     msg.includes('ECONNREFUSED') ||
@@ -298,8 +296,9 @@ export async function connectDB(options?: { verifySocket?: boolean }): Promise<t
     if (alive) {
       return cached.conn
     }
-    logger.warn('[MongoDB] Stale pooled connection detected on auth check — recycling pool')
-    await invalidateDBCache()
+    logger.warn('[MongoDB] Stale pooled connection detected on auth check — resetting cache')
+    cached.conn = null
+    cached.promise = null
   }
   // If mongoose is already connected externally (e.g. in tests via startDb)
   if (mongoose.connection.readyState === 1) {

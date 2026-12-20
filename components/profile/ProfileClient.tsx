@@ -365,9 +365,26 @@ export function ProfileClient({
         const res = await fetch('/api/auth/me', {
           credentials: 'same-origin',
           cache: 'no-store',
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(12_000)
+            : undefined,
         })
         status = res.status
         data = (await res.json().catch(() => null)) as { user?: UserType; error?: string } | null
+      }
+
+      if (status === 503 && !force) {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        invalidateAuthMeCache()
+        const retryRes = await fetch('/api/auth/me', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(12_000)
+            : undefined,
+        })
+        status = retryRes.status
+        data = (await retryRes.json().catch(() => null)) as { user?: UserType; error?: string } | null
       }
 
       if (status === 401) {

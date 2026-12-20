@@ -40,10 +40,18 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       throw err
     }
 
-    await connectDB()
-    consentState = await getUserConsentState(auth.userId, 'user')
+    try {
+      await connectDB()
+      consentState = await getUserConsentState(auth.userId, 'user')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('Dynamic server usage')) {
+        throw err
+      }
+      console.error('[AppLayout] consent check skipped on transient DB error:', msg)
+    }
 
-    if (consentState.needsReacceptance) {
+    if (consentState?.needsReacceptance) {
       return (
         <div className="app-bg app-shell-min-h flex w-full">
           <UpdatedTermsBanner initialConsentState={consentState} />
