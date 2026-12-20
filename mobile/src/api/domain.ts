@@ -1768,8 +1768,9 @@ export const appUpdatesApi = {
   action(input: {
     platform: 'android' | 'windows'
     deviceId: string
-    action: 'dismiss' | 'download_started'
+    action: 'dismiss' | 'download_started' | 'download_succeeded' | 'download_failed'
     version: string
+    error?: string
   }) {
     return apiRequest<{ ok: boolean }>('/api/app-updates/action', {
       method: 'POST',

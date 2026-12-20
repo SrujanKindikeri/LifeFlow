@@ -128,6 +128,16 @@ export function AppUpdateModal({
       }
 
       const verified = await downloadAndVerifyApkUpdate(rel.downloadUrl, rel.version)
+      if (deviceId) {
+        void appUpdatesApi
+          .action({
+            platform: 'android',
+            deviceId,
+            action: 'download_succeeded',
+            version: rel.version,
+          })
+          .catch(() => undefined)
+      }
       setVerifiedPath(verified.filePath)
       await launchInstaller(verified.filePath)
     } catch (err) {
@@ -137,6 +147,17 @@ export function AppUpdateModal({
         setProgressPct(0)
         showToast('Update download cancelled.', 'info')
         return
+      }
+      if (deviceId) {
+        void appUpdatesApi
+          .action({
+            platform: 'android',
+            deviceId,
+            action: 'download_failed',
+            version: rel.version,
+            error: msg,
+          })
+          .catch(() => undefined)
       }
       setErrorMsg(msg)
       setStage('error')

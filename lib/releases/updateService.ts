@@ -1,6 +1,10 @@
 import 'server-only'
 import mongoose from 'mongoose'
-import AppRelease, { type IAppRelease, type ReleasePlatform } from '@/models/AppRelease'
+import AppRelease, {
+  type IAppRelease,
+  type ReleasePlatform,
+  type ReleaseStatus,
+} from '@/models/AppRelease'
 import AppDeviceInstallation from '@/models/AppDeviceInstallation'
 import Notification from '@/models/Notification'
 
@@ -38,6 +42,8 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
   return 0
 }
 
+const EXPECTED_ANDROID_APP_ID = 'com.lifeflow.app'
+
 export function validateReleaseDownloadUrl(rawUrl: string, platform: ReleasePlatform): string {
   const trimmed = rawUrl.trim()
   if (!trimmed) {
@@ -63,6 +69,138 @@ export function validateReleaseDownloadUrl(rawUrl: string, platform: ReleasePlat
     throw new Error('Android release cannot point to a Windows installer.')
   }
   return parsed.toString()
+}
+
+export interface ArtifactVerificationResult {
+  ok: boolean
+  status?: number
+  contentLength?: number | null
+  contentType?: string | null
+  error?: string
+}
+
+export async function verifyReleaseArtifact(
+  rawUrl: string,
+  platform: ReleasePlatform,
+): Promise<ArtifactVerificationResult> {
+  let validatedUrl: string
+  try {
+    validatedUrl = validateReleaseDownloadUrl(rawUrl, platform)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Invalid download URL.' }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 7000)
+  try {
+    let res = await fetch(validatedUrl, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+    })
+    if (res.status === 405 || res.status === 501) {
+      res = await fetch(validatedUrl, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        redirect: 'follow',
+        signal: controller.signal,
+      })
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: `Artifact URL returned HTTP ${res.status}.`,
+      }
+    }
+    const contentType = res.headers.get('content-type')
+    if (contentType && contentType.toLowerCase().includes('text/html')) {
+      return {
+        ok: false,
+        status: res.status,
+        contentType,
+        error: 'Artifact URL returned an HTML page instead of a binary installer or APK.',
+      }
+    }
+    const clRaw = res.headers.get('content-length')
+    const contentLength = clRaw ? Number(clRaw) : null
+    if (contentLength !== null && Number.isFinite(contentLength) && contentLength <= 0) {
+      return {
+        ok: false,
+        status: res.status,
+        contentLength,
+        error: 'Artifact URL reported an empty file (0 bytes).',
+      }
+    }
+    return {
+      ok: true,
+      status: res.status,
+      contentLength: contentLength !== null && Number.isFinite(contentLength) ? contentLength : null,
+      contentType,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `Artifact check failed: ${err.message}` : 'Artifact unreachable.',
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function validateReleaseMetadata(params: {
+  platform: ReleasePlatform
+  version: string
+  buildNumber: number
+  downloadUrl: string
+  minimumSupportedVersion?: string
+  sha256?: string
+  sha512?: string
+  applicationId?: string
+}) {
+  const cleanVersion = params.version.trim().replace(/^v/i, '')
+  if (!parseSemver(cleanVersion)) {
+    throw new Error('Version must be a valid semantic version (e.g. 0.5.2).')
+  }
+  const minVer = (params.minimumSupportedVersion ?? '0.1.0').trim().replace(/^v/i, '')
+  if (!parseSemver(minVer)) {
+    throw new Error('Minimum supported version must be valid semver.')
+  }
+  if (compareSemver(minVer, cleanVersion) > 0) {
+    throw new Error(
+      `Minimum supported version (${minVer}) cannot be higher than release version (${cleanVersion}).`,
+    )
+  }
+  if (!Number.isFinite(params.buildNumber) || params.buildNumber < 1) {
+    throw new Error('Build number / Android versionCode must be a positive integer.')
+  }
+  const validatedUrl = validateReleaseDownloadUrl(params.downloadUrl, params.platform)
+
+  const sha256 = params.sha256?.trim()
+  if (sha256 && !/^[a-f0-9]{64}$/i.test(sha256)) {
+    throw new Error('SHA-256 checksum must be a 64-character hexadecimal string.')
+  }
+
+  const sha512 = params.sha512?.trim()
+  if (sha512 && !/^[a-f0-9]{128}$/i.test(sha512) && !/^[A-Za-z0-9+/=]{86,90}$/.test(sha512)) {
+    throw new Error('SHA-512 checksum must be a valid 128-char hex or base64 digest.')
+  }
+
+  const applicationId = params.applicationId?.trim()
+  if (params.platform === 'android' && applicationId && applicationId !== EXPECTED_ANDROID_APP_ID) {
+    throw new Error(`Android application ID must be ${EXPECTED_ANDROID_APP_ID}.`)
+  }
+
+  return {
+    cleanVersion,
+    minVer,
+    buildNumber: Math.max(1, Math.floor(params.buildNumber)),
+    validatedUrl,
+    sha256: sha256?.toLowerCase(),
+    sha512,
+    applicationId:
+      params.platform === 'android' ? applicationId || EXPECTED_ANDROID_APP_ID : undefined,
+  }
 }
 
 export interface UpdateCheckResult {
@@ -166,6 +304,7 @@ export async function checkDeviceUpdate(params: {
         lastUpdatedFromVersion: updatedFrom,
         lastUpdatedAt: updatedAt,
       },
+      $inc: { checkCount: 1 },
     },
     { upsert: true, returnDocument: 'after' },
   )
@@ -249,12 +388,19 @@ export async function checkDeviceUpdate(params: {
   }
 }
 
+export type DeviceUpdateAction =
+  | 'dismiss'
+  | 'download_started'
+  | 'download_succeeded'
+  | 'download_failed'
+
 export async function recordDeviceUpdateAction(params: {
   userId: string
   platform: ReleasePlatform
   deviceId: string
-  action: 'dismiss' | 'download_started'
+  action: DeviceUpdateAction
   version: string
+  error?: string
 }): Promise<{ ok: boolean }> {
   const uid = new mongoose.Types.ObjectId(params.userId)
   const now = new Date()
@@ -268,119 +414,494 @@ export async function recordDeviceUpdateAction(params: {
     return { ok: true }
   }
 
+  if (params.action === 'download_started') {
+    await AppDeviceInstallation.updateOne(
+      { userId: uid, platform: params.platform, deviceId: params.deviceId },
+      {
+        $set: {
+          lastDownloadedVersion: cleanVersion,
+          lastDownloadedAt: now,
+          lastDownloadStatus: 'started',
+          lastDownloadError: null,
+        },
+      },
+    )
+    return { ok: true }
+  }
+
+  if (params.action === 'download_succeeded') {
+    await AppDeviceInstallation.updateOne(
+      { userId: uid, platform: params.platform, deviceId: params.deviceId },
+      {
+        $set: {
+          lastDownloadedVersion: cleanVersion,
+          lastDownloadedAt: now,
+          lastDownloadStatus: 'succeeded',
+          lastDownloadError: null,
+        },
+        $inc: { downloadSuccessCount: 1 },
+      },
+    )
+    return { ok: true }
+  }
+
   await AppDeviceInstallation.updateOne(
     { userId: uid, platform: params.platform, deviceId: params.deviceId },
-    { $set: { lastDownloadedVersion: cleanVersion, lastDownloadedAt: now } },
+    {
+      $set: {
+        lastDownloadStatus: 'failed',
+        lastDownloadFailedVersion: cleanVersion,
+        lastDownloadFailedAt: now,
+        lastDownloadError: params.error ? params.error.slice(0, 300) : 'Download failed.',
+      },
+      $inc: { downloadFailureCount: 1 },
+    },
   )
   return { ok: true }
 }
 
-export async function publishAppRelease(params: {
+async function notifyRegisteredDevicesForRelease(
+  release: IAppRelease,
+): Promise<{ sent: number; failed: number }> {
+  const installations = await AppDeviceInstallation.find({ platform: release.platform })
+    .select('userId lifeFlowId installedVersion')
+    .lean()
+
+  const seenUsers = new Set<string>()
+  let sent = 0
+  let failed = 0
+  for (const inst of installations) {
+    const uidStr = String(inst.userId)
+    if (seenUsers.has(uidStr)) continue
+    seenUsers.add(uidStr)
+    if (compareSemver(inst.installedVersion, release.version) >= 0) continue
+    const ok = await ensureInAppReleaseNotification({
+      userId: uidStr,
+      lifeFlowId: inst.lifeFlowId,
+      release,
+    })
+    if (ok) {
+      sent += 1
+      await AppDeviceInstallation.updateMany(
+        { userId: inst.userId, platform: release.platform },
+        { $set: { lastNotifiedVersion: release.version, notificationDeliveryStatus: 'sent' } },
+      )
+    } else {
+      failed += 1
+    }
+  }
+  return { sent, failed }
+}
+
+async function assertCanPublishAsLatest(
+  platform: ReleasePlatform,
+  cleanVersion: string,
+  buildNumber: number,
+  excludeReleaseId?: string,
+) {
+  const published = await AppRelease.find({
+    platform,
+    status: 'published',
+  })
+    .select('_id version buildNumber')
+    .lean()
+
+  const otherPublished = published.filter((r) => String(r._id) !== excludeReleaseId)
+  const highest =
+    otherPublished.sort((a, b) => {
+      const sv = compareSemver(b.version, a.version)
+      if (sv !== 0) return sv
+      return (b.buildNumber ?? 0) - (a.buildNumber ?? 0)
+    })[0] ?? null
+
+  if (highest && compareSemver(cleanVersion, highest.version) < 0) {
+    throw new Error(
+      `Cannot publish ${platform} v${cleanVersion} because a newer release (v${highest.version}) is already published.`,
+    )
+  }
+
+  if (
+    platform === 'android' &&
+    highest &&
+    compareSemver(cleanVersion, highest.version) > 0 &&
+    buildNumber <= highest.buildNumber
+  ) {
+    throw new Error(
+      `Android versionCode (${buildNumber}) for v${cleanVersion} must be greater than current latest v${highest.version} (versionCode ${highest.buildNumber}).`,
+    )
+  }
+}
+
+export interface PublishAppReleaseInput {
   platforms: ReleasePlatform[]
   version: string
   buildNumber: number
+  androidBuildNumber?: number
   title: string
   releaseNotes: string[]
   downloadUrls: Partial<Record<ReleasePlatform, string>>
   minimumSupportedVersion?: string
   mandatory?: boolean
   mandatoryReason?: string
+  status?: 'draft' | 'published'
+  verifyArtifact?: boolean
+  preventOlderAsLatest?: boolean
+  preventDuplicates?: boolean
+  sha256?: Partial<Record<ReleasePlatform, string>>
+  sha512?: Partial<Record<ReleasePlatform, string>>
+  applicationId?: string
+  signingCertSha256?: string
   adminId: string
   adminName: string
-}): Promise<{ releases: IAppRelease[] }> {
-  const cleanVersion = params.version.trim().replace(/^v/i, '')
-  if (!parseSemver(cleanVersion)) {
-    throw new Error('Version must be a valid semantic version (e.g. 0.5.0).')
-  }
-  const minVer = (params.minimumSupportedVersion ?? '0.1.0').trim().replace(/^v/i, '')
-  if (!parseSemver(minVer)) {
-    throw new Error('Minimum supported version must be valid semver.')
-  }
+}
 
+export async function publishAppRelease(
+  params: PublishAppReleaseInput,
+): Promise<{ releases: IAppRelease[] }> {
+  const targetStatus = params.status === 'draft' ? 'draft' : 'published'
   const createdReleases: IAppRelease[] = []
   const now = new Date()
+
+  // Validate all target platforms before writing any database records
+  const prepared: Array<{
+    platform: ReleasePlatform
+    meta: ReturnType<typeof validateReleaseMetadata>
+    artifactCheck: ArtifactVerificationResult | null
+  }> = []
 
   for (const platform of params.platforms) {
     const rawUrl = params.downloadUrls[platform]
     if (!rawUrl) {
       throw new Error(`Missing download URL for ${platform}.`)
     }
-    const validatedUrl = validateReleaseDownloadUrl(rawUrl, platform)
+    const effectiveBuild =
+      platform === 'android' && typeof params.androidBuildNumber === 'number'
+        ? params.androidBuildNumber
+        : params.buildNumber
 
+    const meta = validateReleaseMetadata({
+      platform,
+      version: params.version,
+      buildNumber: effectiveBuild,
+      downloadUrl: rawUrl,
+      minimumSupportedVersion: params.minimumSupportedVersion,
+      sha256: params.sha256?.[platform],
+      sha512: params.sha512?.[platform],
+      applicationId: platform === 'android' ? params.applicationId : undefined,
+    })
+
+    if (params.preventDuplicates) {
+      const existing = await AppRelease.findOne({ platform, version: meta.cleanVersion })
+        .select('_id status')
+        .lean()
+      if (existing) {
+        throw new Error(
+          `A ${platform} release record for v${meta.cleanVersion} already exists (${existing.status}). Edit the existing release instead.`,
+        )
+      }
+    }
+
+    if (targetStatus === 'published' && params.preventOlderAsLatest) {
+      await assertCanPublishAsLatest(platform, meta.cleanVersion, meta.buildNumber)
+    }
+
+    let artifactCheck: ArtifactVerificationResult | null = null
+    if (params.verifyArtifact) {
+      artifactCheck = await verifyReleaseArtifact(meta.validatedUrl, platform)
+      if (targetStatus === 'published' && !artifactCheck.ok) {
+        throw new Error(
+          `${platform} artifact check failed: ${artifactCheck.error || 'Artifact unavailable.'}`,
+        )
+      }
+    }
+
+    prepared.push({ platform, meta, artifactCheck })
+  }
+
+  for (const { platform, meta, artifactCheck } of prepared) {
     const release = await AppRelease.findOneAndUpdate(
-      { platform, version: cleanVersion },
+      { platform, version: meta.cleanVersion },
       {
         $set: {
-          buildNumber: Math.max(1, Math.floor(params.buildNumber)),
-          title: params.title.trim() || `LifeFlow v${cleanVersion}`,
+          buildNumber: meta.buildNumber,
+          title: params.title.trim() || `LifeFlow v${meta.cleanVersion}`,
           releaseNotes: params.releaseNotes.map((s) => s.trim()).filter(Boolean),
           releaseDate: now,
-          downloadUrl: validatedUrl,
-          minimumSupportedVersion: minVer,
+          downloadUrl: meta.validatedUrl,
+          minimumSupportedVersion: meta.minVer,
           mandatory: Boolean(params.mandatory),
           mandatoryReason: params.mandatoryReason?.trim() || undefined,
-          status: 'published',
+          status: targetStatus,
+          ...(targetStatus === 'published' ? { publishedAt: now } : {}),
+          ...(meta.sha256 ? { sha256: meta.sha256 } : {}),
+          ...(meta.sha512 ? { sha512: meta.sha512 } : {}),
+          ...(meta.applicationId ? { applicationId: meta.applicationId } : {}),
+          ...(params.signingCertSha256?.trim()
+            ? { signingCertSha256: params.signingCertSha256.trim() }
+            : {}),
+          ...(artifactCheck
+            ? {
+                artifactVerifiedAt: now,
+                artifactVerificationStatus: artifactCheck.ok ? 'verified' : 'failed',
+                artifactVerificationError: artifactCheck.ok ? undefined : artifactCheck.error,
+                ...(artifactCheck.contentLength ? { fileSizeBytes: artifactCheck.contentLength } : {}),
+              }
+            : {}),
           publishedByAdminId: params.adminId,
           publishedByName: params.adminName,
+          updatedByAdminId: params.adminId,
+          updatedByName: params.adminName,
         },
       },
       { upsert: true, returnDocument: 'after' },
     )
 
-    // Notify all registered users on this platform via idempotent in-app Notification
-    const installations = await AppDeviceInstallation.find({ platform })
-      .select('userId lifeFlowId installedVersion')
-      .lean()
-
-    const seenUsers = new Set<string>()
-    let sent = 0
-    let failed = 0
-    for (const inst of installations) {
-      const uidStr = String(inst.userId)
-      if (seenUsers.has(uidStr)) continue
-      seenUsers.add(uidStr)
-      if (compareSemver(inst.installedVersion, cleanVersion) >= 0) continue
-      const ok = await ensureInAppReleaseNotification({
-        userId: uidStr,
-        lifeFlowId: inst.lifeFlowId,
-        release,
-      })
-      if (ok) {
-        sent += 1
-        await AppDeviceInstallation.updateMany(
-          { userId: inst.userId, platform },
-          { $set: { lastNotifiedVersion: cleanVersion, notificationDeliveryStatus: 'sent' } },
-        )
-      } else {
-        failed += 1
-      }
+    if (targetStatus === 'published') {
+      const { sent, failed } = await notifyRegisteredDevicesForRelease(release)
+      release.notificationsSentCount = sent
+      release.notificationsFailedCount = failed
+      await release.save()
     }
-
-    release.notificationsSentCount = sent
-    release.notificationsFailedCount = failed
-    await release.save()
     createdReleases.push(release)
   }
 
   return { releases: createdReleases }
 }
 
-export async function rollbackAppRelease(params: {
+export async function updateAppRelease(params: {
   releaseId: string
-}): Promise<{ rolledBack: boolean }> {
+  version?: string
+  buildNumber?: number
+  title?: string
+  releaseNotes?: string[]
+  downloadUrl?: string
+  minimumSupportedVersion?: string
+  mandatory?: boolean
+  mandatoryReason?: string
+  sha256?: string
+  sha512?: string
+  applicationId?: string
+  signingCertSha256?: string
+  verifyArtifact?: boolean
+  adminId: string
+  adminName: string
+}): Promise<IAppRelease> {
   if (!mongoose.Types.ObjectId.isValid(params.releaseId)) {
     throw new Error('Invalid release ID.')
   }
-  const res = await AppRelease.updateOne(
-    { _id: new mongoose.Types.ObjectId(params.releaseId) },
-    { $set: { status: 'rolled_back' } },
-  )
-  return { rolledBack: res.modifiedCount > 0 }
+  const existing = await AppRelease.findById(params.releaseId)
+  if (!existing) {
+    throw new Error('Release record not found.')
+  }
+
+  const nextVersion = params.version !== undefined ? params.version : existing.version
+  const nextBuild = params.buildNumber !== undefined ? params.buildNumber : existing.buildNumber
+  const nextUrl = params.downloadUrl !== undefined ? params.downloadUrl : existing.downloadUrl
+  const nextMin =
+    params.minimumSupportedVersion !== undefined
+      ? params.minimumSupportedVersion
+      : existing.minimumSupportedVersion
+
+  const meta = validateReleaseMetadata({
+    platform: existing.platform,
+    version: nextVersion,
+    buildNumber: nextBuild,
+    downloadUrl: nextUrl,
+    minimumSupportedVersion: nextMin,
+    sha256: params.sha256 !== undefined ? params.sha256 : existing.sha256,
+    sha512: params.sha512 !== undefined ? params.sha512 : existing.sha512,
+    applicationId:
+      existing.platform === 'android'
+        ? params.applicationId !== undefined
+          ? params.applicationId
+          : existing.applicationId
+        : undefined,
+  })
+
+  if (meta.cleanVersion !== existing.version) {
+    const conflict = await AppRelease.findOne({
+      platform: existing.platform,
+      version: meta.cleanVersion,
+      _id: { $ne: existing._id },
+    })
+      .select('_id')
+      .lean()
+    if (conflict) {
+      throw new Error(
+        `Another ${existing.platform} release already uses version v${meta.cleanVersion}.`,
+      )
+    }
+  }
+
+  let artifactCheck: ArtifactVerificationResult | null = null
+  if (params.verifyArtifact) {
+    artifactCheck = await verifyReleaseArtifact(meta.validatedUrl, existing.platform)
+    if (existing.status === 'published' && !artifactCheck.ok) {
+      throw new Error(
+        `Artifact check failed: ${artifactCheck.error || 'Artifact unavailable.'}`,
+      )
+    }
+  }
+
+  const now = new Date()
+  existing.version = meta.cleanVersion
+  existing.buildNumber = meta.buildNumber
+  if (params.title !== undefined) {
+    existing.title = params.title.trim() || `LifeFlow v${meta.cleanVersion}`
+  }
+  if (params.releaseNotes !== undefined) {
+    existing.releaseNotes = params.releaseNotes.map((s) => s.trim()).filter(Boolean)
+  }
+  existing.downloadUrl = meta.validatedUrl
+  existing.minimumSupportedVersion = meta.minVer
+  if (params.mandatory !== undefined) existing.mandatory = Boolean(params.mandatory)
+  if (params.mandatoryReason !== undefined) {
+    existing.mandatoryReason = params.mandatoryReason.trim() || undefined
+  }
+  if (params.sha256 !== undefined) existing.sha256 = meta.sha256 || undefined
+  if (params.sha512 !== undefined) existing.sha512 = meta.sha512 || undefined
+  if (existing.platform === 'android' && meta.applicationId) {
+    existing.applicationId = meta.applicationId
+  }
+  if (params.signingCertSha256 !== undefined) {
+    existing.signingCertSha256 = params.signingCertSha256.trim() || undefined
+  }
+  if (artifactCheck) {
+    existing.artifactVerifiedAt = now
+    existing.artifactVerificationStatus = artifactCheck.ok ? 'verified' : 'failed'
+    existing.artifactVerificationError = artifactCheck.ok ? undefined : artifactCheck.error
+    if (artifactCheck.contentLength) existing.fileSizeBytes = artifactCheck.contentLength
+  }
+  existing.updatedByAdminId = params.adminId
+  existing.updatedByName = params.adminName
+
+  await existing.save()
+  return existing
+}
+
+export async function transitionAppReleaseStatus(params: {
+  releaseId: string
+  action: 'publish' | 'unpublish' | 'disable' | 'rollback'
+  verifyArtifact?: boolean
+  preventOlderAsLatest?: boolean
+  adminId?: string
+  adminName?: string
+}): Promise<{ release: IAppRelease; changed: boolean }> {
+  if (!mongoose.Types.ObjectId.isValid(params.releaseId)) {
+    throw new Error('Invalid release ID.')
+  }
+  const release = await AppRelease.findById(params.releaseId)
+  if (!release) {
+    throw new Error('Release record not found.')
+  }
+
+  const now = new Date()
+  if (params.action === 'publish') {
+    const meta = validateReleaseMetadata({
+      platform: release.platform,
+      version: release.version,
+      buildNumber: release.buildNumber,
+      downloadUrl: release.downloadUrl,
+      minimumSupportedVersion: release.minimumSupportedVersion,
+      sha256: release.sha256,
+      sha512: release.sha512,
+      applicationId: release.applicationId,
+    })
+
+    if (params.preventOlderAsLatest) {
+      await assertCanPublishAsLatest(
+        release.platform,
+        meta.cleanVersion,
+        meta.buildNumber,
+        String(release._id),
+      )
+    }
+
+    if (params.verifyArtifact) {
+      const check = await verifyReleaseArtifact(meta.validatedUrl, release.platform)
+      release.artifactVerifiedAt = now
+      release.artifactVerificationStatus = check.ok ? 'verified' : 'failed'
+      release.artifactVerificationError = check.ok ? undefined : check.error
+      if (check.contentLength) release.fileSizeBytes = check.contentLength
+      if (!check.ok) {
+        await release.save()
+        throw new Error(`Artifact check failed: ${check.error || 'Artifact unavailable.'}`)
+      }
+    }
+
+    const wasPublished = release.status === 'published'
+    release.status = 'published'
+    release.releaseDate = now
+    release.publishedAt = now
+    if (params.adminId) release.updatedByAdminId = params.adminId
+    if (params.adminName) release.updatedByName = params.adminName
+    await release.save()
+
+    if (!wasPublished) {
+      const { sent, failed } = await notifyRegisteredDevicesForRelease(release)
+      release.notificationsSentCount = sent
+      release.notificationsFailedCount = failed
+      await release.save()
+    }
+    return { release, changed: !wasPublished }
+  }
+
+  const nextStatus: ReleaseStatus =
+    params.action === 'unpublish'
+      ? 'draft'
+      : params.action === 'disable'
+        ? 'disabled'
+        : 'rolled_back'
+  const changed = release.status !== nextStatus
+  release.status = nextStatus
+  if (params.adminId) release.updatedByAdminId = params.adminId
+  if (params.adminName) release.updatedByName = params.adminName
+  await release.save()
+  return { release, changed }
+}
+
+export async function rollbackAppRelease(params: {
+  releaseId: string
+}): Promise<{ rolledBack: boolean }> {
+  const res = await transitionAppReleaseStatus({
+    releaseId: params.releaseId,
+    action: 'rollback',
+  })
+  return { rolledBack: res.changed }
+}
+
+function serializeRelease(r: IAppRelease) {
+  return {
+    _id: String(r._id),
+    platform: r.platform,
+    version: r.version,
+    buildNumber: r.buildNumber,
+    title: r.title,
+    releaseNotes: r.releaseNotes,
+    releaseDate: new Date(r.releaseDate).toISOString(),
+    downloadUrl: r.downloadUrl,
+    minimumSupportedVersion: r.minimumSupportedVersion,
+    mandatory: r.mandatory,
+    mandatoryReason: r.mandatoryReason ?? null,
+    status: r.status,
+    sha256: r.sha256 ?? null,
+    sha512: r.sha512 ?? null,
+    fileSizeBytes: r.fileSizeBytes ?? null,
+    applicationId: r.applicationId ?? null,
+    signingCertSha256: r.signingCertSha256 ?? null,
+    artifactVerificationStatus: r.artifactVerificationStatus ?? 'unverified',
+    artifactVerifiedAt: r.artifactVerifiedAt ? new Date(r.artifactVerifiedAt).toISOString() : null,
+    artifactVerificationError: r.artifactVerificationError ?? null,
+    publishedByName: r.publishedByName,
+    updatedByName: r.updatedByName ?? null,
+    notificationsSentCount: r.notificationsSentCount,
+    notificationsFailedCount: r.notificationsFailedCount,
+  }
 }
 
 export async function getAdminReleasesDashboard() {
   const [releases, adoptionRows, installations] = await Promise.all([
-    AppRelease.find({}).sort({ releaseDate: -1, createdAt: -1 }).limit(30).lean(),
+    AppRelease.find({}).sort({ releaseDate: -1, createdAt: -1 }).limit(60).lean<IAppRelease[]>(),
     AppDeviceInstallation.aggregate<{
       _id: { platform: ReleasePlatform; version: string }
       count: number
@@ -395,37 +916,107 @@ export async function getAdminReleasesDashboard() {
     ]),
     AppDeviceInstallation.find({})
       .select(
-        'platform installedVersion lastCheckedAt lastNotifiedVersion lastDownloadedVersion lastUpdatedAt notificationDeliveryStatus',
+        'platform installedVersion checkCount lastCheckedAt lastNotifiedVersion lastDownloadedVersion lastDownloadStatus downloadSuccessCount downloadFailureCount lastUpdatedAt notificationDeliveryStatus',
       )
       .lean(),
   ])
 
-  const latestByPlatform: Record<ReleasePlatform, string | null> = {
-    windows: null,
-    android: null,
+  const sortBySemverDesc = (a: IAppRelease, b: IAppRelease) => {
+    const sv = compareSemver(b.version, a.version)
+    if (sv !== 0) return sv
+    return (b.buildNumber ?? 0) - (a.buildNumber ?? 0)
   }
-  for (const r of releases) {
-    if (r.status === 'published' && !latestByPlatform[r.platform]) {
-      latestByPlatform[r.platform] = r.version
-    }
+
+  const publishedWindows = releases.filter((r) => r.platform === 'windows' && r.status === 'published').sort(sortBySemverDesc)
+  const publishedAndroid = releases.filter((r) => r.platform === 'android' && r.status === 'published').sort(sortBySemverDesc)
+
+  const latestByPlatform: Record<ReleasePlatform, string | null> = {
+    windows: publishedWindows[0]?.version ?? null,
+    android: publishedAndroid[0]?.version ?? null,
   }
 
   let updatesAvailableCount = 0
+  let onLatestCount = 0
+  let onOlderCount = 0
+  let totalChecksCount = 0
   let notifSent = 0
   let notifFailed = 0
   let downloadsCount = 0
+  let downloadSucceededCount = 0
+  let downloadFailedCount = 0
   let completedUpdatesCount = 0
   let lastCheckAt: Date | null = null
 
+  const platformMetrics: Record<
+    ReleasePlatform,
+    {
+      totalDevices: number
+      onLatestCount: number
+      onOlderCount: number
+      updateChecksCount: number
+      downloadStartedCount: number
+      downloadSucceededCount: number
+      downloadFailedCount: number
+      installCompletedCount: number
+    }
+  > = {
+    windows: {
+      totalDevices: 0,
+      onLatestCount: 0,
+      onOlderCount: 0,
+      updateChecksCount: 0,
+      downloadStartedCount: 0,
+      downloadSucceededCount: 0,
+      downloadFailedCount: 0,
+      installCompletedCount: 0,
+    },
+    android: {
+      totalDevices: 0,
+      onLatestCount: 0,
+      onOlderCount: 0,
+      updateChecksCount: 0,
+      downloadStartedCount: 0,
+      downloadSucceededCount: 0,
+      downloadFailedCount: 0,
+      installCompletedCount: 0,
+    },
+  }
+
   for (const inst of installations) {
+    const pm = platformMetrics[inst.platform]
+    pm.totalDevices += 1
+    const checks = typeof inst.checkCount === 'number' && inst.checkCount > 0 ? inst.checkCount : 1
+    totalChecksCount += checks
+    pm.updateChecksCount += checks
+
     const latestVer = latestByPlatform[inst.platform]
-    if (latestVer && compareSemver(inst.installedVersion, latestVer) < 0) {
-      updatesAvailableCount += 1
+    if (latestVer) {
+      if (compareSemver(inst.installedVersion, latestVer) < 0) {
+        updatesAvailableCount += 1
+        onOlderCount += 1
+        pm.onOlderCount += 1
+      } else {
+        onLatestCount += 1
+        pm.onLatestCount += 1
+      }
     }
     if (inst.notificationDeliveryStatus === 'sent') notifSent += 1
     if (inst.notificationDeliveryStatus === 'failed') notifFailed += 1
-    if (inst.lastDownloadedVersion) downloadsCount += 1
-    if (inst.lastUpdatedAt) completedUpdatesCount += 1
+    if (inst.lastDownloadedVersion) {
+      downloadsCount += 1
+      pm.downloadStartedCount += 1
+    }
+    const succ = typeof inst.downloadSuccessCount === 'number' ? inst.downloadSuccessCount : 0
+    const fail = typeof inst.downloadFailureCount === 'number' ? inst.downloadFailureCount : 0
+    downloadSucceededCount += succ
+    downloadFailedCount += fail
+    pm.downloadSucceededCount += succ
+    pm.downloadFailedCount += fail
+
+    if (inst.lastUpdatedAt) {
+      completedUpdatesCount += 1
+      pm.installCompletedCount += 1
+    }
     if (!lastCheckAt || new Date(inst.lastCheckedAt) > lastCheckAt) {
       lastCheckAt = new Date(inst.lastCheckedAt)
     }
@@ -438,24 +1029,30 @@ export async function getAdminReleasesDashboard() {
   const updateCompletionRate =
     downloadsCount > 0 ? Math.round((completedUpdatesCount / downloadsCount) * 100) : 0
 
+  const sortedReleases = [...releases].sort((a, b) => {
+    const sv = compareSemver(b.version, a.version)
+    if (sv !== 0) return sv
+    return new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime()
+  })
+
+  const serialized = sortedReleases.map(serializeRelease)
+
   return {
-    releases: releases.map((r) => ({
-      _id: String(r._id),
-      platform: r.platform,
-      version: r.version,
-      buildNumber: r.buildNumber,
-      title: r.title,
-      releaseNotes: r.releaseNotes,
-      releaseDate: new Date(r.releaseDate).toISOString(),
-      downloadUrl: r.downloadUrl,
-      minimumSupportedVersion: r.minimumSupportedVersion,
-      mandatory: r.mandatory,
-      mandatoryReason: r.mandatoryReason ?? null,
-      status: r.status,
-      publishedByName: r.publishedByName,
-      notificationsSentCount: r.notificationsSentCount,
-      notificationsFailedCount: r.notificationsFailedCount,
-    })),
+    releases: serialized,
+    platforms: {
+      windows: {
+        latestPublishedVersion: latestByPlatform.windows,
+        activeRelease: publishedWindows[0] ? serializeRelease(publishedWindows[0]) : null,
+        releases: serialized.filter((r) => r.platform === 'windows'),
+        metrics: platformMetrics.windows,
+      },
+      android: {
+        latestPublishedVersion: latestByPlatform.android,
+        activeRelease: publishedAndroid[0] ? serializeRelease(publishedAndroid[0]) : null,
+        releases: serialized.filter((r) => r.platform === 'android'),
+        metrics: platformMetrics.android,
+      },
+    },
     adoptionTable: adoptionRows.map((row) => ({
       platform: row._id.platform,
       version: row._id.version,
@@ -463,11 +1060,16 @@ export async function getAdminReleasesDashboard() {
     })),
     stats: {
       totalInstallations,
+      onLatestCount,
+      onOlderCount,
+      totalChecksCount,
       updatesAvailableCount,
       notifSent,
       notifFailed,
       deliverySuccessRate,
       downloadsCount,
+      downloadSucceededCount,
+      downloadFailedCount,
       completedUpdatesCount,
       updateCompletionRate,
       lastCheckAt: lastCheckAt ? lastCheckAt.toISOString() : null,

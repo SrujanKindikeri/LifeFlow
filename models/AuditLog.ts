@@ -59,6 +59,10 @@ export type AuditAction =
   | 'permission_changed'
   | 'permission_denied'
   | 'publish_app_release'
+  | 'create_draft_app_release'
+  | 'edit_app_release'
+  | 'unpublish_app_release'
+  | 'disable_app_release'
   | 'rollback_app_release'
   // Placement
   | 'placement_created'
@@ -198,7 +202,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'notification_retry', 'notification_test_sent',
         'announcement_created', 'announcement_updated',
         'announcement_deleted', 'announcement_published',
-        'publish_app_release', 'rollback_app_release',
+        'publish_app_release', 'create_draft_app_release', 'edit_app_release', 'unpublish_app_release', 'disable_app_release', 'rollback_app_release',
         'setting_updated',
         'data_exported',
         'security_event_viewed',

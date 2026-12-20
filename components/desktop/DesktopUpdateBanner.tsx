@@ -73,6 +73,7 @@ export function DesktopUpdateBanner() {
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [sawActiveCheck, setSawActiveCheck] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [reportedStatusKey, setReportedStatusKey] = useState<string | null>(null)
 
   const checkCentralizedUpdate = useCallback(
     async (installedVersion: string, manual = false) => {
@@ -175,6 +176,26 @@ export function DesktopUpdateBanner() {
       window.removeEventListener('lifeflow:check-app-updates', onManualCheck)
     }
   }, [checkCentralizedUpdate, state?.currentVersion])
+
+  useEffect(() => {
+    const targetVer = state?.availableVersion || centralUpdate?.latestRelease?.version
+    if (!targetVer || !state) return
+    if (state.status !== 'downloaded' && state.status !== 'error') return
+    const key = `${state.status}:${targetVer}`
+    if (reportedStatusKey === key) return
+    setReportedStatusKey(key)
+    void fetch('/api/app-updates/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: 'windows',
+        deviceId: getOrCreateDesktopDeviceId(),
+        action: state.status === 'downloaded' ? 'download_succeeded' : 'download_failed',
+        version: targetVer,
+        error: state.status === 'error' ? state.error ?? 'Desktop download failed.' : undefined,
+      }),
+    }).catch(() => undefined)
+  }, [state, centralUpdate?.latestRelease?.version, reportedStatusKey])
 
   if (typeof navigator === 'undefined' || !navigator.userAgent.includes('Electron')) {
     return null

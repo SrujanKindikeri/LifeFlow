@@ -1,7 +1,8 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type ReleasePlatform = 'windows' | 'android'
-export type ReleaseStatus = 'published' | 'rolled_back'
+export type ReleaseStatus = 'draft' | 'published' | 'disabled' | 'rolled_back'
+export type ArtifactVerificationStatus = 'unverified' | 'verified' | 'failed'
 
 export interface IAppRelease extends Document {
   _id: mongoose.Types.ObjectId
@@ -16,8 +17,19 @@ export interface IAppRelease extends Document {
   mandatory: boolean
   mandatoryReason?: string
   status: ReleaseStatus
+  sha256?: string
+  sha512?: string
+  fileSizeBytes?: number
+  applicationId?: string
+  signingCertSha256?: string
+  artifactVerifiedAt?: Date
+  artifactVerificationStatus?: ArtifactVerificationStatus
+  artifactVerificationError?: string
+  publishedAt?: Date
   publishedByAdminId: string
   publishedByName: string
+  updatedByAdminId?: string
+  updatedByName?: string
   notificationsSentCount: number
   notificationsFailedCount: number
   createdAt: Date
@@ -82,9 +94,49 @@ const AppReleaseSchema = new Schema<IAppRelease>(
     },
     status: {
       type: String,
-      enum: ['published', 'rolled_back'],
+      enum: ['draft', 'published', 'disabled', 'rolled_back'],
       default: 'published',
       index: true,
+    },
+    sha256: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+    },
+    sha512: {
+      type: String,
+      trim: true,
+      maxlength: 256,
+    },
+    fileSizeBytes: {
+      type: Number,
+      min: 0,
+    },
+    applicationId: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+    },
+    signingCertSha256: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+    },
+    artifactVerifiedAt: {
+      type: Date,
+    },
+    artifactVerificationStatus: {
+      type: String,
+      enum: ['unverified', 'verified', 'failed'],
+      default: 'unverified',
+    },
+    artifactVerificationError: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+    },
+    publishedAt: {
+      type: Date,
     },
     publishedByAdminId: {
       type: String,
@@ -94,6 +146,14 @@ const AppReleaseSchema = new Schema<IAppRelease>(
     publishedByName: {
       type: String,
       required: true,
+      maxlength: 120,
+    },
+    updatedByAdminId: {
+      type: String,
+      maxlength: 64,
+    },
+    updatedByName: {
+      type: String,
       maxlength: 120,
     },
     notificationsSentCount: {

@@ -15,11 +15,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       deviceId?: unknown
       action?: unknown
       version?: unknown
+      error?: unknown
     }
 
     const platform = body.platform === 'windows' || body.platform === 'android' ? body.platform : null
     const action =
-      body.action === 'dismiss' || body.action === 'download_started' ? body.action : null
+      body.action === 'dismiss' ||
+      body.action === 'download_started' ||
+      body.action === 'download_succeeded' ||
+      body.action === 'download_failed'
+        ? body.action
+        : null
     const deviceId =
       typeof body.deviceId === 'string' && body.deviceId.trim()
         ? body.deviceId.trim().slice(0, 128)
@@ -28,7 +34,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     if (!platform || !action || !deviceId || !parseSemver(version)) {
       return NextResponse.json(
-        { error: 'platform, deviceId, action (dismiss|download_started), and version are required.' },
+        {
+          error:
+            'platform, deviceId, action (dismiss|download_started|download_succeeded|download_failed), and version are required.',
+        },
         { status: 400 },
       )
     }
@@ -40,6 +49,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       deviceId,
       action,
       version,
+      error: typeof body.error === 'string' ? body.error : undefined,
     })
 
     return NextResponse.json(res)
