@@ -12,7 +12,7 @@ import type { NotificationItem, NotificationLogEntry } from '../src/types'
 export default function NotificationsScreen() {
   const router = useAppRouter()
   const { palette } = useAppTheme()
-  const { userId, db } = useAuthSync()
+  const { userId, db, appUpdateInfo, openAppUpdateModal, checkForAppUpdates } = useAuthSync()
   const { showToast } = useToast()
 
   const [tab, setTab] = useState<'inbox' | 'history'>('inbox')
@@ -101,6 +101,18 @@ export default function NotificationsScreen() {
     if (!n.read) {
       void notificationsApi.markRead(n._id, true).catch(() => undefined)
       setItems((prev) => prev.map((x) => (x._id === n._id ? { ...x, read: true } : x)))
+    }
+    const isUpdate =
+      n.category === 'app_update' ||
+      n.metadata?.action === 'app_update' ||
+      Boolean(n.deepLink?.includes('action=app_update'))
+    if (isUpdate) {
+      if (appUpdateInfo?.updateAvailable && appUpdateInfo?.latestRelease) {
+        openAppUpdateModal()
+      } else {
+        void checkForAppUpdates(true)
+      }
+      return
     }
     const route = resolveAndroidNotificationRoute(n)
     if (route === '/notifications') {

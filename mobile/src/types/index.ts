@@ -150,6 +150,9 @@ export interface NotificationItem {
   title: string
   message: string
   type: 'habit' | 'task' | 'expense' | 'general' | 'reminder'
+  category?: string
+  deepLink?: string
+  metadata?: Record<string, string | number | boolean>
   read: boolean
   createdAt: string
 }

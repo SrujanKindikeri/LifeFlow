@@ -237,7 +237,9 @@ async function ensureInAppReleaseNotification(params: {
 
   const platformLabel = release.platform === 'windows' ? 'Windows Desktop' : 'Android'
   const deepLink =
-    release.platform === 'windows' ? '/app/settings/desktop' : '/notifications'
+    release.platform === 'windows'
+      ? '/app/settings/desktop?action=app_update'
+      : '/app/notifications?action=app_update'
   try {
     await Notification.create({
       userId: new mongoose.Types.ObjectId(userId),
@@ -253,6 +255,7 @@ async function ensureInAppReleaseNotification(params: {
       read: false,
       deepLink,
       metadata: {
+        action: 'app_update',
         platform: release.platform,
         version: release.version,
         mandatory: release.mandatory,

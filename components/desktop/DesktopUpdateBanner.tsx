@@ -148,6 +148,9 @@ export function DesktopUpdateBanner() {
     const onManualCheck = () => {
       setDismissedKey(null)
       setSawActiveCheck(true)
+      setCentralUpdate((prev) =>
+        prev?.updateAvailable ? { ...prev, shouldShowPopup: true } : prev,
+      )
       if (state?.currentVersion) {
         void checkCentralizedUpdate(state.currentVersion, true)
       }
@@ -168,12 +171,14 @@ export function DesktopUpdateBanner() {
         .catch(() => undefined)
     }
     window.addEventListener('lifeflow:check-app-updates', onManualCheck)
+    window.addEventListener('lifeflow:open-app-update', onManualCheck)
 
     return () => {
       cancelled = true
       clearInterval(pollTimer)
       clearInterval(centralTimer)
       window.removeEventListener('lifeflow:check-app-updates', onManualCheck)
+      window.removeEventListener('lifeflow:open-app-update', onManualCheck)
     }
   }, [checkCentralizedUpdate, state?.currentVersion])
 

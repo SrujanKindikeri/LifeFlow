@@ -104,6 +104,7 @@ export function NotificationsClient() {
   const [isOffline, setIsOffline] = useState(false)
   const [tab, setTab] = useState<TabFilter>('all')
   const [clearing, setClearing] = useState(false)
+  const [selectedUpdateNotif, setSelectedUpdateNotif] = useState<Notification | null>(null)
   const { success, error: toastError } = useToast()
 
   const fetchNotifications = useCallback(async (force = false) => {
@@ -310,7 +311,26 @@ export function NotificationsClient() {
           <motion.div layout className="flex flex-col gap-1.5">
             <AnimatePresence mode="popLayout">
               {filtered.map((notif) => (
-                <NotificationItem key={notif._id} notification={notif} onMarkRead={markRead} onDelete={deleteNotification} />
+                <NotificationItem
+                  key={notif._id}
+                  notification={notif}
+                  onMarkRead={markRead}
+                  onDelete={deleteNotification}
+                  onOpenUpdate={(n) => {
+                    if (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron')) {
+                      window.dispatchEvent(
+                        new CustomEvent('lifeflow:open-app-update', {
+                          detail: {
+                            platform: (n as Notification & { metadata?: Record<string, unknown> }).metadata?.platform,
+                            version: (n as Notification & { metadata?: Record<string, unknown> }).metadata?.version,
+                          },
+                        }),
+                      )
+                      return
+                    }
+                    setSelectedUpdateNotif(n)
+                  }}
+                />
               ))}
             </AnimatePresence>
           </motion.div>
@@ -323,15 +343,75 @@ export function NotificationsClient() {
           )}
         </div>
       )}
+
+      {selectedUpdateNotif && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="App update details"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl glass-elevated p-5 space-y-3 border border-indigo-500/20">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {selectedUpdateNotif.title}
+                </h2>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  {selectedUpdateNotif.message}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedUpdateNotif(null)}
+                aria-label="Close update details"
+                className="p-1 rounded-lg hover:bg-black/5"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <GlassButton variant="secondary" size="sm" onClick={() => setSelectedUpdateNotif(null)}>
+                Close
+              </GlassButton>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  window.open('https://github.com/SrujanKindikeri/LifeFlow/releases/latest', '_blank', 'noopener,noreferrer')
+                  setSelectedUpdateNotif(null)
+                }}
+              >
+                View Release
+              </GlassButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
+export function isUpdateNotificationItem(notification: Notification): boolean {
+  const ext = notification as Notification & {
+    category?: string
+    deepLink?: string
+    metadata?: Record<string, unknown>
+  }
+  return (
+    ext.category === 'app_update' ||
+    ext.metadata?.action === 'app_update' ||
+    Boolean(ext.deepLink?.includes('action=app_update')) ||
+    ext.deepLink === '/app/settings/desktop'
+  )
+}
+
 /* ── Notification Item ─────────────────────────────────────────────────────── */
-function NotificationItem({ notification: n, onMarkRead, onDelete }: {
+function NotificationItem({ notification: n, onMarkRead, onDelete, onOpenUpdate }: {
   notification: Notification
   onMarkRead: (id: string, current: boolean) => void
   onDelete:   (id: string) => void
+  onOpenUpdate: (n: Notification) => void
 }) {
   const router = useRouter()
   const ext = n as Notification & {
@@ -350,6 +430,10 @@ function NotificationItem({ notification: n, onMarkRead, onDelete }: {
   function handleOpen() {
     if (!n.read) {
       onMarkRead(n._id, false)
+    }
+    if (isUpdateNotificationItem(n)) {
+      onOpenUpdate(n)
+      return
     }
     router.push(targetPath)
   }

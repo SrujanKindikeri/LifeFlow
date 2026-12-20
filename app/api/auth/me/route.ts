@@ -83,9 +83,20 @@ const DEFAULT_APPEARANCE: AppearancePreferences = {
   turnToneVolume:    0.5,
 }
 
+function toIsoOrNull(val: unknown): string | null {
+  if (!val) return null
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString()
+  const d = new Date(val as string | number)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+function toIsoOrNow(val: unknown): string {
+  return toIsoOrNull(val) ?? new Date().toISOString()
+}
+
 // Accept either a lean plain object or a full Mongoose Document — both satisfy
 // Partial<IUser> which is all we need for serialisation.
-function serializeUser(user: Partial<IUser> & { _id: { toString(): string }; createdAt: Date; updatedAt: Date }) {
+function serializeUser(user: Partial<IUser> & { _id: { toString(): string } }) {
   return {
     _id:                          user._id.toString(),
     publicId:                     user.publicId,
@@ -98,13 +109,13 @@ function serializeUser(user: Partial<IUser> & { _id: { toString(): string }; cre
     notificationPreferences:      user.notificationPreferences,
     emailNotifications:           user.emailNotifications,
     notificationsTested:          user.notificationsTested ?? false,
-    notificationsTestedAt:        user.notificationsTestedAt?.toISOString() ?? null,
+    notificationsTestedAt:        toIsoOrNull(user.notificationsTestedAt),
     appearancePreferences:        user.appearancePreferences ?? DEFAULT_APPEARANCE,
     accountStatus:                user.accountStatus ?? 'active',
-    deletedAt:                    user.deletedAt?.toISOString() ?? null,
-    scheduledPermanentDeletionAt: user.scheduledPermanentDeletionAt?.toISOString() ?? null,
+    deletedAt:                    toIsoOrNull(user.deletedAt),
+    scheduledPermanentDeletionAt: toIsoOrNull(user.scheduledPermanentDeletionAt),
     emailOtpEnabled:              user.emailOtpEnabled ?? false,
-    twoFactorEnabledAt:           user.twoFactorEnabledAt?.toISOString() ?? null,
+    twoFactorEnabledAt:           toIsoOrNull(user.twoFactorEnabledAt),
     dailyIntelligence:            user.dailyIntelligence ?? {
       enabled: false,
       morningTime: '07:00',
@@ -114,8 +125,8 @@ function serializeUser(user: Partial<IUser> & { _id: { toString(): string }; cre
       includeFinancial: true,
     },
     enabledFeatures:              user.enabledFeatures === undefined ? ALL_FEATURE_KEYS : normalizeEnabledFeatures(user.enabledFeatures),
-    createdAt:                    user.createdAt.toISOString(),
-    updatedAt:                    user.updatedAt.toISOString(),
+    createdAt:                    toIsoOrNow(user.createdAt),
+    updatedAt:                    toIsoOrNow(user.updatedAt),
   }
 }
 
@@ -146,6 +157,7 @@ const PROFILE_GET_PROJECTION = [
   'emailOtpEnabled',
   'twoFactorEnabledAt',
   'dailyIntelligence',
+  'enabledFeatures',
   'createdAt',
   'updatedAt',
 ].join(' ')

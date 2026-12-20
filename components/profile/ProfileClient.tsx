@@ -28,6 +28,7 @@ import { useAppearance } from '@/hooks/useAppearance'
 import { useSync } from '@/hooks/useSync'
 import { prewarmAudio } from '@/lib/tonePlayer'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
+import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import type { SyncPhase } from '@/types/sync'
 
 const CURRENCIES = [
@@ -341,12 +342,50 @@ export function ProfileClient({
   // ── Test notification state ───────────────────────────────────────────────
   const [testingEmail,    setTestingEmail]    = useState(false)
   const [testEmailError,  setTestEmailError]  = useState<string | null>(null)
+  const [loadError,       setLoadError]       = useState<{ message: string; status: number } | null>(null)
+  const fetchInFlightRef = useRef(false)
 
-  const fetchUser = useCallback(async () => {
+  const fetchUser = useCallback(async (force = false) => {
+    if (fetchInFlightRef.current) return
+    fetchInFlightRef.current = true
+    setLoadError(null)
+    if (force) {
+      setLoading(true)
+      invalidateAuthMeCache()
+    }
     try {
-      const res  = await fetch('/api/auth/me')
-      if (!res.ok) throw new Error()
-      const data = await res.json()
+      let data: { user?: UserType; error?: string } | null = null
+      let status = 200
+
+      if (!force) {
+        const cached = await fetchAuthMeOnce()
+        status = cached.status
+        data = cached.data as { user?: UserType; error?: string } | null
+      } else {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        status = res.status
+        data = (await res.json().catch(() => null)) as { user?: UserType; error?: string } | null
+      }
+
+      if (status === 401) {
+        invalidateAuthMeCache()
+        window.location.assign('/api/auth/clear-session?reason=session_expired')
+        return
+      }
+
+      if (status >= 400 || !data?.user) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+        const message = offline
+          ? 'You are offline. Reconnect to load your profile.'
+          : data?.error || `Failed to load profile (${status || 'network error'}).`
+        setLoadError({ message, status })
+        toastError(message)
+        return
+      }
+
       setUser(data.user)
       setProfileForm({
         name:     data.user.name,
@@ -364,12 +403,20 @@ export function ProfileClient({
       setTimezone(data.user.timezone ?? 'Asia/Kolkata')
       // Pre-warm the AudioContext now that we have a confirmed user interaction.
       prewarmAudio()
-    } catch { toastError('Failed to load profile') }
-    finally   { setLoading(false) }
+    } catch {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      const message = offline
+        ? 'You are offline. Reconnect to load your profile.'
+        : 'Network error while loading profile.'
+      setLoadError({ message, status: 0 })
+      toastError(message)
+    } finally {
+      fetchInFlightRef.current = false
+      setLoading(false)
+    }
   }, [toastError, applyAppearance, setTimezone])
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void fetchUser() }, [fetchUser])
+  useEffect(() => { void fetchUser(false) }, [fetchUser])
 
   // ── Detect push support and current subscription status ──────────────────
 
@@ -771,8 +818,12 @@ export function ProfileClient({
   if (!loading && !user) {
     return (
       <div className="text-center py-16 px-4">
-        <p className="mb-4" style={{ color: 'var(--text-muted)' }}>Failed to load profile.</p>
-        <GlassButton variant="primary" size="sm" onClick={fetchUser}>Retry</GlassButton>
+        <p className="mb-4" style={{ color: 'var(--text-muted)' }}>
+          {loadError?.message || 'Failed to load profile.'}
+        </p>
+        <GlassButton variant="primary" size="sm" onClick={() => void fetchUser(true)}>
+          Retry
+        </GlassButton>
       </div>
     )
   }

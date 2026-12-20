@@ -316,7 +316,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
                 res.latestRelease.releaseNotes[0] ||
                 `Tap to update LifeFlow from v${res.installedVersion} to v${res.latestRelease.version}.`,
               channelId: resolveAndroidChannelForType('general'),
-              data: { route: '/notifications' },
+              data: { route: '/notifications', action: 'app_update' },
             }).catch(() => undefined)
           }
         } else if (manual) {
