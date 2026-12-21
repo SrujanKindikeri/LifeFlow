@@ -146,8 +146,7 @@ export function buildOneHourTimetableReminderEmail(params: {
   endTime: string
   minsUntil: number
   deadlineLabel: string
-  presentUrl: string
-  absentUrl: string
+  timetableUrl: string
   appUrl?: string
   unsubscribeUrl?: string
 }): { subject: string; html: string; text: string } {
@@ -195,16 +194,15 @@ export function buildOneHourTimetableReminderEmail(params: {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
           ${detailsHtml}
         </table>
-        <div style="margin-top:20px;padding-top:16px;border-top:1px solid #e5e7eb;">
-          <p style="margin:0 0 12px;font-size:13px;color:#374151;">Confirm your attendance directly from Gmail before <strong>${escapeEmailHtml(params.deadlineLabel)}</strong>:</p>
-          <a href="${escapeEmailHtml(params.presentUrl)}" style="display:inline-block;padding:11px 20px;margin-right:10px;margin-bottom:8px;background:#059669;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">✓ Present</a>
-          <a href="${escapeEmailHtml(params.absentUrl)}" style="display:inline-block;padding:11px 20px;margin-bottom:8px;background:#dc2626;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;">✕ Absent</a>
+        <div style="margin-top:22px;padding-top:18px;border-top:1px solid #e5e7eb;text-align:center;">
+          <p style="margin:0 0 14px;font-size:13px;color:#374151;">Open your daily timetable to mark Present or Absent before <strong>${escapeEmailHtml(params.deadlineLabel)}</strong>:</p>
+          <a href="${escapeEmailHtml(params.timetableUrl)}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:10px;font-size:13px;font-weight:700;letter-spacing:0.03em;">OPEN TODAY'S TIMETABLE</a>
         </div>
       </td>
     </tr>
     <tr>
       <td style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#6b7280;border-top:1px solid #e5e7eb;">
-        Clicking Present or Absent opens a secure confirmation page — no LifeFlow login required. If you do not respond, attendance remains pending.
+        This personal link opens today&apos;s timetable directly — no additional sign-in required. Unconfirmed classes remain pending.
         <div style="margin-top:8px;">
           <a href="${escapeEmailHtml(baseUrl)}/app/academic" style="color:#2563eb;text-decoration:none;">Open Academic Hub</a>
           ${params.unsubscribeUrl ? ` · <a href="${escapeEmailHtml(params.unsubscribeUrl)}" style="color:#6b7280;text-decoration:none;">Unsubscribe</a>` : ''}
@@ -220,9 +218,8 @@ export function buildOneHourTimetableReminderEmail(params: {
     `Hi ${params.studentName?.trim() || 'Student'}, ${countdownText}.`,
     ...metaRows.map((r) => `${r.label}: ${r.value}`),
     '',
-    `Confirm attendance before ${params.deadlineLabel} (if you do not respond, attendance remains pending):`,
-    `Present: ${params.presentUrl}`,
-    `Absent:  ${params.absentUrl}`,
+    `Open today's timetable to mark attendance before ${params.deadlineLabel}:`,
+    `OPEN TODAY'S TIMETABLE: ${params.timetableUrl}`,
   ].join('\n')
 
   return { subject, html, text }

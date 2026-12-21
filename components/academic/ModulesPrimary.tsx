@@ -788,13 +788,15 @@ export function AttendanceModule({
             {records.slice(0, 30).map((r) => {
               const sub = subjects.find((s) => s._id === r.subjectId)
               const sourceLabel =
-                r.source === 'gmail_email_action'
-                  ? 'Gmail Action'
-                  : r.source === 'email'
-                    ? 'Email'
-                    : r.source === 'timetable_prompt'
-                      ? 'Prompt'
-                      : 'Manual'
+                r.source === 'gmail_daily_attendance_page'
+                  ? 'Gmail Daily Page'
+                  : r.source === 'gmail_email_action'
+                    ? 'Gmail Action'
+                    : r.source === 'email'
+                      ? 'Email'
+                      : r.source === 'timetable_prompt'
+                        ? 'Prompt'
+                        : 'Manual'
               return (
                 <div key={r._id} className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-black/[0.03] text-xs">
                   <span className="min-w-0 truncate">

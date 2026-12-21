@@ -6,6 +6,7 @@ export type AttendanceRecordSource =
   | 'official_import'
   | 'email'
   | 'gmail_email_action'
+  | 'gmail_daily_attendance_page'
 
 export interface IAttendanceAuditEntry {
   previousStatus?: string
@@ -57,7 +58,14 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
     facultyName: { type: String, trim: true, maxlength: 120 },
     source: {
       type: String,
-      enum: ['manual', 'timetable_prompt', 'official_import', 'email', 'gmail_email_action'],
+      enum: [
+        'manual',
+        'timetable_prompt',
+        'official_import',
+        'email',
+        'gmail_email_action',
+        'gmail_daily_attendance_page',
+      ],
       default: 'manual',
     },
     status: {

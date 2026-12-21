@@ -2963,7 +2963,7 @@ export async function processUpcomingClassReminders(
     { default: AcademicTimetableEntry },
     { timeToMinutes },
     { getLocalYmdAndWeekday },
-    { createAttendanceEmailTokensForClass, getAttendanceDeadlineConfig },
+    { createDailyTimetableAccessToken, getAttendanceDeadlineConfig },
     { buildOneHourTimetableReminderEmail },
   ] = await Promise.all([
     import('@/models/AcademicTimetableEntry'),
@@ -3036,7 +3036,7 @@ export async function processUpcomingClassReminders(
       { $set: { status: 'processing', lastAttemptAt: new Date() } },
     ).catch(() => undefined)
 
-    const { presentToken, absentToken } = await createAttendanceEmailTokensForClass({
+    const dailyAccess = await createDailyTimetableAccessToken({
       userId: uidStr,
       lifeFlowId: user.publicId,
       entry: {
@@ -3054,8 +3054,7 @@ export async function processUpcomingClassReminders(
       deadlineConfig,
     })
 
-    const presentUrl = `${cleanAppUrl}/academic/attendance/confirm?token=${encodeURIComponent(presentToken)}`
-    const absentUrl = `${cleanAppUrl}/academic/attendance/confirm?token=${encodeURIComponent(absentToken)}`
+    const timetableUrl = `${cleanAppUrl}/academic/attendance/today?token=${encodeURIComponent(dailyAccess.token)}`
 
     await deliver({
       userId: user._id,
@@ -3090,9 +3089,8 @@ export async function processUpcomingClassReminders(
         startTime: entry.startTime,
         endTime: entry.endTime,
         minsUntil,
-        deadlineLabel: deadlineConfig.label,
-        presentUrl,
-        absentUrl,
+        deadlineLabel: `${deadlineConfig.label} IST`,
+        timetableUrl,
         appUrl: cleanAppUrl,
         unsubscribeUrl,
       }),

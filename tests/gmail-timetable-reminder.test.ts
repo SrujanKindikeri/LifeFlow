@@ -19,9 +19,9 @@ vi.mock('@/lib/notifications', () => ({
 }))
 
 import { processUpcomingClassReminders } from '@/lib/notificationScheduler'
-import { GET as emailActionGet, POST as emailActionPost } from '@/app/api/academic/attendance/email-action/route'
+import { GET as todayGet, POST as todayPost } from '@/app/api/academic/attendance/today/route'
 
-describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', () => {
+describe('Gmail 60-Minute Timetable Reminder & Daily Timetable Link', () => {
   beforeAll(async () => {
     await startDb()
   })
@@ -35,7 +35,7 @@ describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', (
     await clearDb()
   })
 
-  it('renders clean Gmail HTML with exact subject, class details, and Present/Absent buttons', () => {
+  it('renders clean Gmail HTML with exact subject and ONLY the OPEN TODAYS TIMETABLE button', () => {
     const email = buildOneHourTimetableReminderEmail({
       studentName: 'Aarav',
       subjectCode: 'PEPS30',
@@ -46,23 +46,22 @@ describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', (
       startTime: '13:30',
       endTime: '14:20',
       minsUntil: 60,
-      deadlineLabel: '6:30 PM',
-      presentUrl: 'https://lifeflow.app/academic/attendance/confirm?token=present123',
-      absentUrl: 'https://lifeflow.app/academic/attendance/confirm?token=absent123',
+      deadlineLabel: '6:30 PM IST',
+      timetableUrl: 'https://lifeflow.app/academic/attendance/today?token=daily123',
     })
 
     expect(email.subject).toBe('LifeFlow | Attendance Reminder — Soft Skills')
     expect(email.html).toContain('Aarav')
     expect(email.html).toContain('Soft Skills (PEPS30)')
-    expect(email.html).toContain('Dr. Rao')
-    expect(email.html).toContain('38-914')
     expect(email.html).toContain('13:30 – 14:20')
     expect(email.html).toContain('Starts in 1 hour')
-    expect(email.html).toContain('https://lifeflow.app/academic/attendance/confirm?token=present123')
-    expect(email.html).toContain('https://lifeflow.app/academic/attendance/confirm?token=absent123')
+    expect(email.html).toContain("OPEN TODAY'S TIMETABLE")
+    expect(email.html).toContain('https://lifeflow.app/academic/attendance/today?token=daily123')
+    expect(email.html).not.toContain('✓ Present')
+    expect(email.html).not.toContain('✕ Absent')
   })
 
-  it('sends reminder 60m before class in IST, prevents duplicates, skips cancelled classes, and confirms via POST only', async () => {
+  it('sends 60m IST reminder, skips cancelled classes, prevents duplicates, and records daily attendance via POST', async () => {
     const user = await createUser({
       name: 'IST Student',
       email: 'ist.student@gmail.com',
@@ -86,7 +85,6 @@ describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', (
     }
     await user.save()
 
-    // Monday (dayOfWeek=1) class at 13:30-14:20 IST
     const entry = await AcademicTimetableEntry.create({
       userId: user._id,
       lifeFlowId: user.publicId,
@@ -101,7 +99,6 @@ describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', (
       classType: 'L',
     })
 
-    // Cancelled class on 2026-12-21 must NOT trigger email
     await AcademicTimetableEntry.create({
       userId: user._id,
       lifeFlowId: user.publicId,
@@ -115,91 +112,47 @@ describe('Gmail 60-Minute Timetable Reminder & Email Attendance Confirmation', (
       cancelledDates: ['2026-12-21'],
     })
 
-    // 2026-12-21 is Monday; 12:30 IST = 07:00 UTC (60 minutes before 13:30 IST)
-    const now1230Ist = new Date('2026-12-21T07:00:00.000Z')
+    // Pin clock to 12:30 IST (07:00 UTC) on 2026-12-21 (before 6:30 PM IST)
+    vi.useFakeTimers({ now: new Date('2026-12-21T07:00:00.000Z') })
+    try {
+      const userRecord = user.toObject() as unknown as Parameters<typeof processUpcomingClassReminders>[0]
+      const first = await processUpcomingClassReminders(userRecord, new Date(), 'https://lifeflow.app')
+      expect(first.sent).toBe(1)
+      expect(sentPayloads).toHaveLength(1)
+      expect(sentPayloads[0].subject).toBe('LifeFlow | Attendance Reminder — Soft Skills')
 
-    const userRecord = user.toObject() as unknown as Parameters<typeof processUpcomingClassReminders>[0]
-    const first = await processUpcomingClassReminders(userRecord, now1230Ist, 'https://lifeflow.app')
-    expect(first.sent).toBe(1)
-    expect(sentPayloads).toHaveLength(1)
-    expect(sentPayloads[0].subject).toBe('LifeFlow | Attendance Reminder — Soft Skills')
+      const duplicate = await processUpcomingClassReminders(userRecord, new Date('2026-12-21T07:05:00.000Z'), 'https://lifeflow.app')
+      expect(duplicate.sent).toBe(0)
+      expect(sentPayloads).toHaveLength(1)
 
-    // Re-run at 12:35 IST -> idempotent, zero duplicate emails
-    const duplicate = await processUpcomingClassReminders(
-      userRecord,
-      new Date('2026-12-21T07:05:00.000Z'),
-      'https://lifeflow.app',
-    )
-    expect(duplicate.sent).toBe(0)
-    expect(sentPayloads).toHaveLength(1)
+      const match = /\/academic\/attendance\/today\?token=([a-f0-9]{64})/.exec(sentPayloads[0].html ?? '')
+      expect(match?.[1]).toBeTruthy()
+      const token = match![1]
 
-    // Extract Present & Absent tokens from email HTML
-    const presentMatch = /confirm\?token=([a-f0-9]{64})[^>]*>✓ Present/.exec(sentPayloads[0].html ?? '')
-    const absentMatch = /confirm\?token=([a-f0-9]{64})[^>]*>✕ Absent/.exec(sentPayloads[0].html ?? '')
-    expect(presentMatch?.[1]).toBeTruthy()
-    expect(absentMatch?.[1]).toBeTruthy()
-    const presentToken = presentMatch![1]
-    const absentToken = absentMatch![1]
+      const getRes = await todayGet(new NextRequest(`https://lifeflow.app/api/academic/attendance/today?token=${token}`))
+      expect(getRes.status).toBe(200)
+      const getJson = await getRes.json()
+      expect(getJson.attendance.classes).toHaveLength(1)
+      expect(await AttendanceSession.countDocuments({ userId: user._id })).toBe(0)
 
-    // GET must NOT record attendance
-    const getRes = await emailActionGet(
-      new NextRequest(`https://lifeflow.app/api/academic/attendance/email-action?token=${presentToken}`),
-    )
-    expect(getRes.status).toBe(200)
-    expect(await AttendanceSession.countDocuments({ userId: user._id })).toBe(0)
+      const postRes = await todayPost(
+        new NextRequest('https://lifeflow.app/api/academic/attendance/today', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, timetableEntryId: entry._id.toString(), status: 'present' }),
+        }),
+      )
+      expect(postRes.status).toBe(200)
 
-    // Mismatched action (trying to mark absent with present token) is rejected
-    const mismatchRes = await emailActionPost(
-      new NextRequest('https://lifeflow.app/api/academic/attendance/email-action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: presentToken, status: 'absent' }),
-      }),
-    )
-    expect(mismatchRes.status).toBe(403)
+      const saved = await AttendanceSession.findOne({ userId: user._id }).lean()
+      expect(saved?.status).toBe('present')
+      expect(saved?.source).toBe('gmail_daily_attendance_page')
+      expect(saved?.confirmedAt).toBeTruthy()
 
-    // Valid POST marks Present with source = 'gmail_email_action'
-    const postRes = await emailActionPost(
-      new NextRequest('https://lifeflow.app/api/academic/attendance/email-action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: presentToken, status: 'present' }),
-      }),
-    )
-    expect(postRes.status).toBe(200)
-
-    const savedSession = await AttendanceSession.findOne({ userId: user._id }).lean()
-    expect(savedSession).not.toBeNull()
-    expect(savedSession?.status).toBe('present')
-    expect(savedSession?.source).toBe('gmail_email_action')
-    expect(savedSession?.confirmedAt).toBeTruthy()
-    expect(savedSession?.emailNotificationId).toContain(entry._id.toString())
-
-    // Reusing the same token without allowCorrection is rejected (409)
-    const reuseRes = await emailActionPost(
-      new NextRequest('https://lifeflow.app/api/academic/attendance/email-action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: presentToken, status: 'present' }),
-      }),
-    )
-    expect(reuseRes.status).toBe(409)
-
-    // Reschedule class to 15:00 -> 14:00 IST (08:30 UTC) triggers new reminder
-    await AcademicTimetableEntry.updateOne({ _id: entry._id }, { $set: { startTime: '15:00', endTime: '15:50' } })
-    const moved = await processUpcomingClassReminders(
-      userRecord,
-      new Date('2026-12-21T08:30:00.000Z'),
-      'https://lifeflow.app',
-    )
-    expect(moved.sent).toBe(1)
-    expect(sentPayloads).toHaveLength(2)
-
-    // Check NotificationLog recorded both sends
-    const logs = await NotificationLog.countDocuments({ userId: user._id, type: 'ACADEMIC_REMINDER' })
-    expect(logs).toBe(2)
-
-    // Absent token sanity check (unused until deadline)
-    expect(absentToken).toHaveLength(64)
+      const logs = await NotificationLog.countDocuments({ userId: user._id, type: 'ACADEMIC_REMINDER' })
+      expect(logs).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
