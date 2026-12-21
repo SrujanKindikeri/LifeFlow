@@ -6,6 +6,7 @@ import { requireAuth } from '@/lib/session'
 import { handleWorkApiError } from '@/lib/work/api-error'
 import { formatYmdInTimezone } from '@/lib/calendar/engine'
 import {
+  buildPaymentLedger,
   calculateDailyLogEarningsMinor,
   computeShiftDuration,
   summarizeSimpleWorkDashboard,
@@ -113,6 +114,66 @@ export async function GET(req: NextRequest) {
         receivedAmountMinor: p.receivedAmountMinor,
       })),
       monthPrefix,
+      todayYmd,
+    })
+
+    const serializedLogs = logs.map((l) => {
+      const legacy = l as unknown as Record<string, unknown>
+      const qty =
+        typeof l.quantity === 'number'
+          ? l.quantity
+          : typeof legacy.netHours === 'number'
+            ? legacy.netHours
+            : 0
+      const rate = typeof l.appliedRateMinor === 'number' ? l.appliedRateMinor : 0
+      const finalMinor = typeof l.finalEarningsMinor === 'number' ? l.finalEarningsMinor : 0
+      return {
+        ...l,
+        _id: String(l._id),
+        userId: String(l.userId),
+        jobProfileId: String(l.jobProfileId),
+        paymentType: (l.paymentType === 'daily' ? 'daily' : 'hourly') as 'hourly' | 'daily',
+        startTime: l.startTime || '09:00',
+        endTime: l.endTime || '17:00',
+        breakMinutes: typeof l.breakMinutes === 'number' ? l.breakMinutes : 0,
+        netMinutes: typeof l.netMinutes === 'number' ? l.netMinutes : Math.round(qty * 60),
+        netHours: typeof l.netHours === 'number' ? l.netHours : qty,
+        quantity: qty,
+        appliedRateMinor: rate,
+        calculatedEarningsMinor:
+          typeof l.calculatedEarningsMinor === 'number' ? l.calculatedEarningsMinor : finalMinor,
+        finalEarningsMinor: finalMinor,
+      }
+    })
+
+    const serializedPayments = payments.map((p) => ({
+      ...p,
+      _id: String(p._id),
+      userId: String(p.userId),
+      jobProfileId: String(p.jobProfileId),
+      paymentMethod: p.paymentMethod || undefined,
+      nextPaymentDate: p.nextPaymentDate || null,
+      allocations: Array.isArray(p.allocations)
+        ? p.allocations.map((a) => ({
+            shiftId: String(a.shiftId),
+            workDate: a.workDate,
+            allocatedMinor: a.allocatedMinor,
+          }))
+        : [],
+      linkedExpenseIncomeId: p.linkedExpenseIncomeId ? String(p.linkedExpenseIncomeId) : null,
+    }))
+
+    const { ledger, paymentOverview } = buildPaymentLedger({
+      jobs: serializedJobs.map((j) => ({
+        _id: j._id,
+        companyName: j.companyName,
+        jobTitle: j.jobTitle,
+        paymentType: j.paymentType,
+        rateMinor: j.rateMinor,
+        currency: j.currency,
+      })),
+      logs: serializedLogs,
+      payments: serializedPayments,
     })
 
     return NextResponse.json({
@@ -120,42 +181,11 @@ export async function GET(req: NextRequest) {
       todayYmd,
       currency: user?.currency || jobs[0]?.currency || 'INR',
       jobs: serializedJobs,
-      logs: logs.map((l) => {
-        const legacy = l as unknown as Record<string, unknown>
-        const qty =
-          typeof l.quantity === 'number'
-            ? l.quantity
-            : typeof legacy.netHours === 'number'
-              ? legacy.netHours
-              : 0
-        const rate = typeof l.appliedRateMinor === 'number' ? l.appliedRateMinor : 0
-        const finalMinor = typeof l.finalEarningsMinor === 'number' ? l.finalEarningsMinor : 0
-        return {
-          ...l,
-          _id: String(l._id),
-          userId: String(l.userId),
-          jobProfileId: String(l.jobProfileId),
-          paymentType: l.paymentType === 'daily' ? 'daily' : 'hourly',
-          startTime: l.startTime || '09:00',
-          endTime: l.endTime || '17:00',
-          breakMinutes: typeof l.breakMinutes === 'number' ? l.breakMinutes : 0,
-          netMinutes: typeof l.netMinutes === 'number' ? l.netMinutes : Math.round(qty * 60),
-          netHours: typeof l.netHours === 'number' ? l.netHours : qty,
-          quantity: qty,
-          appliedRateMinor: rate,
-          calculatedEarningsMinor:
-            typeof l.calculatedEarningsMinor === 'number' ? l.calculatedEarningsMinor : finalMinor,
-          finalEarningsMinor: finalMinor,
-        }
-      }),
-      payments: payments.map((p) => ({
-        ...p,
-        _id: String(p._id),
-        userId: String(p.userId),
-        jobProfileId: String(p.jobProfileId),
-        linkedExpenseIncomeId: p.linkedExpenseIncomeId ? String(p.linkedExpenseIncomeId) : null,
-      })),
+      logs: serializedLogs,
+      payments: serializedPayments,
       dashboard,
+      ledger,
+      paymentOverview,
     })
   } catch (err) {
     return handleWorkApiError('Loading work & earnings', err)

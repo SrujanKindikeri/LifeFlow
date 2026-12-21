@@ -1838,14 +1838,38 @@ export interface MobileWorkDailyLog {
   notes?: string
 }
 
+export interface MobileWorkPaymentAllocation {
+  shiftId: string
+  workDate: string
+  allocatedMinor: number
+}
+
 export interface MobileWorkPayment {
   _id: string
   jobProfileId: string
   employerName: string
   receivedAmountMinor: number
   paymentDate: string
+  paymentMethod?: string
+  nextPaymentDate?: string | null
   currency: string
   notes?: string
+  allocations?: MobileWorkPaymentAllocation[]
+}
+
+export interface MobileDailyLedgerRow {
+  shiftId: string
+  workDate: string
+  jobProfileId: string
+  jobTitle: string
+  companyName: string
+  paymentType: MobileWorkPaymentType
+  quantity: number
+  rateMinor: number
+  earnedMinor: number
+  paidMinor: number
+  remainingMinor: number
+  status: 'paid' | 'partially_paid' | 'unpaid'
 }
 
 export interface MobileWorkJobBalance {
@@ -1869,14 +1893,23 @@ export interface MobileWorkDashboardResponse {
   payments: MobileWorkPayment[]
   dashboard: {
     monthPrefix?: string
+    weekEarningsMinor?: number
     monthEarningsMinor: number
     monthReceivedMinor: number
     monthPendingMinor: number
     monthWorkDays: number
+    completedShiftsCount?: number
     totalEarningsMinor: number
     receivedMinor: number
     pendingMinor: number
     jobBalances: MobileWorkJobBalance[]
+  }
+  ledger?: MobileDailyLedgerRow[]
+  paymentOverview?: {
+    totalEarnedMinor: number
+    totalPaidMinor: number
+    remainingMinor: number
+    nextPaymentDate: string | null
   }
 }
 
@@ -1934,9 +1967,12 @@ export const workApi = {
   },
   createPayment(input: {
     jobProfileId: string
+    shiftIds?: string[]
     paymentDate: string
     receivedAmount?: number
     markAllPaid?: boolean
+    paymentMethod?: string
+    nextPaymentDate?: string | null
     notes?: string
   }) {
     return apiRequest<{ payment: MobileWorkPayment }>('/api/work/payments', {

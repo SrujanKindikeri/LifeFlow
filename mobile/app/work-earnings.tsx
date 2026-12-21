@@ -56,6 +56,7 @@ export default function WorkEarningsScreen() {
 
   // Payment form
   const [payJobId, setPayJobId] = useState('')
+  const [paySelectedShiftIds, setPaySelectedShiftIds] = useState<string[]>([])
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [payAmount, setPayAmount] = useState('')
   const [payNotes, setPayNotes] = useState('')
@@ -177,6 +178,14 @@ export default function WorkEarningsScreen() {
     }
   }
 
+  const unpaidLedgerForPayJob = useMemo(
+    () =>
+      (Array.isArray(data?.ledger) ? data.ledger : []).filter(
+        (r) => r.jobProfileId === payJobId && r.remainingMinor > 0,
+      ),
+    [data, payJobId],
+  )
+
   const handleSavePayment = async () => {
     const amt = Number(payAmount)
     if (!payJobId || !Number.isFinite(amt) || amt <= 0) {
@@ -187,6 +196,7 @@ export default function WorkEarningsScreen() {
     try {
       await workApi.createPayment({
         jobProfileId: payJobId,
+        shiftIds: paySelectedShiftIds.length > 0 ? paySelectedShiftIds : undefined,
         paymentDate: payDate.trim(),
         receivedAmount: amt,
         notes: payNotes.trim() || undefined,
@@ -194,6 +204,7 @@ export default function WorkEarningsScreen() {
       setModal(null)
       setPayAmount('')
       setPayNotes('')
+      setPaySelectedShiftIds([])
       await loadData()
       showToast('Payment recorded', 'success')
     } catch (err) {
@@ -406,6 +417,22 @@ export default function WorkEarningsScreen() {
               ))
             )}
           </GlassCard>
+
+          {dash ? (
+            <GlassCard>
+              <Text style={[styles.itemTitle, { color: palette.text, marginBottom: 6 }]}>
+                Earnings Breakdown
+              </Text>
+              <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                This Week: {formatMoney((dash.weekEarningsMinor ?? 0) / 100, 'INR')} · This Month:{' '}
+                {formatMoney(dash.monthEarningsMinor / 100, 'INR')}
+              </Text>
+              <Text style={[styles.itemSub, { color: palette.textSecondary, marginTop: 2 }]}>
+                Outstanding: {formatMoney(dash.pendingMinor / 100, 'INR')} · Completed Shifts:{' '}
+                {String(dash.completedShiftsCount ?? data.logs.length)}
+              </Text>
+            </GlassCard>
+          ) : null}
         </View>
       ) : null}
 
@@ -459,9 +486,63 @@ export default function WorkEarningsScreen() {
       {data && tab === 'payments' ? (
         <View style={{ marginTop: 14, gap: 10 }}>
           <Button
-            title="+ Add Payment"
+            title="+ Record Payment"
             onPress={() => setModal(data.jobs.length === 0 ? 'job' : 'payment')}
           />
+          {data.paymentOverview ? (
+            <GlassCard>
+              <Text style={[styles.itemTitle, { color: palette.text, marginBottom: 6 }]}>
+                Payment Overview
+              </Text>
+              <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                Earned: {formatMoney(data.paymentOverview.totalEarnedMinor / 100, 'INR')} · Paid:{' '}
+                {formatMoney(data.paymentOverview.totalPaidMinor / 100, 'INR')} · Remaining:{' '}
+                {formatMoney(data.paymentOverview.remainingMinor / 100, 'INR')}
+              </Text>
+              <Text style={[styles.itemSub, { color: palette.textMuted, marginTop: 2 }]}>
+                Next Payment: {data.paymentOverview.nextPaymentDate || 'Not set'}
+              </Text>
+            </GlassCard>
+          ) : null}
+          {Array.isArray(data.ledger) && data.ledger.length > 0 ? (
+            <GlassCard>
+              <Text style={[styles.itemTitle, { color: palette.text, marginBottom: 6 }]}>
+                Daily Earnings Ledger
+              </Text>
+              {data.ledger.map((row) => (
+                <View key={row.shiftId} style={[styles.itemHeader, { marginTop: 8 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: palette.text }]}>
+                      {row.workDate} · {row.companyName}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                      Earned {formatMoney(row.earnedMinor / 100, 'INR')} · Paid{' '}
+                      {formatMoney(row.paidMinor / 100, 'INR')} · Rem{' '}
+                      {formatMoney(row.remainingMinor / 100, 'INR')}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color:
+                        row.status === 'paid'
+                          ? palette.success
+                          : row.status === 'partially_paid'
+                            ? palette.warning
+                            : palette.textMuted,
+                    }}
+                  >
+                    {row.status === 'paid'
+                      ? 'Paid'
+                      : row.status === 'partially_paid'
+                        ? 'Partial'
+                        : 'Unpaid'}
+                  </Text>
+                </View>
+              ))}
+            </GlassCard>
+          ) : null}
           {dash?.jobBalances.map((jb) => (
             <GlassCard key={jb.jobProfileId}>
               <Text style={[styles.itemTitle, { color: palette.text }]}>
@@ -483,22 +564,26 @@ export default function WorkEarningsScreen() {
               ) : null}
             </GlassCard>
           ))}
-          {data.payments.map((p) => (
-            <GlassCard key={p._id}>
-              <View style={styles.itemHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.itemTitle, { color: palette.text }]}>{p.employerName}</Text>
-                  <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
-                    {p.paymentDate}
-                    {p.notes ? ` · ${p.notes}` : ''}
+          {data.payments.map((p) => {
+            const dates = Array.isArray(p.allocations) ? p.allocations.map((a) => a.workDate) : []
+            return (
+              <GlassCard key={p._id}>
+                <View style={styles.itemHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: palette.text }]}>{p.employerName}</Text>
+                    <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                      {p.paymentDate}
+                      {dates.length > 0 ? ` · Covers ${dates.join(', ')}` : ''}
+                      {p.notes ? ` · ${p.notes}` : ''}
+                    </Text>
+                  </View>
+                  <Text style={[styles.amountText, { color: palette.success }]}>
+                    +{formatMoney(p.receivedAmountMinor / 100, 'INR')}
                   </Text>
                 </View>
-                <Text style={[styles.amountText, { color: palette.success }]}>
-                  +{formatMoney(p.receivedAmountMinor / 100, 'INR')}
-                </Text>
-              </View>
-            </GlassCard>
-          ))}
+              </GlassCard>
+            )
+          })}
         </View>
       ) : null}
 
@@ -638,9 +723,47 @@ export default function WorkEarningsScreen() {
 
       <BottomSheetModal
         visible={modal === 'payment'}
-        title="Add Payment"
+        title="Record Payment"
         onClose={() => setModal(null)}
       >
+        {unpaidLedgerForPayJob.length > 0 ? (
+          <>
+            <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+              Work Dates Paid ({paySelectedShiftIds.length} selected)
+            </Text>
+            <View style={[styles.chipWrap, { flexWrap: 'wrap' }]}>
+              {unpaidLedgerForPayJob.map((r) => {
+                const selected = paySelectedShiftIds.includes(r.shiftId)
+                return (
+                  <TouchableOpacity
+                    key={r.shiftId}
+                    onPress={() => {
+                      const next = selected
+                        ? paySelectedShiftIds.filter((id) => id !== r.shiftId)
+                        : [...paySelectedShiftIds, r.shiftId]
+                      setPaySelectedShiftIds(next)
+                      const sumMinor = unpaidLedgerForPayJob
+                        .filter((item) => next.includes(item.shiftId))
+                        .reduce((s, item) => s + item.remainingMinor, 0)
+                      setPayAmount(sumMinor > 0 ? String(Math.round((sumMinor / 100) * 100) / 100) : '')
+                    }}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected ? palette.accent : palette.surface,
+                        borderColor: selected ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: selected ? '#FFF' : palette.text, fontSize: 11, fontWeight: '600' }}>
+                      {r.workDate} (₹{Math.round(r.remainingMinor / 100)})
+                    </Text>
+                  </TouchableOpacity>
+                )
+              })}
+            </View>
+          </>
+        ) : null}
         <InputField label="Payment Date (YYYY-MM-DD)" value={payDate} onChangeText={setPayDate} />
         <InputField
           label="Amount Received (₹)"

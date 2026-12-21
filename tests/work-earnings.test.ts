@@ -267,10 +267,12 @@ describe('Simplified Work & Earnings API Integration', () => {
     expect(bDashJson.payments).toEqual([])
     expect(bDashJson.dashboard).toEqual({
       monthPrefix: expect.any(String),
+      weekEarningsMinor: 0,
       monthEarningsMinor: 0,
       monthReceivedMinor: 0,
       monthPendingMinor: 0,
       monthWorkDays: 0,
+      completedShiftsCount: 0,
       totalEarningsMinor: 0,
       receivedMinor: 0,
       pendingMinor: 0,
@@ -348,5 +350,97 @@ describe('Simplified Work & Earnings API Integration', () => {
     activeAuth = null
     const unauthRes = await getDashboardGet(makeReq('http://localhost/api/work/shifts', 'GET'))
     expect(unauthRes.status).toBe(401)
+  })
+
+  it('allocates partial and multi-date payments across Daily Earnings Ledger and blocks over-allocation', async () => {
+    const user = await User.create({
+      publicId: 'LF-LEDGER-1',
+      name: 'Ledger Tester',
+      email: 'ledger@example.com',
+      passwordHash: '$2b$10$abcdefghijklmnopqrstuv',
+      emailVerified: true,
+      timezone: 'Asia/Kolkata',
+    })
+    activeAuth = { userId: String(user._id), lifeFlowId: user.publicId, email: user.email }
+
+    const jobRes = await createJobPost(
+      makeReq('http://localhost/api/work/jobs', 'POST', {
+        jobTitle: 'Assistant',
+        companyName: 'Bookstore',
+        paymentType: 'daily',
+        rate: 500,
+      }),
+    )
+    const { job } = await jobRes.json()
+
+    const s18 = (await (await createLogPost(makeReq('http://localhost/api/work/shifts', 'POST', { jobProfileId: job._id, workDate: '2026-12-18', quantity: 1 }))).json()).log
+    const s19 = (await (await createLogPost(makeReq('http://localhost/api/work/shifts', 'POST', { jobProfileId: job._id, workDate: '2026-12-19', quantity: 1 }))).json()).log
+    const s20 = (await (await createLogPost(makeReq('http://localhost/api/work/shifts', 'POST', { jobProfileId: job._id, workDate: '2026-12-20', quantity: 1 }))).json()).log
+
+    // Pay ₹800 on 21 Dec covering [18 Dec, 19 Dec, 20 Dec]
+    const payRes = await createPaymentPost(
+      makeReq('http://localhost/api/work/payments', 'POST', {
+        jobProfileId: job._id,
+        shiftIds: [s18._id, s19._id, s20._id],
+        paymentDate: '2026-12-21',
+        receivedAmount: 800,
+        paymentMethod: 'upi',
+        nextPaymentDate: '2026-12-28',
+      }),
+    )
+    expect(payRes.status).toBe(201)
+    const { payment } = await payRes.json()
+    expect(payment.allocations).toEqual([
+      { shiftId: s18._id, workDate: '2026-12-18', allocatedMinor: 50_000 },
+      { shiftId: s19._id, workDate: '2026-12-19', allocatedMinor: 30_000 },
+    ])
+
+    // Over-allocation (trying to pay ₹900 when only ₹700 remains) must return 400
+    const overRes = await createPaymentPost(
+      makeReq('http://localhost/api/work/payments', 'POST', {
+        jobProfileId: job._id,
+        shiftIds: [s19._id, s20._id],
+        paymentDate: '2026-12-22',
+        receivedAmount: 900,
+      }),
+    )
+    expect(overRes.status).toBe(400)
+
+    const dashJson = await (await getDashboardGet(makeReq('http://localhost/api/work/shifts', 'GET'))).json()
+    expect(dashJson.paymentOverview).toEqual({
+      totalEarnedMinor: 150_000,
+      totalPaidMinor: 80_000,
+      remainingMinor: 70_000,
+      nextPaymentDate: '2026-12-28',
+      paidWorkDays: 1,
+      unpaidWorkDays: 2,
+    })
+
+    const byDate = new Map<string, { paidMinor: number; remainingMinor: number; status: string }>(
+      dashJson.ledger.map((r: { workDate: string; paidMinor: number; remainingMinor: number; status: string }) => [
+        r.workDate,
+        { paidMinor: r.paidMinor, remainingMinor: r.remainingMinor, status: r.status },
+      ]),
+    )
+    expect(byDate.get('2026-12-18')).toEqual({ paidMinor: 50_000, remainingMinor: 0, status: 'paid' })
+    expect(byDate.get('2026-12-19')).toEqual({ paidMinor: 30_000, remainingMinor: 20_000, status: 'partially_paid' })
+    expect(byDate.get('2026-12-20')).toEqual({ paidMinor: 0, remainingMinor: 50_000, status: 'unpaid' })
+
+    // Explicit per-date allocation: pay remaining ₹200 for 19 Dec and partial ₹100 for 20 Dec
+    const explicitPayRes = await createPaymentPost(
+      makeReq('http://localhost/api/work/payments', 'POST', {
+        jobProfileId: job._id,
+        allocations: [
+          { shiftId: s19._id, amount: 200 },
+          { shiftId: s20._id, amount: 100 },
+        ],
+        paymentDate: '2026-12-23',
+      }),
+    )
+    expect(explicitPayRes.status).toBe(201)
+    const afterExplicit = await (await getDashboardGet(makeReq('http://localhost/api/work/shifts', 'GET'))).json()
+    expect(afterExplicit.paymentOverview.paidWorkDays).toBe(2)
+    expect(afterExplicit.paymentOverview.unpaidWorkDays).toBe(1)
+    expect(afterExplicit.paymentOverview.remainingMinor).toBe(40_000)
   })
 })

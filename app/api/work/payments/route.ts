@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { handleWorkApiError } from '@/lib/work/api-error'
+import { allocatePaymentAcrossShifts, buildPaymentLedger } from '@/lib/work/earnings-engine'
 import Expense from '@/models/Expense'
 import WorkJobProfile from '@/models/WorkJobProfile'
 import WorkPayment from '@/models/WorkPayment'
@@ -13,9 +14,24 @@ export const dynamic = 'force-dynamic'
 
 const paymentSchema = z.object({
   jobProfileId: z.string().min(12).max(64),
+  shiftIds: z.array(z.string().min(12).max(64)).optional(),
+  allocations: z
+    .array(
+      z.object({
+        shiftId: z.string().min(12).max(64),
+        amount: z.number().positive(),
+      }),
+    )
+    .optional(),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid payment date'),
   receivedAmount: z.number().min(0).max(100_000_000).optional(),
   markAllPaid: z.boolean().optional(),
+  paymentMethod: z.enum(['upi', 'cash', 'card', 'net_banking', 'wallet', 'other']).optional(),
+  nextPaymentDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
   notes: z.string().trim().max(400).optional(),
 })
 
@@ -34,6 +50,13 @@ export async function GET(req: NextRequest) {
         _id: String(p._id),
         userId: String(p.userId),
         jobProfileId: String(p.jobProfileId),
+        allocations: Array.isArray(p.allocations)
+          ? p.allocations.map((a) => ({
+              shiftId: String(a.shiftId),
+              workDate: a.workDate,
+              allocatedMinor: a.allocatedMinor,
+            }))
+          : [],
         linkedExpenseIncomeId: p.linkedExpenseIncomeId ? String(p.linkedExpenseIncomeId) : null,
       })),
     })
@@ -55,32 +78,127 @@ export async function POST(req: NextRequest) {
     }
 
     const d = parsed.data
+    const selectedShiftIds = (d.shiftIds ?? []).filter((id) => isValidObjectId(id))
+
     await connectDB()
     const job = await WorkJobProfile.findOne({ _id: d.jobProfileId, userId: auth.userId }).lean()
     if (!job) {
       return NextResponse.json({ error: 'Job not found' }, { status: 404 })
     }
 
-    let receivedMinor = Math.round((d.receivedAmount ?? 0) * 100)
-    if (d.markAllPaid) {
-      const [logs, priorPayments] = await Promise.all([
-        WorkShift.find({ userId: auth.userId, jobProfileId: job._id })
-          .select('finalEarningsMinor')
-          .lean(),
-        WorkPayment.find({ userId: auth.userId, jobProfileId: job._id })
-          .select('receivedAmountMinor')
-          .lean(),
-      ])
-      const totalEarned = logs.reduce((sum, l) => sum + (l.finalEarningsMinor || 0), 0)
-      const totalReceived = priorPayments.reduce((sum, p) => sum + (p.receivedAmountMinor || 0), 0)
-      receivedMinor = Math.max(0, totalEarned - totalReceived)
-      if (receivedMinor <= 0) {
-        return NextResponse.json({ error: 'No pending earnings left to mark as paid' }, { status: 400 })
-      }
-    }
+    const [shifts, priorPayments] = await Promise.all([
+      WorkShift.find({ userId: auth.userId, jobProfileId: job._id })
+        .sort({ workDate: 1 })
+        .lean(),
+      WorkPayment.find({ userId: auth.userId, jobProfileId: job._id })
+        .sort({ paymentDate: 1 })
+        .lean(),
+    ])
 
-    if (receivedMinor <= 0) {
-      return NextResponse.json({ error: 'Payment amount must be greater than 0' }, { status: 400 })
+    const { ledger } = buildPaymentLedger({
+      jobs: [
+        {
+          _id: String(job._id),
+          companyName: job.companyName,
+          jobTitle: job.jobTitle,
+          paymentType: job.paymentType === 'daily' ? 'daily' : 'hourly',
+          rateMinor: job.paymentType === 'daily' ? job.baseDailyRateMinor : job.baseHourlyRateMinor,
+          currency: job.currency,
+        },
+      ],
+      logs: shifts.map((s) => ({
+        _id: String(s._id),
+        jobProfileId: String(s.jobProfileId),
+        workDate: s.workDate,
+        paymentType: s.paymentType === 'daily' ? 'daily' : 'hourly',
+        quantity: s.quantity,
+        appliedRateMinor: s.appliedRateMinor,
+        finalEarningsMinor: s.finalEarningsMinor,
+      })),
+      payments: priorPayments.map((p) => ({
+        _id: String(p._id),
+        jobProfileId: String(p.jobProfileId),
+        receivedAmountMinor: p.receivedAmountMinor,
+        paymentDate: p.paymentDate,
+        nextPaymentDate: p.nextPaymentDate,
+        allocations: Array.isArray(p.allocations)
+          ? p.allocations.map((a) => ({
+              shiftId: String(a.shiftId),
+              workDate: a.workDate,
+              allocatedMinor: a.allocatedMinor,
+            }))
+          : [],
+      })),
+    })
+
+    const ledgerShifts = ledger.map((r) => ({
+      _id: r.shiftId,
+      workDate: r.workDate,
+      remainingMinor: r.remainingMinor,
+    }))
+
+    let receivedMinor = Math.round((d.receivedAmount ?? 0) * 100)
+    let allocations: Array<{ shiftId: string; workDate: string; allocatedMinor: number }> = []
+
+    if (Array.isArray(d.allocations) && d.allocations.length > 0) {
+      const ledgerById = new Map(ledgerShifts.map((s) => [s._id, s]))
+      const seenShifts = new Set<string>()
+      let sumMinor = 0
+      for (const reqAlloc of d.allocations) {
+        if (!isValidObjectId(reqAlloc.shiftId) || seenShifts.has(reqAlloc.shiftId)) {
+          return NextResponse.json({ error: 'Duplicate or invalid work date selection' }, { status: 400 })
+        }
+        seenShifts.add(reqAlloc.shiftId)
+        const targetShift = ledgerById.get(reqAlloc.shiftId)
+        if (!targetShift || targetShift.remainingMinor <= 0) {
+          return NextResponse.json({ error: 'Selected work date is already paid or invalid' }, { status: 400 })
+        }
+        const allocMinor = Math.round(reqAlloc.amount * 100)
+        if (allocMinor <= 0 || allocMinor > targetShift.remainingMinor) {
+          return NextResponse.json(
+            { error: `Allocation for ${targetShift.workDate} exceeds its remaining unpaid balance.` },
+            { status: 400 },
+          )
+        }
+        allocations.push({
+          shiftId: targetShift._id,
+          workDate: targetShift.workDate,
+          allocatedMinor: allocMinor,
+        })
+        sumMinor += allocMinor
+      }
+      receivedMinor = sumMinor
+    } else {
+      if (d.markAllPaid) {
+        const targetSet = selectedShiftIds.length > 0 ? new Set(selectedShiftIds) : null
+        receivedMinor = ledgerShifts
+          .filter((s) => !targetSet || targetSet.has(s._id))
+          .reduce((sum, s) => sum + s.remainingMinor, 0)
+        if (receivedMinor <= 0) {
+          return NextResponse.json(
+            { error: 'No pending earnings left to mark as paid' },
+            { status: 400 },
+          )
+        }
+      }
+
+      if (receivedMinor <= 0) {
+        return NextResponse.json({ error: 'Payment amount must be greater than 0' }, { status: 400 })
+      }
+
+      try {
+        const allocated = allocatePaymentAcrossShifts({
+          shifts: ledgerShifts,
+          selectedShiftIds,
+          amountMinor: receivedMinor,
+        })
+        allocations = allocated.allocations
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Invalid payment allocation' },
+          { status: 400 },
+        )
+      }
     }
 
     // Prevent duplicate payment records for the same job, date, and amount
@@ -97,6 +215,8 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const method = d.paymentMethod || 'net_banking'
+
     // Record received payment as Money income
     const income = await Expense.create({
       userId: auth.userId,
@@ -106,7 +226,7 @@ export async function POST(req: NextRequest) {
       category: 'salary',
       description: `${job.jobTitle} · ${job.companyName}`,
       date: d.paymentDate,
-      paymentMethod: 'net_banking',
+      paymentMethod: method,
       source: 'work_earnings',
     })
 
@@ -117,8 +237,15 @@ export async function POST(req: NextRequest) {
       employerName: `${job.jobTitle} · ${job.companyName}`,
       receivedAmountMinor: receivedMinor,
       paymentDate: d.paymentDate,
+      paymentMethod: method,
+      nextPaymentDate: d.nextPaymentDate || null,
       currency: job.currency,
       notes: d.notes,
+      allocations: allocations.map((a) => ({
+        shiftId: a.shiftId,
+        workDate: a.workDate,
+        allocatedMinor: a.allocatedMinor,
+      })),
       linkedExpenseIncomeId: income._id,
     })
 
@@ -129,6 +256,11 @@ export async function POST(req: NextRequest) {
           _id: String(created._id),
           userId: String(created.userId),
           jobProfileId: String(created.jobProfileId),
+          allocations: created.allocations.map((a) => ({
+            shiftId: String(a.shiftId),
+            workDate: a.workDate,
+            allocatedMinor: a.allocatedMinor,
+          })),
           linkedExpenseIncomeId: String(income._id),
         },
       },

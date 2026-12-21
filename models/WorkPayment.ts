@@ -1,5 +1,11 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
+export interface IWorkPaymentAllocation {
+  shiftId: mongoose.Types.ObjectId
+  workDate: string
+  allocatedMinor: number
+}
+
 export interface IWorkPayment extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -8,8 +14,11 @@ export interface IWorkPayment extends Document {
   employerName: string
   receivedAmountMinor: number
   paymentDate: string
+  paymentMethod?: string
+  nextPaymentDate?: string | null
   currency: string
   notes?: string
+  allocations: IWorkPaymentAllocation[]
   linkedExpenseIncomeId?: mongoose.Types.ObjectId | null
   createdAt: Date
   updatedAt: Date
@@ -23,8 +32,23 @@ const WorkPaymentSchema = new Schema<IWorkPayment>(
     employerName: { type: String, required: true, trim: true, maxlength: 140 },
     receivedAmountMinor: { type: Number, required: true, min: 1 },
     paymentDate: { type: String, required: true, maxlength: 10 },
+    paymentMethod: { type: String, trim: true, maxlength: 40 },
+    nextPaymentDate: { type: String, maxlength: 10, default: null },
     currency: { type: String, default: 'INR', uppercase: true, maxlength: 6 },
     notes: { type: String, trim: true, maxlength: 400 },
+    allocations: {
+      type: [
+        new Schema(
+          {
+            shiftId: { type: Schema.Types.ObjectId, ref: 'WorkShift', required: true },
+            workDate: { type: String, required: true, maxlength: 10 },
+            allocatedMinor: { type: Number, required: true, min: 1 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     linkedExpenseIncomeId: { type: Schema.Types.ObjectId, ref: 'Expense', default: null },
   },
   { timestamps: true },
