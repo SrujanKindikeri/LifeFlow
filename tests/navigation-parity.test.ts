@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   NAV_GROUPS,
   BOTTOM_ITEMS,
-  MOBILE_PRIMARY_NAV,
   isNavHrefEnabled,
 } from '@/lib/navigation/navConfig'
 
@@ -11,15 +10,6 @@ describe('Cross-Breakpoint Navigation Parity (Desktop, Tablet & Mobile)', () => 
     ...NAV_GROUPS.flatMap((g) => g.items.map((i) => i.href)),
     ...BOTTOM_ITEMS.map((i) => i.href),
   ]
-
-  it('keeps the 5-slot mobile primary bottom navigation structure (4 primary + More)', () => {
-    expect(MOBILE_PRIMARY_NAV.map((i) => i.href)).toEqual([
-      '/app/dashboard',
-      '/app/tasks',
-      '/app/habits',
-      '/app/expenses',
-    ])
-  })
 
   it('includes every essential website module across Main, Personal, Money, Academic, and Account', () => {
     const requiredRoutes = [

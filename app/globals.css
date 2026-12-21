@@ -163,12 +163,6 @@
     env(safe-area-inset-top) is added as padding-top on the bar element itself.
   */
   --topbar-height:           56px;
-  /*
-    --bottomnav-height: the visual (icon+label) row height of the bottom nav.
-    This does NOT include env(safe-area-inset-bottom) — that is handled
-    separately in the nav's own paddingBottom and in pb-mobile-nav.
-  */
-  --bottomnav-height:        56px;
 
   /* ── Nav item hover background ── */
   --nav-hover-bg:            rgba(0, 0, 0, 0.04);
@@ -1286,40 +1280,6 @@ button, a, [role="button"] {
 .safe-right  { padding-right:  env(safe-area-inset-right,  0px); }
 
 /*
-  pb-mobile-nav — bottom padding for page content on mobile.
-  Equals the bottom-nav bar height plus any iOS Home indicator inset
-  plus a small visual buffer (16px).  On desktop (lg+) this class is
-  not applied — the lg:pb-8 Tailwind class handles that instead.
-
-  We use a CSS custom property so it can be used in calc() elsewhere
-  (e.g. the FAB button's bottom offset).
-
-  --bottomnav-total-height is the full rendered height of the bottom nav
-  including safe-area. Use this for FAB positioning and any calc() that
-  needs to sit exactly above the physical bottom of the bar.
-*/
-:root {
-  --mobile-nav-pad: calc(
-    var(--bottomnav-height, 56px)
-    + env(safe-area-inset-bottom, 0px)
-    + 16px
-  );
-
-  /* Total rendered nav height (bar + safe area). Used by FAB etc. */
-  --bottomnav-total-height: calc(
-    var(--bottomnav-height, 56px)
-    + env(safe-area-inset-bottom, 0px)
-  );
-
-}
-
-@media (max-width: 767px) {
-  .pb-mobile-nav {
-    padding-bottom: var(--mobile-nav-pad);
-  }
-}
-
-/*
   On very small viewports (320px–374px) only tighten CSS custom-property
   spacing tokens.  Do NOT override Tailwind utility classes with !important
   here — that approach is too broad and breaks components unexpectedly.
@@ -1643,28 +1603,11 @@ button, a, [role="button"] {
   }
 }
 
-/* ── Mobile More sheet: hide FAB while open ──────────────────────────────── */
-/*
-  When the More bottom sheet is open, BottomNav sets data-more-open="true"
-  on <body>. The FAB in DashboardClient uses z-40 and is .lg:hidden fixed.
-  Hiding it via CSS keeps BottomNav and DashboardClient decoupled — no
-  shared state or prop drilling needed.
-
-  The sheet sits at z-50, so the FAB (z-40) would show through the
-  transparent backdrop otherwise. We set opacity:0 + pointer-events:none
-  so it fades out smoothly without any layout shift.
-*/
-body[data-more-open="true"] .more-sheet-hide-fab {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
 /* ── Global Floating AI Assistant (launcher + slide-out panel) ─────────────── */
 .lf-ai-launcher {
   position: fixed;
   right: calc(16px + env(safe-area-inset-right, 0px));
-  bottom: calc(var(--bottomnav-total-height, 56px) + 14px);
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: 45;
   display: inline-flex;
   align-items: center;

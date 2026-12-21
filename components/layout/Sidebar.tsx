@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
-import { PanelLeftClose, PanelLeftOpen, LogOut } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, LogOut, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
@@ -50,8 +50,13 @@ function SidebarAvatar({ avatar, initials, isActive }: SidebarAvatarProps) {
   )
 }
 
+interface SidebarProps {
+  isDrawer?: boolean
+  onNavigate?: () => void
+}
+
 /* ── Component ──────────────────────────────────────────────────────────── */
-export function Sidebar() {
+export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
   const pathname = usePathname()
   const { success, error } = useToast()
   const [draftCount, setDraftCount] = useState<number>(0)
@@ -59,6 +64,7 @@ export function Sidebar() {
 
   // ── User identity (avatar + name for the Profile nav item) ───────────────
   const [userAvatar,   setUserAvatar]   = useState<string | null>(null)
+  const [userName,     setUserName]     = useState<string>('LifeFlow User')
   const [userInitials, setUserInitials] = useState<string>('?')
   const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState<boolean>(false)
@@ -69,6 +75,7 @@ export function Sidebar() {
     void fetchAuthMeOnce().then(({ data: d }) => {
       if (!d?.user) return
       const name: string = d.user.name ?? ''
+      if (name.trim()) setUserName(name.trim())
       const initials = name.split(' ').slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || '?'
       setUserInitials(initials)
       setUserAvatar(d.user.avatar ?? null)
@@ -129,9 +136,11 @@ export function Sidebar() {
     }
   }
 
+  const showLabels = isDrawer || tabletExpanded
+
   return (
     <>
-      {tabletExpanded && (
+      {!isDrawer && tabletExpanded && (
         <div
           className="fixed inset-0 z-19 bg-black/20 backdrop-blur-[2px] md:block lg:hidden"
           onClick={() => setTabletExpanded(false)}
@@ -140,26 +149,28 @@ export function Sidebar() {
       )}
       <aside
         className={cn(
-          'hidden md:flex flex-col p-2 lg:p-3 transition-[width] duration-200',
-          tabletExpanded && 'max-lg:!w-[248px]',
+          isDrawer
+            ? 'flex flex-col p-2.5 h-full w-full'
+            : 'hidden md:flex flex-col p-2 lg:p-3 transition-[width] duration-200',
+          !isDrawer && tabletExpanded && 'max-lg:!w-[248px]',
         )}
-        style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          bottom: 0,
-          width: tabletExpanded ? '248px' : 'var(--sidebar-width, 252px)',
-          zIndex: tabletExpanded ? 35 : 20,
-        }}
+        style={
+          isDrawer
+            ? {
+                paddingTop: 'max(env(safe-area-inset-top, 0px), 10px)',
+                paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 10px)',
+              }
+            : {
+                position: 'fixed',
+                top: 0,
+                left: 0,
+                bottom: 0,
+                width: tabletExpanded ? '248px' : 'var(--sidebar-width, 252px)',
+                zIndex: tabletExpanded ? 35 : 20,
+              }
+        }
         aria-label="Main sidebar"
       >
-      {/* Floating glass sidebar panel
-          height: 100% fills the full aside height (top:0 + bottom:0 via fixed
-          positioning = full viewport height minus 24px padding from p-3).
-          overflow: hidden clips children to the rounded corners and hides the nav
-          scrollbar gutter from the outer panel edge — the inner nav handles its own
-          scroll independently.
-      */}
       <div
         className="glass-panel glass-catchlight flex flex-col rounded-2xl py-4 overflow-hidden"
         style={{
@@ -172,11 +183,15 @@ export function Sidebar() {
         }}
       >
 
-        {/* ── Logo + Tablet expand toggle — flex-shrink-0 so it never scrolls away ── */}
+        {/* ── Logo + Subtitle / Tablet expand toggle ── */}
         <div className="flex items-center justify-between gap-1 mb-4 flex-shrink-0 px-1">
           <Link
             href="/app/dashboard"
-            className="nav-hover flex items-center justify-center lg:justify-start gap-2.5 px-2 lg:px-3 py-2 flex-1 min-w-0 rounded-xl transition-colors group"
+            onClick={() => onNavigate?.()}
+            className={cn(
+              'nav-hover flex items-center gap-2.5 px-2 lg:px-3 py-2 flex-1 min-w-0 rounded-xl transition-colors group',
+              showLabels ? 'justify-start' : 'justify-center lg:justify-start',
+            )}
             title="LifeFlow"
           >
             <div
@@ -189,25 +204,45 @@ export function Sidebar() {
             >
               ⚡
             </div>
-            <span
+            <div
               className={cn(
-                'text-[16px] font-bold text-gradient tracking-tight overflow-hidden whitespace-nowrap',
-                tabletExpanded ? 'inline' : 'hidden lg:inline',
+                'flex flex-col min-w-0',
+                showLabels ? 'flex' : 'hidden lg:flex',
               )}
             >
-              LifeFlow
-            </span>
+              <span className="text-[16px] font-bold text-gradient tracking-tight overflow-hidden whitespace-nowrap leading-tight">
+                LifeFlow
+              </span>
+              {isDrawer && (
+                <span className="text-[10.5px] font-medium truncate" style={{ color: 'var(--text-faint)' }}>
+                  Personal Control Panel
+                </span>
+              )}
+            </div>
           </Link>
-          <button
-            type="button"
-            onClick={() => setTabletExpanded((v) => !v)}
-            className="md:flex lg:hidden items-center justify-center w-8 h-8 rounded-lg nav-hover shrink-0"
-            style={{ color: 'var(--text-muted)' }}
-            aria-label={tabletExpanded ? 'Collapse navigation rail' : 'Expand navigation rail'}
-            title={tabletExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
-          >
-            {tabletExpanded ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
-          </button>
+          {isDrawer ? (
+            <button
+              type="button"
+              onClick={() => onNavigate?.()}
+              className="flex items-center justify-center w-8 h-8 rounded-lg nav-hover shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+              aria-label="Close navigation drawer"
+              title="Close"
+            >
+              <X size={16} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setTabletExpanded((v) => !v)}
+              className="md:flex lg:hidden items-center justify-center w-8 h-8 rounded-lg nav-hover shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+              aria-label={tabletExpanded ? 'Collapse navigation rail' : 'Expand navigation rail'}
+              title={tabletExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            >
+              {tabletExpanded ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+            </button>
+          )}
         </div>
 
         {/* ── Nav groups ── */}
@@ -225,7 +260,7 @@ export function Sidebar() {
                 <p
                   className={cn(
                     'text-[10px] font-bold uppercase tracking-[0.12em] px-3 mb-1',
-                    tabletExpanded ? 'block' : 'hidden lg:block',
+                    showLabels ? 'block' : 'hidden lg:block',
                   )}
                   style={{ color: 'var(--text-faint)' }}
                 >
@@ -240,6 +275,7 @@ export function Sidebar() {
                     <Link
                       key={item.href}
                       href={item.href}
+                      onClick={() => onNavigate?.()}
                       title={item.label}
                       aria-current={isActive ? 'page' : undefined}
                       className="w-full"
@@ -247,7 +283,7 @@ export function Sidebar() {
                       <div className="relative w-full">
                         {isActive && (
                           <motion.div
-                            layoutId="sidebar-active-pill"
+                            layoutId={isDrawer ? 'drawer-active-pill' : 'sidebar-active-pill'}
                             className="absolute inset-0 nav-active-pill rounded-xl"
                             transition={{ type: 'spring', stiffness: 420, damping: 36 }}
                           />
@@ -258,7 +294,7 @@ export function Sidebar() {
                           transition={{ type: 'spring', stiffness: 420, damping: 30 }}
                           className={cn(
                             'relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors',
-                            tabletExpanded ? 'justify-start' : 'justify-center lg:justify-start',
+                            showLabels ? 'justify-start' : 'justify-center lg:justify-start',
                             !isActive && 'nav-hover'
                           )}
                           style={{
@@ -273,7 +309,7 @@ export function Sidebar() {
                           <span
                             className={cn(
                               'flex-1 overflow-hidden whitespace-nowrap',
-                              tabletExpanded ? 'inline' : 'hidden lg:inline',
+                              showLabels ? 'inline' : 'hidden lg:inline',
                             )}
                           >
                             {item.label}
@@ -283,7 +319,7 @@ export function Sidebar() {
                             <span
                               className={cn(
                                 'text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center leading-none',
-                                tabletExpanded ? 'inline-block' : 'hidden lg:inline-block',
+                                showLabels ? 'inline-block' : 'hidden lg:inline-block',
                               )}
                               style={{
                                 background: isActive ? 'rgba(37,99,235,0.18)' : 'var(--accent-dim)',
@@ -308,6 +344,23 @@ export function Sidebar() {
 
         {/* ── Bottom items ── */}
         <div className="flex flex-col gap-0.5 flex-shrink-0">
+          {isDrawer && (
+            <Link
+              href="/app/profile"
+              onClick={() => onNavigate?.()}
+              className="flex items-center gap-2.5 px-3 py-2 mb-1 rounded-xl nav-hover transition-colors"
+            >
+              <SidebarAvatar avatar={userAvatar} initials={userInitials} isActive={pathname === '/app/profile'} />
+              <div className="min-w-0 flex-1">
+                <p className="text-[12.5px] font-semibold truncate leading-tight" style={{ color: 'var(--text-primary)' }}>
+                  {userName}
+                </p>
+                <p className="text-[10.5px] truncate leading-tight" style={{ color: 'var(--text-faint)' }}>
+                  Personal Account
+                </p>
+              </div>
+            </Link>
+          )}
           {BOTTOM_ITEMS.filter((it) => isHrefEnabled(it.href)).map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
             const isProfile = item.href === '/app/profile'
@@ -315,6 +368,7 @@ export function Sidebar() {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={() => onNavigate?.()}
                 title={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 className="w-full"
@@ -323,7 +377,7 @@ export function Sidebar() {
                   whileHover={{ x: 2 }}
                   className={cn(
                     'flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
-                    tabletExpanded ? 'justify-start' : 'justify-center lg:justify-start',
+                    showLabels ? 'justify-start' : 'justify-center lg:justify-start',
                     isActive ? 'nav-active-pill' : 'nav-hover'
                   )}
                   style={{
@@ -346,7 +400,7 @@ export function Sidebar() {
                   <span
                     className={cn(
                       'overflow-hidden whitespace-nowrap',
-                      tabletExpanded ? 'inline' : 'hidden lg:inline',
+                      showLabels ? 'inline' : 'hidden lg:inline',
                     )}
                   >
                     {item.label}
@@ -358,28 +412,28 @@ export function Sidebar() {
 
           {/* Logout */}
           <button
-            onClick={handleLogout}
-            title="Logout"
+            onClick={() => { onNavigate?.(); void handleLogout() }}
+            title="Sign Out"
             className="w-full text-left mt-0.5"
           >
             <motion.div
               whileHover={{ x: 2 }}
               className={cn(
                 'nav-hover-danger flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
-                tabletExpanded ? 'justify-start' : 'justify-center lg:justify-start',
+                showLabels ? 'justify-start' : 'justify-center lg:justify-start',
               )}
-              style={{ color: 'var(--text-muted)' }}
+              style={{ color: isDrawer ? 'var(--danger)' : 'var(--text-muted)' }}
               onMouseEnter={e => { e.currentTarget.style.color = 'var(--danger-text)' }}
-              onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)' }}
+              onMouseLeave={e => { e.currentTarget.style.color = isDrawer ? 'var(--danger)' : 'var(--text-muted)' }}
             >
               <LogOut size={15} className="shrink-0" />
               <span
                 className={cn(
                   'overflow-hidden whitespace-nowrap',
-                  tabletExpanded ? 'inline' : 'hidden lg:inline',
+                  showLabels ? 'inline' : 'hidden lg:inline',
                 )}
               >
-                Logout
+                Sign Out
               </span>
             </motion.div>
           </button>

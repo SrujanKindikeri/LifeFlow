@@ -91,13 +91,6 @@ export const BOTTOM_ITEMS: NavItem[] = [
   { href: '/app/profile', icon: User, label: 'Profile' },
 ]
 
-export const MOBILE_PRIMARY_NAV: NavItem[] = [
-  { href: '/app/dashboard', icon: LayoutDashboard, label: 'Home' },
-  { href: '/app/tasks', icon: CheckSquare, label: 'Tasks' },
-  { href: '/app/habits', icon: Flame, label: 'Habits' },
-  { href: '/app/expenses', icon: Wallet, label: 'Expenses' },
-]
-
 export function isNavHrefEnabled(
   href: string,
   enabledFeatures: Set<string> | null,

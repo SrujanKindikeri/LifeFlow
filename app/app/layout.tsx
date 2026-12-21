@@ -4,7 +4,6 @@ import { connectDB }                from '@/lib/db'
 import { getUserConsentState }      from '@/lib/legal/consent'
 import { isDesktopShellMode }       from '@/lib/desktopBridge'
 import { Sidebar }                  from '@/components/layout/Sidebar'
-import { BottomNav }                 from '@/components/layout/BottomNav'
 import { AppHeader }                 from '@/components/layout/AppHeader'
 import { CommandPaletteShell }       from '@/components/ui/CommandPaletteShell'
 import { PushRegistrar }             from '@/components/notifications/PushRegistrar'
@@ -92,16 +91,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           {/*
             Page content scroll container.
           */}
-          <main className="flex-1 flex flex-col min-h-0 w-full pb-mobile-nav md:pb-2">
+          <main className="flex-1 flex flex-col min-h-0 w-full pb-2">
             <div className="flex-1 w-full min-h-0">
               {children}
             </div>
             <LegalFooter className="mt-auto py-4 px-4 shrink-0" />
           </main>
         </div>
-
-        {/* Mobile / tablet bottom nav — hidden on lg+ */}
-        <BottomNav />
       </div>
 
       {/* Global command palette — loaded lazily on Cmd/Ctrl+K */}
