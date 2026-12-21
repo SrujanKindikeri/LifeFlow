@@ -4,9 +4,11 @@ export type AttendancePromptStatus =
   | 'pending'
   | 'present'
   | 'absent'
+  | 'excused'
+  | 'cancelled'
+  | 'holiday'
   | 'duty_leave'
   | 'snoozed'
-  | 'cancelled'
 
 export interface IAttendancePrompt extends Document {
   _id: mongoose.Types.ObjectId
@@ -52,7 +54,7 @@ const AttendancePromptSchema = new Schema<IAttendancePrompt>(
     uniqueSessionKey: { type: String, required: true, unique: true },
     status: {
       type: String,
-      enum: ['pending', 'present', 'absent', 'duty_leave', 'snoozed', 'cancelled'],
+      enum: ['pending', 'present', 'absent', 'excused', 'cancelled', 'holiday', 'duty_leave', 'snoozed'],
       default: 'pending',
       index: true,
     },

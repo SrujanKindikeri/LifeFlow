@@ -9,7 +9,10 @@ import { detectTimetableConflicts } from '@/lib/academic/timetable'
 import { sendMorningTimetableEmailForUser, type MorningEmailSendPayload } from '@/lib/academic/morning-email'
 import {
   confirmAttendanceEmailToken,
+  createDailyTimetableAccessToken,
   inspectAttendanceEmailToken,
+  inspectDailyTimetableAccess,
+  markDailyTimetableAttendance,
 } from '@/lib/academic/email-attendance'
 import { calculateAttendanceSummary, type AttendanceRecordLike } from '@/lib/academic/engine'
 
@@ -240,5 +243,116 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
     })
     expect(customDeadlineRes.ok).toBe(true)
     expect(await AttendanceSession.countDocuments({ userId })).toBe(2)
+  })
+
+  it('supports all five daily attendance statuses (present, absent, excused, cancelled, holiday), keeps unanswered pending, prevents duplicates, and enforces 6:30 PM IST deadline', async () => {
+    const user = await User.create({
+      publicId: 'LF-ATT-5STAT',
+      name: 'Five Status Student',
+      email: 'five-status@example.com',
+      passwordHash: '$2b$10$abcdefghijklmnopqrstuv',
+      emailVerified: true,
+      timezone: 'Asia/Kolkata',
+    })
+    const userId = user._id.toString()
+
+    // Monday 2026-12-21 has 6 classes; we will mark 5 with distinct statuses and leave 1 unanswered
+    const classesInput = [
+      { code: 'CS101', name: 'Algorithms', start: '09:00', end: '09:50' },
+      { code: 'CS102', name: 'Networks', start: '10:00', end: '10:50' },
+      { code: 'CS103', name: 'Databases', start: '11:00', end: '11:50' },
+      { code: 'CS104', name: 'Compilers', start: '12:00', end: '12:50' },
+      { code: 'CS105', name: 'Security', start: '14:00', end: '14:50' },
+      { code: 'CS106', name: 'Elective', start: '15:00', end: '15:50' },
+    ]
+    const entryIds: string[] = []
+    for (const cls of classesInput) {
+      const created = await createTimetableEntryWithCalendar({
+        userId,
+        lifeFlowId: user.publicId,
+        timezone: 'Asia/Kolkata',
+        subjectCode: cls.code,
+        subjectName: cls.name,
+        dayOfWeek: 1,
+        startTime: cls.start,
+        endTime: cls.end,
+        classType: 'L',
+      })
+      entryIds.push(created.entry._id.toString())
+    }
+
+    const { token: rawToken } = await createDailyTimetableAccessToken({
+      userId,
+      lifeFlowId: user.publicId,
+      dateYmd: '2026-12-21',
+    })
+
+    const morningNow = new Date('2026-12-21T04:00:00.000Z') // 09:30 IST
+    const statuses = ['present', 'absent', 'excused', 'cancelled', 'holiday'] as const
+
+    for (let i = 0; i < statuses.length; i++) {
+      const res = await markDailyTimetableAttendance({
+        rawToken,
+        timetableEntryId: entryIds[i],
+        chosenStatus: statuses[i],
+        now: morningNow,
+      })
+      expect(res.ok).toBe(true)
+      if (res.ok) expect(res.status).toBe(statuses[i])
+    }
+
+    // Duplicate submission of the same status returns 409
+    const dupRes = await markDailyTimetableAttendance({
+      rawToken,
+      timetableEntryId: entryIds[2],
+      chosenStatus: 'excused',
+      now: morningNow,
+    })
+    expect(dupRes.ok).toBe(false)
+    if (!dupRes.ok) expect(dupRes.statusCode).toBe(409)
+
+    // Changing status before 6:30 PM IST succeeds and records auditHistory
+    const changeRes = await markDailyTimetableAttendance({
+      rawToken,
+      timetableEntryId: entryIds[2],
+      chosenStatus: 'present',
+      now: new Date('2026-12-21T12:59:00.000Z'), // 18:29 IST
+    })
+    expect(changeRes.ok).toBe(true)
+
+    const updatedSession = await AttendanceSession.findOne({
+      userId,
+      timetableEntryId: entryIds[2],
+      date: '2026-12-21',
+    }).lean()
+    expect(updatedSession?.status).toBe('present')
+    expect(updatedSession?.auditHistory.length).toBe(2)
+
+    // Inspect daily timetable: 5 confirmed, 6th unanswered remains 'pending' (NOT auto-marked Absent)
+    const view = await inspectDailyTimetableAccess({
+      rawToken,
+      now: morningNow,
+    })
+    expect(view.valid).toBe(true)
+    if (view.valid) {
+      expect(view.confirmedCount).toBe(5)
+      expect(view.totalCount).toBe(6)
+      expect(view.classes[0].status).toBe('present')
+      expect(view.classes[1].status).toBe('absent')
+      expect(view.classes[2].status).toBe('present')
+      expect(view.classes[3].status).toBe('cancelled')
+      expect(view.classes[4].status).toBe('holiday')
+      expect(view.classes[5].status).toBe('pending')
+    }
+
+    // Submission at 6:30 PM IST is rejected (410)
+    const atDeadlineRes = await markDailyTimetableAttendance({
+      rawToken,
+      timetableEntryId: entryIds[5],
+      chosenStatus: 'holiday',
+      now: new Date('2026-12-21T13:00:00.000Z'), // 18:30 IST
+    })
+    expect(atDeadlineRes.ok).toBe(false)
+    if (!atDeadlineRes.ok) expect(atDeadlineRes.statusCode).toBe(410)
   })
 })

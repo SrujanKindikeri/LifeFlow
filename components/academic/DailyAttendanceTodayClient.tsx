@@ -2,7 +2,28 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { Calendar, CheckCircle2, Clock, MapPin, UserCheck, XCircle, AlertTriangle } from 'lucide-react'
+import {
+  AlertTriangle,
+  Ban,
+  Calendar,
+  CalendarOff,
+  CheckCircle2,
+  Clock,
+  FileCheck2,
+  MapPin,
+  UserCheck,
+  XCircle,
+} from 'lucide-react'
+
+type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+
+const ATTENDANCE_STATUS_OPTIONS: Array<{ value: AttendanceStatusValue; label: string }> = [
+  { value: 'present', label: 'Present' },
+  { value: 'absent', label: 'Absent' },
+  { value: 'excused', label: 'Excused' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'holiday', label: 'Holiday' },
+]
 
 interface DailySubjectClass {
   entryId: string
@@ -12,7 +33,7 @@ interface DailySubjectClass {
   roomNumber: string | null
   startTime: string
   endTime: string
-  status: 'present' | 'absent' | 'pending'
+  status: AttendanceStatusValue | 'pending'
   confirmedAt: string | null
   source: string | null
 }
@@ -40,26 +61,49 @@ function formatRemaining(ms: number): string {
   return `${mins}m left`
 }
 
+function formatStatusLabel(status: AttendanceStatusValue): string {
+  return ATTENDANCE_STATUS_OPTIONS.find((o) => o.value === status)?.label ?? status
+}
+
 function StatusBadge({ status }: { status: DailySubjectClass['status'] }) {
-  if (status === 'present') {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-        <CheckCircle2 size={13} /> Present
-      </span>
-    )
+  switch (status) {
+    case 'present':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 size={13} /> Present
+        </span>
+      )
+    case 'absent':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-red-500/15 text-red-700 dark:text-red-300">
+          <XCircle size={13} /> Absent
+        </span>
+      )
+    case 'excused':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">
+          <FileCheck2 size={13} /> Excused
+        </span>
+      )
+    case 'cancelled':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+          <Ban size={13} /> Cancelled
+        </span>
+      )
+    case 'holiday':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300">
+          <CalendarOff size={13} /> Holiday
+        </span>
+      )
+    default:
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          Pending
+        </span>
+      )
   }
-  if (status === 'absent') {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-red-500/15 text-red-700 dark:text-red-300">
-        <XCircle size={13} /> Absent
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-      Pending
-    </span>
-  )
 }
 
 export function DailyAttendanceTodayClient() {
@@ -110,7 +154,7 @@ export function DailyAttendanceTodayClient() {
     return () => clearInterval(timer)
   }, [view])
 
-  async function markClass(entryId: string, status: 'present' | 'absent') {
+  async function markClass(entryId: string, status: AttendanceStatusValue) {
     if (busyEntryId || !view || view.deadlinePassed) return
     setBusyEntryId(entryId)
     setFeedback(null)
@@ -134,7 +178,7 @@ export function DailyAttendanceTodayClient() {
       }
       setFeedback({
         type: 'success',
-        text: `${data?.updated?.subjectName ?? 'Class'} marked ${status === 'present' ? 'Present' : 'Absent'}.`,
+        text: `${data?.updated?.subjectName ?? 'Class'} marked ${formatStatusLabel(status)}.`,
       })
     } catch {
       setFeedback({ type: 'error', text: 'Network error while saving attendance.' })
@@ -227,8 +271,7 @@ export function DailyAttendanceTodayClient() {
         <div className="space-y-3">
           {view.classes.map((cls) => {
             const isBusy = busyEntryId === cls.entryId
-            const disablePresent = view.deadlinePassed || isBusy || cls.status === 'present'
-            const disableAbsent = view.deadlinePassed || isBusy || cls.status === 'absent'
+            const selectedVal = cls.status === 'pending' ? '' : cls.status
             return (
               <div
                 key={cls.entryId}
@@ -260,30 +303,29 @@ export function DailyAttendanceTodayClient() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={disablePresent}
-                    onClick={() => void markClass(cls.entryId, 'present')}
-                    className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
-                      cls.status === 'present'
-                        ? 'bg-emerald-600 text-white shadow-sm opacity-90'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-45'
-                    }`}
+                  <select
+                    aria-label={`Attendance status for ${cls.subjectName}`}
+                    disabled={view.deadlinePassed || isBusy}
+                    value={selectedVal}
+                    onChange={(e) => {
+                      const next = e.target.value as AttendanceStatusValue
+                      if (next && next !== cls.status) {
+                        void markClass(cls.entryId, next)
+                      }
+                    }}
+                    className="w-full sm:w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-sm outline-none focus:border-blue-500 disabled:opacity-50"
                   >
-                    {isBusy ? 'Saving...' : cls.status === 'present' ? '✓ Present' : 'Present'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={disableAbsent}
-                    onClick={() => void markClass(cls.entryId, 'absent')}
-                    className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
-                      cls.status === 'absent'
-                        ? 'bg-red-600 text-white shadow-sm opacity-90'
-                        : 'bg-red-600 hover:bg-red-700 text-white disabled:opacity-45'
-                    }`}
-                  >
-                    {isBusy ? 'Saving...' : cls.status === 'absent' ? '✕ Absent' : 'Absent'}
-                  </button>
+                    {cls.status === 'pending' && (
+                      <option value="" disabled>
+                        Select status…
+                      </option>
+                    )}
+                    {ATTENDANCE_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             )

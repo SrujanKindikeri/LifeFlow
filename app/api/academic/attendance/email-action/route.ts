@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic'
 
 const confirmSchema = z.object({
   token: z.string().min(32, 'Invalid token').max(256),
-  status: z.enum(['present', 'absent']),
+  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday']),
   allowCorrection: z.boolean().optional().default(false),
 })
 

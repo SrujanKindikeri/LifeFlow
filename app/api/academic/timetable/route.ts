@@ -7,6 +7,7 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { serializeDoc } from '@/lib/academic/server'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
 import CalendarEvent from '@/models/CalendarEvent'
+import NotificationLog from '@/models/NotificationLog'
 import {
   detectTimetableConflicts,
   isValidTimeHm,
@@ -264,6 +265,16 @@ export async function PATCH(req: NextRequest) {
       const existingCancelled = new Set(entry.cancelledDates ?? [])
       existingCancelled.add(body.cancelDate)
       entry.cancelledDates = Array.from(existingCancelled)
+      await NotificationLog.updateMany(
+        {
+          userId: auth.userId,
+          type: 'ACADEMIC_REMINDER',
+          forDate: body.cancelDate,
+          key: { $regex: `_${entry._id.toString()}_` },
+          status: { $in: ['pending', 'failed'] },
+        },
+        { $set: { status: 'skipped', lastError: 'Class cancelled for this date' } },
+      ).catch(() => undefined)
     }
     if (typeof body?.uncancelDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.uncancelDate)) {
       entry.cancelledDates = (entry.cancelledDates ?? []).filter((d) => d !== body.uncancelDate)
@@ -356,6 +367,15 @@ export async function DELETE(req: NextRequest) {
     if (entry.calendarEventId) {
       await CalendarEvent.deleteOne({ _id: entry.calendarEventId, userId: auth.userId, category: 'class' })
     }
+    await NotificationLog.updateMany(
+      {
+        userId: auth.userId,
+        type: 'ACADEMIC_REMINDER',
+        key: { $regex: `_${entry._id.toString()}_` },
+        status: { $in: ['pending', 'failed'] },
+      },
+      { $set: { status: 'skipped', lastError: 'Timetable entry deleted' } },
+    ).catch(() => undefined)
 
     return NextResponse.json({ deleted: true })
   } catch (err) {

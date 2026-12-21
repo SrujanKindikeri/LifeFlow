@@ -58,12 +58,19 @@ export async function POST(req: NextRequest) {
     const auth = await requireAuth()
     const body = await req.json()
     const promptId = String(body?.promptId ?? '')
-    const action = String(body?.action ?? '') as 'present' | 'absent' | 'duty_leave' | 'remind_later'
+    const action = String(body?.action ?? '') as
+      | 'present'
+      | 'absent'
+      | 'excused'
+      | 'cancelled'
+      | 'holiday'
+      | 'duty_leave'
+      | 'remind_later'
 
     if (!isValidObjectId(promptId)) {
       return NextResponse.json({ error: 'Invalid promptId' }, { status: 400 })
     }
-    if (!['present', 'absent', 'duty_leave', 'remind_later'].includes(action)) {
+    if (!['present', 'absent', 'excused', 'cancelled', 'holiday', 'duty_leave', 'remind_later'].includes(action)) {
       return NextResponse.json({ error: 'Invalid attendance action' }, { status: 400 })
     }
 

@@ -111,7 +111,7 @@ export async function respondToAttendancePrompt(params: {
   userId: string
   lifeFlowId: string
   promptId: string
-  action: 'present' | 'absent' | 'duty_leave' | 'remind_later'
+  action: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave' | 'remind_later'
   snoozeMinutes?: number
   note?: string
 }): Promise<{ prompt: IAttendancePrompt; attendanceUpdated: boolean }> {

@@ -5,6 +5,20 @@ import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { CheckCircle2, Clock, AlertTriangle, XCircle, Calendar } from 'lucide-react'
 
+type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+
+const STATUS_OPTIONS: Array<{ value: AttendanceStatusValue; label: string }> = [
+  { value: 'present', label: 'Present' },
+  { value: 'absent', label: 'Absent' },
+  { value: 'excused', label: 'Excused' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'holiday', label: 'Holiday' },
+]
+
+function formatStatusLabel(status: AttendanceStatusValue): string {
+  return STATUS_OPTIONS.find((o) => o.value === status)?.label ?? status
+}
+
 interface DailyClassRow {
   entryId: string
   subjectCode: string
@@ -13,7 +27,7 @@ interface DailyClassRow {
   endTime: string
   facultyName: string | null
   roomNumber: string | null
-  status: 'present' | 'absent' | 'not_marked' | 'expired'
+  status: AttendanceStatusValue | 'not_marked' | 'expired'
   submittedAt: string | null
   isSelected: boolean
 }
@@ -29,7 +43,7 @@ interface TokenInspection {
   roomNumber: string | null
   permittedAction: 'present' | 'absent' | 'choose'
   alreadyUsed: boolean
-  usedStatus: 'present' | 'absent' | null
+  usedStatus: AttendanceStatusValue | null
   deadlinePassed: boolean
   deadlineLabel: string
   currentStatus: string | null
@@ -49,6 +63,24 @@ function StatusPill({ status }: { status: DailyClassRow['status'] }) {
       return (
         <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-500/15 text-red-700 dark:text-red-300">
           Absent ✕
+        </span>
+      )
+    case 'excused':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">
+          Excused
+        </span>
+      )
+    case 'cancelled':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+          Cancelled
+        </span>
+      )
+    case 'holiday':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300">
+          Holiday
         </span>
       )
     case 'expired':
@@ -73,9 +105,9 @@ export function EmailAttendanceConfirmClient() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<TokenInspection | null>(null)
-  const [selectedStatus, setSelectedStatus] = useState<'present' | 'absent'>('present')
+  const [selectedStatus, setSelectedStatus] = useState<AttendanceStatusValue>('present')
   const [submitting, setSubmitting] = useState(false)
-  const [confirmedStatus, setConfirmedStatus] = useState<'present' | 'absent' | null>(null)
+  const [confirmedStatus, setConfirmedStatus] = useState<AttendanceStatusValue | null>(null)
   const [submittedAt, setSubmittedAt] = useState<string | null>(null)
   const [correctionMode, setCorrectionMode] = useState(false)
 
@@ -235,7 +267,7 @@ export function EmailAttendanceConfirmClient() {
             </h2>
             <p className="text-sm text-slate-700 dark:text-slate-200">
               Subject: <strong>{info.subjectCode}</strong> · Status:{' '}
-              <strong>{effectiveStatus === 'present' ? 'Present ✓' : 'Absent ✕'}</strong>
+              <strong>{formatStatusLabel(effectiveStatus as AttendanceStatusValue)}</strong>
             </p>
             {submittedAt && (
               <p className="text-xs text-slate-500">
@@ -249,7 +281,9 @@ export function EmailAttendanceConfirmClient() {
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedStatus(effectiveStatus === 'present' ? 'absent' : 'present')
+                  setSelectedStatus(
+                    (effectiveStatus as AttendanceStatusValue) || 'present',
+                  )
                   setCorrectionMode(true)
                 }}
                 className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-black/[0.04]"
@@ -266,31 +300,21 @@ export function EmailAttendanceConfirmClient() {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={!correctionMode && info.permittedAction === 'absent'}
-                onClick={() => setSelectedStatus('present')}
-                className={`rounded-xl border px-4 py-3.5 text-sm font-bold transition ${
-                  selectedStatus === 'present'
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-70'
-                }`}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                Attendance Status
+              </label>
+              <select
+                value={selectedStatus}
+                onChange={(e) => setSelectedStatus(e.target.value as AttendanceStatusValue)}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white outline-none focus:border-indigo-500"
               >
-                ✓ Present
-              </button>
-              <button
-                type="button"
-                disabled={!correctionMode && info.permittedAction === 'present'}
-                onClick={() => setSelectedStatus('absent')}
-                className={`rounded-xl border px-4 py-3.5 text-sm font-bold transition ${
-                  selectedStatus === 'absent'
-                    ? 'border-red-600 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-70'
-                }`}
-              >
-                ✕ Absent
-              </button>
+                {STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
@@ -304,8 +328,8 @@ export function EmailAttendanceConfirmClient() {
               {submitting
                 ? 'Saving...'
                 : correctionMode
-                  ? `Update to ${selectedStatus === 'present' ? 'Present ✓' : 'Absent ✕'}`
-                  : `Confirm ${selectedStatus === 'present' ? 'Present ✓' : 'Absent ✕'}`}
+                  ? `Update to ${formatStatusLabel(selectedStatus)}`
+                  : `Confirm ${formatStatusLabel(selectedStatus)}`}
             </button>
 
             <p className="text-[11px] text-center text-slate-500">

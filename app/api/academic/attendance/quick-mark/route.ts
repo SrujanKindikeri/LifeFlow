@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic'
 const quickMarkSchema = z.object({
   timetableEntryId: z.string().min(1, 'timetableEntryId is required'),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)').optional(),
-  status: z.enum(['present', 'absent', 'excused', 'cancelled']).optional().default('present'),
+  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday']).optional().default('present'),
   note: z.string().max(300).optional(),
   allowUpdate: z.boolean().optional().default(false),
 })

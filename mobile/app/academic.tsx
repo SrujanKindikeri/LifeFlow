@@ -189,7 +189,7 @@ export default function AcademicScreen() {
 
   const handleAttendancePromptAction = async (
     promptId: string,
-    action: 'present' | 'absent' | 'duty_leave' | 'remind_later',
+    action: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave' | 'remind_later',
   ) => {
     setBusyActionId(promptId)
     try {
@@ -607,10 +607,12 @@ export default function AcademicScreen() {
                     <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
                       {String(p.date)} · {String(p.startTime)}–{String(p.endTime)} · Room {String(p.roomNumber ?? 'TBD')}
                     </Text>
-                    <View style={styles.actionRow}>
+                    <View style={[styles.actionRow, { flexWrap: 'wrap', gap: 6 }]}>
                       <Button title="Present" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'present')} />
                       <Button title="Absent" variant="danger" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'absent')} />
-                      <Button title="Duty Leave" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'duty_leave')} />
+                      <Button title="Excused" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'excused')} />
+                      <Button title="Cancelled" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'cancelled')} />
+                      <Button title="Holiday" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'holiday')} />
                       <Button title="Later" variant="ghost" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'remind_later')} />
                     </View>
                   </GlassCard>

@@ -12,6 +12,28 @@ import AttendanceEmailToken, { type EmailAttendanceAction } from '@/models/Atten
 import User from '@/models/User'
 import { localDateTimeToUtc, formatYmdInTimezone, isValidIanaTimezone } from '@/lib/calendar/engine'
 
+export type AttendanceConfirmationStatus =
+  | 'present'
+  | 'absent'
+  | 'excused'
+  | 'cancelled'
+  | 'holiday'
+
+function normalizeAttendanceStatus(
+  raw: string | null | undefined,
+): AttendanceConfirmationStatus | null {
+  if (
+    raw === 'present' ||
+    raw === 'absent' ||
+    raw === 'excused' ||
+    raw === 'cancelled' ||
+    raw === 'holiday'
+  ) {
+    return raw
+  }
+  return null
+}
+
 export interface AttendanceDeadlineConfig {
   hour: number
   minute: number
@@ -179,8 +201,9 @@ export async function inspectAttendanceEmailToken(
     })
     .map((c) => {
       const rec = sessionByEntryId.get(c._id.toString())
-      const status: 'present' | 'absent' | 'not_marked' | 'expired' = rec
-        ? (rec.status === 'absent' ? 'absent' : 'present')
+      const normalized = normalizeAttendanceStatus(rec?.status)
+      const status: AttendanceConfirmationStatus | 'not_marked' | 'expired' = normalized
+        ? normalized
         : expired
           ? 'expired'
           : 'not_marked'
@@ -220,7 +243,7 @@ export async function inspectAttendanceEmailToken(
 
 export async function confirmAttendanceEmailToken(params: {
   rawToken: string
-  chosenStatus: 'present' | 'absent'
+  chosenStatus: AttendanceConfirmationStatus
   allowCorrection?: boolean
   ip?: string
   userAgent?: string
@@ -565,12 +588,8 @@ export async function inspectDailyTimetableAccess(params: {
         (s.sessionLabel === label &&
           (!e.subjectId || String(s.subjectId) === String(e.subjectId))),
     )
-    const status: 'present' | 'absent' | 'pending' =
-      matched?.status === 'present'
-        ? 'present'
-        : matched?.status === 'absent'
-          ? 'absent'
-          : 'pending'
+    const status: AttendanceConfirmationStatus | 'pending' =
+      normalizeAttendanceStatus(matched?.status) ?? 'pending'
     return {
       entryId: String(e._id),
       subjectCode: e.subjectCode,
@@ -589,7 +608,7 @@ export async function inspectDailyTimetableAccess(params: {
     }
   })
 
-  const confirmedCount = classes.filter((c) => c.status === 'present' || c.status === 'absent').length
+  const confirmedCount = classes.filter((c) => c.status !== 'pending').length
   const allConfirmed = classes.length > 0 && confirmedCount === classes.length
 
   return {
@@ -615,7 +634,7 @@ export async function markDailyTimetableAttendance(params: {
   rawToken?: string | null
   cookieValue?: string | null
   timetableEntryId: string
-  chosenStatus: 'present' | 'absent'
+  chosenStatus: AttendanceConfirmationStatus
   ip?: string
   userAgent?: string
   now?: Date

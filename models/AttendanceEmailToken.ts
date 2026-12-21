@@ -20,7 +20,7 @@ export interface IAttendanceEmailToken extends Document {
   emailNotificationId?: string | null
   expiresAt: Date
   usedAt?: Date | null
-  usedStatus?: 'present' | 'absent' | null
+  usedStatus?: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | null
   usedIp?: string
   usedUserAgent?: string
   createdAt: Date
@@ -54,7 +54,11 @@ const AttendanceEmailTokenSchema = new Schema<IAttendanceEmailToken>(
     emailNotificationId: { type: String, maxlength: 160, default: null },
     expiresAt: { type: Date, required: true, index: true },
     usedAt: { type: Date, default: null },
-    usedStatus: { type: String, enum: ['present', 'absent', null], default: null },
+    usedStatus: {
+      type: String,
+      enum: ['present', 'absent', 'excused', 'cancelled', 'holiday', null],
+      default: null,
+    },
     usedIp: { type: String, maxlength: 100 },
     usedUserAgent: { type: String, maxlength: 300 },
   },

@@ -1327,7 +1327,10 @@ export const academicApi = {
       todaysClasses: Array<Record<string, unknown>>
     }>('/api/academic/attendance/prompts', { method: 'GET' })
   },
-  respondAttendancePrompt(promptId: string, action: 'present' | 'absent' | 'duty_leave' | 'remind_later') {
+  respondAttendancePrompt(
+    promptId: string,
+    action: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave' | 'remind_later',
+  ) {
     return apiRequest<Record<string, unknown>>('/api/academic/attendance/prompts', {
       method: 'POST',
       body: { promptId, action },

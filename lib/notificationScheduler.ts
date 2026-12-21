@@ -2938,11 +2938,18 @@ export async function processExamPreReminders(
 
 // ─── 5e. 60-Minute Pre-Class Timetable Reminders & Gmail Attendance Actions ───
 
+const CLASS_REMINDER_TIERS = [
+  { id: 'day_before', offsetMinutes: 24 * 60, tagPrefix: 'CLASS_DAY' },
+  { id: '1h', offsetMinutes: 60, tagPrefix: 'CLASS_60M' },
+  { id: '20m', offsetMinutes: 20, tagPrefix: 'CLASS_20M' },
+  { id: '5m', offsetMinutes: 5, tagPrefix: 'CLASS_5M' },
+] as const
+
 export async function processUpcomingClassReminders(
   user: UserRecord,
   now: Date,
   appUrl: string,
-  _graceSeconds = 300,
+  graceSeconds = 90,
 ): Promise<{ sent: number }> {
   const prefs = user.notificationPreferences
   if (!prefs.taskReminders) return { sent: 0 }
@@ -2951,44 +2958,45 @@ export async function processUpcomingClassReminders(
   const tz = user.timezone || 'Asia/Kolkata'
   if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
-  const reminderMinutes =
-    typeof prefs.academicClassReminderMinutes === 'number' &&
-    Number.isFinite(prefs.academicClassReminderMinutes) &&
-    prefs.academicClassReminderMinutes >= 5 &&
-    prefs.academicClassReminderMinutes <= 180
-      ? Math.round(prefs.academicClassReminderMinutes)
-      : 60
-
   const [
     { default: AcademicTimetableEntry },
+    { default: AttendanceSession },
     { timeToMinutes },
     { getLocalYmdAndWeekday },
     { createDailyTimetableAccessToken, getAttendanceDeadlineConfig },
     { buildOneHourTimetableReminderEmail },
   ] = await Promise.all([
     import('@/models/AcademicTimetableEntry'),
+    import('@/models/AttendanceSession'),
     import('@/lib/academic/timetable'),
     import('@/lib/academic/attendance-scheduler'),
     import('@/lib/academic/email-attendance'),
     import('@/lib/academic/morning-email'),
   ])
 
-  const { ymd, dayOfWeek } = getLocalYmdAndWeekday(now, tz)
-  const localTimeStr = now.toLocaleTimeString('en-GB', {
-    timeZone: tz,
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-  const [hh, mm] = localTimeStr.split(':').map(Number)
-  const nowMinutes = (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0)
+  const { ymd: todayYmd, dayOfWeek: todayDow } = getLocalYmdAndWeekday(now, tz)
+  const tomorrowYmd = addDaysYmd(todayYmd, 1)
+  const tomorrowDow = (todayDow + 1) % 7
 
-  const entries = await AcademicTimetableEntry.find({
-    userId: user._id,
-    dayOfWeek,
-  }).lean()
+  const [entries, holidayOrCancelledSessions] = await Promise.all([
+    AcademicTimetableEntry.find({
+      userId: user._id,
+      dayOfWeek: { $in: [todayDow, tomorrowDow] },
+    }).lean(),
+    AttendanceSession.find({
+      userId: user._id,
+      date: { $in: [todayYmd, tomorrowYmd] },
+      status: { $in: ['cancelled', 'holiday'] },
+    })
+      .select('date timetableEntryId sessionLabel status')
+      .lean(),
+  ])
 
   if (entries.length === 0) return { sent: 0 }
+
+  const holidayDates = new Set(
+    holidayOrCancelledSessions.filter((s) => s.status === 'holiday').map((s) => s.date),
+  )
 
   const deadlineConfig = await getAttendanceDeadlineConfig()
   let sent = 0
@@ -2996,107 +3004,165 @@ export async function processUpcomingClassReminders(
   const cleanAppUrl = appUrl.replace(/\/$/, '')
   const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
 
-  for (const entry of entries) {
-    if (entry.cancelledDates?.includes(ymd)) continue
-    if (entry.activeStartDate && ymd < entry.activeStartDate) continue
-    if (entry.activeEndDate && ymd > entry.activeEndDate) continue
+  const dateTargets: Array<{
+    classDateYmd: string
+    dow: number
+    tiers: ReadonlyArray<(typeof CLASS_REMINDER_TIERS)[number]>
+  }> = [
+    {
+      classDateYmd: todayYmd,
+      dow: todayDow,
+      tiers: CLASS_REMINDER_TIERS.filter((t) => t.id !== 'day_before'),
+    },
+    {
+      classDateYmd: tomorrowYmd,
+      dow: tomorrowDow,
+      tiers: CLASS_REMINDER_TIERS.filter((t) => t.id === 'day_before'),
+    },
+  ]
 
-    const startMin = timeToMinutes(entry.startTime)
-    const endMin = timeToMinutes(entry.endTime)
-    if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) continue
-    if (endMin <= nowMinutes) continue // Past/ended session
+  for (const target of dateTargets) {
+    const { classDateYmd, dow, tiers } = target
+    if (holidayDates.has(classDateYmd)) continue
 
-    const minsUntil = startMin - nowMinutes
-    if (minsUntil <= 0 || minsUntil > reminderMinutes) continue
+    const dayEntries = entries.filter((e) => e.dayOfWeek === dow)
+    for (const entry of dayEntries) {
+      if (entry.cancelledDates?.includes(classDateYmd)) continue
+      if (entry.activeStartDate && classDateYmd < entry.activeStartDate) continue
+      if (entry.activeEndDate && classDateYmd > entry.activeEndDate) continue
 
-    const entryId = entry._id.toString()
-    const subKey = `class_${reminderMinutes}_${entryId}_${entry.startTime}`
-    const already = await checkAndRecord(
-      user._id,
-      'ACADEMIC_REMINDER',
-      ymd,
-      subKey,
-      now,
-      `${entry.subjectCode} (${entry.startTime})`,
-    )
-    if (already) continue
+      const entryId = entry._id.toString()
+      const sessionLabel = `${entry.startTime}-${entry.endTime}`
+      const isCancelledSession = holidayOrCancelledSessions.some(
+        (s) =>
+          s.date === classDateYmd &&
+          s.status === 'cancelled' &&
+          ((s.timetableEntryId && String(s.timetableEntryId) === entryId) ||
+            s.sessionLabel === sessionLabel),
+      )
+      if (isCancelledSession) continue
 
-    const classLabel = entry.subjectName || entry.subjectCode
-    const details = [
-      entry.roomNumber ? `Room ${entry.roomNumber}` : null,
-      entry.startTime,
-      entry.facultyName ? entry.facultyName : null,
-    ]
-      .filter(Boolean)
-      .join(' · ')
+      const startMin = timeToMinutes(entry.startTime)
+      const endMin = timeToMinutes(entry.endTime)
+      if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) continue
 
-    const key = buildKey(user._id, 'ACADEMIC_REMINDER', ymd, subKey)
-    await NotificationLog.updateOne(
-      { key },
-      { $set: { status: 'processing', lastAttemptAt: new Date() } },
-    ).catch(() => undefined)
+      const classStartUtc = localTimeToUtc(classDateYmd, entry.startTime, tz)
+      if (!classStartUtc || now.getTime() >= classStartUtc.getTime()) continue // Already started — never send
 
-    const dailyAccess = await createDailyTimetableAccessToken({
-      userId: uidStr,
-      lifeFlowId: user.publicId,
-      entry: {
-        _id: entry._id,
-        startTime: entry.startTime,
-        endTime: entry.endTime,
-        subjectCode: entry.subjectCode,
-        subjectName: entry.subjectName,
-        facultyName: entry.facultyName,
-        roomNumber: entry.roomNumber,
-      },
-      dateYmd: ymd,
-      timezone: tz,
-      emailNotificationId: key,
-      deadlineConfig,
-    })
+      for (const tier of tiers) {
+        const triggerUtc = new Date(classStartUtc.getTime() - tier.offsetMinutes * 60_000)
+        // Skip if not yet due OR if missed beyond grace window while offline
+        if (!isWithinGraceWindow(now, triggerUtc, graceSeconds)) continue
 
-    const timetableUrl = `${cleanAppUrl}/academic/attendance/today?token=${encodeURIComponent(dailyAccess.token)}`
+        const subKey = `class_${tier.id}_${entryId}_${entry.startTime}`
+        const already = await checkAndRecord(
+          user._id,
+          'ACADEMIC_REMINDER',
+          classDateYmd,
+          subKey,
+          now,
+          `${entry.subjectCode} (${entry.startTime})`,
+        )
+        if (already) continue
 
-    await deliver({
-      userId: user._id,
-      lifeFlowId: user.publicId,
-      prefs,
-      prefKey: 'taskReminders',
-      emailPrefs: user.emailNotifications,
-      emailPrefKey: 'taskReminders',
-      userEmail: user.email,
-      emailVerified: user.emailVerified !== false,
-      unsubscribeUrl,
-      notifType: 'ACADEMIC_REMINDER',
-      forDate: ymd,
-      inApp: {
-        title: `Upcoming Class: ${classLabel}`,
-        message: `Your ${classLabel} class starts in ${minsUntil} minutes${details ? ` (${details})` : ''}.`,
-        type: 'reminder',
-      },
-      push: {
-        title: `Class in ${minsUntil}m: ${classLabel}`,
-        body: `Your ${classLabel} class starts in ${minsUntil} minutes${details ? ` (${details})` : ''}.`,
-        url: `/app/academic?module=manager&markEntry=${entryId}&date=${ymd}`,
-        tag: `CLASS60_${entryId}_${ymd}`,
-      },
-      email: buildOneHourTimetableReminderEmail({
-        studentName: user.name,
-        subjectCode: entry.subjectCode,
-        subjectName: entry.subjectName,
-        facultyName: entry.facultyName,
-        roomNumber: entry.roomNumber,
-        dateYmd: ymd,
-        startTime: entry.startTime,
-        endTime: entry.endTime,
-        minsUntil,
-        deadlineLabel: `${deadlineConfig.label} IST`,
-        timetableUrl,
-        appUrl: cleanAppUrl,
-        unsubscribeUrl,
-      }),
-    })
+        const classLabel = entry.subjectName || entry.subjectCode
+        const details = [
+          entry.facultyName ? entry.facultyName : null,
+          entry.roomNumber ? `Room ${entry.roomNumber}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
 
-    sent++
+        const key = buildKey(user._id, 'ACADEMIC_REMINDER', classDateYmd, subKey)
+        await NotificationLog.updateOne(
+          { key },
+          { $set: { status: 'processing', lastAttemptAt: new Date() } },
+        ).catch(() => undefined)
+
+        let title = `Upcoming Class: ${classLabel}`
+        let message = `${classLabel} (${entry.startTime}–${entry.endTime})${details ? ` · ${details}` : ''}.`
+
+        if (tier.id === 'day_before') {
+          title = `Tomorrow's Class: ${classLabel}`
+          message = `${classLabel} tomorrow at ${entry.startTime}–${entry.endTime}${details ? ` · ${details}` : ''}.`
+        } else if (tier.id === '1h') {
+          title = `Class in 1 Hour: ${classLabel}`
+          message = `${classLabel} starts in 1 hour (${entry.startTime}–${entry.endTime})${details ? ` · ${details}` : ''}.`
+        } else if (tier.id === '20m') {
+          title = `Class in 20 Min: ${classLabel}`
+          message = `${classLabel} starts in 20 minutes (${entry.startTime}–${entry.endTime})${details ? ` · ${details}` : ''}.`
+        } else if (tier.id === '5m') {
+          title = `Final Reminder: ${classLabel}`
+          message = `${classLabel} starts in 5 minutes (${entry.startTime}–${entry.endTime})${details ? ` · ${details}` : ''}.`
+        }
+
+        let emailPayload: ReturnType<typeof buildOneHourTimetableReminderEmail> | undefined
+        if (tier.id === '1h') {
+          const dailyAccess = await createDailyTimetableAccessToken({
+            userId: uidStr,
+            lifeFlowId: user.publicId,
+            entry: {
+              _id: entry._id,
+              startTime: entry.startTime,
+              endTime: entry.endTime,
+              subjectCode: entry.subjectCode,
+              subjectName: entry.subjectName,
+              facultyName: entry.facultyName,
+              roomNumber: entry.roomNumber,
+            },
+            dateYmd: classDateYmd,
+            timezone: tz,
+            emailNotificationId: key,
+            deadlineConfig,
+          })
+          const timetableUrl = `${cleanAppUrl}/academic/attendance/today?token=${encodeURIComponent(dailyAccess.token)}`
+          emailPayload = buildOneHourTimetableReminderEmail({
+            studentName: user.name,
+            subjectCode: entry.subjectCode,
+            subjectName: entry.subjectName,
+            facultyName: entry.facultyName,
+            roomNumber: entry.roomNumber,
+            dateYmd: classDateYmd,
+            startTime: entry.startTime,
+            endTime: entry.endTime,
+            minsUntil: 60,
+            deadlineLabel: `${deadlineConfig.label} IST`,
+            timetableUrl,
+            appUrl: cleanAppUrl,
+            unsubscribeUrl,
+          })
+        }
+
+        await deliver({
+          userId: user._id,
+          lifeFlowId: user.publicId,
+          prefs,
+          prefKey: 'taskReminders',
+          emailPrefs: user.emailNotifications,
+          emailPrefKey: 'taskReminders',
+          userEmail: user.email,
+          emailVerified: user.emailVerified !== false,
+          unsubscribeUrl,
+          notifType: 'ACADEMIC_REMINDER',
+          forDate: classDateYmd,
+          extraDiscriminator: subKey,
+          inApp: {
+            title,
+            message,
+            type: 'reminder',
+          },
+          push: {
+            title,
+            body: message,
+            url: `/app/academic?module=manager&markEntry=${entryId}&date=${classDateYmd}`,
+            tag: `${tier.tagPrefix}_${entryId}_${classDateYmd}`,
+          },
+          ...(emailPayload ? { email: emailPayload } : {}),
+        })
+
+        sent++
+      }
+    }
   }
 
   return { sent }
