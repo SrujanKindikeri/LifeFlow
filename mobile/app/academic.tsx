@@ -102,7 +102,7 @@ export default function AcademicScreen() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [timetableEntries, setTimetableEntries] = useState<Array<Record<string, any>>>([])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [attendancePrompts, setAttendancePrompts] = useState<Array<Record<string, any>>>([])
+  const [todaysClasses, setTodaysClasses] = useState<Array<Record<string, any>>>([])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [placementOpportunities, setPlacementOpportunities] = useState<Array<Record<string, any>>>([])
   const [busyActionId, setBusyActionId] = useState<string | null>(null)
@@ -174,7 +174,7 @@ export default function AcademicScreen() {
       setCareerItems((car.items as Array<Record<string, unknown>>) ?? [])
       setDecks((fls.decks as Array<Record<string, unknown>>) ?? [])
       setTimetableEntries((tt.entries as Array<Record<string, unknown>>) ?? [])
-      setAttendancePrompts((promptsRes.pendingPrompts as Array<Record<string, unknown>>) ?? [])
+      setTodaysClasses((promptsRes.todaysClasses as Array<Record<string, unknown>>) ?? [])
       setPlacementOpportunities((placRes.opportunities as Array<Record<string, unknown>>) ?? [])
     } catch (err) {
       loadLocal()
@@ -187,20 +187,24 @@ export default function AcademicScreen() {
     }
   }, [db, userId, loadLocal, user?.name, overview])
 
-  const handleAttendancePromptAction = async (
-    promptId: string,
-    action: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave' | 'remind_later',
+  const handleMarkClassStatus = async (
+    cls: Record<string, unknown>,
+    status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday',
   ) => {
-    setBusyActionId(promptId)
+    const key = String(cls.timetableEntryId ?? cls._id ?? cls.subjectId ?? '')
+    setBusyActionId(key)
     try {
-      await academicApi.respondAttendancePrompt(promptId, action)
-      showToast(
-        action === 'remind_later' ? 'Reminder snoozed' : `Marked ${action.replace('_', ' ')}`,
-        'success',
-      )
+      const todayIso = new Date().toISOString().slice(0, 10)
+      await academicApi.recordAttendance({
+        subjectId: cls.subjectId,
+        date: todayIso,
+        status,
+        timetableEntryId: cls.timetableEntryId ?? cls._id,
+      })
+      showToast(`Marked ${status}`, 'success')
       await fetchAll()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update attendance', 'danger')
+      showToast(err instanceof Error ? err.message : 'Unable to mark attendance', 'danger')
     } finally {
       setBusyActionId(null)
     }
@@ -591,6 +595,61 @@ export default function AcademicScreen() {
 
       {tab === 'attendance' && (
         <>
+          {todaysClasses.length > 0 && (
+            <View style={{ marginBottom: 14 }}>
+              <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
+                Today&apos;s Classes ({todaysClasses.length})
+              </Text>
+              {todaysClasses.map((cls, idx) => {
+                const key = String(cls.timetableEntryId ?? cls._id ?? idx)
+                const currentStatus = String(cls.status ?? '').toLowerCase()
+                const busy = busyActionId === key
+                const statuses = [
+                  { id: 'present' as const, label: 'Present', color: '#16A34A' },
+                  { id: 'absent' as const, label: 'Absent', color: '#DC2626' },
+                  { id: 'excused' as const, label: 'Excused', color: '#D97706' },
+                  { id: 'cancelled' as const, label: 'Cancelled', color: '#64748B' },
+                  { id: 'holiday' as const, label: 'Holiday', color: '#2563EB' },
+                ]
+                return (
+                  <GlassCard key={key} style={{ marginBottom: 10 }}>
+                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                      {String(cls.subjectName ?? 'Class')}
+                    </Text>
+                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
+                      {String(cls.startTime ?? '')} - {String(cls.endTime ?? '')}
+                      {cls.room ? ` · Room ${String(cls.room)}` : ''}
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {statuses.map((st) => {
+                        const selected = currentStatus === st.id
+                        return (
+                          <TouchableOpacity
+                            key={st.id}
+                            disabled={busy}
+                            onPress={() => void handleMarkClassStatus(cls, st.id)}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 999,
+                              backgroundColor: selected ? st.color : palette.surface,
+                              borderWidth: 1,
+                              borderColor: selected ? st.color : palette.border,
+                              opacity: busy ? 0.6 : 1,
+                            }}
+                          >
+                            <Text style={{ fontSize: 11.5, fontWeight: '600', color: selected ? '#FFF' : palette.text }}>
+                              {st.label}
+                            </Text>
+                          </TouchableOpacity>
+                        )
+                      })}
+                    </View>
+                  </GlassCard>
+                )
+              })}
+            </View>
+          )}
           {attendanceSummaries.length === 0 ? (
             <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects to track attendance summaries." />
           ) : (

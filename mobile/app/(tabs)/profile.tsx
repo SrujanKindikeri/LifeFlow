@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Alert, Modal, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import { useAppRouter } from '../../src/navigation/navigationRef'
@@ -68,6 +68,12 @@ export default function ProfileScreen() {
   const [timezoneInput, setTimezoneInput] = useState(user?.timezone ?? 'Asia/Kolkata')
   const [upiInput, setUpiInput] = useState(user?.upiId ?? '')
   const [savingProfile, setSavingProfile] = useState(false)
+  const [regionalLoading, setRegionalLoading] = useState(false)
+  const [regionalError, setRegionalError] = useState<string | null>(null)
+  const [savingRegional, setSavingRegional] = useState(false)
+  const [paymentLoading, setPaymentLoading] = useState(false)
+  const [paymentError, setPaymentError] = useState<string | null>(null)
+  const [savingPayment, setSavingPayment] = useState(false)
 
   // Change Password modal
   const [pwModal, setPwModal] = useState(false)
@@ -183,6 +189,94 @@ export default function ProfileScreen() {
     setTimezoneInput(user?.timezone ?? 'Asia/Kolkata')
     setUpiInput(user?.upiId ?? '')
   }, [user])
+
+  const loadRegionalPreferences = useCallback(async () => {
+    setRegionalLoading(true)
+    setRegionalError(null)
+    try {
+      const res = await profileApi.getRegionalPreferences()
+      setCurrencyInput(res.currency || 'INR')
+      setTimezoneInput(res.timezone || 'Asia/Kolkata')
+      if (user) {
+        updateUserLocal({ ...user, currency: res.currency || 'INR', timezone: res.timezone || 'Asia/Kolkata' })
+      }
+    } catch (err) {
+      setRegionalError(err instanceof Error ? err.message : 'Unable to load regional preferences')
+    } finally {
+      setRegionalLoading(false)
+    }
+  }, [user, updateUserLocal])
+
+  const loadPaymentPreferences = useCallback(async () => {
+    setPaymentLoading(true)
+    setPaymentError(null)
+    try {
+      const res = await profileApi.getPaymentPreferences()
+      setUpiInput(res.upiId ?? '')
+      if (user) {
+        updateUserLocal({ ...user, upiId: res.upiId ?? null })
+      }
+    } catch (err) {
+      setPaymentError(err instanceof Error ? err.message : 'Unable to load payment preferences')
+    } finally {
+      setPaymentLoading(false)
+    }
+  }, [user, updateUserLocal])
+
+  useEffect(() => {
+    void loadRegionalPreferences()
+    void loadPaymentPreferences()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const handleSaveRegional = async () => {
+    setSavingRegional(true)
+    setRegionalError(null)
+    try {
+      const res = await profileApi.updateRegionalPreferences({
+        currency: currencyInput.trim().toUpperCase() || 'INR',
+        timezone: timezoneInput.trim() || 'Asia/Kolkata',
+      })
+      setCurrencyInput(res.currency)
+      setTimezoneInput(res.timezone)
+      if (user) {
+        updateUserLocal({ ...user, currency: res.currency, timezone: res.timezone })
+      }
+      showToast('Regional preferences saved', 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save regional preferences'
+      setRegionalError(msg)
+      showToast(msg, 'danger')
+    } finally {
+      setSavingRegional(false)
+    }
+  }
+
+  const handleSavePayment = async () => {
+    const trimmed = upiInput.trim().toLowerCase()
+    if (trimmed !== '' && !/^[a-zA-Z0-9._\-+]+@[a-zA-Z0-9]+$/.test(trimmed)) {
+      const msg = 'Invalid UPI ID format (e.g. name@upi)'
+      setPaymentError(msg)
+      showToast(msg, 'warning')
+      return
+    }
+    setSavingPayment(true)
+    setPaymentError(null)
+    try {
+      const res = await profileApi.updatePaymentPreferences({ upiId: trimmed || null })
+      setUpiInput(res.upiId ?? '')
+      if (user) {
+        updateUserLocal({ ...user, upiId: res.upiId ?? null })
+      }
+      showToast(res.upiId ? 'UPI ID saved' : 'UPI ID removed', 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save payment preferences'
+      setPaymentError(msg)
+      showToast(msg, 'danger')
+    } finally {
+      setSavingPayment(false)
+    }
+  }
 
   const handleSaveProfile = async () => {
     if (!nameInput.trim()) {
@@ -470,6 +564,60 @@ export default function ProfileScreen() {
                 />
               </View>
             ))}
+          </GlassCard>
+        </>
+      )}
+
+      {/* Independent Regional & Payment Preferences */}
+      {(activeTab === 'all' || activeTab === 'preferences') && (
+        <>
+          <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Regional Preferences</Text>
+          <GlassCard style={{ marginBottom: 14 }}>
+            {regionalError ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                <Text style={{ color: '#ef4444', fontSize: 12, flex: 1, marginRight: 8 }}>{regionalError}</Text>
+                <Button title="Retry" variant="secondary" onPress={() => void loadRegionalPreferences()} loading={regionalLoading} />
+              </View>
+            ) : null}
+            <InputField
+              label="Currency (e.g. INR, USD, EUR)"
+              value={currencyInput}
+              onChangeText={setCurrencyInput}
+              autoCapitalize="characters"
+            />
+            <InputField
+              label="Timezone"
+              value={timezoneInput}
+              onChangeText={setTimezoneInput}
+              autoCapitalize="none"
+            />
+            <Button
+              title="Save Regional Preferences"
+              onPress={() => void handleSaveRegional()}
+              loading={savingRegional}
+            />
+          </GlassCard>
+
+          <Text style={[styles.groupTitle, { color: palette.textSecondary }]}>Payment Preferences</Text>
+          <GlassCard style={{ marginBottom: 14 }}>
+            {paymentError ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                <Text style={{ color: '#ef4444', fontSize: 12, flex: 1, marginRight: 8 }}>{paymentError}</Text>
+                <Button title="Retry" variant="secondary" onPress={() => void loadPaymentPreferences()} loading={paymentLoading} />
+              </View>
+            ) : null}
+            <InputField
+              label="UPI ID (Optional)"
+              value={upiInput}
+              onChangeText={setUpiInput}
+              placeholder="e.g. name@upi"
+              autoCapitalize="none"
+            />
+            <Button
+              title="Save Payment Preferences"
+              onPress={() => void handleSavePayment()}
+              loading={savingPayment}
+            />
           </GlassCard>
         </>
       )}

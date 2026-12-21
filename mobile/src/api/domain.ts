@@ -487,6 +487,24 @@ export const profileApi = {
   updateProfile(input: { name: string; currency: string; timezone: string; upiId?: string | null }) {
     return apiRequest<{ user: MobileUser }>('/api/auth/me', { method: 'PATCH', body: input })
   },
+  getRegionalPreferences() {
+    return apiRequest<{ currency: string; timezone: string }>('/api/profile/regional-preferences', { method: 'GET' })
+  },
+  updateRegionalPreferences(input: { currency: string; timezone: string }) {
+    return apiRequest<{ currency: string; timezone: string }>('/api/profile/regional-preferences', {
+      method: 'PATCH',
+      body: input,
+    })
+  },
+  getPaymentPreferences() {
+    return apiRequest<{ upiId: string | null }>('/api/profile/payment-preferences', { method: 'GET' })
+  },
+  updatePaymentPreferences(input: { upiId: string | null }) {
+    return apiRequest<{ upiId: string | null }>('/api/profile/payment-preferences', {
+      method: 'PATCH',
+      body: input,
+    })
+  },
   updateNotifications(input: {
     notificationPreferences?: Partial<MobileUser['notificationPreferences']>
     emailNotifications?: Partial<MobileUser['emailNotifications']>

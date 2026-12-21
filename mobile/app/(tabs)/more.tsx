@@ -53,6 +53,7 @@ const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
       { label: 'Savings Goals', subtitle: 'Targets & contributions', icon: 'wallet-outline', route: '/app/savings', color: '#059669' },
       { label: 'Budgets', subtitle: 'Monthly category limits', icon: 'pie-chart-outline', route: '/app/budgets', color: '#2563EB' },
       { label: 'People & Lending', subtitle: 'Money records & group bills', icon: 'people-outline', route: '/app/people', featureKey: 'money_records', color: '#0284C7' },
+      { label: 'Work & Earnings', subtitle: 'Jobs, daily logs & payments', icon: 'cash-outline', route: '/app/work-earnings', color: '#16A34A' },
       { label: 'Financial Review', subtitle: 'Monthly spending breakdown', icon: 'trending-up-outline', route: '/app/financial-review', color: '#4F46E5' },
       { label: 'Analytics', subtitle: 'Trends & insights', icon: 'bar-chart-outline', route: '/app/analytics', featureKey: 'analytics', color: '#D97706' },
     ],

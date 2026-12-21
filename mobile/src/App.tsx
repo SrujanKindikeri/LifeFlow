@@ -95,6 +95,7 @@ const LINKING_CONFIG: LinkingOptions<NavRootParamList> = {
       Drafts: 'drafts',
       Planning: 'planning',
       FinanceHub: 'finance-hub',
+      WorkEarnings: 'work-earnings',
       Security: 'security',
       FloatingLauncher: 'floating-launcher',
       CommandCenter: 'command-center',
