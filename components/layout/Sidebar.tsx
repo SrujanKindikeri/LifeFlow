@@ -64,7 +64,6 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
 
   // ── User identity (avatar + name for the Profile nav item) ───────────────
   const [userAvatar,   setUserAvatar]   = useState<string | null>(null)
-  const [userName,     setUserName]     = useState<string>('LifeFlow User')
   const [userInitials, setUserInitials] = useState<string>('?')
   const [enabledFeatures, setEnabledFeatures] = useState<Set<string> | null>(null)
   const [desktopIntelligenceEnabled, setDesktopIntelligenceEnabled] = useState<boolean>(false)
@@ -75,7 +74,6 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
     void fetchAuthMeOnce().then(({ data: d }) => {
       if (!d?.user) return
       const name: string = d.user.name ?? ''
-      if (name.trim()) setUserName(name.trim())
       const initials = name.split(' ').slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || '?'
       setUserInitials(initials)
       setUserAvatar(d.user.avatar ?? null)
@@ -344,23 +342,6 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
 
         {/* ── Bottom items ── */}
         <div className="flex flex-col gap-0.5 flex-shrink-0">
-          {isDrawer && (
-            <Link
-              href="/app/profile"
-              onClick={() => onNavigate?.()}
-              className="flex items-center gap-2.5 px-3 py-2 mb-1 rounded-xl nav-hover transition-colors"
-            >
-              <SidebarAvatar avatar={userAvatar} initials={userInitials} isActive={pathname === '/app/profile'} />
-              <div className="min-w-0 flex-1">
-                <p className="text-[12.5px] font-semibold truncate leading-tight" style={{ color: 'var(--text-primary)' }}>
-                  {userName}
-                </p>
-                <p className="text-[10.5px] truncate leading-tight" style={{ color: 'var(--text-faint)' }}>
-                  Personal Account
-                </p>
-              </div>
-            </Link>
-          )}
           {BOTTOM_ITEMS.filter((it) => isHrefEnabled(it.href)).map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
             const isProfile = item.href === '/app/profile'
