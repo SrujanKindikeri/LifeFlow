@@ -22,7 +22,7 @@ export interface AttendanceRecordLike {
   date: string // YYYY-MM-DD
   sessionLabel?: string
   status: AttendanceStatus
-  source?: 'manual' | 'timetable_prompt' | 'official_import'
+  source?: 'manual' | 'timetable_prompt' | 'official_import' | 'email' | 'gmail_email_action'
   startTime?: string
   endTime?: string
   classType?: 'L' | 'P' | 'T'

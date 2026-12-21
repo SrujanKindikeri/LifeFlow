@@ -17,6 +17,7 @@ export interface IAttendanceEmailToken extends Document {
   roomNumber?: string
   permittedAction: EmailAttendanceAction
   timezone: string
+  emailNotificationId?: string | null
   expiresAt: Date
   usedAt?: Date | null
   usedStatus?: 'present' | 'absent' | null
@@ -49,6 +50,7 @@ const AttendanceEmailTokenSchema = new Schema<IAttendanceEmailToken>(
       default: 'choose',
     },
     timezone: { type: String, default: 'Asia/Kolkata', maxlength: 64 },
+    emailNotificationId: { type: String, maxlength: 160, default: null },
     expiresAt: { type: Date, required: true, index: true },
     usedAt: { type: Date, default: null },
     usedStatus: { type: String, enum: ['present', 'absent', null], default: null },

@@ -581,7 +581,7 @@ export function AttendanceModule({
   onRefresh,
 }: {
   subjects: AcademicSubjectItem[]
-  records: Array<AttendanceRecordLike & { _id: string; note?: string }>
+  records: Array<AttendanceRecordLike & { _id: string; note?: string; source?: string; confirmedAt?: string | null }>
   activeSemesterId: string
   targetPercent: number
   countExcusedAsPresent: boolean
@@ -787,12 +787,23 @@ export function AttendanceModule({
           <div className="max-h-56 overflow-y-auto flex flex-col gap-1.5">
             {records.slice(0, 30).map((r) => {
               const sub = subjects.find((s) => s._id === r.subjectId)
+              const sourceLabel =
+                r.source === 'gmail_email_action'
+                  ? 'Gmail Action'
+                  : r.source === 'email'
+                    ? 'Email'
+                    : r.source === 'timetable_prompt'
+                      ? 'Prompt'
+                      : 'Manual'
               return (
                 <div key={r._id} className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-black/[0.03] text-xs">
-                  <span>
+                  <span className="min-w-0 truncate">
                     <b>{sub?.code ?? 'SUB'}</b> · {r.date} ({r.sessionLabel || 'Session'})
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-black/[0.05] text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {sourceLabel}
+                    </span>
                     <span className="capitalize font-medium">{r.status}</span>
                     <button type="button" onClick={() => void deleteRecord(r._id)} className="text-red-500 hover:opacity-75">
                       <Trash2 size={12} />

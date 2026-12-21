@@ -179,7 +179,7 @@ describe('LifeFlow — Academic Timetable & Secure Email Attendance', () => {
 
     const sessions = await AttendanceSession.find({ userId }).lean()
     expect(sessions).toHaveLength(1)
-    expect(sessions[0].source).toBe('email')
+    expect(sessions[0].source).toBe('gmail_email_action')
     expect(sessions[0].status).toBe('present')
     expect(sessions[0].auditHistory).toHaveLength(1)
 

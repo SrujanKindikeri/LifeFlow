@@ -1,6 +1,11 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
-export type AttendanceRecordSource = 'manual' | 'timetable_prompt' | 'official_import' | 'email'
+export type AttendanceRecordSource =
+  | 'manual'
+  | 'timetable_prompt'
+  | 'official_import'
+  | 'email'
+  | 'gmail_email_action'
 
 export interface IAttendanceAuditEntry {
   previousStatus?: string
@@ -26,6 +31,8 @@ export interface IAttendanceSession extends Document {
   facultyName?: string
   source: AttendanceRecordSource
   status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+  confirmedAt?: Date | null
+  emailNotificationId?: string | null
   note?: string
   auditHistory: IAttendanceAuditEntry[]
   serverRevision: number
@@ -50,7 +57,7 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
     facultyName: { type: String, trim: true, maxlength: 120 },
     source: {
       type: String,
-      enum: ['manual', 'timetable_prompt', 'official_import', 'email'],
+      enum: ['manual', 'timetable_prompt', 'official_import', 'email', 'gmail_email_action'],
       default: 'manual',
     },
     status: {
@@ -58,6 +65,8 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
       enum: ['present', 'absent', 'excused', 'cancelled', 'holiday'],
       default: 'present',
     },
+    confirmedAt: { type: Date, default: null },
+    emailNotificationId: { type: String, trim: true, maxlength: 160, default: null },
     note: { type: String, trim: true, maxlength: 300 },
     auditHistory: {
       type: [

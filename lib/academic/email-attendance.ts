@@ -75,6 +75,7 @@ export async function createAttendanceEmailTokensForClass(params: {
   >
   dateYmd: string
   timezone: string
+  emailNotificationId?: string | null
   deadlineConfig?: AttendanceDeadlineConfig
 }): Promise<{ presentToken: string; absentToken: string; expiresAt: Date }> {
   const config = params.deadlineConfig ?? (await getAttendanceDeadlineConfig())
@@ -96,6 +97,7 @@ export async function createAttendanceEmailTokensForClass(params: {
     facultyName: params.entry.facultyName,
     roomNumber: params.entry.roomNumber,
     timezone: safeTz,
+    emailNotificationId: params.emailNotificationId ?? null,
     expiresAt,
   }
 
@@ -359,12 +361,14 @@ export async function confirmAttendanceEmailToken(params: {
     existingSession.auditHistory.push({
       previousStatus: prevStatus,
       newStatus: params.chosenStatus,
-      source: 'email',
-      note: 'Submitted via email attendance link',
+      source: 'gmail_email_action',
+      note: 'Confirmed via Gmail attendance action',
       changedAt: now,
     })
     existingSession.status = params.chosenStatus
-    existingSession.source = 'email'
+    existingSession.source = 'gmail_email_action'
+    existingSession.confirmedAt = now
+    existingSession.emailNotificationId = tokenDoc.emailNotificationId ?? existingSession.emailNotificationId ?? null
     existingSession.timetableEntryId = tokenDoc.timetableEntryId
     existingSession.serverRevision = (existingSession.serverRevision ?? 0) + 1
     await existingSession.save()
@@ -382,14 +386,16 @@ export async function confirmAttendanceEmailToken(params: {
       classType: entry?.classType ?? 'L',
       roomNumber: tokenDoc.roomNumber,
       facultyName: tokenDoc.facultyName,
-      source: 'email',
+      source: 'gmail_email_action',
       status: params.chosenStatus,
-      note: 'Submitted via email attendance link',
+      confirmedAt: now,
+      emailNotificationId: tokenDoc.emailNotificationId ?? null,
+      note: 'Confirmed via Gmail attendance action',
       auditHistory: [
         {
           newStatus: params.chosenStatus,
-          source: 'email',
-          note: 'Submitted via email attendance link',
+          source: 'gmail_email_action',
+          note: 'Confirmed via Gmail attendance action',
           changedAt: now,
         },
       ],

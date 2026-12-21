@@ -118,6 +118,7 @@ export function TimetableImageImport({
   // Notification preferences
   const [notifOpen, setNotifOpen] = useState(false)
   const [classReminders, setClassReminders] = useState(true)
+  const [reminderMinutes, setReminderMinutes] = useState('60')
   const [dailySummary, setDailySummary] = useState(true)
   const [changeAlerts, setChangeAlerts] = useState(true)
   const [savingNotif, setSavingNotif] = useState(false)
@@ -485,6 +486,7 @@ export function TimetableImageImport({
       const prefs = data?.user?.notificationPreferences
       if (prefs) {
         setClassReminders(prefs.academicClassReminders !== false)
+        setReminderMinutes(String(prefs.academicClassReminderMinutes ?? 60))
         setDailySummary(prefs.academicDailySummary !== false)
         setChangeAlerts(prefs.academicTimetableChanges !== false)
       }
@@ -508,6 +510,7 @@ export function TimetableImageImport({
           action: 'updateNotifications',
           notificationPreferences: {
             academicClassReminders: classReminders,
+            academicClassReminderMinutes: Number(reminderMinutes) || 60,
             academicDailySummary: dailySummary,
             academicTimetableChanges: changeAlerts,
           },
@@ -1147,9 +1150,24 @@ export function TimetableImageImport({
       <Modal isOpen={notifOpen} onClose={() => setNotifOpen(false)} title="Timetable Notification Settings" size="sm">
         <div className="flex flex-col gap-3 text-xs">
           <label className="flex items-center justify-between gap-2">
-            <span>Upcoming class reminders (15m before)</span>
+            <span>Upcoming class Gmail reminders</span>
             <input type="checkbox" checked={classReminders} onChange={(e) => setClassReminders(e.target.checked)} />
           </label>
+          {classReminders && (
+            <GlassSelect
+              label="Reminder timing"
+              value={reminderMinutes}
+              onChange={(v) => setReminderMinutes(v)}
+              options={[
+                { value: '15', label: '15 minutes before class' },
+                { value: '30', label: '30 minutes before class' },
+                { value: '45', label: '45 minutes before class' },
+                { value: '60', label: '60 minutes before class (Default)' },
+                { value: '90', label: '90 minutes before class' },
+                { value: '120', label: '120 minutes before class' },
+              ]}
+            />
+          )}
           <label className="flex items-center justify-between gap-2">
             <span>Daily timetable morning summary</span>
             <input type="checkbox" checked={dailySummary} onChange={(e) => setDailySummary(e.target.checked)} />

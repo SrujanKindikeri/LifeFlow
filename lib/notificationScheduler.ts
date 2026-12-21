@@ -815,6 +815,7 @@ export interface NotifPrefs {
   endOfDayTaskReminderTime?:    string
   academicAlerts?:              boolean
   academicClassReminders?:      boolean
+  academicClassReminderMinutes?: number
   academicDailySummary?:        boolean
   academicTimetableChanges?:    boolean
 }
@@ -2935,7 +2936,7 @@ export async function processExamPreReminders(
   return { sent }
 }
 
-// ─── 5e. 30-Minute Pre-Class Timetable Reminders ─────────────────────────────
+// ─── 5e. 60-Minute Pre-Class Timetable Reminders & Gmail Attendance Actions ───
 
 export async function processUpcomingClassReminders(
   user: UserRecord,
@@ -2950,10 +2951,26 @@ export async function processUpcomingClassReminders(
   const tz = user.timezone || 'Asia/Kolkata'
   if (isQuietForUser(now, tz, prefs)) return { sent: 0 }
 
-  const [{ default: AcademicTimetableEntry }, { timeToMinutes }, { getLocalYmdAndWeekday }] = await Promise.all([
+  const reminderMinutes =
+    typeof prefs.academicClassReminderMinutes === 'number' &&
+    Number.isFinite(prefs.academicClassReminderMinutes) &&
+    prefs.academicClassReminderMinutes >= 5 &&
+    prefs.academicClassReminderMinutes <= 180
+      ? Math.round(prefs.academicClassReminderMinutes)
+      : 60
+
+  const [
+    { default: AcademicTimetableEntry },
+    { timeToMinutes },
+    { getLocalYmdAndWeekday },
+    { createAttendanceEmailTokensForClass, getAttendanceDeadlineConfig },
+    { buildOneHourTimetableReminderEmail },
+  ] = await Promise.all([
     import('@/models/AcademicTimetableEntry'),
     import('@/lib/academic/timetable'),
     import('@/lib/academic/attendance-scheduler'),
+    import('@/lib/academic/email-attendance'),
+    import('@/lib/academic/morning-email'),
   ])
 
   const { ymd, dayOfWeek } = getLocalYmdAndWeekday(now, tz)
@@ -2971,8 +2988,12 @@ export async function processUpcomingClassReminders(
     dayOfWeek,
   }).lean()
 
+  if (entries.length === 0) return { sent: 0 }
+
+  const deadlineConfig = await getAttendanceDeadlineConfig()
   let sent = 0
   const uidStr = user._id.toString()
+  const cleanAppUrl = appUrl.replace(/\/$/, '')
   const unsubscribeUrl = buildUnsubscribeUrl(uidStr, 'taskReminders', appUrl)
 
   for (const entry of entries) {
@@ -2983,13 +3004,13 @@ export async function processUpcomingClassReminders(
     const startMin = timeToMinutes(entry.startTime)
     const endMin = timeToMinutes(entry.endTime)
     if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) continue
-    if (endMin <= nowMinutes) continue // Session already ended
+    if (endMin <= nowMinutes) continue // Past/ended session
 
     const minsUntil = startMin - nowMinutes
-    if (minsUntil <= 0 || minsUntil > 35) continue // 30-minute reminder window
+    if (minsUntil <= 0 || minsUntil > reminderMinutes) continue
 
     const entryId = entry._id.toString()
-    const subKey = `class30_${entryId}`
+    const subKey = `class_${reminderMinutes}_${entryId}_${entry.startTime}`
     const already = await checkAndRecord(
       user._id,
       'ACADEMIC_REMINDER',
@@ -3015,6 +3036,27 @@ export async function processUpcomingClassReminders(
       { $set: { status: 'processing', lastAttemptAt: new Date() } },
     ).catch(() => undefined)
 
+    const { presentToken, absentToken } = await createAttendanceEmailTokensForClass({
+      userId: uidStr,
+      lifeFlowId: user.publicId,
+      entry: {
+        _id: entry._id,
+        startTime: entry.startTime,
+        endTime: entry.endTime,
+        subjectCode: entry.subjectCode,
+        subjectName: entry.subjectName,
+        facultyName: entry.facultyName,
+        roomNumber: entry.roomNumber,
+      },
+      dateYmd: ymd,
+      timezone: tz,
+      emailNotificationId: key,
+      deadlineConfig,
+    })
+
+    const presentUrl = `${cleanAppUrl}/academic/attendance/confirm?token=${encodeURIComponent(presentToken)}`
+    const absentUrl = `${cleanAppUrl}/academic/attendance/confirm?token=${encodeURIComponent(absentToken)}`
+
     await deliver({
       userId: user._id,
       lifeFlowId: user.publicId,
@@ -3036,20 +3078,22 @@ export async function processUpcomingClassReminders(
         title: `Class in ${minsUntil}m: ${classLabel}`,
         body: `Your ${classLabel} class starts in ${minsUntil} minutes${details ? ` (${details})` : ''}.`,
         url: `/app/academic?module=manager&markEntry=${entryId}&date=${ymd}`,
-        tag: `CLASS30_${entryId}_${ymd}`,
+        tag: `CLASS60_${entryId}_${ymd}`,
       },
-      email: buildClassReminderEmail({
+      email: buildOneHourTimetableReminderEmail({
         studentName: user.name,
         subjectCode: entry.subjectCode,
         subjectName: entry.subjectName,
-        date: ymd,
+        facultyName: entry.facultyName,
+        roomNumber: entry.roomNumber,
+        dateYmd: ymd,
         startTime: entry.startTime,
         endTime: entry.endTime,
-        roomNumber: entry.roomNumber,
-        facultyName: entry.facultyName,
-        timezone: tz,
         minsUntil,
-        appUrl,
+        deadlineLabel: deadlineConfig.label,
+        presentUrl,
+        absentUrl,
+        appUrl: cleanAppUrl,
         unsubscribeUrl,
       }),
     })
