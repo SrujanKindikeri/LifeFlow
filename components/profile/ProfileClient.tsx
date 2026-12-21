@@ -29,6 +29,7 @@ import { useSync } from '@/hooks/useSync'
 import { prewarmAudio } from '@/lib/tonePlayer'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
+import { isElectronRenderer } from '@/lib/desktop/clientBridge'
 import type { SyncPhase } from '@/types/sync'
 
 const CURRENCIES = [
@@ -93,13 +94,14 @@ export interface InitialUser {
 // ─── Main component ───────────────────────────────────────────────────────────
 
 const PROFILE_TABS = [
-  { id: 'personal',        label: 'Personal',             icon: User },
-  { id: 'preferences',     label: 'Preferences',          icon: SlidersHorizontal },
-  { id: 'features',        label: 'My Features',          icon: Palette },
-  { id: 'ai-permissions',  label: 'AI Permissions',       icon: Sparkles },
-  { id: 'notifications',   label: 'Notifications',        icon: Bell },
-  { id: 'security',        label: 'Security',             icon: Shield },
-  { id: 'support-desktop', label: 'Support & Desktop App',icon: Monitor },
+  { id: 'personal',        label: 'Personal',       icon: User },
+  { id: 'preferences',     label: 'Preferences',    icon: SlidersHorizontal },
+  { id: 'features',        label: 'My Features',    icon: Palette },
+  { id: 'ai-permissions',  label: 'AI Permissions', icon: Sparkles },
+  { id: 'notifications',   label: 'Notifications',  icon: Bell },
+  { id: 'security',        label: 'Security',       icon: Shield },
+  { id: 'updates',         label: 'Updates',        icon: RefreshCw },
+  { id: 'support-desktop', label: 'Support',        icon: Monitor },
 ] as const
 
 type ProfileTabKey = (typeof PROFILE_TABS)[number]['id']
@@ -170,9 +172,11 @@ export function ProfileClient({
 
   useEffect(() => {
     setHydrated(true)
-    setIsDesktopClient(navigator.userAgent.includes('LifeFlowDesktop'))
+    const desktopRuntime = isElectronRenderer()
+    setIsDesktopClient(desktopRuntime)
     const urlTab = resolveTabFromUrl()
-    setActiveTab((prev) => (prev === urlTab ? prev : urlTab))
+    const safeTab = !desktopRuntime && urlTab === 'updates' ? 'personal' : urlTab
+    setActiveTab((prev) => (prev === safeTab ? prev : safeTab))
     try {
       const storedNotif = window.localStorage.getItem('lf_notif_section_open')
       if (storedNotif !== null) setNotifOpen(storedNotif !== 'false')
@@ -1209,9 +1213,10 @@ export function ProfileClient({
           role="tablist"
           className="flex items-center gap-1 overflow-x-auto lg:overflow-visible lg:flex-wrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
         >
-          {PROFILE_TABS.map((tab) => {
+          {PROFILE_TABS.filter((tab) => (tab.id === 'updates' ? isDesktopClient : true)).map((tab) => {
             const Icon = tab.icon
             const active = activeTab === tab.id
+            const tabLabel = tab.id === 'support-desktop' && isDesktopClient ? 'Support & Desktop App' : tab.label
             return (
               <button
                 key={tab.id}
@@ -1235,7 +1240,7 @@ export function ProfileClient({
                   />
                 )}
                 <Icon size={13} className="relative z-10 shrink-0" />
-                <span className="relative z-10">{tab.label}</span>
+                <span className="relative z-10">{tabLabel}</span>
               </button>
             )
           })}
@@ -1487,8 +1492,7 @@ export function ProfileClient({
                   timezone={user.timezone ?? 'Asia/Kolkata'}
                 />
               )}
-              {typeof navigator !== 'undefined' &&
-                (navigator.userAgent.includes('Electron') || navigator.userAgent.includes('LifeFlowDesktop')) && (
+              {isDesktopClient && (
                   <ProfileSection title="Desktop App & Updates" icon={<RefreshCw size={14} />}>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -2239,6 +2243,22 @@ export function ProfileClient({
 
                 <div className="flex items-center justify-between gap-4 py-1">
                   <div>
+                    <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Active Sessions &amp; Devices</p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Review signed-in devices and revoke active sessions</p>
+                  </div>
+                  <Link
+                    href="/app/settings/security"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium glass-subtle hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                    style={{ color: 'var(--accent-text)', border: '1px solid var(--border)' }}
+                  >
+                    <Shield size={12} /> Manage
+                  </Link>
+                </div>
+
+                <div className="h-px" style={{ background: 'var(--border-subtle)' }} />
+
+                <div className="flex items-center justify-between gap-4 py-1">
+                  <div>
                     <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>Sign out</p>
                     <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>End your current session</p>
                   </div>
@@ -2270,6 +2290,45 @@ export function ProfileClient({
           </motion.div>
         )}
 
+        {isDesktopClient && activeTab === 'updates' && (
+          <motion.div
+            key="tab-updates"
+            role="tabpanel"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+          >
+            <div className="lg:col-span-6">
+              <ProfileSection title="Desktop App & Updates" icon={<RefreshCw size={14} />}>
+                <div className="flex flex-col gap-3">
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Check for new LifeFlow Windows Desktop releases, download updates, and install via Electron auto-updater.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GlassButton
+                      variant="primary"
+                      onClick={() => window.dispatchEvent(new CustomEvent('lifeflow:check-app-updates'))}
+                    >
+                      <RefreshCw size={13} /> Check for Updates
+                    </GlassButton>
+                    <Link
+                      href="/app/updates"
+                      className="text-xs font-semibold text-[#007AFF] hover:underline px-2 py-1"
+                    >
+                      Open Update Center →
+                    </Link>
+                  </div>
+                </div>
+              </ProfileSection>
+            </div>
+            <div className="lg:col-span-6">
+              <WindowsDownloadSection variant="embedded" />
+            </div>
+          </motion.div>
+        )}
+
         {activeTab === 'support-desktop' && (
           <motion.div
             key="tab-support-desktop"
@@ -2280,12 +2339,14 @@ export function ProfileClient({
             transition={{ duration: 0.16 }}
             className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
           >
-            <div className="lg:col-span-6">
+            <div className={isDesktopClient ? 'lg:col-span-6' : 'lg:col-span-12'}>
               <SupportCenterSection />
             </div>
-            <div className="lg:col-span-6">
-              <WindowsDownloadSection variant="embedded" />
-            </div>
+            {isDesktopClient && (
+              <div className="lg:col-span-6">
+                <WindowsDownloadSection variant="embedded" />
+              </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

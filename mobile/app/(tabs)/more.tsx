@@ -28,8 +28,6 @@ const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
     items: [
       { label: 'Document Vault', subtitle: 'PIN-locked encrypted files', icon: 'shield-checkmark-outline', route: '/vault', featureKey: 'vault', color: '#2563EB' },
       { label: 'LifeFlow AI', subtitle: 'Assistant & 10 learning modes', icon: 'sparkles-outline', route: '/assistant', featureKey: 'ai', color: '#4F46E5' },
-      { label: 'Daily Intelligence', subtitle: 'Morning & evening briefings', icon: 'sunny-outline', route: '/app/daily-intelligence', color: '#D97706' },
-      { label: 'Notifications', subtitle: 'Alerts & delivery history', icon: 'notifications-outline', route: '/notifications', color: '#2563EB' },
       { label: 'Floating Quick Launcher', subtitle: 'Bubble over apps for quick capture', icon: 'apps-outline', route: '/floating-launcher', color: '#0EA5E9' },
     ],
   },
@@ -42,7 +40,6 @@ const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
       { label: 'Drafts', subtitle: 'Saved & pending drafts', icon: 'document-outline', route: '/app/drafts', color: '#64748B' },
       { label: 'Calendar', subtitle: 'Unified schedule & deadlines', icon: 'calendar-outline', route: '/calendar', featureKey: 'calendar', color: '#059669' },
       { label: 'Weekly Planning', subtitle: 'Weekly goals & day plans', icon: 'today-outline', route: '/app/weekly-planning', color: '#2563EB' },
-      { label: 'Goals', subtitle: 'Long-term milestones', icon: 'flag-outline', route: '/app/goals', color: '#16A34A' },
       { label: 'Activity', subtitle: 'Timeline & check-ins', icon: 'pulse-outline', route: '/activity', featureKey: 'activity', color: '#0D9488' },
     ],
   },
@@ -62,16 +59,12 @@ const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
     title: 'Academic Hub',
     items: [
       { label: 'Academic Overview', subtitle: 'Profile, manager, attendance, GPA', icon: 'school-outline', route: '/academic', featureKey: 'academic', color: '#2563EB' },
-      { label: 'Academic Verification', subtitle: 'Submit & track documents', icon: 'ribbon-outline', route: '/app/academic/verification', featureKey: 'academic', color: '#059669' },
-      { label: 'Campus Jobs', subtitle: 'Placements & internships', icon: 'briefcase-outline', route: '/app/academic/jobs', featureKey: 'academic', color: '#4F46E5' },
-      { label: 'Drive Tracking', subtitle: 'Application progress tracker', icon: 'compass-outline', route: '/app/academic/drive-tracking', featureKey: 'academic', color: '#0284C7' },
     ],
   },
   {
-    title: 'Account & Security',
+    title: 'Account & Profile',
     items: [
-      { label: 'Profile & Preferences', subtitle: 'Account, theme & notifications', icon: 'person-circle-outline', route: '/profile', color: '#2563EB' },
-      { label: 'Security & Sessions', subtitle: '2FA, active devices & sign out all', icon: 'lock-closed-outline', route: '/app/settings/security', color: '#DC2626' },
+      { label: 'Profile & Preferences', subtitle: 'Account, theme, security & updates', icon: 'person-circle-outline', route: '/profile', color: '#2563EB' },
       { label: 'Legal & Privacy', subtitle: 'Terms, privacy & data policy', icon: 'document-text-outline', route: '/legal', color: '#64748B' },
     ],
   },

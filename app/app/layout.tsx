@@ -92,7 +92,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           {/*
             Page content scroll container.
           */}
-          <main className="flex-1 flex flex-col min-h-0 w-full pb-mobile-nav lg:pb-2">
+          <main className="flex-1 flex flex-col min-h-0 w-full pb-mobile-nav md:pb-2">
             <div className="flex-1 w-full min-h-0">
               {children}
             </div>

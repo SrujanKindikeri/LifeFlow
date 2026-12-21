@@ -66,7 +66,7 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
         initial={{ opacity: 0, y: -8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
-        className="glass-panel lg:hidden sticky top-0 z-20 w-full"
+        className="glass-panel md:hidden sticky top-0 z-20 w-full"
         style={{
           paddingTop: 'env(safe-area-inset-top, 0px)',
           borderBottom: '1px solid var(--glass-panel-border)',
