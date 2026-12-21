@@ -9,25 +9,42 @@ import WorkJobProfile from '@/models/WorkJobProfile'
 export const dynamic = 'force-dynamic'
 
 const jobSchema = z.object({
-  companyName: z.string().trim().min(1, 'Company name is required').max(140),
-  jobTitle: z.string().trim().min(1, 'Job title is required').max(140),
-  paymentType: z.enum(['hourly', 'daily', 'weekly', 'monthly']).default('hourly'),
-  baseHourlyRate: z.number().min(0).max(1_000_000).default(0),
-  baseDailyRate: z.number().min(0).max(10_000_000).default(0),
-  baseWeeklyRate: z.number().min(0).max(50_000_000).default(0),
-  baseMonthlyRate: z.number().min(0).max(100_000_000).default(0),
-  weeklyWorkingDays: z.number().int().min(1).max(7).default(5),
-  standardWorkingHours: z.number().min(0.5).max(24).default(8),
-  defaultBreakMinutes: z.number().int().min(0).max(480).default(30),
+  jobTitle: z.string().trim().min(1, 'Job name is required').max(140),
+  companyName: z.string().trim().min(1, 'Workplace is required').max(140),
+  paymentType: z.enum(['hourly', 'daily']).default('hourly'),
+  rate: z.number().positive('Payment amount must be greater than 0').max(10_000_000),
   currency: z.string().trim().min(3).max(6).default('INR'),
-  regularPaymentDay: z.number().int().min(1).max(31).default(1),
-  saturdayMultiplier: z.number().min(0).max(10).default(1),
-  sundayMultiplier: z.number().min(0).max(10).default(1),
-  overtimeMultiplier: z.number().min(0).max(10).default(1),
-  holidayMultiplier: z.number().min(0).max(10).default(1),
-  customHolidayRate: z.number().min(0).max(10_000_000).nullable().optional(),
-  color: z.string().trim().max(20).default('#2563eb'),
 })
+
+const jobPatchSchema = z.object({
+  id: z.string().min(12).max(64),
+  jobTitle: z.string().trim().min(1).max(140).optional(),
+  companyName: z.string().trim().min(1).max(140).optional(),
+  paymentType: z.enum(['hourly', 'daily']).optional(),
+  rate: z.number().positive().max(10_000_000).optional(),
+  isActive: z.boolean().optional(),
+})
+
+function serializeJob(j: {
+  _id: unknown
+  userId: unknown
+  companyName: string
+  jobTitle: string
+  paymentType: 'hourly' | 'daily'
+  baseHourlyRateMinor: number
+  baseDailyRateMinor: number
+  currency: string
+  isActive: boolean
+}) {
+  const rateMinor = j.paymentType === 'daily' ? j.baseDailyRateMinor : j.baseHourlyRateMinor
+  return {
+    ...j,
+    _id: String(j._id),
+    userId: String(j.userId),
+    rateMinor,
+    rate: Math.round((rateMinor / 100) * 100) / 100,
+  }
+}
 
 export async function GET() {
   try {
@@ -37,7 +54,7 @@ export async function GET() {
       .sort({ isActive: -1, createdAt: -1 })
       .lean()
     return NextResponse.json({
-      jobs: jobs.map((j) => ({ ...j, _id: String(j._id), userId: String(j.userId) })),
+      jobs: jobs.map(serializeJob),
     })
   } catch (err) {
     return handleApiAuthError(err)
@@ -50,42 +67,29 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => null)
     const parsed = jobSchema.safeParse(body)
     if (!parsed.success) {
-      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid job profile' }, { status: 400 })
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? 'Invalid job details' },
+        { status: 400 },
+      )
     }
 
     await connectDB()
     const d = parsed.data
+    const rateMinor = Math.round(d.rate * 100)
+
     const created = await WorkJobProfile.create({
       userId: auth.userId,
       lifeFlowId: auth.lifeFlowId,
       companyName: d.companyName,
       jobTitle: d.jobTitle,
       paymentType: d.paymentType,
-      baseHourlyRateMinor: Math.round(d.baseHourlyRate * 100),
-      baseDailyRateMinor: Math.round(d.baseDailyRate * 100),
-      baseWeeklyRateMinor: Math.round(d.baseWeeklyRate * 100),
-      baseMonthlyRateMinor: Math.round(d.baseMonthlyRate * 100),
-      weeklyWorkingDays: d.weeklyWorkingDays,
-      standardWorkingHours: d.standardWorkingHours,
-      defaultBreakMinutes: d.defaultBreakMinutes,
+      baseHourlyRateMinor: d.paymentType === 'hourly' ? rateMinor : 0,
+      baseDailyRateMinor: d.paymentType === 'daily' ? rateMinor : 0,
       currency: d.currency.toUpperCase(),
-      regularPaymentDay: d.regularPaymentDay,
-      saturdayMultiplier: d.saturdayMultiplier,
-      sundayMultiplier: d.sundayMultiplier,
-      overtimeMultiplier: d.overtimeMultiplier,
-      holidayMultiplier: d.holidayMultiplier,
-      customHolidayRateMinor:
-        d.customHolidayRate != null && d.customHolidayRate > 0
-          ? Math.round(d.customHolidayRate * 100)
-          : null,
-      color: d.color,
       isActive: true,
     })
 
-    return NextResponse.json(
-      { job: { ...created.toObject(), _id: String(created._id), userId: String(created.userId) } },
-      { status: 201 },
-    )
+    return NextResponse.json({ job: serializeJob(created.toObject()) }, { status: 201 })
   } catch (err) {
     return handleApiAuthError(err)
   }
@@ -94,53 +98,37 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const auth = await requireAuth()
-    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
-    const id = String(body?.id ?? '')
-    if (!isValidObjectId(id)) {
-      return NextResponse.json({ error: 'Invalid job profile ID' }, { status: 400 })
-    }
-
-    const parsed = jobSchema.partial().safeParse(body)
-    if (!parsed.success) {
-      return NextResponse.json({ error: parsed.error.issues[0]?.message ?? 'Invalid update' }, { status: 400 })
+    const body = await req.json().catch(() => null)
+    const parsed = jobPatchSchema.safeParse(body)
+    if (!parsed.success || !isValidObjectId(parsed.data.id)) {
+      return NextResponse.json({ error: 'Invalid job update request' }, { status: 400 })
     }
 
     await connectDB()
-    const job = await WorkJobProfile.findOne({ _id: id, userId: auth.userId })
-    if (!job) {
-      return NextResponse.json({ error: 'Job profile not found' }, { status: 404 })
+    const existing = await WorkJobProfile.findOne({ _id: parsed.data.id, userId: auth.userId })
+    if (!existing) {
+      return NextResponse.json({ error: 'Job not found' }, { status: 404 })
     }
 
     const d = parsed.data
-    if (d.companyName !== undefined) job.companyName = d.companyName
-    if (d.jobTitle !== undefined) job.jobTitle = d.jobTitle
-    if (d.paymentType !== undefined) job.paymentType = d.paymentType
-    if (d.baseHourlyRate !== undefined) job.baseHourlyRateMinor = Math.round(d.baseHourlyRate * 100)
-    if (d.baseDailyRate !== undefined) job.baseDailyRateMinor = Math.round(d.baseDailyRate * 100)
-    if (d.baseWeeklyRate !== undefined) job.baseWeeklyRateMinor = Math.round(d.baseWeeklyRate * 100)
-    if (d.baseMonthlyRate !== undefined) job.baseMonthlyRateMinor = Math.round(d.baseMonthlyRate * 100)
-    if (d.weeklyWorkingDays !== undefined) job.weeklyWorkingDays = d.weeklyWorkingDays
-    if (d.standardWorkingHours !== undefined) job.standardWorkingHours = d.standardWorkingHours
-    if (d.defaultBreakMinutes !== undefined) job.defaultBreakMinutes = d.defaultBreakMinutes
-    if (d.currency !== undefined) job.currency = d.currency.toUpperCase()
-    if (d.regularPaymentDay !== undefined) job.regularPaymentDay = d.regularPaymentDay
-    if (d.saturdayMultiplier !== undefined) job.saturdayMultiplier = d.saturdayMultiplier
-    if (d.sundayMultiplier !== undefined) job.sundayMultiplier = d.sundayMultiplier
-    if (d.overtimeMultiplier !== undefined) job.overtimeMultiplier = d.overtimeMultiplier
-    if (d.holidayMultiplier !== undefined) job.holidayMultiplier = d.holidayMultiplier
-    if (d.customHolidayRate !== undefined) {
-      job.customHolidayRateMinor =
-        d.customHolidayRate != null && d.customHolidayRate > 0
-          ? Math.round(d.customHolidayRate * 100)
-          : null
-    }
-    if (d.color !== undefined) job.color = d.color
-    if (typeof body?.isActive === 'boolean') job.isActive = body.isActive
+    if (d.jobTitle !== undefined) existing.jobTitle = d.jobTitle
+    if (d.companyName !== undefined) existing.companyName = d.companyName
+    if (d.paymentType !== undefined) existing.paymentType = d.paymentType
+    if (d.isActive !== undefined) existing.isActive = d.isActive
 
-    await job.save()
-    return NextResponse.json({
-      job: { ...job.toObject(), _id: String(job._id), userId: String(job.userId) },
-    })
+    if (d.rate !== undefined) {
+      const rateMinor = Math.round(d.rate * 100)
+      if (existing.paymentType === 'daily') {
+        existing.baseDailyRateMinor = rateMinor
+        existing.baseHourlyRateMinor = 0
+      } else {
+        existing.baseHourlyRateMinor = rateMinor
+        existing.baseDailyRateMinor = 0
+      }
+    }
+
+    await existing.save()
+    return NextResponse.json({ job: serializeJob(existing.toObject()) })
   } catch (err) {
     return handleApiAuthError(err)
   }
@@ -149,16 +137,17 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const auth = await requireAuth()
-    const id = req.nextUrl.searchParams.get('id') ?? ''
-    if (!isValidObjectId(id)) {
-      return NextResponse.json({ error: 'Invalid job profile ID' }, { status: 400 })
+    const id = req.nextUrl.searchParams.get('id')
+    if (!id || !isValidObjectId(id)) {
+      return NextResponse.json({ error: 'Invalid job ID' }, { status: 400 })
     }
+
     await connectDB()
     const deleted = await WorkJobProfile.findOneAndDelete({ _id: id, userId: auth.userId })
     if (!deleted) {
-      return NextResponse.json({ error: 'Job profile not found' }, { status: 404 })
+      return NextResponse.json({ error: 'Job not found' }, { status: 404 })
     }
-    return NextResponse.json({ deleted: true })
+    return NextResponse.json({ ok: true })
   } catch (err) {
     return handleApiAuthError(err)
   }

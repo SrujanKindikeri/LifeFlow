@@ -1,67 +1,40 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Briefcase,
   Calendar,
+  CheckCircle2,
   Clock,
-  DollarSign,
-  Edit3,
+  IndianRupee,
+  Pencil,
   Plus,
   Trash2,
-  TrendingUp,
+  Wallet,
+  X,
 } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
-import { GlassButton } from '@/components/ui/GlassButton'
-import { GlassCard } from '@/components/ui/GlassCard'
-import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
-import { Modal } from '@/components/ui/Modal'
-import { useToast } from '@/components/ui/Toast'
 
-interface JobProfile {
+type PaymentType = 'hourly' | 'daily'
+type SectionTab = 'daily_log' | 'payments' | 'jobs'
+
+interface JobItem {
   _id: string
   companyName: string
   jobTitle: string
-  paymentType: 'hourly' | 'daily' | 'weekly' | 'monthly'
-  baseHourlyRateMinor: number
-  baseDailyRateMinor: number
-  baseWeeklyRateMinor: number
-  baseMonthlyRateMinor: number
-  weeklyWorkingDays: number
-  standardWorkingHours: number
-  defaultBreakMinutes: number
+  paymentType: PaymentType
+  rateMinor: number
+  rate: number
   currency: string
-  regularPaymentDay: number
-  saturdayMultiplier: number
-  sundayMultiplier: number
-  overtimeMultiplier: number
-  holidayMultiplier: number
-  customHolidayRateMinor?: number | null
-  color: string
   isActive: boolean
 }
 
-interface ShiftItem {
+interface DailyLogItem {
   _id: string
   jobProfileId: string
   workDate: string
-  startTime: string
-  endTime: string
-  isOvernight: boolean
-  breakMinutes: number
-  netHours: number
-  shiftType: 'regular' | 'overtime' | 'extra_day' | 'saturday' | 'sunday' | 'holiday'
-  calculatedEarningsMinor: number
-  manualAdjustmentMinor: number
-  adjustmentReason?: string
+  paymentType: PaymentType
+  quantity: number
+  appliedRateMinor: number
   finalEarningsMinor: number
   currency: string
   notes?: string
@@ -71,1006 +44,1091 @@ interface PaymentItem {
   _id: string
   jobProfileId: string
   employerName: string
-  periodStart: string
-  periodEnd: string
-  expectedAmountMinor: number
   receivedAmountMinor: number
   paymentDate: string
-  paymentMethod: 'upi' | 'cash' | 'card' | 'net_banking' | 'wallet' | 'other'
-  status: 'pending' | 'partially_paid' | 'paid'
+  currency: string
   notes?: string
-  linkedExpenseIncomeId?: string | null
+}
+
+interface JobBalance {
+  jobProfileId: string
+  jobTitle: string
+  companyName: string
+  paymentType: PaymentType
+  rateMinor: number
+  currency: string
+  earnedMinor: number
+  receivedMinor: number
+  pendingMinor: number
 }
 
 interface DashboardSummary {
-  todayHours: number
-  weekHours: number
-  monthHours: number
-  regularEarningsMinor: number
-  overtimeEarningsMinor: number
-  weekendEarningsMinor: number
-  extraDayEarningsMinor: number
-  totalExpectedMinor: number
-  receivedIncomeMinor: number
-  pendingPaymentMinor: number
-  weeklySeries: Array<{ date: string; label: string; hours: number; expectedMinor: number }>
-  monthlySeries: Array<{ month: string; hours: number; expectedMinor: number; receivedMinor: number }>
+  monthEarningsMinor: number
+  totalEarningsMinor: number
+  receivedMinor: number
+  pendingMinor: number
+  jobBalances: JobBalance[]
 }
 
-function fmtMoney(minor: number, currency = 'INR'): string {
-  const val = (minor || 0) / 100
-  try {
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 2,
-    }).format(val)
-  } catch {
-    return `${currency} ${val.toFixed(2)}`
-  }
+function formatRupees(minor: number): string {
+  const major = (minor || 0) / 100
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: major % 1 === 0 ? 0 : 2,
+  }).format(major)
 }
 
 export function WorkEarningsClient() {
-  const { success, error: toastError } = useToast()
+  const [tab, setTab] = useState<SectionTab>('daily_log')
   const [loading, setLoading] = useState(true)
-  const [currency, setCurrency] = useState('INR')
-  const [jobs, setJobs] = useState<JobProfile[]>([])
-  const [shifts, setShifts] = useState<ShiftItem[]>([])
-  const [payments, setPayments] = useState<PaymentItem[]>([])
-  const [dashboard, setDashboard] = useState<DashboardSummary | null>(null)
-  const [tab, setTab] = useState<'overview' | 'shifts' | 'payments' | 'jobs'>('overview')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
 
-  // Job modal
+  const [todayYmd, setTodayYmd] = useState(() => new Date().toISOString().slice(0, 10))
+  const [jobs, setJobs] = useState<JobItem[]>([])
+  const [logs, setLogs] = useState<DailyLogItem[]>([])
+  const [payments, setPayments] = useState<PaymentItem[]>([])
+  const [dashboard, setDashboard] = useState<DashboardSummary>({
+    monthEarningsMinor: 0,
+    totalEarningsMinor: 0,
+    receivedMinor: 0,
+    pendingMinor: 0,
+    jobBalances: [],
+  })
+
+  // Simple date filter for Daily Log history
+  const [filterDate, setFilterDate] = useState('')
+
+  // Daily Log Form
+  const [logJobId, setLogJobId] = useState('')
+  const [logDate, setLogDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [logQuantity, setLogQuantity] = useState('')
+  const [logNotes, setLogNotes] = useState('')
+  const [editingLogId, setEditingLogId] = useState<string | null>(null)
+
+  // Job Modal
   const [jobModalOpen, setJobModalOpen] = useState(false)
   const [editingJobId, setEditingJobId] = useState<string | null>(null)
-  const [savingJob, setSavingJob] = useState(false)
-  const [jobForm, setJobForm] = useState({
-    companyName: '',
-    jobTitle: '',
-    paymentType: 'hourly' as JobProfile['paymentType'],
-    baseHourlyRate: '250',
-    baseDailyRate: '0',
-    baseWeeklyRate: '0',
-    baseMonthlyRate: '0',
-    weeklyWorkingDays: '5',
-    standardWorkingHours: '8',
-    defaultBreakMinutes: '30',
-    currency: 'INR',
-    regularPaymentDay: '1',
-    saturdayMultiplier: '1',
-    sundayMultiplier: '1',
-    overtimeMultiplier: '1.5',
-    holidayMultiplier: '1',
-    customHolidayRate: '',
-  })
+  const [jobTitle, setJobTitle] = useState('')
+  const [companyName, setCompanyName] = useState('')
+  const [jobPayType, setJobPayType] = useState<PaymentType>('hourly')
+  const [jobRate, setJobRate] = useState('')
 
-  // Shift modal
-  const [shiftModalOpen, setShiftModalOpen] = useState(false)
-  const [editingShiftId, setEditingShiftId] = useState<string | null>(null)
-  const [savingShift, setSavingShift] = useState(false)
-  const [shiftForm, setShiftForm] = useState({
-    jobProfileId: '',
-    workDate: new Date().toISOString().slice(0, 10),
-    startTime: '09:00',
-    endTime: '17:00',
-    breakMinutes: '30',
-    shiftType: 'regular' as ShiftItem['shiftType'],
-    notes: '',
-    manualAdjustment: '0',
-    adjustmentReason: '',
-  })
-
-  // Payment modal
+  // Payment Modal
   const [paymentModalOpen, setPaymentModalOpen] = useState(false)
-  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null)
-  const [savingPayment, setSavingPayment] = useState(false)
-  const [paymentForm, setPaymentForm] = useState({
-    jobProfileId: '',
-    periodStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10),
-    periodEnd: new Date().toISOString().slice(0, 10),
-    expectedAmount: '',
-    receivedAmount: '0',
-    paymentDate: new Date().toISOString().slice(0, 10),
-    paymentMethod: 'net_banking' as PaymentItem['paymentMethod'],
-    notes: '',
-  })
+  const [payJobId, setPayJobId] = useState('')
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [payAmount, setPayAmount] = useState('')
+  const [payNotes, setPayNotes] = useState('')
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
+  const notify = (msg: string) => {
+    setToast(msg)
+    setTimeout(() => setToast(null), 3200)
+  }
+
+  const fetchAll = useCallback(async () => {
+    setError(null)
     try {
       const res = await fetch('/api/work/shifts', { cache: 'no-store' })
-      if (!res.ok) throw new Error('Failed to load work & earnings')
       const data = await res.json()
-      setCurrency(data.currency ?? 'INR')
-      setJobs(Array.isArray(data.jobs) ? data.jobs : [])
-      setShifts(Array.isArray(data.shifts) ? data.shifts : [])
-      setPayments(Array.isArray(data.payments) ? data.payments : [])
-      setDashboard(data.dashboard ?? null)
-    } catch {
-      toastError('Unable to load Work & Earnings data')
+      if (!res.ok) throw new Error(data.error || 'Failed to load Work & Earnings')
+      setTodayYmd(data.todayYmd || new Date().toISOString().slice(0, 10))
+      setJobs(data.jobs || [])
+      setLogs(data.logs || [])
+      setPayments(data.payments || [])
+      setDashboard(
+        data.dashboard || {
+          monthEarningsMinor: 0,
+          totalEarningsMinor: 0,
+          receivedMinor: 0,
+          pendingMinor: 0,
+          jobBalances: [],
+        },
+      )
+      if ((data.jobs || []).length > 0) {
+        setLogJobId((prev) => prev || data.jobs[0]._id)
+        setPayJobId((prev) => prev || data.jobs[0]._id)
+      }
+      if (!editingLogId && data.todayYmd) {
+        setLogDate((prev) => prev || data.todayYmd)
+        setPayDate((prev) => prev || data.todayYmd)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load data')
     } finally {
       setLoading(false)
     }
-  }, [toastError])
+  }, [editingLogId])
 
   useEffect(() => {
-    void loadData()
-  }, [loadData])
+    void fetchAll()
+  }, [fetchAll])
 
-  function openNewJobModal() {
+  const selectedLogJob = useMemo(
+    () => jobs.find((j) => j._id === logJobId) || null,
+    [jobs, logJobId],
+  )
+
+  const previewEarningsMinor = useMemo(() => {
+    if (!selectedLogJob) return 0
+    const qty = Number(logQuantity)
+    if (!Number.isFinite(qty) || qty <= 0) return 0
+    return Math.round(qty * selectedLogJob.rateMinor)
+  }, [selectedLogJob, logQuantity])
+
+  const filteredLogs = useMemo(() => {
+    if (!filterDate) return logs
+    return logs.filter((l) => l.workDate === filterDate)
+  }, [logs, filterDate])
+
+  // ── Job Handlers ──
+  const openNewJobModal = () => {
     setEditingJobId(null)
-    setJobForm({
-      companyName: '',
-      jobTitle: '',
-      paymentType: 'hourly',
-      baseHourlyRate: '250',
-      baseDailyRate: '0',
-      baseWeeklyRate: '0',
-      baseMonthlyRate: '0',
-      weeklyWorkingDays: '5',
-      standardWorkingHours: '8',
-      defaultBreakMinutes: '30',
-      currency,
-      regularPaymentDay: '1',
-      saturdayMultiplier: '1',
-      sundayMultiplier: '1',
-      overtimeMultiplier: '1.5',
-      holidayMultiplier: '1',
-      customHolidayRate: '',
-    })
+    setJobTitle('')
+    setCompanyName('')
+    setJobPayType('hourly')
+    setJobRate('')
     setJobModalOpen(true)
   }
 
-  function openEditJobModal(j: JobProfile) {
+  const openEditJobModal = (j: JobItem) => {
     setEditingJobId(j._id)
-    setJobForm({
-      companyName: j.companyName,
-      jobTitle: j.jobTitle,
-      paymentType: j.paymentType,
-      baseHourlyRate: String((j.baseHourlyRateMinor || 0) / 100),
-      baseDailyRate: String((j.baseDailyRateMinor || 0) / 100),
-      baseWeeklyRate: String((j.baseWeeklyRateMinor || 0) / 100),
-      baseMonthlyRate: String((j.baseMonthlyRateMinor || 0) / 100),
-      weeklyWorkingDays: String(j.weeklyWorkingDays),
-      standardWorkingHours: String(j.standardWorkingHours),
-      defaultBreakMinutes: String(j.defaultBreakMinutes),
-      currency: j.currency,
-      regularPaymentDay: String(j.regularPaymentDay),
-      saturdayMultiplier: String(j.saturdayMultiplier),
-      sundayMultiplier: String(j.sundayMultiplier),
-      overtimeMultiplier: String(j.overtimeMultiplier),
-      holidayMultiplier: String(j.holidayMultiplier ?? 1),
-      customHolidayRate: j.customHolidayRateMinor ? String(j.customHolidayRateMinor / 100) : '',
-    })
+    setJobTitle(j.jobTitle)
+    setCompanyName(j.companyName)
+    setJobPayType(j.paymentType)
+    setJobRate(String(j.rate))
     setJobModalOpen(true)
   }
 
-  async function saveJob() {
-    if (!jobForm.companyName.trim() || !jobForm.jobTitle.trim()) {
-      toastError('Company name and job title are required')
+  const handleSaveJob = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const rateNum = Number(jobRate)
+    if (!jobTitle.trim() || !companyName.trim() || !Number.isFinite(rateNum) || rateNum <= 0) {
+      setError('Enter job name, workplace, and a valid payment amount.')
       return
     }
-    setSavingJob(true)
+    setSaving(true)
+    setError(null)
     try {
-      const payload = {
-        ...(editingJobId ? { id: editingJobId } : {}),
-        companyName: jobForm.companyName.trim(),
-        jobTitle: jobForm.jobTitle.trim(),
-        paymentType: jobForm.paymentType,
-        baseHourlyRate: Number(jobForm.baseHourlyRate) || 0,
-        baseDailyRate: Number(jobForm.baseDailyRate) || 0,
-        baseWeeklyRate: Number(jobForm.baseWeeklyRate) || 0,
-        baseMonthlyRate: Number(jobForm.baseMonthlyRate) || 0,
-        weeklyWorkingDays: Number(jobForm.weeklyWorkingDays) || 5,
-        standardWorkingHours: Number(jobForm.standardWorkingHours) || 8,
-        defaultBreakMinutes: Number(jobForm.defaultBreakMinutes) || 0,
-        currency: jobForm.currency.trim().toUpperCase() || 'INR',
-        regularPaymentDay: Number(jobForm.regularPaymentDay) || 1,
-        saturdayMultiplier: Number(jobForm.saturdayMultiplier) || 1,
-        sundayMultiplier: Number(jobForm.sundayMultiplier) || 1,
-        overtimeMultiplier: Number(jobForm.overtimeMultiplier) || 1,
-        holidayMultiplier: Number(jobForm.holidayMultiplier) || 1,
-        customHolidayRate: jobForm.customHolidayRate.trim() ? Number(jobForm.customHolidayRate) : null,
-      }
       const res = await fetch('/api/work/jobs', {
         method: editingJobId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(
+          editingJobId
+            ? {
+                id: editingJobId,
+                jobTitle: jobTitle.trim(),
+                companyName: companyName.trim(),
+                paymentType: jobPayType,
+                rate: rateNum,
+              }
+            : {
+                jobTitle: jobTitle.trim(),
+                companyName: companyName.trim(),
+                paymentType: jobPayType,
+                rate: rateNum,
+                currency: 'INR',
+              },
+        ),
       })
-      const data = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(data?.error ?? 'Failed to save job profile')
-      success(editingJobId ? 'Job profile updated' : 'Job profile created')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to save job')
       setJobModalOpen(false)
-      await loadData()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to save job profile')
+      if (!editingJobId && data.job?._id) {
+        setLogJobId(data.job._id)
+        setPayJobId(data.job._id)
+      }
+      await fetchAll()
+      notify(editingJobId ? 'Job updated' : 'Job added')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save job')
     } finally {
-      setSavingJob(false)
+      setSaving(false)
     }
   }
 
-  async function deleteJob(id: string) {
+  const handleDeleteJob = async (id: string) => {
+    if (!confirm('Delete this job? Existing historical logs will remain intact.')) return
+    setError(null)
     try {
       const res = await fetch(`/api/work/jobs?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error()
-      success('Job profile removed')
-      await loadData()
-    } catch {
-      toastError('Failed to remove job profile')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to delete job')
+      await fetchAll()
+      notify('Job deleted')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete job')
     }
   }
 
-  function openNewShiftModal() {
-    if (jobs.length === 0) {
-      toastError('Create a job profile first')
-      openNewJobModal()
+  // ── Daily Log Handlers ──
+  const handleSaveDailyLog = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!logJobId) {
+      setError('Please add or select a job first.')
       return
     }
-    const defaultJob = jobs[0]
-    setEditingShiftId(null)
-    setShiftForm({
-      jobProfileId: defaultJob._id,
-      workDate: new Date().toISOString().slice(0, 10),
-      startTime: '09:00',
-      endTime: '17:00',
-      breakMinutes: String(defaultJob.defaultBreakMinutes ?? 30),
-      shiftType: 'regular',
-      notes: '',
-      manualAdjustment: '0',
-      adjustmentReason: '',
-    })
-    setShiftModalOpen(true)
-  }
-
-  function openEditShiftModal(s: ShiftItem) {
-    setEditingShiftId(s._id)
-    setShiftForm({
-      jobProfileId: s.jobProfileId,
-      workDate: s.workDate,
-      startTime: s.startTime,
-      endTime: s.endTime,
-      breakMinutes: String(s.breakMinutes),
-      shiftType: s.shiftType,
-      notes: s.notes ?? '',
-      manualAdjustment: String((s.manualAdjustmentMinor || 0) / 100),
-      adjustmentReason: s.adjustmentReason ?? '',
-    })
-    setShiftModalOpen(true)
-  }
-
-  async function saveShift() {
-    setSavingShift(true)
+    const qty = Number(logQuantity)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setError(
+        selectedLogJob?.paymentType === 'daily'
+          ? 'Enter valid days worked.'
+          : 'Enter valid hours worked.',
+      )
+      return
+    }
+    setSaving(true)
+    setError(null)
     try {
-      const payload = editingShiftId
-        ? {
-            id: editingShiftId,
-            workDate: shiftForm.workDate,
-            startTime: shiftForm.startTime,
-            endTime: shiftForm.endTime,
-            breakMinutes: Number(shiftForm.breakMinutes) || 0,
-            shiftType: shiftForm.shiftType,
-            notes: shiftForm.notes,
-            manualAdjustment: Number(shiftForm.manualAdjustment) || 0,
-            adjustmentReason: shiftForm.adjustmentReason,
-          }
-        : {
-            jobProfileId: shiftForm.jobProfileId,
-            workDate: shiftForm.workDate,
-            startTime: shiftForm.startTime,
-            endTime: shiftForm.endTime,
-            breakMinutes: Number(shiftForm.breakMinutes) || 0,
-            shiftType: shiftForm.shiftType,
-            notes: shiftForm.notes,
-          }
       const res = await fetch('/api/work/shifts', {
-        method: editingShiftId ? 'PATCH' : 'POST',
+        method: editingLogId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(
+          editingLogId
+            ? {
+                id: editingLogId,
+                workDate: logDate,
+                quantity: qty,
+                notes: logNotes.trim(),
+              }
+            : {
+                jobProfileId: logJobId,
+                workDate: logDate,
+                quantity: qty,
+                notes: logNotes.trim() || undefined,
+              },
+        ),
       })
-      const data = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(data?.error ?? 'Failed to save shift')
-      success(editingShiftId ? 'Shift updated & synced to Calendar' : 'Shift logged & synced to Calendar')
-      setShiftModalOpen(false)
-      await loadData()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to save shift')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to save daily log')
+      setEditingLogId(null)
+      setLogQuantity('')
+      setLogNotes('')
+      setLogDate(todayYmd)
+      await fetchAll()
+      notify(editingLogId ? 'Work log updated' : 'Work logged')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save daily log')
     } finally {
-      setSavingShift(false)
+      setSaving(false)
     }
   }
 
-  async function deleteShift(id: string) {
+  const startEditLog = (l: DailyLogItem) => {
+    setEditingLogId(l._id)
+    setLogJobId(l.jobProfileId)
+    setLogDate(l.workDate)
+    setLogQuantity(String(l.quantity))
+    setLogNotes(l.notes || '')
+    setTab('daily_log')
+  }
+
+  const handleDeleteLog = async (id: string) => {
+    if (!confirm('Remove this work log?')) return
+    setError(null)
     try {
       const res = await fetch(`/api/work/shifts?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error()
-      success('Shift deleted')
-      await loadData()
-    } catch {
-      toastError('Failed to delete shift')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to delete log')
+      await fetchAll()
+      notify('Work log deleted')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete log')
     }
   }
 
-  function openNewPaymentModal() {
-    if (jobs.length === 0) {
-      toastError('Create a job profile first')
-      openNewJobModal()
+  // ── Payment Handlers ──
+  const handleSavePayment = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const amt = Number(payAmount)
+    if (!payJobId || !Number.isFinite(amt) || amt <= 0) {
+      setError('Select a job and enter a valid payment amount.')
       return
     }
-    setEditingPaymentId(null)
-    setPaymentForm({
-      jobProfileId: jobs[0]._id,
-      periodStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10),
-      periodEnd: new Date().toISOString().slice(0, 10),
-      expectedAmount: '',
-      receivedAmount: '0',
-      paymentDate: new Date().toISOString().slice(0, 10),
-      paymentMethod: 'net_banking',
-      notes: '',
-    })
-    setPaymentModalOpen(true)
-  }
-
-  function openEditPaymentModal(p: PaymentItem) {
-    setEditingPaymentId(p._id)
-    setPaymentForm({
-      jobProfileId: p.jobProfileId,
-      periodStart: p.periodStart,
-      periodEnd: p.periodEnd,
-      expectedAmount: String((p.expectedAmountMinor || 0) / 100),
-      receivedAmount: String((p.receivedAmountMinor || 0) / 100),
-      paymentDate: p.paymentDate,
-      paymentMethod: p.paymentMethod,
-      notes: p.notes ?? '',
-    })
-    setPaymentModalOpen(true)
-  }
-
-  async function savePayment() {
-    setSavingPayment(true)
+    setSaving(true)
+    setError(null)
     try {
-      const payload = editingPaymentId
-        ? {
-            id: editingPaymentId,
-            expectedAmount: paymentForm.expectedAmount.trim() ? Number(paymentForm.expectedAmount) : undefined,
-            receivedAmount: Number(paymentForm.receivedAmount) || 0,
-            paymentDate: paymentForm.paymentDate,
-            paymentMethod: paymentForm.paymentMethod,
-            notes: paymentForm.notes,
-          }
-        : {
-            jobProfileId: paymentForm.jobProfileId,
-            periodStart: paymentForm.periodStart,
-            periodEnd: paymentForm.periodEnd,
-            ...(paymentForm.expectedAmount.trim() ? { expectedAmount: Number(paymentForm.expectedAmount) } : {}),
-            receivedAmount: Number(paymentForm.receivedAmount) || 0,
-            paymentDate: paymentForm.paymentDate,
-            paymentMethod: paymentForm.paymentMethod,
-            notes: paymentForm.notes,
-          }
       const res = await fetch('/api/work/payments', {
-        method: editingPaymentId ? 'PATCH' : 'POST',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          jobProfileId: payJobId,
+          paymentDate: payDate,
+          receivedAmount: amt,
+          notes: payNotes.trim() || undefined,
+        }),
       })
-      const data = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(data?.error ?? 'Failed to save payment')
-      success(editingPaymentId ? 'Payment updated' : 'Payment record saved')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to record payment')
       setPaymentModalOpen(false)
-      await loadData()
-    } catch (e) {
-      toastError(e instanceof Error ? e.message : 'Failed to save payment')
+      setPayAmount('')
+      setPayNotes('')
+      await fetchAll()
+      notify('Payment recorded')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to record payment')
     } finally {
-      setSavingPayment(false)
+      setSaving(false)
     }
   }
 
-  async function deletePayment(id: string) {
+  const handleMarkAsPaid = async (jobProfileId: string) => {
+    setSaving(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/work/payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobProfileId,
+          paymentDate: todayYmd,
+          markAllPaid: true,
+          notes: 'Marked as paid',
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Unable to mark as paid')
+      await fetchAll()
+      notify('Marked as paid')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to mark as paid')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDeletePayment = async (id: string) => {
+    if (!confirm('Delete this payment record?')) return
+    setError(null)
     try {
       const res = await fetch(`/api/work/payments?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error()
-      success('Payment record removed')
-      await loadData()
-    } catch {
-      toastError('Failed to delete payment')
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to delete payment')
+      await fetchAll()
+      notify('Payment deleted')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete payment')
     }
   }
 
-  const jobMap = new Map(jobs.map((j) => [j._id, j]))
-
   return (
-    <div className="space-y-5">
-      {/* Header & Quick Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
+      {/* Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-            <Briefcase size={20} className="text-blue-600" /> Work &amp; Earnings
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Work &amp; Earnings
           </h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Track part-time shifts, overtime, weekend multipliers, expected wages, and reconciled salary payments.
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Add a job, log daily hours or days, and track payments received.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <GlassButton size="sm" variant="secondary" icon={<Plus size={14} />} onClick={openNewJobModal}>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={openNewJobModal}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm backdrop-blur transition hover:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100"
+          >
+            <Plus className="h-4 w-4" />
             Add Job
-          </GlassButton>
-          <GlassButton size="sm" variant="primary" icon={<Clock size={14} />} onClick={openNewShiftModal}>
-            Log Shift
-          </GlassButton>
-          <GlassButton size="sm" variant="secondary" icon={<DollarSign size={14} />} onClick={openNewPaymentModal}>
-            Record Payment
-          </GlassButton>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPayDate(todayYmd)
+              setPaymentModalOpen(true)
+            }}
+            disabled={jobs.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-40 dark:bg-white dark:text-slate-900"
+          >
+            <Wallet className="h-4 w-4" />
+            Add Payment
+          </button>
         </div>
       </div>
 
-      {/* Section Tabs */}
-      <div className="flex flex-wrap gap-1.5 p-1 glass rounded-xl w-fit">
-        {(['overview', 'shifts', 'payments', 'jobs'] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k)}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold capitalize transition-all ${
-              tab === k ? 'glass-segment-active text-white' : 'hover:bg-black/[0.04]'
-            }`}
-            style={tab === k ? undefined : { color: 'var(--text-muted)' }}
-          >
-            {k === 'jobs' ? `Job Profiles (${jobs.length})` : k}
+      {toast && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800 dark:border-emerald-800/50 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          {toast}
+        </div>
+      )}
+
+      {error && (
+        <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700 dark:border-rose-800/50 dark:bg-rose-950/40 dark:text-rose-200">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="ml-3 text-rose-500">
+            <X className="h-4 w-4" />
           </button>
-        ))}
+        </div>
+      )}
+
+      {/* Simple Dashboard: 3 KPIs only */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span>This Month&apos;s Earnings</span>
+            <IndianRupee className="h-4 w-4 text-slate-400" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {formatRupees(dashboard.monthEarningsMinor)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span>Received</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
+            {formatRupees(dashboard.receivedMinor)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span>Pending</span>
+            <Clock className="h-4 w-4 text-amber-500" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
+            {formatRupees(dashboard.pendingMinor)}
+          </p>
+        </div>
+      </div>
+
+      {/* 3 Simple Sections Navigation */}
+      <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80">
+        {(
+          [
+            { key: 'daily_log', label: 'Daily Log' },
+            { key: 'payments', label: 'Payments' },
+            { key: 'jobs', label: `Jobs (${jobs.length})` },
+          ] as Array<{ key: SectionTab; label: string }>
+        ).map((item) => {
+          const active = tab === item.key
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
+                active
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          )
+        })}
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 rounded-2xl animate-pulse" style={{ background: 'rgba(0,0,0,0.04)' }} />
-          ))}
+        <div className="rounded-2xl border border-slate-200/80 bg-white/70 p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+          Loading Work &amp; Earnings...
         </div>
-      ) : (
-        <>
-          {tab === 'overview' && dashboard && (
-            <div className="space-y-4">
-              {/* Top KPIs */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Today&apos;s Hours</p>
-                  <p className="text-lg font-bold tabular-nums mt-0.5">{dashboard.todayHours}h</p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>This Week</p>
-                  <p className="text-lg font-bold tabular-nums mt-0.5">{dashboard.weekHours}h</p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>This Month</p>
-                  <p className="text-lg font-bold tabular-nums mt-0.5">{dashboard.monthHours}h</p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Total Expected</p>
-                  <p className="text-lg font-bold tabular-nums text-blue-600 mt-0.5">
-                    {fmtMoney(dashboard.totalExpectedMinor, currency)}
-                  </p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Received Income</p>
-                  <p className="text-lg font-bold tabular-nums text-emerald-600 mt-0.5">
-                    {fmtMoney(dashboard.receivedIncomeMinor, currency)}
-                  </p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Pending Payment</p>
-                  <p className="text-lg font-bold tabular-nums text-amber-600 mt-0.5">
-                    {fmtMoney(dashboard.pendingPaymentMinor, currency)}
-                  </p>
-                </GlassCard>
+      ) : null}
+
+      {/* SECTION 1: DAILY LOG */}
+      {!loading && tab === 'daily_log' && (
+        <div className="space-y-5">
+          {jobs.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/70 p-8 text-center dark:border-slate-700 dark:bg-slate-900/60">
+              <Briefcase className="mx-auto h-8 w-8 text-slate-400" />
+              <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
+                Add your first job to start logging work
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Set your hourly or daily rate once, then record daily work in seconds.
+              </p>
+              <button
+                type="button"
+                onClick={openNewJobModal}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white dark:bg-white dark:text-slate-900"
+              >
+                <Plus className="h-4 w-4" />
+                Add Job
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSaveDailyLog}
+              className="rounded-2xl border border-slate-200/80 bg-white/85 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70"
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  {editingLogId ? 'Edit Daily Work Log' : 'Record Daily Work'}
+                </h2>
+                {editingLogId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingLogId(null)
+                      setLogQuantity('')
+                      setLogNotes('')
+                      setLogDate(todayYmd)
+                    }}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    Cancel edit
+                  </button>
+                )}
               </div>
 
-              {/* Earnings Breakdown */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Regular Earnings</p>
-                  <p className="text-sm font-bold tabular-nums mt-0.5">
-                    {fmtMoney(dashboard.regularEarningsMinor, currency)}
-                  </p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Overtime Earnings</p>
-                  <p className="text-sm font-bold tabular-nums mt-0.5">
-                    {fmtMoney(dashboard.overtimeEarningsMinor, currency)}
-                  </p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Weekend Earnings</p>
-                  <p className="text-sm font-bold tabular-nums mt-0.5">
-                    {fmtMoney(dashboard.weekendEarningsMinor, currency)}
-                  </p>
-                </GlassCard>
-                <GlassCard padding="sm">
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Extra-Day / Holiday</p>
-                  <p className="text-sm font-bold tabular-nums mt-0.5">
-                    {fmtMoney(dashboard.extraDayEarningsMinor, currency)}
-                  </p>
-                </GlassCard>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Job
+                  </label>
+                  <select
+                    value={logJobId}
+                    disabled={Boolean(editingLogId)}
+                    onChange={(e) => setLogJobId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    {jobs.map((j) => (
+                      <option key={j._id} value={j._id}>
+                        {j.companyName} — {j.jobTitle} ({formatRupees(j.rateMinor)}/
+                        {j.paymentType === 'daily' ? 'day' : 'hr'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    value={logDate}
+                    onChange={(e) => setLogDate(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {selectedLogJob?.paymentType === 'daily' ? 'Days Worked' : 'Hours Worked'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.25"
+                    max={selectedLogJob?.paymentType === 'daily' ? '31' : '24'}
+                    value={logQuantity}
+                    onChange={(e) => setLogQuantity(e.target.value)}
+                    placeholder={selectedLogJob?.paymentType === 'daily' ? 'e.g., 1' : 'e.g., 6'}
+                    required
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Notes (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={logNotes}
+                    onChange={(e) => setLogNotes(e.target.value)}
+                    placeholder="Optional note"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
               </div>
 
-              {/* Weekly & Monthly Charts */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <GlassCard padding="md" className="space-y-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                    <Calendar size={14} /> Weekly Hours (Mon–Sun)
-                  </h2>
-                  <div className="h-52">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={dashboard.weeklySeries}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                        <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} />
-                        <Tooltip />
-                        <Bar dataKey="hours" name="Hours" fill="#2563eb" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </GlassCard>
+              <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+                <div className="text-sm text-slate-600 dark:text-slate-300">
+                  {selectedLogJob ? (
+                    <>
+                      Rate:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {formatRupees(selectedLogJob.rateMinor)}/
+                        {selectedLogJob.paymentType === 'daily' ? 'day' : 'hour'}
+                      </span>{' '}
+                      · Today&apos;s Earnings:{' '}
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatRupees(previewEarningsMinor)}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-5 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-white dark:text-slate-900"
+                >
+                  {saving ? 'Saving...' : editingLogId ? 'Update Log' : 'Save Work Log'}
+                </button>
+              </div>
+            </form>
+          )}
 
-                <GlassCard padding="md" className="space-y-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                    <TrendingUp size={14} /> Monthly Expected vs Received
-                  </h2>
-                  <div className="h-52">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={dashboard.monthlySeries.map((m) => ({
-                          month: m.month,
-                          Expected: Math.round((m.expectedMinor / 100) * 100) / 100,
-                          Received: Math.round((m.receivedMinor / 100) * 100) / 100,
-                        }))}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                        <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} />
-                        <Tooltip />
-                        <Bar dataKey="Expected" fill="#6366f1" radius={[6, 6, 0, 0]} />
-                        <Bar dataKey="Received" fill="#059669" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </GlassCard>
+          {/* Daily Work History */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Recent Daily Work Logs
+              </h3>
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <input
+                  type="date"
+                  value={filterDate}
+                  onChange={(e) => setFilterDate(e.target.value)}
+                  aria-label="Filter logs by date"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                />
+                {filterDate && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterDate('')}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
-          )}
 
-          {tab === 'shifts' && (
-            <GlassCard padding="md" className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold">Work Shifts ({shifts.length})</h2>
-                <GlassButton size="sm" variant="primary" onClick={openNewShiftModal}>
-                  + Log Shift
-                </GlassButton>
-              </div>
-              {shifts.length === 0 ? (
-                <p className="text-xs py-6 text-center" style={{ color: 'var(--text-faint)' }}>
-                  No shifts recorded yet. Click Log Shift to track hours and calculate expected earnings.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {shifts.map((s) => {
-                    const job = jobMap.get(s.jobProfileId)
-                    return (
-                      <div
-                        key={s._id}
-                        className="rounded-xl p-3 border border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            {job ? `${job.companyName} — ${job.jobTitle}` : 'Job Shift'} ·{' '}
-                            <span className="capitalize">{s.shiftType.replace('_', ' ')}</span>
-                          </p>
-                          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            {s.workDate} · {s.startTime}–{s.endTime}
-                            {s.isOvernight ? ' (+1d)' : ''} · Break {s.breakMinutes}m · Net{' '}
-                            <strong>{s.netHours}h</strong>
-                          </p>
-                          {s.notes && (
-                            <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-faint)' }}>
-                              {s.notes}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="text-xs font-bold tabular-nums text-blue-600">
-                            {fmtMoney(s.finalEarningsMinor, s.currency)}
-                          </span>
-                          <button type="button" onClick={() => openEditShiftModal(s)} aria-label="Edit shift">
-                            <Edit3 size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteShift(s._id)}
-                            className="text-red-500"
-                            aria-label="Delete shift"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </GlassCard>
-          )}
-
-          {tab === 'payments' && (
-            <GlassCard padding="md" className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold">Salary &amp; Payment Records ({payments.length})</h2>
-                <GlassButton size="sm" variant="primary" onClick={openNewPaymentModal}>
-                  + Record Payment
-                </GlassButton>
-              </div>
-              {payments.length === 0 ? (
-                <p className="text-xs py-6 text-center" style={{ color: 'var(--text-faint)' }}>
-                  No payment records yet. Expected wages remain separate until a payment is confirmed.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {payments.map((p) => (
+            {filteredLogs.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">
+                {filterDate ? 'No work entries found for this date.' : 'No daily work logs yet.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredLogs.map((l) => {
+                  const job = jobs.find((j) => j._id === l.jobProfileId)
+                  const unitLabel = l.paymentType === 'daily' ? 'day' : 'hr'
+                  return (
                     <div
-                      key={p._id}
-                      className="rounded-xl p-3 border border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2"
+                      key={l._id}
+                      className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {p.employerName} · <span className="capitalize">{p.status.replace('_', ' ')}</span>
-                        </p>
-                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          Period {p.periodStart} to {p.periodEnd} · Due/Paid {p.paymentDate} · {p.paymentMethod}
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                            {job ? `${job.companyName} · ${job.jobTitle}` : 'Work Entry'}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {l.workDate}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          {l.quantity} {l.paymentType === 'daily' ? 'days' : 'hrs'} ×{' '}
+                          {formatRupees(l.appliedRateMinor)}/{unitLabel}
+                          {l.notes ? ` · ${l.notes}` : ''}
                         </p>
                       </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <div className="text-right text-xs tabular-nums">
-                          <div className="font-bold text-emerald-600">
-                            {fmtMoney(p.receivedAmountMinor, currency)} received
-                          </div>
-                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            of {fmtMoney(p.expectedAmountMinor, currency)} expected
-                          </div>
-                        </div>
-                        <button type="button" onClick={() => openEditPaymentModal(p)} aria-label="Edit payment">
-                          <Edit3 size={14} />
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatRupees(l.finalEarningsMinor)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => startEditLog(l)}
+                          title="Edit log"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                        >
+                          <Pencil className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => void deletePayment(p._id)}
-                          className="text-red-500"
-                          aria-label="Delete payment"
+                          onClick={() => void handleDeleteLog(l._id)}
+                          title="Delete log"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </GlassCard>
-          )}
-
-          {tab === 'jobs' && (
-            <GlassCard padding="md" className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold">Job Profiles ({jobs.length})</h2>
-                <GlassButton size="sm" variant="primary" onClick={openNewJobModal}>
-                  + Add Job Profile
-                </GlassButton>
+                  )
+                })}
               </div>
-              {jobs.length === 0 ? (
-                <p className="text-xs py-6 text-center" style={{ color: 'var(--text-faint)' }}>
-                  No job profiles configured. Add your workplace, pay type, and overtime/weekend multipliers.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {jobs.map((j) => (
-                    <div
-                      key={j._id}
-                      className="rounded-xl p-3.5 border border-black/[0.07] dark:border-white/[0.09] space-y-1.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-bold">{j.companyName}</p>
-                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                            {j.jobTitle} · {j.paymentType.toUpperCase()} ({j.currency})
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => openEditJobModal(j)} aria-label="Edit job">
-                            <Edit3 size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteJob(j._id)}
-                            className="text-red-500"
-                            aria-label="Delete job"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        Hourly {fmtMoney(j.baseHourlyRateMinor, j.currency)} · Daily{' '}
-                        {fmtMoney(j.baseDailyRateMinor, j.currency)} · OT {j.overtimeMultiplier}x · Sat{' '}
-                        {j.saturdayMultiplier}x · Sun {j.sundayMultiplier}x
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </GlassCard>
-          )}
-        </>
+            )}
+          </div>
+        </div>
       )}
 
-      {/* Job Profile Modal */}
-      <Modal
-        isOpen={jobModalOpen}
-        onClose={() => setJobModalOpen(false)}
-        title={editingJobId ? 'Edit Job Profile' : 'Add Job Profile'}
-        size="md"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <GlassInput
-            label="Workplace / Company"
-            value={jobForm.companyName}
-            onChange={(e) => setJobForm((p) => ({ ...p, companyName: e.target.value }))}
-          />
-          <GlassInput
-            label="Job Title"
-            value={jobForm.jobTitle}
-            onChange={(e) => setJobForm((p) => ({ ...p, jobTitle: e.target.value }))}
-          />
-          <GlassSelect
-            label="Payment Type"
-            value={jobForm.paymentType}
-            onChange={(v) => setJobForm((p) => ({ ...p, paymentType: v as JobProfile['paymentType'] }))}
-            options={[
-              { value: 'hourly', label: 'Hourly' },
-              { value: 'daily', label: 'Daily' },
-              { value: 'weekly', label: 'Weekly' },
-              { value: 'monthly', label: 'Monthly' },
-            ]}
-          />
-          <GlassInput
-            label="Currency"
-            value={jobForm.currency}
-            onChange={(e) => setJobForm((p) => ({ ...p, currency: e.target.value }))}
-          />
-          <GlassInput
-            label="Base Hourly Rate"
-            type="number"
-            value={jobForm.baseHourlyRate}
-            onChange={(e) => setJobForm((p) => ({ ...p, baseHourlyRate: e.target.value }))}
-          />
-          <GlassInput
-            label="Base Daily Rate"
-            type="number"
-            value={jobForm.baseDailyRate}
-            onChange={(e) => setJobForm((p) => ({ ...p, baseDailyRate: e.target.value }))}
-          />
-          <GlassInput
-            label="Overtime Multiplier"
-            type="number"
-            step="0.1"
-            value={jobForm.overtimeMultiplier}
-            onChange={(e) => setJobForm((p) => ({ ...p, overtimeMultiplier: e.target.value }))}
-          />
-          <GlassInput
-            label="Saturday Multiplier"
-            type="number"
-            step="0.1"
-            value={jobForm.saturdayMultiplier}
-            onChange={(e) => setJobForm((p) => ({ ...p, saturdayMultiplier: e.target.value }))}
-          />
-          <GlassInput
-            label="Sunday Multiplier"
-            type="number"
-            step="0.1"
-            value={jobForm.sundayMultiplier}
-            onChange={(e) => setJobForm((p) => ({ ...p, sundayMultiplier: e.target.value }))}
-          />
-          <GlassInput
-            label="Default Break (mins)"
-            type="number"
-            value={jobForm.defaultBreakMinutes}
-            onChange={(e) => setJobForm((p) => ({ ...p, defaultBreakMinutes: e.target.value }))}
-          />
-          <GlassInput
-            label="Weekly Working Days"
-            type="number"
-            value={jobForm.weeklyWorkingDays}
-            onChange={(e) => setJobForm((p) => ({ ...p, weeklyWorkingDays: e.target.value }))}
-          />
-          <GlassInput
-            label="Custom Holiday Rate (optional)"
-            type="number"
-            value={jobForm.customHolidayRate}
-            onChange={(e) => setJobForm((p) => ({ ...p, customHolidayRate: e.target.value }))}
-          />
-        </div>
-        <div className="flex justify-end gap-2 pt-4">
-          <GlassButton size="sm" variant="ghost" onClick={() => setJobModalOpen(false)}>
-            Cancel
-          </GlassButton>
-          <GlassButton size="sm" variant="primary" loading={savingJob} onClick={() => void saveJob()}>
-            Save Job
-          </GlassButton>
-        </div>
-      </Modal>
+      {/* SECTION 2: PAYMENTS */}
+      {!loading && tab === 'payments' && (
+        <div className="space-y-5">
+          {/* Per-job balances with Mark as Paid */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Earnings &amp; Pending Balance
+              </h2>
+              <span className="text-xs text-slate-500">
+                Total Earned: {formatRupees(dashboard.totalEarningsMinor)}
+              </span>
+            </div>
 
-      {/* Shift Modal */}
-      <Modal
-        isOpen={shiftModalOpen}
-        onClose={() => setShiftModalOpen(false)}
-        title={editingShiftId ? 'Edit Work Shift' : 'Log Work Shift'}
-        size="sm"
-      >
-        <div className="flex flex-col gap-3">
-          {!editingShiftId && (
-            <GlassSelect
-              label="Job Profile"
-              value={shiftForm.jobProfileId}
-              onChange={(v) => setShiftForm((p) => ({ ...p, jobProfileId: v }))}
-              options={jobs.map((j) => ({ value: j._id, label: `${j.companyName} — ${j.jobTitle}` }))}
-            />
-          )}
-          <GlassInput
-            label="Work Date"
-            type="date"
-            value={shiftForm.workDate}
-            onChange={(e) => setShiftForm((p) => ({ ...p, workDate: e.target.value }))}
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput
-              label="Start Time"
-              type="time"
-              value={shiftForm.startTime}
-              onChange={(e) => setShiftForm((p) => ({ ...p, startTime: e.target.value }))}
-            />
-            <GlassInput
-              label="End Time"
-              type="time"
-              value={shiftForm.endTime}
-              onChange={(e) => setShiftForm((p) => ({ ...p, endTime: e.target.value }))}
-            />
+            {dashboard.jobBalances.length === 0 ? (
+              <p className="py-4 text-sm text-slate-500">
+                Add a job and log work to see your earnings balance.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {dashboard.jobBalances.map((jb) => (
+                  <div
+                    key={jb.jobProfileId}
+                    className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {jb.companyName} — {jb.jobTitle}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Earned: {formatRupees(jb.earnedMinor)} · Received:{' '}
+                        {formatRupees(jb.receivedMinor)} · Pending:{' '}
+                        <span className="font-semibold text-amber-600 dark:text-amber-400">
+                          {formatRupees(jb.pendingMinor)}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {jb.pendingMinor > 0 ? (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleMarkAsPaid(jb.jobProfileId)}
+                          className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Mark as Paid ({formatRupees(jb.pendingMinor)})
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Settled
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput
-              label="Break (mins)"
-              type="number"
-              value={shiftForm.breakMinutes}
-              onChange={(e) => setShiftForm((p) => ({ ...p, breakMinutes: e.target.value }))}
-            />
-            <GlassSelect
-              label="Shift Type"
-              value={shiftForm.shiftType}
-              onChange={(v) => setShiftForm((p) => ({ ...p, shiftType: v as ShiftItem['shiftType'] }))}
-              options={[
-                { value: 'regular', label: 'Regular' },
-                { value: 'overtime', label: 'Overtime' },
-                { value: 'extra_day', label: 'Extra Day' },
-                { value: 'saturday', label: 'Saturday' },
-                { value: 'sunday', label: 'Sunday' },
-                { value: 'holiday', label: 'Holiday' },
-              ]}
-            />
+
+          {/* Payment History */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Payment History
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setPayDate(todayYmd)
+                  setPaymentModalOpen(true)
+                }}
+                disabled={jobs.length === 0}
+                className="text-xs font-semibold text-slate-700 hover:text-slate-900 disabled:opacity-40 dark:text-slate-300"
+              >
+                + Add Payment
+              </button>
+            </div>
+            {payments.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">No payments recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {payments.map((p) => (
+                  <div
+                    key={p._id}
+                    className="flex items-center justify-between py-3"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {p.employerName}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {p.paymentDate}
+                        {p.notes ? ` · ${p.notes}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                        +{formatRupees(p.receivedAmountMinor)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePayment(p._id)}
+                        title="Delete payment"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          {editingShiftId && (
-            <div className="grid grid-cols-2 gap-2">
-              <GlassInput
-                label="Manual Adjustment"
-                type="number"
-                value={shiftForm.manualAdjustment}
-                onChange={(e) => setShiftForm((p) => ({ ...p, manualAdjustment: e.target.value }))}
-              />
-              <GlassInput
-                label="Adjustment Reason"
-                value={shiftForm.adjustmentReason}
-                onChange={(e) => setShiftForm((p) => ({ ...p, adjustmentReason: e.target.value }))}
-              />
+        </div>
+      )}
+
+      {/* SECTION 3: JOBS */}
+      {!loading && tab === 'jobs' && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">Your Jobs</h2>
+            <button
+              type="button"
+              onClick={openNewJobModal}
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-slate-900"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Job
+            </button>
+          </div>
+          {jobs.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-500">
+              No jobs added yet. Click &quot;Add Job&quot; to get started.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {jobs.map((j) => (
+                <div
+                  key={j._id}
+                  className="flex items-center justify-between py-3.5"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {j.jobTitle} · <span className="font-normal text-slate-600 dark:text-slate-300">{j.companyName}</span>
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {j.paymentType === 'daily' ? 'Per Day' : 'Per Hour'} ·{' '}
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {formatRupees(j.rateMinor)}/{j.paymentType === 'daily' ? 'day' : 'hour'}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditJobModal(j)}
+                      title="Edit job"
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteJob(j._id)}
+                      title="Delete job"
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
-          <GlassInput
-            label="Notes"
-            value={shiftForm.notes}
-            onChange={(e) => setShiftForm((p) => ({ ...p, notes: e.target.value }))}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <GlassButton size="sm" variant="ghost" onClick={() => setShiftModalOpen(false)}>
-              Cancel
-            </GlassButton>
-            <GlassButton size="sm" variant="primary" loading={savingShift} onClick={() => void saveShift()}>
-              Save Shift
-            </GlassButton>
-          </div>
         </div>
-      </Modal>
+      )}
 
-      {/* Payment Modal */}
-      <Modal
-        isOpen={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
-        title={editingPaymentId ? 'Update Payment' : 'Record Salary / Payment'}
-        size="sm"
-      >
-        <div className="flex flex-col gap-3">
-          {!editingPaymentId && (
-            <GlassSelect
-              label="Job Profile"
-              value={paymentForm.jobProfileId}
-              onChange={(v) => setPaymentForm((p) => ({ ...p, jobProfileId: v }))}
-              options={jobs.map((j) => ({ value: j._id, label: `${j.companyName} — ${j.jobTitle}` }))}
-            />
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput
-              label="Period Start"
-              type="date"
-              value={paymentForm.periodStart}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, periodStart: e.target.value }))}
-            />
-            <GlassInput
-              label="Period End"
-              type="date"
-              value={paymentForm.periodEnd}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, periodEnd: e.target.value }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput
-              label="Expected (auto if blank)"
-              type="number"
-              value={paymentForm.expectedAmount}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, expectedAmount: e.target.value }))}
-            />
-            <GlassInput
-              label="Received Amount"
-              type="number"
-              value={paymentForm.receivedAmount}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, receivedAmount: e.target.value }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <GlassInput
-              label="Payment Date"
-              type="date"
-              value={paymentForm.paymentDate}
-              onChange={(e) => setPaymentForm((p) => ({ ...p, paymentDate: e.target.value }))}
-            />
-            <GlassSelect
-              label="Method"
-              value={paymentForm.paymentMethod}
-              onChange={(v) => setPaymentForm((p) => ({ ...p, paymentMethod: v as PaymentItem['paymentMethod'] }))}
-              options={[
-                { value: 'net_banking', label: 'Bank Transfer' },
-                { value: 'upi', label: 'UPI' },
-                { value: 'cash', label: 'Cash' },
-                { value: 'card', label: 'Card' },
-                { value: 'wallet', label: 'Wallet' },
-                { value: 'other', label: 'Other' },
-              ]}
-            />
-          </div>
-          <GlassInput
-            label="Notes"
-            value={paymentForm.notes}
-            onChange={(e) => setPaymentForm((p) => ({ ...p, notes: e.target.value }))}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <GlassButton size="sm" variant="ghost" onClick={() => setPaymentModalOpen(false)}>
-              Cancel
-            </GlassButton>
-            <GlassButton size="sm" variant="primary" loading={savingPayment} onClick={() => void savePayment()}>
-              Save Payment
-            </GlassButton>
+      {/* ADD / EDIT JOB MODAL */}
+      {jobModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                {editingJobId ? 'Edit Job' : 'Add Job'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setJobModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveJob} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Job Name
+                </label>
+                <input
+                  type="text"
+                  value={jobTitle}
+                  onChange={(e) => setJobTitle(e.target.value)}
+                  placeholder="e.g., Server, Delivery Partner, Tutor"
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Workplace
+                </label>
+                <input
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="e.g., Restaurant, Campus Store"
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Payment Type
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { value: 'hourly', label: 'Per Hour' },
+                      { value: 'daily', label: 'Per Day' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setJobPayType(opt.value)}
+                      className={`rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+                        jobPayType === opt.value
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900'
+                          : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {jobPayType === 'daily' ? 'Daily Payment Amount (₹)' : 'Hourly Payment Amount (₹)'}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  value={jobRate}
+                  onChange={(e) => setJobRate(e.target.value)}
+                  placeholder={jobPayType === 'daily' ? 'e.g., 800' : 'e.g., 100'}
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setJobModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-xl bg-slate-900 px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-slate-900"
+                >
+                  {saving ? 'Saving...' : editingJobId ? 'Save Changes' : 'Save Job'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
-      </Modal>
+      )}
+
+      {/* ADD PAYMENT MODAL */}
+      {paymentModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Add Payment</h3>
+              <button
+                type="button"
+                onClick={() => setPaymentModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSavePayment} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Job
+                </label>
+                <select
+                  value={payJobId}
+                  onChange={(e) => setPayJobId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  {jobs.map((j) => (
+                    <option key={j._id} value={j._id}>
+                      {j.companyName} — {j.jobTitle}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Payment Date
+                </label>
+                <input
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Amount Received (₹)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  placeholder="e.g., 600"
+                  required
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Notes (optional)
+                </label>
+                <input
+                  type="text"
+                  value={payNotes}
+                  onChange={(e) => setPayNotes(e.target.value)}
+                  placeholder="e.g., Cash or UPI"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-xl bg-slate-900 px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-slate-900"
+                >
+                  {saving ? 'Saving...' : 'Save Payment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
+
+export default WorkEarningsClient

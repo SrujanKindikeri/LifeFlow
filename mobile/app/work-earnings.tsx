@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import { useNavigation } from '@react-navigation/native'
 import Ionicons from '@react-native-vector-icons/ionicons'
 import {
-  Badge,
   BottomSheetModal,
   Button,
   EmptyState,
@@ -19,37 +18,19 @@ import {
   workApi,
   type MobileWorkDashboardResponse,
   type MobileWorkPaymentType,
-  type MobileWorkShiftType,
 } from '../src/api/domain'
 import { formatMoney } from '../src/theme/tokens'
-import { useAppTheme, useAuthSync, useToast } from '../src/providers/AppProviders'
+import { useAppTheme, useToast } from '../src/providers/AppProviders'
 
-type WorkTab = 'overview' | 'shifts' | 'payments' | 'jobs'
-type ModalKind = 'job' | 'shift' | 'payment' | null
-
-const SHIFT_TYPES: Array<{ label: string; value: MobileWorkShiftType }> = [
-  { label: 'Regular', value: 'regular' },
-  { label: 'Overtime', value: 'overtime' },
-  { label: 'Extra Day', value: 'extra_day' },
-  { label: 'Saturday', value: 'saturday' },
-  { label: 'Sunday', value: 'sunday' },
-  { label: 'Holiday', value: 'holiday' },
-]
-
-const PAY_TYPES: Array<{ label: string; value: MobileWorkPaymentType }> = [
-  { label: 'Hourly', value: 'hourly' },
-  { label: 'Daily', value: 'daily' },
-  { label: 'Weekly', value: 'weekly' },
-  { label: 'Monthly', value: 'monthly' },
-]
+type WorkTab = 'daily_log' | 'payments' | 'jobs'
+type ModalKind = 'job' | 'log' | 'payment' | null
 
 export default function WorkEarningsScreen() {
   const navigation = useNavigation()
   const { palette } = useAppTheme()
-  const { user } = useAuthSync()
   const { showToast } = useToast()
 
-  const [tab, setTab] = useState<WorkTab>('overview')
+  const [tab, setTab] = useState<WorkTab>('daily_log')
   const [data, setData] = useState<MobileWorkDashboardResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -58,35 +39,23 @@ export default function WorkEarningsScreen() {
   const [saving, setSaving] = useState(false)
 
   // Job form
-  const [companyName, setCompanyName] = useState('')
+  const [editingJobId, setEditingJobId] = useState<string | null>(null)
   const [jobTitle, setJobTitle] = useState('')
+  const [companyName, setCompanyName] = useState('')
   const [paymentType, setPaymentType] = useState<MobileWorkPaymentType>('hourly')
-  const [baseRate, setBaseRate] = useState('')
-  const [satMult, setSatMult] = useState('1')
-  const [sunMult, setSunMult] = useState('1')
-  const [otMult, setOtMult] = useState('1.5')
+  const [jobRate, setJobRate] = useState('')
 
-  // Shift form
-  const [shiftJobId, setShiftJobId] = useState('')
+  // Daily Log form
+  const [logJobId, setLogJobId] = useState('')
   const [workDate, setWorkDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [startTime, setStartTime] = useState('09:00')
-  const [endTime, setEndTime] = useState('17:00')
-  const [breakMins, setBreakMins] = useState('30')
-  const [shiftType, setShiftType] = useState<MobileWorkShiftType>('regular')
-  const [shiftNotes, setShiftNotes] = useState('')
+  const [quantity, setQuantity] = useState('')
+  const [logNotes, setLogNotes] = useState('')
 
   // Payment form
   const [payJobId, setPayJobId] = useState('')
-  const [periodStart, setPeriodStart] = useState(() => {
-    const d = new Date()
-    d.setDate(1)
-    return d.toISOString().slice(0, 10)
-  })
-  const [periodEnd, setPeriodEnd] = useState(() => new Date().toISOString().slice(0, 10))
-  const [receivedAmt, setReceivedAmt] = useState('')
-  const [payMethod, setPayMethod] = useState('net_banking')
-
-  const currency = data?.currency || user?.currency || 'INR'
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [payAmount, setPayAmount] = useState('')
+  const [payNotes, setPayNotes] = useState('')
 
   const loadData = useCallback(async () => {
     setErrorMsg(null)
@@ -94,11 +63,15 @@ export default function WorkEarningsScreen() {
       const res = await workApi.getDashboard()
       setData(res)
       if (res.jobs.length > 0) {
-        setShiftJobId((prev) => prev || res.jobs[0]._id)
+        setLogJobId((prev) => prev || res.jobs[0]._id)
         setPayJobId((prev) => prev || res.jobs[0]._id)
       }
+      if (res.todayYmd) {
+        setWorkDate((prev) => prev || res.todayYmd)
+        setPayDate((prev) => prev || res.todayYmd)
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load work & earnings')
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load Work & Earnings')
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -109,35 +82,50 @@ export default function WorkEarningsScreen() {
     void loadData()
   }, [loadData])
 
+  const selectedLogJob = useMemo(
+    () => data?.jobs.find((j) => j._id === logJobId) || null,
+    [data, logJobId],
+  )
+
+  const previewEarnings = useMemo(() => {
+    if (!selectedLogJob) return 0
+    const qty = Number(quantity)
+    if (!Number.isFinite(qty) || qty <= 0) return 0
+    return (qty * selectedLogJob.rateMinor) / 100
+  }, [selectedLogJob, quantity])
+
   const handleSaveJob = async () => {
-    if (!companyName.trim() || !jobTitle.trim()) {
-      showToast('Enter company name and job title', 'warning')
-      return
-    }
-    const rate = Number(baseRate)
-    if (!Number.isFinite(rate) || rate < 0) {
-      showToast('Enter a valid base rate', 'warning')
+    const rate = Number(jobRate)
+    if (!jobTitle.trim() || !companyName.trim() || !Number.isFinite(rate) || rate <= 0) {
+      showToast('Enter job name, workplace, and a valid rate', 'warning')
       return
     }
     setSaving(true)
     try {
-      await workApi.createJob({
-        companyName: companyName.trim(),
-        jobTitle: jobTitle.trim(),
-        paymentType,
-        baseHourlyRate: paymentType === 'hourly' ? rate : 0,
-        baseDailyRate: paymentType === 'daily' ? rate : 0,
-        currency,
-        saturdayMultiplier: Number(satMult) || 1,
-        sundayMultiplier: Number(sunMult) || 1,
-        overtimeMultiplier: Number(otMult) || 1.5,
-      })
+      if (editingJobId) {
+        await workApi.updateJob({
+          id: editingJobId,
+          jobTitle: jobTitle.trim(),
+          companyName: companyName.trim(),
+          paymentType,
+          rate,
+        })
+      } else {
+        await workApi.createJob({
+          jobTitle: jobTitle.trim(),
+          companyName: companyName.trim(),
+          paymentType,
+          rate,
+          currency: 'INR',
+        })
+      }
       setModal(null)
-      setCompanyName('')
+      setEditingJobId(null)
       setJobTitle('')
-      setBaseRate('')
+      setCompanyName('')
+      setJobRate('')
       await loadData()
-      showToast('Job profile saved', 'success')
+      showToast(editingJobId ? 'Job updated' : 'Job added', 'success')
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save job', 'danger')
     } finally {
@@ -145,73 +133,105 @@ export default function WorkEarningsScreen() {
     }
   }
 
-  const handleSaveShift = async () => {
-    if (!shiftJobId) {
-      showToast('Create a job profile first', 'warning')
+  const handleSaveLog = async () => {
+    if (!logJobId) {
+      showToast('Add a job first', 'warning')
+      return
+    }
+    const qty = Number(quantity)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showToast('Enter valid hours or days worked', 'warning')
       return
     }
     setSaving(true)
     try {
-      await workApi.createShift({
-        jobProfileId: shiftJobId,
+      await workApi.createLog({
+        jobProfileId: logJobId,
         workDate: workDate.trim(),
-        startTime: startTime.trim(),
-        endTime: endTime.trim(),
-        breakMinutes: Math.max(0, Number(breakMins) || 0),
-        shiftType,
-        notes: shiftNotes.trim() || undefined,
+        quantity: qty,
+        notes: logNotes.trim() || undefined,
       })
       setModal(null)
-      setShiftNotes('')
+      setQuantity('')
+      setLogNotes('')
       await loadData()
-      showToast('Shift logged', 'success')
+      showToast('Work logged', 'success')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to log shift', 'danger')
+      showToast(err instanceof Error ? err.message : 'Failed to save log', 'danger')
     } finally {
       setSaving(false)
     }
   }
 
   const handleSavePayment = async () => {
-    if (!payJobId) {
-      showToast('Create a job profile first', 'warning')
+    const amt = Number(payAmount)
+    if (!payJobId || !Number.isFinite(amt) || amt <= 0) {
+      showToast('Select a job and enter a valid amount', 'warning')
       return
     }
     setSaving(true)
     try {
       await workApi.createPayment({
         jobProfileId: payJobId,
-        periodStart: periodStart.trim(),
-        periodEnd: periodEnd.trim(),
-        receivedAmount: Math.max(0, Number(receivedAmt) || 0),
-        paymentDate: new Date().toISOString().slice(0, 10),
-        paymentMethod: payMethod,
+        paymentDate: payDate.trim(),
+        receivedAmount: amt,
+        notes: payNotes.trim() || undefined,
       })
       setModal(null)
-      setReceivedAmt('')
+      setPayAmount('')
+      setPayNotes('')
       await loadData()
       showToast('Payment recorded', 'success')
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to record payment', 'danger')
+      showToast(err instanceof Error ? err.message : 'Failed to save payment', 'danger')
     } finally {
       setSaving(false)
     }
   }
 
-  const handleDeleteShift = (id: string) => {
-    Alert.alert('Delete Shift', 'Remove this work shift?', [
+  const handleMarkAsPaid = async (jobProfileId: string) => {
+    setSaving(true)
+    try {
+      await workApi.createPayment({
+        jobProfileId,
+        paymentDate: data?.todayYmd || new Date().toISOString().slice(0, 10),
+        markAllPaid: true,
+        notes: 'Marked as paid',
+      })
+      await loadData()
+      showToast('Marked as paid', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to mark as paid', 'danger')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDeleteLog = (id: string) => {
+    Alert.alert('Delete Log', 'Remove this work entry?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          try {
-            await workApi.deleteShift(id)
-            await loadData()
-            showToast('Shift deleted', 'success')
-          } catch (err) {
-            showToast(err instanceof Error ? err.message : 'Delete failed', 'danger')
-          }
+          await workApi.deleteLog(id)
+          await loadData()
+          showToast('Log deleted', 'success')
+        },
+      },
+    ])
+  }
+
+  const handleDeleteJob = (id: string) => {
+    Alert.alert('Delete Job', 'Remove this job?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          await workApi.deleteJob(id)
+          await loadData()
+          showToast('Job deleted', 'success')
         },
       },
     ])
@@ -229,11 +249,11 @@ export default function WorkEarningsScreen() {
     >
       <PageHeader
         title="Work & Earnings"
-        subtitle="Track shifts, overtime, weekend pay & payouts"
+        subtitle="Simple daily logs & payouts"
         onBack={() => navigation.goBack()}
         right={
           <TouchableOpacity
-            onPress={() => setModal((data?.jobs.length ?? 0) === 0 ? 'job' : 'shift')}
+            onPress={() => setModal((data?.jobs.length ?? 0) === 0 ? 'job' : 'log')}
             style={[styles.addBtn, { backgroundColor: palette.accent }]}
           >
             <Ionicons name="add" size={20} color="#FFFFFF" />
@@ -243,12 +263,35 @@ export default function WorkEarningsScreen() {
 
       {errorMsg ? <ErrorBanner message={errorMsg} onRetry={() => void loadData()} /> : null}
 
+      {/* Simple Dashboard: 3 KPIs */}
+      {dash ? (
+        <View style={styles.kpiRow}>
+          <GlassCard style={styles.kpiCard}>
+            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>This Month</Text>
+            <Text style={[styles.kpiValue, { color: palette.text }]} numberOfLines={1}>
+              {formatMoney(dash.monthEarningsMinor / 100, 'INR')}
+            </Text>
+          </GlassCard>
+          <GlassCard style={styles.kpiCard}>
+            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Received</Text>
+            <Text style={[styles.kpiValue, { color: palette.success }]} numberOfLines={1}>
+              {formatMoney(dash.receivedMinor / 100, 'INR')}
+            </Text>
+          </GlassCard>
+          <GlassCard style={styles.kpiCard}>
+            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Pending</Text>
+            <Text style={[styles.kpiValue, { color: palette.warning }]} numberOfLines={1}>
+              {formatMoney(dash.pendingMinor / 100, 'INR')}
+            </Text>
+          </GlassCard>
+        </View>
+      ) : null}
+
       <SegmentedControl
         value={tab}
         onChange={setTab}
         options={[
-          { label: 'Overview', value: 'overview' },
-          { label: 'Shifts', value: 'shifts' },
+          { label: 'Daily Log', value: 'daily_log' },
           { label: 'Payments', value: 'payments' },
           { label: 'Jobs', value: 'jobs' },
         ]}
@@ -261,96 +304,45 @@ export default function WorkEarningsScreen() {
         </View>
       ) : null}
 
-      {data && tab === 'overview' && dash ? (
-        <View style={{ marginTop: 14, gap: 12 }}>
-          <View style={styles.gridRow}>
-            <GlassCard style={styles.kpiCard}>
-              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Expected Earnings</Text>
-              <Text style={[styles.kpiValue, { color: palette.text }]}>
-                {formatMoney(dash.totalExpectedMinor / 100, currency)}
-              </Text>
-              <Text style={[styles.kpiSub, { color: palette.textSecondary }]}>
-                {dash.monthHours.toFixed(1)}h this month
-              </Text>
-            </GlassCard>
-            <GlassCard style={styles.kpiCard}>
-              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Received Income</Text>
-              <Text style={[styles.kpiValue, { color: palette.success }]}>
-                {formatMoney(dash.receivedIncomeMinor / 100, currency)}
-              </Text>
-              <Text style={[styles.kpiSub, { color: palette.warning }]}>
-                Pending: {formatMoney(dash.pendingPaymentMinor / 100, currency)}
-              </Text>
-            </GlassCard>
-          </View>
-
-          <GlassCard>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>Hours & Breakdown</Text>
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: palette.textSecondary }]}>Today / Week</Text>
-              <Text style={[styles.breakdownVal, { color: palette.text }]}>
-                {dash.todayHours.toFixed(1)}h / {dash.weekHours.toFixed(1)}h
-              </Text>
-            </View>
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: palette.textSecondary }]}>Regular Earnings</Text>
-              <Text style={[styles.breakdownVal, { color: palette.text }]}>
-                {formatMoney(dash.regularEarningsMinor / 100, currency)}
-              </Text>
-            </View>
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: palette.textSecondary }]}>Overtime</Text>
-              <Text style={[styles.breakdownVal, { color: palette.accent }]}>
-                {formatMoney(dash.overtimeEarningsMinor / 100, currency)}
-              </Text>
-            </View>
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: palette.textSecondary }]}>Weekend / Extra</Text>
-              <Text style={[styles.breakdownVal, { color: palette.text }]}>
-                {formatMoney((dash.weekendEarningsMinor + dash.extraDayEarningsMinor) / 100, currency)}
-              </Text>
-            </View>
-          </GlassCard>
-
-          <View style={styles.actionRow}>
-            <Button title="Log Shift" onPress={() => setModal('shift')} style={{ flex: 1 }} />
-            <Button title="Record Payment" variant="secondary" onPress={() => setModal('payment')} style={{ flex: 1 }} />
-          </View>
-        </View>
-      ) : null}
-
-      {data && tab === 'shifts' ? (
+      {data && tab === 'daily_log' ? (
         <View style={{ marginTop: 14, gap: 10 }}>
-          <Button title="+ Log Work Shift" onPress={() => setModal('shift')} />
-          {data.shifts.length === 0 ? (
+          <Button
+            title={data.jobs.length === 0 ? '+ Add First Job' : '+ Log Daily Work'}
+            onPress={() => setModal(data.jobs.length === 0 ? 'job' : 'log')}
+          />
+          {data.logs.length === 0 ? (
             <EmptyState
-              icon="time-outline"
-              title="No shifts logged"
-              subtitle="Log your first work shift to calculate earnings automatically."
+              icon="calendar-outline"
+              title="No daily logs yet"
+              subtitle="Tap above to record today's hours or days worked."
             />
           ) : (
-            data.shifts.map((s) => {
-              const job = data.jobs.find((j) => j._id === s.jobProfileId)
+            data.logs.map((l) => {
+              const job = data.jobs.find((j) => j._id === l.jobProfileId)
+              const unit = l.paymentType === 'daily' ? 'day' : 'hr'
               return (
-                <GlassCard key={s._id}>
+                <GlassCard key={l._id}>
                   <View style={styles.itemHeader}>
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.itemTitle, { color: palette.text }]}>
-                        {job ? `${job.companyName} · ${job.jobTitle}` : 'Work Shift'}
+                        {job ? `${job.companyName} · ${job.jobTitle}` : 'Work Entry'}
                       </Text>
                       <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
-                        {s.workDate} · {s.startTime}–{s.endTime} ({s.netHours.toFixed(2)}h)
+                        {l.workDate} · {l.quantity} {l.paymentType === 'daily' ? 'days' : 'hrs'} ×{' '}
+                        {formatMoney(l.appliedRateMinor / 100, 'INR')}/{unit}
                       </Text>
+                      {l.notes ? (
+                        <Text style={[styles.itemSub, { color: palette.textMuted }]}>{l.notes}</Text>
+                      ) : null}
                     </View>
-                    <Text style={[styles.amountText, { color: palette.success }]}>
-                      {formatMoney(s.finalEarningsMinor / 100, s.currency)}
-                    </Text>
-                  </View>
-                  <View style={styles.itemFooter}>
-                    <Badge label={s.shiftType.replace('_', ' ')} tone="neutral" />
-                    <TouchableOpacity onPress={() => handleDeleteShift(s._id)}>
-                      <Ionicons name="trash-outline" size={18} color={palette.danger} />
-                    </TouchableOpacity>
+                    <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                      <Text style={[styles.amountText, { color: palette.success }]}>
+                        {formatMoney(l.finalEarningsMinor / 100, 'INR')}
+                      </Text>
+                      <TouchableOpacity onPress={() => handleDeleteLog(l._id)}>
+                        <Ionicons name="trash-outline" size={17} color={palette.danger} />
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </GlassCard>
               )
@@ -361,65 +353,99 @@ export default function WorkEarningsScreen() {
 
       {data && tab === 'payments' ? (
         <View style={{ marginTop: 14, gap: 10 }}>
-          <Button title="+ Record Payment" onPress={() => setModal('payment')} />
-          {data.payments.length === 0 ? (
-            <EmptyState
-              icon="cash-outline"
-              title="No payments recorded"
-              subtitle="Reconcile expected wages and mark received payouts."
-            />
-          ) : (
-            data.payments.map((p) => (
-              <GlassCard key={p._id}>
-                <View style={styles.itemHeader}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.itemTitle, { color: palette.text }]}>{p.employerName}</Text>
-                    <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
-                      {p.periodStart} → {p.periodEnd}
-                    </Text>
-                  </View>
-                  <Badge
-                    label={p.status.replace('_', ' ')}
-                    tone={p.status === 'paid' ? 'success' : p.status === 'partially_paid' ? 'warning' : 'neutral'}
+          <Button
+            title="+ Add Payment"
+            onPress={() => setModal(data.jobs.length === 0 ? 'job' : 'payment')}
+          />
+          {dash?.jobBalances.map((jb) => (
+            <GlassCard key={jb.jobProfileId}>
+              <Text style={[styles.itemTitle, { color: palette.text }]}>
+                {jb.companyName} — {jb.jobTitle}
+              </Text>
+              <Text style={[styles.itemSub, { color: palette.textSecondary, marginTop: 4 }]}>
+                Earned: {formatMoney(jb.earnedMinor / 100, 'INR')} · Received:{' '}
+                {formatMoney(jb.receivedMinor / 100, 'INR')} · Pending:{' '}
+                {formatMoney(jb.pendingMinor / 100, 'INR')}
+              </Text>
+              {jb.pendingMinor > 0 ? (
+                <View style={{ marginTop: 8 }}>
+                  <Button
+                    title={`Mark as Paid (${formatMoney(jb.pendingMinor / 100, 'INR')})`}
+                    onPress={() => void handleMarkAsPaid(jb.jobProfileId)}
+                    disabled={saving}
                   />
                 </View>
-                <View style={[styles.breakdownRow, { marginTop: 8 }]}>
+              ) : null}
+            </GlassCard>
+          ))}
+          {data.payments.map((p) => (
+            <GlassCard key={p._id}>
+              <View style={styles.itemHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.itemTitle, { color: palette.text }]}>{p.employerName}</Text>
                   <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
-                    Expected: {formatMoney(p.expectedAmountMinor / 100, p.currency)}
-                  </Text>
-                  <Text style={[styles.itemSub, { color: palette.success, fontWeight: '700' }]}>
-                    Received: {formatMoney(p.receivedAmountMinor / 100, p.currency)}
+                    {p.paymentDate}
+                    {p.notes ? ` · ${p.notes}` : ''}
                   </Text>
                 </View>
-              </GlassCard>
-            ))
-          )}
+                <Text style={[styles.amountText, { color: palette.success }]}>
+                  +{formatMoney(p.receivedAmountMinor / 100, 'INR')}
+                </Text>
+              </View>
+            </GlassCard>
+          ))}
         </View>
       ) : null}
 
       {data && tab === 'jobs' ? (
         <View style={{ marginTop: 14, gap: 10 }}>
-          <Button title="+ Add Job Profile" onPress={() => setModal('job')} />
+          <Button
+            title="+ Add Job"
+            onPress={() => {
+              setEditingJobId(null)
+              setJobTitle('')
+              setCompanyName('')
+              setJobRate('')
+              setModal('job')
+            }}
+          />
           {data.jobs.length === 0 ? (
             <EmptyState
               icon="briefcase-outline"
-              title="No job profiles"
-              subtitle="Add your part-time employer, pay rate, and optional weekend/overtime multipliers."
+              title="No jobs added"
+              subtitle="Add a job with an hourly or daily rate."
             />
           ) : (
             data.jobs.map((j) => (
               <GlassCard key={j._id}>
-                <Text style={[styles.itemTitle, { color: palette.text }]}>
-                  {j.companyName} — {j.jobTitle}
-                </Text>
-                <Text style={[styles.itemSub, { color: palette.textSecondary, marginTop: 4 }]}>
-                  {j.paymentType.toUpperCase()} · Base:{' '}
-                  {formatMoney(
-                    (j.paymentType === 'daily' ? j.baseDailyRateMinor : j.baseHourlyRateMinor) / 100,
-                    j.currency,
-                  )}{' '}
-                  · OT {j.overtimeMultiplier}x · Sat {j.saturdayMultiplier}x · Sun {j.sundayMultiplier}x
-                </Text>
+                <View style={styles.itemHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: palette.text }]}>
+                      {j.jobTitle} · {j.companyName}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                      {j.paymentType === 'daily' ? 'Per Day' : 'Per Hour'} ·{' '}
+                      {formatMoney(j.rateMinor / 100, 'INR')}/{j.paymentType === 'daily' ? 'day' : 'hr'}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 12 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setEditingJobId(j._id)
+                        setJobTitle(j.jobTitle)
+                        setCompanyName(j.companyName)
+                        setPaymentType(j.paymentType)
+                        setJobRate(String(j.rate))
+                        setModal('job')
+                      }}
+                    >
+                      <Ionicons name="pencil-outline" size={18} color={palette.textSecondary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => handleDeleteJob(j._id)}>
+                      <Ionicons name="trash-outline" size={18} color={palette.danger} />
+                    </TouchableOpacity>
+                  </View>
+                </View>
               </GlassCard>
             ))
           )}
@@ -428,114 +454,80 @@ export default function WorkEarningsScreen() {
 
       <BottomSheetModal
         visible={modal === 'job'}
-        title="Add Job Profile"
+        title={editingJobId ? 'Edit Job' : 'Add Job'}
         onClose={() => setModal(null)}
       >
-        <InputField label="Company / Workplace" value={companyName} onChangeText={setCompanyName} placeholder="e.g., Blue Bottle Cafe" />
-        <InputField label="Job Title" value={jobTitle} onChangeText={setJobTitle} placeholder="e.g., Barista" />
+        <InputField label="Job Name" value={jobTitle} onChangeText={setJobTitle} placeholder="e.g., Server" />
+        <InputField label="Workplace" value={companyName} onChangeText={setCompanyName} placeholder="e.g., Restaurant" />
         <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>Payment Type</Text>
         <View style={styles.chipWrap}>
-          {PAY_TYPES.map((p) => (
+          {(
+            [
+              { value: 'hourly', label: 'Per Hour' },
+              { value: 'daily', label: 'Per Day' },
+            ] as const
+          ).map((opt) => (
             <TouchableOpacity
-              key={p.value}
-              onPress={() => setPaymentType(p.value)}
+              key={opt.value}
+              onPress={() => setPaymentType(opt.value)}
               style={[
                 styles.chip,
                 {
-                  backgroundColor: paymentType === p.value ? palette.accent : palette.surface,
-                  borderColor: paymentType === p.value ? palette.accent : palette.border,
+                  backgroundColor: paymentType === opt.value ? palette.accent : palette.surface,
+                  borderColor: paymentType === opt.value ? palette.accent : palette.border,
                 },
               ]}
             >
-              <Text style={{ color: paymentType === p.value ? '#FFF' : palette.text, fontSize: 12, fontWeight: '600' }}>
-                {p.label}
+              <Text style={{ color: paymentType === opt.value ? '#FFF' : palette.text, fontSize: 13, fontWeight: '600' }}>
+                {opt.label}
               </Text>
             </TouchableOpacity>
           ))}
         </View>
         <InputField
-          label={paymentType === 'daily' ? `Daily Rate (${currency})` : `Hourly Rate (${currency})`}
-          value={baseRate}
-          onChangeText={setBaseRate}
+          label={paymentType === 'daily' ? 'Daily Payment Amount (₹)' : 'Hourly Payment Amount (₹)'}
+          value={jobRate}
+          onChangeText={setJobRate}
           keyboardType="decimal-pad"
-          placeholder="e.g., 250"
+          placeholder={paymentType === 'daily' ? 'e.g., 800' : 'e.g., 100'}
         />
-        <View style={styles.gridRow}>
-          <View style={{ flex: 1 }}>
-            <InputField label="OT Mult" value={otMult} onChangeText={setOtMult} keyboardType="decimal-pad" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <InputField label="Sat Mult" value={satMult} onChangeText={setSatMult} keyboardType="decimal-pad" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <InputField label="Sun Mult" value={sunMult} onChangeText={setSunMult} keyboardType="decimal-pad" />
-          </View>
-        </View>
-        <Button title={saving ? 'Saving...' : 'Save Job Profile'} onPress={() => void handleSaveJob()} disabled={saving} />
+        <Button title={saving ? 'Saving...' : 'Save Job'} onPress={() => void handleSaveJob()} disabled={saving} />
       </BottomSheetModal>
 
       <BottomSheetModal
-        visible={modal === 'shift'}
-        title="Log Work Shift"
+        visible={modal === 'log'}
+        title="Record Daily Work"
         onClose={() => setModal(null)}
       >
-        <InputField label="Work Date (YYYY-MM-DD)" value={workDate} onChangeText={setWorkDate} />
-        <View style={styles.gridRow}>
-          <View style={{ flex: 1 }}>
-            <InputField label="Start (HH:MM)" value={startTime} onChangeText={setStartTime} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <InputField label="End (HH:MM)" value={endTime} onChangeText={setEndTime} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <InputField label="Break (min)" value={breakMins} onChangeText={setBreakMins} keyboardType="number-pad" />
-          </View>
-        </View>
-        <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>Shift Type</Text>
-        <View style={styles.chipWrap}>
-          {SHIFT_TYPES.map((st) => (
-            <TouchableOpacity
-              key={st.value}
-              onPress={() => setShiftType(st.value)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: shiftType === st.value ? palette.accent : palette.surface,
-                  borderColor: shiftType === st.value ? palette.accent : palette.border,
-                },
-              ]}
-            >
-              <Text style={{ color: shiftType === st.value ? '#FFF' : palette.text, fontSize: 12, fontWeight: '600' }}>
-                {st.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <InputField label="Notes (optional)" value={shiftNotes} onChangeText={setShiftNotes} placeholder="Optional shift details" />
-        <Button title={saving ? 'Saving...' : 'Save Shift'} onPress={() => void handleSaveShift()} disabled={saving} />
+        <InputField label="Date (YYYY-MM-DD)" value={workDate} onChangeText={setWorkDate} />
+        <InputField
+          label={selectedLogJob?.paymentType === 'daily' ? 'Days Worked' : 'Hours Worked'}
+          value={quantity}
+          onChangeText={setQuantity}
+          keyboardType="decimal-pad"
+          placeholder={selectedLogJob?.paymentType === 'daily' ? 'e.g., 1' : 'e.g., 6'}
+        />
+        <Text style={[styles.previewText, { color: palette.success }]}>
+          Today&apos;s Earnings: {formatMoney(previewEarnings, 'INR')}
+        </Text>
+        <InputField label="Notes (optional)" value={logNotes} onChangeText={setLogNotes} placeholder="Optional note" />
+        <Button title={saving ? 'Saving...' : 'Save Work Log'} onPress={() => void handleSaveLog()} disabled={saving} />
       </BottomSheetModal>
 
       <BottomSheetModal
         visible={modal === 'payment'}
-        title="Record Payment"
+        title="Add Payment"
         onClose={() => setModal(null)}
       >
-        <View style={styles.gridRow}>
-          <View style={{ flex: 1 }}>
-            <InputField label="Period Start" value={periodStart} onChangeText={setPeriodStart} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <InputField label="Period End" value={periodEnd} onChangeText={setPeriodEnd} />
-          </View>
-        </View>
+        <InputField label="Payment Date (YYYY-MM-DD)" value={payDate} onChangeText={setPayDate} />
         <InputField
-          label={`Received Amount (${currency})`}
-          value={receivedAmt}
-          onChangeText={setReceivedAmt}
+          label="Amount Received (₹)"
+          value={payAmount}
+          onChangeText={setPayAmount}
           keyboardType="decimal-pad"
-          placeholder="0"
+          placeholder="e.g., 600"
         />
-        <InputField label="Payment Method" value={payMethod} onChangeText={setPayMethod} />
+        <InputField label="Notes (optional)" value={payNotes} onChangeText={setPayNotes} placeholder="Optional note" />
         <Button title={saving ? 'Saving...' : 'Save Payment'} onPress={() => void handleSavePayment()} disabled={saving} />
       </BottomSheetModal>
     </Screen>
@@ -550,46 +542,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  gridRow: {
+  kpiRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
+    marginBottom: 12,
   },
   kpiCard: {
     flex: 1,
+    padding: 10,
   },
   kpiLabel: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontWeight: '600',
   },
   kpiValue: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '800',
     marginTop: 4,
-  },
-  kpiSub: {
-    fontSize: 11,
-    marginTop: 3,
-  },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    marginBottom: 8,
-  },
-  breakdownRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 4,
-  },
-  breakdownLabel: {
-    fontSize: 13,
-  },
-  breakdownVal: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: 10,
   },
   itemHeader: {
     flexDirection: 'row',
@@ -609,12 +578,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
-  itemFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 8,
-  },
   fieldLabel: {
     fontSize: 12,
     fontWeight: '600',
@@ -622,14 +585,18 @@ const styles = StyleSheet.create({
   },
   chipWrap: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
     marginBottom: 12,
   },
   chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
     borderWidth: 1,
+  },
+  previewText: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 10,
   },
 })
