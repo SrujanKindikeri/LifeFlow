@@ -3,9 +3,13 @@ import { isValidObjectId } from 'mongoose'
 import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
-import { handleApiAuthError } from '@/lib/auth/errors'
+import { handleWorkApiError } from '@/lib/work/api-error'
 import { formatYmdInTimezone } from '@/lib/calendar/engine'
-import { calculateDailyLogEarningsMinor, summarizeSimpleWorkDashboard } from '@/lib/work/earnings-engine'
+import {
+  calculateDailyLogEarningsMinor,
+  computeShiftDuration,
+  summarizeSimpleWorkDashboard,
+} from '@/lib/work/earnings-engine'
 import User from '@/models/User'
 import WorkJobProfile from '@/models/WorkJobProfile'
 import WorkShift from '@/models/WorkShift'
@@ -16,7 +20,10 @@ export const dynamic = 'force-dynamic'
 const logSchema = z.object({
   jobProfileId: z.string().min(12).max(64),
   workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)'),
-  quantity: z.number().positive('Hours/Days must be greater than 0').max(31),
+  quantity: z.number().positive('Hours/Days must be greater than 0').max(31).optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Invalid start time (HH:MM)').optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'Invalid end time (HH:MM)').optional(),
+  breakMinutes: z.number().int().min(0).max(480).optional().default(0),
   notes: z.string().trim().max(400).optional(),
 })
 
@@ -24,8 +31,32 @@ const logPatchSchema = z.object({
   id: z.string().min(12).max(64),
   workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   quantity: z.number().positive().max(31).optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  breakMinutes: z.number().int().min(0).max(480).optional(),
   notes: z.string().trim().max(400).optional(),
 })
+
+function resolveDailyShiftFields(daysWorked: number) {
+  const netHours = Math.round(daysWorked * 8 * 100) / 100
+  const netMinutes = Math.max(1, Math.round(netHours * 60))
+  return {
+    startTime: '09:00',
+    endTime: '17:00',
+    isOvernight: false,
+    breakMinutes: 0,
+    netMinutes,
+    netHours,
+  }
+}
+
+function addMinutesToHm(startHm: string, totalMinutes: number): string {
+  const [hh, mm] = startHm.split(':').map(Number)
+  const mins = ((hh * 60 + mm + Math.round(totalMinutes)) % (24 * 60) + 24 * 60) % (24 * 60)
+  const nh = Math.floor(mins / 60)
+  const nm = mins % 60
+  return `${String(nh).padStart(2, '0')}:${String(nm).padStart(2, '0')}`
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -47,7 +78,9 @@ export async function GET(req: NextRequest) {
 
     const tz = user?.timezone || 'Asia/Kolkata'
     const todayYmd = formatYmdInTimezone(new Date(), tz)
-    const monthPrefix = todayYmd.slice(0, 7)
+    const monthParam = req.nextUrl.searchParams.get('month')
+    const monthPrefix =
+      monthParam && /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : todayYmd.slice(0, 7)
 
     const serializedJobs = jobs.map((j) => {
       const rateMinor = j.paymentType === 'daily' ? j.baseDailyRateMinor : j.baseHourlyRateMinor
@@ -76,6 +109,7 @@ export async function GET(req: NextRequest) {
       })),
       payments: payments.map((p) => ({
         jobProfileId: String(p.jobProfileId),
+        paymentDate: p.paymentDate,
         receivedAmountMinor: p.receivedAmountMinor,
       })),
       monthPrefix,
@@ -86,12 +120,34 @@ export async function GET(req: NextRequest) {
       todayYmd,
       currency: user?.currency || jobs[0]?.currency || 'INR',
       jobs: serializedJobs,
-      logs: logs.map((l) => ({
-        ...l,
-        _id: String(l._id),
-        userId: String(l.userId),
-        jobProfileId: String(l.jobProfileId),
-      })),
+      logs: logs.map((l) => {
+        const legacy = l as unknown as Record<string, unknown>
+        const qty =
+          typeof l.quantity === 'number'
+            ? l.quantity
+            : typeof legacy.netHours === 'number'
+              ? legacy.netHours
+              : 0
+        const rate = typeof l.appliedRateMinor === 'number' ? l.appliedRateMinor : 0
+        const finalMinor = typeof l.finalEarningsMinor === 'number' ? l.finalEarningsMinor : 0
+        return {
+          ...l,
+          _id: String(l._id),
+          userId: String(l.userId),
+          jobProfileId: String(l.jobProfileId),
+          paymentType: l.paymentType === 'daily' ? 'daily' : 'hourly',
+          startTime: l.startTime || '09:00',
+          endTime: l.endTime || '17:00',
+          breakMinutes: typeof l.breakMinutes === 'number' ? l.breakMinutes : 0,
+          netMinutes: typeof l.netMinutes === 'number' ? l.netMinutes : Math.round(qty * 60),
+          netHours: typeof l.netHours === 'number' ? l.netHours : qty,
+          quantity: qty,
+          appliedRateMinor: rate,
+          calculatedEarningsMinor:
+            typeof l.calculatedEarningsMinor === 'number' ? l.calculatedEarningsMinor : finalMinor,
+          finalEarningsMinor: finalMinor,
+        }
+      }),
       payments: payments.map((p) => ({
         ...p,
         _id: String(p._id),
@@ -102,7 +158,7 @@ export async function GET(req: NextRequest) {
       dashboard,
     })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Loading work & earnings', err)
   }
 }
 
@@ -129,8 +185,69 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Job not found' }, { status: 404 })
     }
 
-    if (job.paymentType === 'hourly' && d.quantity > 24) {
-      return NextResponse.json({ error: 'Hours worked cannot exceed 24 in a single day' }, { status: 400 })
+    const safePaymentType = job.paymentType === 'daily' ? 'daily' : 'hourly'
+    const rawRate =
+      safePaymentType === 'daily' ? job.baseDailyRateMinor : job.baseHourlyRateMinor
+    const appliedRateMinor =
+      typeof rawRate === 'number' && Number.isFinite(rawRate) && rawRate >= 0 ? rawRate : 0
+
+    let startTime = '09:00'
+    let endTime = '17:00'
+    let isOvernight = false
+    let breakMinutes = 0
+    let netMinutes = 0
+    let netHours = 0
+    let quantity = 0
+
+    if (safePaymentType === 'daily') {
+      const days = d.quantity ?? 1
+      if (!Number.isFinite(days) || days <= 0 || days > 31) {
+        return NextResponse.json({ error: 'Days worked must be between 0.1 and 31' }, { status: 400 })
+      }
+      const dailyFields = resolveDailyShiftFields(days)
+      startTime = dailyFields.startTime
+      endTime = dailyFields.endTime
+      isOvernight = dailyFields.isOvernight
+      breakMinutes = dailyFields.breakMinutes
+      netMinutes = dailyFields.netMinutes
+      netHours = dailyFields.netHours
+      quantity = days
+    } else {
+      if (d.startTime && d.endTime) {
+        let dur
+        try {
+          dur = computeShiftDuration({
+            startTime: d.startTime,
+            endTime: d.endTime,
+            breakMinutes: d.breakMinutes ?? 0,
+          })
+        } catch (err) {
+          return NextResponse.json(
+            { error: err instanceof Error ? err.message : 'Invalid shift timings' },
+            { status: 400 },
+          )
+        }
+        startTime = d.startTime
+        endTime = d.endTime
+        isOvernight = dur.isOvernight
+        breakMinutes = Math.max(0, Math.round(d.breakMinutes ?? 0))
+        netMinutes = dur.netMinutes
+        netHours = dur.netHours
+        quantity = dur.netHours
+      } else if (typeof d.quantity === 'number' && d.quantity > 0 && d.quantity <= 24) {
+        quantity = d.quantity
+        netHours = d.quantity
+        netMinutes = Math.max(1, Math.round(d.quantity * 60))
+        startTime = '09:00'
+        endTime = addMinutesToHm('09:00', netMinutes)
+        isOvernight = netMinutes >= 15 * 60
+        breakMinutes = 0
+      } else {
+        return NextResponse.json(
+          { error: 'Please provide valid Start Time and End Time (or Hours worked).' },
+          { status: 400 },
+        )
+      }
     }
 
     const duplicate = await WorkShift.findOne({
@@ -145,11 +262,8 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Snapshot the job's current rate so future rate edits preserve historical logs
-    const appliedRateMinor =
-      job.paymentType === 'daily' ? job.baseDailyRateMinor : job.baseHourlyRateMinor
-    const finalEarningsMinor = calculateDailyLogEarningsMinor({
-      quantity: d.quantity,
+    const calculatedEarningsMinor = calculateDailyLogEarningsMinor({
+      quantity,
       rateMinor: appliedRateMinor,
     })
 
@@ -158,11 +272,18 @@ export async function POST(req: NextRequest) {
       lifeFlowId: auth.lifeFlowId,
       jobProfileId: job._id,
       workDate: d.workDate,
-      paymentType: job.paymentType,
-      quantity: d.quantity,
+      paymentType: safePaymentType,
+      startTime,
+      endTime,
+      isOvernight,
+      breakMinutes,
+      netMinutes,
+      netHours,
+      quantity,
       appliedRateMinor,
-      finalEarningsMinor,
-      currency: job.currency,
+      calculatedEarningsMinor,
+      finalEarningsMinor: calculatedEarningsMinor,
+      currency: (job.currency || 'INR').toUpperCase(),
       notes: d.notes,
     })
 
@@ -178,7 +299,7 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     )
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Saving daily work log', err)
   }
 }
 
@@ -214,16 +335,49 @@ export async function PATCH(req: NextRequest) {
       existing.workDate = d.workDate
     }
 
-    if (d.quantity !== undefined) {
+    if (existing.paymentType === 'hourly' && (d.startTime || d.endTime || d.breakMinutes !== undefined)) {
+      const nextStart = d.startTime ?? existing.startTime ?? '09:00'
+      const nextEnd = d.endTime ?? existing.endTime ?? '17:00'
+      const nextBreak = d.breakMinutes ?? existing.breakMinutes ?? 0
+      let dur
+      try {
+        dur = computeShiftDuration({ startTime: nextStart, endTime: nextEnd, breakMinutes: nextBreak })
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Invalid shift timings' },
+          { status: 400 },
+        )
+      }
+      existing.startTime = nextStart
+      existing.endTime = nextEnd
+      existing.isOvernight = dur.isOvernight
+      existing.breakMinutes = Math.max(0, Math.round(nextBreak))
+      existing.netMinutes = dur.netMinutes
+      existing.netHours = dur.netHours
+      existing.quantity = dur.netHours
+    } else if (d.quantity !== undefined) {
       if (existing.paymentType === 'hourly' && d.quantity > 24) {
         return NextResponse.json({ error: 'Hours worked cannot exceed 24 in a single day' }, { status: 400 })
       }
       existing.quantity = d.quantity
-      existing.finalEarningsMinor = calculateDailyLogEarningsMinor({
-        quantity: d.quantity,
-        rateMinor: existing.appliedRateMinor,
-      })
+      if (existing.paymentType === 'daily') {
+        const dailyFields = resolveDailyShiftFields(d.quantity)
+        existing.startTime = dailyFields.startTime
+        existing.endTime = dailyFields.endTime
+        existing.netMinutes = dailyFields.netMinutes
+        existing.netHours = dailyFields.netHours
+      } else {
+        existing.netHours = d.quantity
+        existing.netMinutes = Math.max(1, Math.round(d.quantity * 60))
+      }
     }
+
+    const updatedEarnings = calculateDailyLogEarningsMinor({
+      quantity: existing.quantity,
+      rateMinor: existing.appliedRateMinor,
+    })
+    existing.calculatedEarningsMinor = updatedEarnings
+    existing.finalEarningsMinor = updatedEarnings
 
     if (d.notes !== undefined) {
       existing.notes = d.notes || undefined
@@ -239,7 +393,7 @@ export async function PATCH(req: NextRequest) {
       },
     })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Updating daily work log', err)
   }
 }
 
@@ -258,6 +412,6 @@ export async function DELETE(req: NextRequest) {
     }
     return NextResponse.json({ ok: true })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Deleting daily work log', err)
   }
 }

@@ -591,37 +591,8 @@ export default function AcademicScreen() {
 
       {tab === 'attendance' && (
         <>
-          {attendancePrompts.length > 0 && (
-            <View style={{ marginBottom: 12 }}>
-              <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
-                Pending Class Prompts ({attendancePrompts.length})
-              </Text>
-              {attendancePrompts.map((p) => {
-                const pid = String(p._id)
-                const isBusy = busyActionId === pid
-                return (
-                  <GlassCard key={pid} style={{ marginBottom: 10 }}>
-                    <Text style={[styles.cardTitle, { color: palette.text }]}>
-                      {String(p.subjectCode)} — {String(p.subjectName ?? 'Class')}
-                    </Text>
-                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
-                      {String(p.date)} · {String(p.startTime)}–{String(p.endTime)} · Room {String(p.roomNumber ?? 'TBD')}
-                    </Text>
-                    <View style={[styles.actionRow, { flexWrap: 'wrap', gap: 6 }]}>
-                      <Button title="Present" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'present')} />
-                      <Button title="Absent" variant="danger" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'absent')} />
-                      <Button title="Excused" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'excused')} />
-                      <Button title="Cancelled" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'cancelled')} />
-                      <Button title="Holiday" variant="secondary" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'holiday')} />
-                      <Button title="Later" variant="ghost" disabled={isBusy} onPress={() => void handleAttendancePromptAction(pid, 'remind_later')} />
-                    </View>
-                  </GlassCard>
-                )
-              })}
-            </View>
-          )}
           {attendanceSummaries.length === 0 ? (
-            <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects and mark Present/Absent." />
+            <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects to track attendance summaries." />
           ) : (
             attendanceSummaries.map((a) => (
               <GlassCard key={String(a.subjectId)} style={{ marginBottom: 10 }}>

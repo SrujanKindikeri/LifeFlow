@@ -573,31 +573,24 @@ export function AcademicManagerModule({
 export function AttendanceModule({
   subjects,
   records,
-  activeSemesterId,
   targetPercent,
   countExcusedAsPresent,
   today,
-  onMarkOfflineFallback,
   onRefresh,
 }: {
   subjects: AcademicSubjectItem[]
   records: Array<AttendanceRecordLike & { _id: string; note?: string; source?: string; confirmedAt?: string | null }>
-  activeSemesterId: string
+  activeSemesterId?: string
   targetPercent: number
   countExcusedAsPresent: boolean
   today: string
-  onMarkOfflineFallback: (payload: { subjectId: string; semesterId: string; date: string; sessionLabel: string; status: AttendanceStatus }) => Promise<void>
+  onMarkOfflineFallback?: (payload: { subjectId: string; semesterId: string; date: string; sessionLabel: string; status: AttendanceStatus }) => Promise<void>
   onRefresh: () => Promise<void>
 }) {
-  const { success, error: toastError } = useToast()
-  const [subjectId, setSubjectId] = useState(subjects[0]?._id ?? '')
-  const [date, setDate] = useState(today)
-  const [sessionLabel, setSessionLabel] = useState('Lecture 1')
-  const [status, setStatus] = useState<AttendanceStatus>('present')
+  const { error: toastError } = useToast()
   const [customTarget, setCustomTarget] = useState(String(targetPercent))
   const [simAttend, setSimAttend] = useState('0')
   const [simMiss, setSimMiss] = useState('0')
-  const [saving, setSaving] = useState(false)
 
   const defaultTarget = Number(customTarget) || targetPercent
   const simPlusAttend = Math.max(0, Number(simAttend) || 0)
@@ -609,33 +602,6 @@ export function AttendanceModule({
   const recentRecords = records.filter((r) => r.date >= sevenDaysAgo && r.date <= today)
   const recentPresent = recentRecords.filter((r) => r.status === 'present' || (countExcusedAsPresent && r.status === 'excused')).length
   const recentAbsent = recentRecords.filter((r) => r.status === 'absent').length
-
-  async function submitAttendance() {
-    const targetSub = subjectId || subjects[0]?._id
-    if (!targetSub || !activeSemesterId) return toastError('Select a subject first')
-    setSaving(true)
-    const payload = { subjectId: targetSub, semesterId: activeSemesterId, date, sessionLabel: sessionLabel.trim() || 'Session 1', status }
-    try {
-      const res = await fetch('/api/academic/attendance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      const d = await res.json()
-      if (!res.ok) throw new Error(d.error || 'Failed to record attendance')
-      success('Attendance recorded')
-      await onRefresh()
-    } catch (e) {
-      if (e instanceof TypeError) {
-        await onMarkOfflineFallback(payload)
-        success('Recorded offline — will sync automatically')
-      } else {
-        toastError(e instanceof Error ? e.message : 'Failed to record attendance')
-      }
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function deleteRecord(id: string) {
     try {
@@ -666,39 +632,12 @@ export function AttendanceModule({
         </div>
       </div>
 
-      {/* Post-Class Timetable Attendance Confirmations & Today's Schedule */}
-      <AttendancePromptsBanner onUpdated={onRefresh} />
+      {/* Today's Timetable */}
+      <AttendancePromptsBanner />
 
-      {/* Record Form */}
       {subjects.length === 0 ? (
         <EmptyState icon="📋" title="No subjects found" description="Add subjects in Academic Manager to track attendance." />
-      ) : (
-        <div className="glass rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-          <GlassSelect
-            label="Subject"
-            value={subjectId || subjects[0]?._id || ''}
-            onChange={setSubjectId}
-            options={subjects.map((s) => ({ value: s._id, label: `${s.code} — ${s.name}` }))}
-          />
-          <GlassInput label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          <GlassInput label="Session" value={sessionLabel} onChange={(e) => setSessionLabel(e.target.value)} placeholder="Lecture 1" />
-          <GlassSelect
-            label="Status"
-            value={status}
-            onChange={(v) => setStatus(v as AttendanceStatus)}
-            options={[
-              { value: 'present', label: 'Present' },
-              { value: 'absent', label: 'Absent' },
-              { value: 'excused', label: 'Excused' },
-              { value: 'cancelled', label: 'Cancelled' },
-              { value: 'holiday', label: 'Holiday' },
-            ]}
-          />
-          <GlassButton variant="primary" loading={saving} onClick={submitAttendance}>
-            Record
-          </GlassButton>
-        </div>
-      )}
+      ) : null}
 
       {/* Subject Summaries + Consecutive Classes Calculator */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

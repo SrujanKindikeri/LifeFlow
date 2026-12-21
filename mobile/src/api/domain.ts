@@ -1868,7 +1868,11 @@ export interface MobileWorkDashboardResponse {
   logs: MobileWorkDailyLog[]
   payments: MobileWorkPayment[]
   dashboard: {
+    monthPrefix?: string
     monthEarningsMinor: number
+    monthReceivedMinor: number
+    monthPendingMinor: number
+    monthWorkDays: number
     totalEarningsMinor: number
     receivedMinor: number
     pendingMinor: number
@@ -1912,7 +1916,10 @@ export const workApi = {
   createLog(input: {
     jobProfileId: string
     workDate: string
-    quantity: number
+    quantity?: number
+    startTime?: string
+    endTime?: string
+    breakMinutes?: number
     notes?: string
   }) {
     return apiRequest<{ log: MobileWorkDailyLog }>('/api/work/shifts', {

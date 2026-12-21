@@ -3,7 +3,7 @@ import { isValidObjectId } from 'mongoose'
 import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
-import { handleApiAuthError } from '@/lib/auth/errors'
+import { handleWorkApiError } from '@/lib/work/api-error'
 import Expense from '@/models/Expense'
 import WorkJobProfile from '@/models/WorkJobProfile'
 import WorkPayment from '@/models/WorkPayment'
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
       })),
     })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Loading payments', err)
   }
 }
 
@@ -135,7 +135,7 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     )
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Recording payment', err)
   }
 }
 
@@ -157,6 +157,6 @@ export async function DELETE(req: NextRequest) {
     }
     return NextResponse.json({ ok: true })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Deleting payment', err)
   }
 }

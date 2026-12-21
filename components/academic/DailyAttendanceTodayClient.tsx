@@ -17,12 +17,47 @@ import {
 
 type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
 
-const ATTENDANCE_STATUS_OPTIONS: Array<{ value: AttendanceStatusValue; label: string }> = [
-  { value: 'present', label: 'Present' },
-  { value: 'absent', label: 'Absent' },
-  { value: 'excused', label: 'Excused' },
-  { value: 'cancelled', label: 'Cancelled' },
-  { value: 'holiday', label: 'Holiday' },
+const ATTENDANCE_STATUS_OPTIONS: Array<{
+  value: AttendanceStatusValue
+  label: string
+  activeClass: string
+  idleClass: string
+}> = [
+  {
+    value: 'present',
+    label: 'Present',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+    idleClass:
+      'bg-emerald-50/70 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/50 dark:hover:bg-emerald-950/50',
+  },
+  {
+    value: 'absent',
+    label: 'Absent',
+    activeClass: 'bg-red-600 text-white border-red-600 shadow-sm',
+    idleClass:
+      'bg-red-50/70 text-red-700 border-red-200 hover:bg-red-100 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800/50 dark:hover:bg-red-950/50',
+  },
+  {
+    value: 'excused',
+    label: 'Excused',
+    activeClass: 'bg-orange-500 text-white border-orange-500 shadow-sm',
+    idleClass:
+      'bg-orange-50/70 text-orange-700 border-orange-200 hover:bg-orange-100 dark:bg-orange-950/30 dark:text-orange-300 dark:border-orange-800/50 dark:hover:bg-orange-950/50',
+  },
+  {
+    value: 'cancelled',
+    label: 'Cancelled',
+    activeClass: 'bg-slate-600 text-white border-slate-600 shadow-sm',
+    idleClass:
+      'bg-slate-100/80 text-slate-700 border-slate-200 hover:bg-slate-200/80 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-800',
+  },
+  {
+    value: 'holiday',
+    label: 'Holiday',
+    activeClass: 'bg-blue-600 text-white border-blue-600 shadow-sm',
+    idleClass:
+      'bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800/50 dark:hover:bg-blue-950/50',
+  },
 ]
 
 interface DailySubjectClass {
@@ -271,11 +306,10 @@ export function DailyAttendanceTodayClient() {
         <div className="space-y-3">
           {view.classes.map((cls) => {
             const isBusy = busyEntryId === cls.entryId
-            const selectedVal = cls.status === 'pending' ? '' : cls.status
             return (
               <div
                 key={cls.entryId}
-                className="rounded-2xl border border-black/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                className="rounded-2xl border border-black/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-4 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -302,30 +336,34 @@ export function DailyAttendanceTodayClient() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <select
-                    aria-label={`Attendance status for ${cls.subjectName}`}
-                    disabled={view.deadlinePassed || isBusy}
-                    value={selectedVal}
-                    onChange={(e) => {
-                      const next = e.target.value as AttendanceStatusValue
-                      if (next && next !== cls.status) {
-                        void markClass(cls.entryId, next)
-                      }
-                    }}
-                    className="w-full sm:w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-sm outline-none focus:border-blue-500 disabled:opacity-50"
-                  >
-                    {cls.status === 'pending' && (
-                      <option value="" disabled>
-                        Select status…
-                      </option>
-                    )}
-                    {ATTENDANCE_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                <div
+                  role="group"
+                  aria-label={`Attendance status for ${cls.subjectName}`}
+                  className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0"
+                >
+                  {ATTENDANCE_STATUS_OPTIONS.map((opt) => {
+                    const isSelected = cls.status === opt.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={isSelected}
+                        disabled={view.deadlinePassed || isBusy || isSelected}
+                        onClick={() => {
+                          if (!isSelected) {
+                            void markClass(cls.entryId, opt.value)
+                          }
+                        }}
+                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-default ${
+                          isSelected
+                            ? opt.activeClass
+                            : `${opt.idleClass} disabled:opacity-45`
+                        }`}
+                      >
+                        {isBusy && !isSelected ? opt.label : isSelected ? `✓ ${opt.label}` : opt.label}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             )

@@ -3,7 +3,7 @@ import { isValidObjectId } from 'mongoose'
 import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
-import { handleApiAuthError } from '@/lib/auth/errors'
+import { handleWorkApiError } from '@/lib/work/api-error'
 import WorkJobProfile from '@/models/WorkJobProfile'
 
 export const dynamic = 'force-dynamic'
@@ -57,7 +57,7 @@ export async function GET() {
       jobs: jobs.map(serializeJob),
     })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Loading jobs', err)
   }
 }
 
@@ -91,7 +91,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ job: serializeJob(created.toObject()) }, { status: 201 })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Creating job', err)
   }
 }
 
@@ -130,7 +130,7 @@ export async function PATCH(req: NextRequest) {
     await existing.save()
     return NextResponse.json({ job: serializeJob(existing.toObject()) })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Updating job', err)
   }
 }
 
@@ -149,6 +149,6 @@ export async function DELETE(req: NextRequest) {
     }
     return NextResponse.json({ ok: true })
   } catch (err) {
-    return handleApiAuthError(err)
+    return handleWorkApiError('Deleting job', err)
   }
 }

@@ -12,20 +12,27 @@ import WorkShift from '@/models/WorkShift'
 import WorkPayment from '@/models/WorkPayment'
 import Expense from '@/models/Expense'
 
-let activeAuth = { userId: '', lifeFlowId: '', email: '' }
+let activeAuth: { userId: string; lifeFlowId: string; email: string } | null = {
+  userId: '',
+  lifeFlowId: '',
+  email: '',
+}
 
 vi.mock('@/lib/db', () => ({
   connectDB: async () => mongoose.connection,
 }))
 
 vi.mock('@/lib/session', () => ({
-  requireAuth: async () => ({
-    userId: activeAuth.userId,
-    lifeFlowId: activeAuth.lifeFlowId,
-    email: activeAuth.email,
-    role: 'user',
-    sessionId: 'test-session',
-  }),
+  requireAuth: async () => {
+    if (!activeAuth) throw new Error('Unauthorized')
+    return {
+      userId: activeAuth.userId,
+      lifeFlowId: activeAuth.lifeFlowId,
+      email: activeAuth.email,
+      role: 'user',
+      sessionId: 'test-session',
+    }
+  },
 }))
 
 import {
@@ -92,15 +99,19 @@ describe('Simplified Work & Earnings Engine', () => {
       ],
       logs: [
         { jobProfileId: 'job1', workDate: '2026-12-21', finalEarningsMinor: 60_000 },
+        { jobProfileId: 'job2', workDate: '2026-12-21', finalEarningsMinor: 20_000 }, // Same date -> still 1 unique work day
         { jobProfileId: 'job1', workDate: '2026-11-30', finalEarningsMinor: 40_000 },
       ],
-      payments: [{ jobProfileId: 'job1', receivedAmountMinor: 50_000 }],
+      payments: [{ jobProfileId: 'job1', paymentDate: '2026-12-21', receivedAmountMinor: 50_000 }],
     })
 
-    expect(summary.monthEarningsMinor).toBe(60_000)
-    expect(summary.totalEarningsMinor).toBe(100_000)
+    expect(summary.monthEarningsMinor).toBe(80_000)
+    expect(summary.monthReceivedMinor).toBe(50_000)
+    expect(summary.monthPendingMinor).toBe(30_000)
+    expect(summary.monthWorkDays).toBe(1)
+    expect(summary.totalEarningsMinor).toBe(120_000)
     expect(summary.receivedMinor).toBe(50_000)
-    expect(summary.pendingMinor).toBe(50_000)
+    expect(summary.pendingMinor).toBe(70_000)
     expect(summary.jobBalances[0].pendingMinor).toBe(50_000)
   })
 })
@@ -245,12 +256,97 @@ describe('Simplified Work & Earnings API Integration', () => {
     expect(incomes.length).toBe(1)
     expect(incomes[0].amount).toBe(700)
 
-    // 10. Cross-user isolation
+    // 10. Cross-user isolation & empty state contract (no jobs, logs, or payments)
     activeAuth = { userId: String(userB._id), lifeFlowId: userB.publicId, email: userB.email }
-    expect((await (await listJobsGet()).json()).jobs.length).toBe(0)
+    expect((await (await listJobsGet()).json()).jobs).toEqual([])
+    const bDashJson = await (
+      await getDashboardGet(makeReq('http://localhost/api/work/shifts', 'GET'))
+    ).json()
+    expect(bDashJson.jobs).toEqual([])
+    expect(bDashJson.logs).toEqual([])
+    expect(bDashJson.payments).toEqual([])
+    expect(bDashJson.dashboard).toEqual({
+      monthPrefix: expect.any(String),
+      monthEarningsMinor: 0,
+      monthReceivedMinor: 0,
+      monthPendingMinor: 0,
+      monthWorkDays: 0,
+      totalEarningsMinor: 0,
+      receivedMinor: 0,
+      pendingMinor: 0,
+      jobBalances: [],
+    })
     const bPatchRes = await patchLogPatch(
       makeReq('http://localhost/api/work/shifts', 'PATCH', { id: log1._id, quantity: 10 }),
     )
     expect(bPatchRes.status).toBe(404)
+
+    // 11. Daily-rate job ("Campus Online exam — Proctor", ₹200/day, 1 day -> ₹200) persists across refresh
+    activeAuth = { userId: String(userA._id), lifeFlowId: userA.publicId, email: userA.email }
+    const dailyJobRes = await createJobPost(
+      makeReq('http://localhost/api/work/jobs', 'POST', {
+        jobTitle: 'Proctor',
+        companyName: 'Campus Online exam',
+        paymentType: 'daily',
+        rate: 200,
+      }),
+    )
+    expect(dailyJobRes.status).toBe(201)
+    const { job: proctorJob } = await dailyJobRes.json()
+
+    const dailyLogRes = await createLogPost(
+      makeReq('http://localhost/api/work/shifts', 'POST', {
+        jobProfileId: proctorJob._id,
+        workDate: '2026-12-21',
+        quantity: 1,
+      }),
+    )
+    expect(dailyLogRes.status).toBe(201)
+    const { log: proctorLog } = await dailyLogRes.json()
+    expect(proctorLog.calculatedEarningsMinor).toBe(20_000)
+    expect(proctorLog.finalEarningsMinor).toBe(20_000)
+    expect(proctorLog.netHours).toBe(8)
+    expect(proctorLog.netMinutes).toBe(480)
+    expect(proctorLog.startTime).toBe('09:00')
+    expect(proctorLog.endTime).toBe('17:00')
+
+    // 11b. Hourly job with Start Time, End Time, and Break Duration (overnight + zero-duration validation)
+    const hourlyStartEndRes = await createLogPost(
+      makeReq('http://localhost/api/work/shifts', 'POST', {
+        jobProfileId: job._id,
+        workDate: '2026-12-24',
+        startTime: '22:00',
+        endTime: '06:30',
+        breakMinutes: 30,
+      }),
+    )
+    expect(hourlyStartEndRes.status).toBe(201)
+    const { log: overnightLog } = await hourlyStartEndRes.json()
+    expect(overnightLog.netHours).toBe(8)
+    expect(overnightLog.netMinutes).toBe(480)
+    expect(overnightLog.isOvernight).toBe(true)
+    expect(overnightLog.calculatedEarningsMinor).toBe(120_000) // 8h * ₹150 = ₹1,200
+
+    const zeroDurRes = await createLogPost(
+      makeReq('http://localhost/api/work/shifts', 'POST', {
+        jobProfileId: job._id,
+        workDate: '2026-12-25',
+        startTime: '09:00',
+        endTime: '09:00',
+        breakMinutes: 0,
+      }),
+    )
+    expect(zeroDurRes.status).toBe(400)
+
+    const refreshRes = await getDashboardGet(makeReq('http://localhost/api/work/shifts?month=2026-12', 'GET'))
+    expect(refreshRes.status).toBe(200)
+    const refreshJson = await refreshRes.json()
+    expect(refreshJson.logs.some((l: { _id: string }) => l._id === proctorLog._id)).toBe(true)
+    expect(refreshJson.dashboard.monthEarningsMinor).toBe(260_000) // ₹1,200 + ₹200 + ₹1,200 = ₹2,600
+
+    // 12. Unauthenticated request returns 401 cleanly (not 500 Request failed)
+    activeAuth = null
+    const unauthRes = await getDashboardGet(makeReq('http://localhost/api/work/shifts', 'GET'))
+    expect(unauthRes.status).toBe(401)
   })
 })

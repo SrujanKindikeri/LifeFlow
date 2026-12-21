@@ -22,7 +22,7 @@ import {
 import { formatMoney } from '../src/theme/tokens'
 import { useAppTheme, useToast } from '../src/providers/AppProviders'
 
-type WorkTab = 'daily_log' | 'payments' | 'jobs'
+type WorkTab = 'overview' | 'jobs' | 'daily_log' | 'payments'
 type ModalKind = 'job' | 'log' | 'payment' | null
 
 export default function WorkEarningsScreen() {
@@ -30,7 +30,7 @@ export default function WorkEarningsScreen() {
   const { palette } = useAppTheme()
   const { showToast } = useToast()
 
-  const [tab, setTab] = useState<WorkTab>('daily_log')
+  const [tab, setTab] = useState<WorkTab>('overview')
   const [data, setData] = useState<MobileWorkDashboardResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -48,7 +48,10 @@ export default function WorkEarningsScreen() {
   // Daily Log form
   const [logJobId, setLogJobId] = useState('')
   const [workDate, setWorkDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [quantity, setQuantity] = useState('')
+  const [quantity, setQuantity] = useState('1')
+  const [startTime, setStartTime] = useState('09:00')
+  const [endTime, setEndTime] = useState('17:00')
+  const [breakMinutes, setBreakMinutes] = useState('0')
   const [logNotes, setLogNotes] = useState('')
 
   // Payment form
@@ -134,25 +137,36 @@ export default function WorkEarningsScreen() {
   }
 
   const handleSaveLog = async () => {
-    if (!logJobId) {
+    if (!logJobId || !selectedLogJob) {
       showToast('Add a job first', 'warning')
-      return
-    }
-    const qty = Number(quantity)
-    if (!Number.isFinite(qty) || qty <= 0) {
-      showToast('Enter valid hours or days worked', 'warning')
       return
     }
     setSaving(true)
     try {
-      await workApi.createLog({
-        jobProfileId: logJobId,
-        workDate: workDate.trim(),
-        quantity: qty,
-        notes: logNotes.trim() || undefined,
-      })
+      if (selectedLogJob.paymentType === 'daily') {
+        const qty = Number(quantity)
+        if (!Number.isFinite(qty) || qty <= 0) {
+          showToast('Enter valid days worked', 'warning')
+          return
+        }
+        await workApi.createLog({
+          jobProfileId: logJobId,
+          workDate: workDate.trim(),
+          quantity: qty,
+          notes: logNotes.trim() || undefined,
+        })
+      } else {
+        await workApi.createLog({
+          jobProfileId: logJobId,
+          workDate: workDate.trim(),
+          startTime: startTime.trim(),
+          endTime: endTime.trim(),
+          breakMinutes: Math.max(0, Number(breakMinutes) || 0),
+          notes: logNotes.trim() || undefined,
+        })
+      }
       setModal(null)
-      setQuantity('')
+      setQuantity('1')
       setLogNotes('')
       await loadData()
       showToast('Work logged', 'success')
@@ -263,27 +277,37 @@ export default function WorkEarningsScreen() {
 
       {errorMsg ? <ErrorBanner message={errorMsg} onRetry={() => void loadData()} /> : null}
 
-      {/* Simple Dashboard: 3 KPIs */}
+      {/* Overview Summary Cards (4 KPIs) */}
       {dash ? (
-        <View style={styles.kpiRow}>
-          <GlassCard style={styles.kpiCard}>
-            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>This Month</Text>
-            <Text style={[styles.kpiValue, { color: palette.text }]} numberOfLines={1}>
-              {formatMoney(dash.monthEarningsMinor / 100, 'INR')}
-            </Text>
-          </GlassCard>
-          <GlassCard style={styles.kpiCard}>
-            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Received</Text>
-            <Text style={[styles.kpiValue, { color: palette.success }]} numberOfLines={1}>
-              {formatMoney(dash.receivedMinor / 100, 'INR')}
-            </Text>
-          </GlassCard>
-          <GlassCard style={styles.kpiCard}>
-            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Pending</Text>
-            <Text style={[styles.kpiValue, { color: palette.warning }]} numberOfLines={1}>
-              {formatMoney(dash.pendingMinor / 100, 'INR')}
-            </Text>
-          </GlassCard>
+        <View style={{ gap: 8, marginBottom: 12 }}>
+          <View style={styles.kpiRow}>
+            <GlassCard style={styles.kpiCard}>
+              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Total Earnings</Text>
+              <Text style={[styles.kpiValue, { color: palette.text }]} numberOfLines={1}>
+                {formatMoney(dash.monthEarningsMinor / 100, 'INR')}
+              </Text>
+            </GlassCard>
+            <GlassCard style={styles.kpiCard}>
+              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Received</Text>
+              <Text style={[styles.kpiValue, { color: palette.success }]} numberOfLines={1}>
+                {formatMoney(dash.receivedMinor / 100, 'INR')}
+              </Text>
+            </GlassCard>
+          </View>
+          <View style={styles.kpiRow}>
+            <GlassCard style={styles.kpiCard}>
+              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Pending</Text>
+              <Text style={[styles.kpiValue, { color: palette.warning }]} numberOfLines={1}>
+                {formatMoney(dash.pendingMinor / 100, 'INR')}
+              </Text>
+            </GlassCard>
+            <GlassCard style={styles.kpiCard}>
+              <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>Work Days</Text>
+              <Text style={[styles.kpiValue, { color: palette.text }]} numberOfLines={1}>
+                {String(dash.monthWorkDays ?? 0)}
+              </Text>
+            </GlassCard>
+          </View>
         </View>
       ) : null}
 
@@ -291,9 +315,10 @@ export default function WorkEarningsScreen() {
         value={tab}
         onChange={setTab}
         options={[
+          { label: 'Overview', value: 'overview' },
+          { label: 'Jobs', value: 'jobs' },
           { label: 'Daily Log', value: 'daily_log' },
           { label: 'Payments', value: 'payments' },
-          { label: 'Jobs', value: 'jobs' },
         ]}
       />
 
@@ -301,6 +326,86 @@ export default function WorkEarningsScreen() {
         <View style={{ marginTop: 14, gap: 10 }}>
           <SkeletonCard />
           <SkeletonCard />
+        </View>
+      ) : null}
+
+      {data && tab === 'overview' ? (
+        <View style={{ marginTop: 14, gap: 12 }}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button title="+ Job" variant="secondary" onPress={() => setModal('job')} style={{ flex: 1 }} />
+            <Button
+              title="+ Daily Log"
+              onPress={() => setModal(data.jobs.length === 0 ? 'job' : 'log')}
+              style={{ flex: 1 }}
+            />
+            <Button
+              title="+ Payment"
+              variant="secondary"
+              onPress={() => setModal(data.jobs.length === 0 ? 'job' : 'payment')}
+              style={{ flex: 1 }}
+            />
+          </View>
+
+          <GlassCard>
+            <View style={styles.itemHeader}>
+              <Text style={[styles.itemTitle, { color: palette.text }]}>Recent Work</Text>
+              <TouchableOpacity onPress={() => setTab('daily_log')}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: palette.accent }}>View All</Text>
+              </TouchableOpacity>
+            </View>
+            {data.logs.length === 0 ? (
+              <Text style={[styles.itemSub, { color: palette.textMuted, marginTop: 8 }]}>
+                No work entries yet.
+              </Text>
+            ) : (
+              data.logs.slice(0, 5).map((l) => {
+                const job = data.jobs.find((j) => j._id === l.jobProfileId)
+                return (
+                  <View key={l._id} style={[styles.itemHeader, { marginTop: 8 }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.itemTitle, { color: palette.text }]}>
+                        {job ? `${job.jobTitle} · ${job.companyName}` : 'Work Entry'}
+                      </Text>
+                      <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                        {l.workDate} · {l.quantity} {l.paymentType === 'daily' ? 'days' : 'hrs'}
+                      </Text>
+                    </View>
+                    <Text style={[styles.amountText, { color: palette.success }]}>
+                      {formatMoney(l.finalEarningsMinor / 100, 'INR')}
+                    </Text>
+                  </View>
+                )
+              })
+            )}
+          </GlassCard>
+
+          <GlassCard>
+            <View style={styles.itemHeader}>
+              <Text style={[styles.itemTitle, { color: palette.text }]}>Recent Payments</Text>
+              <TouchableOpacity onPress={() => setTab('payments')}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: palette.accent }}>View All</Text>
+              </TouchableOpacity>
+            </View>
+            {data.payments.length === 0 ? (
+              <Text style={[styles.itemSub, { color: palette.textMuted, marginTop: 8 }]}>
+                No payments recorded yet.
+              </Text>
+            ) : (
+              data.payments.slice(0, 5).map((p) => (
+                <View key={p._id} style={[styles.itemHeader, { marginTop: 8 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: palette.text }]}>{p.employerName}</Text>
+                    <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
+                      {p.paymentDate} · Received
+                    </Text>
+                  </View>
+                  <Text style={[styles.amountText, { color: palette.success }]}>
+                    +{formatMoney(p.receivedAmountMinor / 100, 'INR')}
+                  </Text>
+                </View>
+              ))
+            )}
+          </GlassCard>
         </View>
       ) : null}
 
@@ -500,16 +605,33 @@ export default function WorkEarningsScreen() {
         onClose={() => setModal(null)}
       >
         <InputField label="Date (YYYY-MM-DD)" value={workDate} onChangeText={setWorkDate} />
-        <InputField
-          label={selectedLogJob?.paymentType === 'daily' ? 'Days Worked' : 'Hours Worked'}
-          value={quantity}
-          onChangeText={setQuantity}
-          keyboardType="decimal-pad"
-          placeholder={selectedLogJob?.paymentType === 'daily' ? 'e.g., 1' : 'e.g., 6'}
-        />
-        <Text style={[styles.previewText, { color: palette.success }]}>
-          Today&apos;s Earnings: {formatMoney(previewEarnings, 'INR')}
-        </Text>
+        {selectedLogJob?.paymentType === 'daily' ? (
+          <InputField
+            label="Days Worked"
+            value={quantity}
+            onChangeText={setQuantity}
+            keyboardType="decimal-pad"
+            placeholder="e.g., 1"
+          />
+        ) : (
+          <>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <InputField label="Start Time (HH:MM)" value={startTime} onChangeText={setStartTime} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <InputField label="End Time (HH:MM)" value={endTime} onChangeText={setEndTime} />
+              </View>
+            </View>
+            <InputField
+              label="Break Duration (min, optional)"
+              value={breakMinutes}
+              onChangeText={setBreakMinutes}
+              keyboardType="number-pad"
+              placeholder="0"
+            />
+          </>
+        )}
         <InputField label="Notes (optional)" value={logNotes} onChangeText={setLogNotes} placeholder="Optional note" />
         <Button title={saving ? 'Saving...' : 'Save Work Log'} onPress={() => void handleSaveLog()} disabled={saving} />
       </BottomSheetModal>

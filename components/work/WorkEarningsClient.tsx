@@ -14,8 +14,10 @@ import {
   X,
 } from 'lucide-react'
 
+import { computeShiftDuration } from '@/lib/work/earnings-engine'
+
 type PaymentType = 'hourly' | 'daily'
-type SectionTab = 'daily_log' | 'payments' | 'jobs'
+type SectionTab = 'overview' | 'jobs' | 'daily_log' | 'payments'
 
 interface JobItem {
   _id: string
@@ -33,8 +35,14 @@ interface DailyLogItem {
   jobProfileId: string
   workDate: string
   paymentType: PaymentType
+  startTime: string
+  endTime: string
+  breakMinutes: number
+  netMinutes: number
+  netHours: number
   quantity: number
   appliedRateMinor: number
+  calculatedEarningsMinor: number
   finalEarningsMinor: number
   currency: string
   notes?: string
@@ -63,11 +71,42 @@ interface JobBalance {
 }
 
 interface DashboardSummary {
+  monthPrefix?: string
   monthEarningsMinor: number
+  monthReceivedMinor: number
+  monthPendingMinor: number
+  monthWorkDays: number
   totalEarningsMinor: number
   receivedMinor: number
   pendingMinor: number
   jobBalances: JobBalance[]
+}
+
+const EMPTY_DASHBOARD: DashboardSummary = {
+  monthEarningsMinor: 0,
+  monthReceivedMinor: 0,
+  monthPendingMinor: 0,
+  monthWorkDays: 0,
+  totalEarningsMinor: 0,
+  receivedMinor: 0,
+  pendingMinor: 0,
+  jobBalances: [],
+}
+
+function normalizeDashboard(raw: unknown): DashboardSummary {
+  if (!raw || typeof raw !== 'object') return EMPTY_DASHBOARD
+  const d = raw as Record<string, unknown>
+  return {
+    monthPrefix: typeof d.monthPrefix === 'string' ? d.monthPrefix : undefined,
+    monthEarningsMinor: typeof d.monthEarningsMinor === 'number' ? d.monthEarningsMinor : 0,
+    monthReceivedMinor: typeof d.monthReceivedMinor === 'number' ? d.monthReceivedMinor : 0,
+    monthPendingMinor: typeof d.monthPendingMinor === 'number' ? d.monthPendingMinor : 0,
+    monthWorkDays: typeof d.monthWorkDays === 'number' ? d.monthWorkDays : 0,
+    totalEarningsMinor: typeof d.totalEarningsMinor === 'number' ? d.totalEarningsMinor : 0,
+    receivedMinor: typeof d.receivedMinor === 'number' ? d.receivedMinor : 0,
+    pendingMinor: typeof d.pendingMinor === 'number' ? d.pendingMinor : 0,
+    jobBalances: Array.isArray(d.jobBalances) ? (d.jobBalances as JobBalance[]) : [],
+  }
 }
 
 function formatRupees(minor: number): string {
@@ -80,7 +119,7 @@ function formatRupees(minor: number): string {
 }
 
 export function WorkEarningsClient() {
-  const [tab, setTab] = useState<SectionTab>('daily_log')
+  const [tab, setTab] = useState<SectionTab>('overview')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -90,13 +129,7 @@ export function WorkEarningsClient() {
   const [jobs, setJobs] = useState<JobItem[]>([])
   const [logs, setLogs] = useState<DailyLogItem[]>([])
   const [payments, setPayments] = useState<PaymentItem[]>([])
-  const [dashboard, setDashboard] = useState<DashboardSummary>({
-    monthEarningsMinor: 0,
-    totalEarningsMinor: 0,
-    receivedMinor: 0,
-    pendingMinor: 0,
-    jobBalances: [],
-  })
+  const [dashboard, setDashboard] = useState<DashboardSummary>(EMPTY_DASHBOARD)
 
   // Simple date filter for Daily Log history
   const [filterDate, setFilterDate] = useState('')
@@ -104,7 +137,10 @@ export function WorkEarningsClient() {
   // Daily Log Form
   const [logJobId, setLogJobId] = useState('')
   const [logDate, setLogDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [logQuantity, setLogQuantity] = useState('')
+  const [logQuantity, setLogQuantity] = useState('1')
+  const [logStartTime, setLogStartTime] = useState('09:00')
+  const [logEndTime, setLogEndTime] = useState('17:00')
+  const [logBreakMinutes, setLogBreakMinutes] = useState('0')
   const [logNotes, setLogNotes] = useState('')
   const [editingLogId, setEditingLogId] = useState<string | null>(null)
 
@@ -132,30 +168,39 @@ export function WorkEarningsClient() {
     setError(null)
     try {
       const res = await fetch('/api/work/shifts', { cache: 'no-store' })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Failed to load Work & Earnings')
-      setTodayYmd(data.todayYmd || new Date().toISOString().slice(0, 10))
-      setJobs(data.jobs || [])
-      setLogs(data.logs || [])
-      setPayments(data.payments || [])
-      setDashboard(
-        data.dashboard || {
-          monthEarningsMinor: 0,
-          totalEarningsMinor: 0,
-          receivedMinor: 0,
-          pendingMinor: 0,
-          jobBalances: [],
-        },
-      )
-      if ((data.jobs || []).length > 0) {
-        setLogJobId((prev) => prev || data.jobs[0]._id)
-        setPayJobId((prev) => prev || data.jobs[0]._id)
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+      if (!res.ok || !data) {
+        throw new Error(
+          typeof data?.error === 'string' ? data.error : 'Failed to load Work & Earnings',
+        )
       }
-      if (!editingLogId && data.todayYmd) {
-        setLogDate((prev) => prev || data.todayYmd)
-        setPayDate((prev) => prev || data.todayYmd)
+      const nextJobs = Array.isArray(data.jobs) ? (data.jobs as JobItem[]) : []
+      const nextLogs = Array.isArray(data.logs) ? (data.logs as DailyLogItem[]) : []
+      const nextPayments = Array.isArray(data.payments) ? (data.payments as PaymentItem[]) : []
+      const nextToday =
+        typeof data.todayYmd === 'string' && data.todayYmd
+          ? data.todayYmd
+          : new Date().toISOString().slice(0, 10)
+
+      setTodayYmd(nextToday)
+      setJobs(nextJobs)
+      setLogs(nextLogs)
+      setPayments(nextPayments)
+      setDashboard(normalizeDashboard(data.dashboard))
+
+      if (nextJobs.length > 0) {
+        setLogJobId((prev) => prev || nextJobs[0]._id)
+        setPayJobId((prev) => prev || nextJobs[0]._id)
+      }
+      if (!editingLogId) {
+        setLogDate((prev) => prev || nextToday)
+        setPayDate((prev) => prev || nextToday)
       }
     } catch (err) {
+      setJobs((prev) => (Array.isArray(prev) ? prev : []))
+      setLogs((prev) => (Array.isArray(prev) ? prev : []))
+      setPayments((prev) => (Array.isArray(prev) ? prev : []))
+      setDashboard((prev) => normalizeDashboard(prev))
       setError(err instanceof Error ? err.message : 'Unable to load data')
     } finally {
       setLoading(false)
@@ -171,12 +216,36 @@ export function WorkEarningsClient() {
     [jobs, logJobId],
   )
 
+  const hourlyPreview = useMemo(() => {
+    if (!selectedLogJob || selectedLogJob.paymentType !== 'hourly') {
+      return { valid: true, netHours: 0, error: null as string | null }
+    }
+    try {
+      const dur = computeShiftDuration({
+        startTime: logStartTime,
+        endTime: logEndTime,
+        breakMinutes: Number(logBreakMinutes) || 0,
+      })
+      return { valid: true, netHours: dur.netHours, error: null as string | null }
+    } catch (err) {
+      return {
+        valid: false,
+        netHours: 0,
+        error: err instanceof Error ? err.message : 'Invalid shift timings',
+      }
+    }
+  }, [selectedLogJob, logStartTime, logEndTime, logBreakMinutes])
+
   const previewEarningsMinor = useMemo(() => {
     if (!selectedLogJob) return 0
-    const qty = Number(logQuantity)
-    if (!Number.isFinite(qty) || qty <= 0) return 0
-    return Math.round(qty * selectedLogJob.rateMinor)
-  }, [selectedLogJob, logQuantity])
+    if (selectedLogJob.paymentType === 'daily') {
+      const qty = Number(logQuantity)
+      if (!Number.isFinite(qty) || qty <= 0) return 0
+      return Math.round(qty * selectedLogJob.rateMinor)
+    }
+    if (!hourlyPreview.valid || hourlyPreview.netHours <= 0) return 0
+    return Math.round(hourlyPreview.netHours * selectedLogJob.rateMinor)
+  }, [selectedLogJob, logQuantity, hourlyPreview])
 
   const filteredLogs = useMemo(() => {
     if (!filterDate) return logs
@@ -266,45 +335,61 @@ export function WorkEarningsClient() {
   // ── Daily Log Handlers ──
   const handleSaveDailyLog = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!logJobId) {
+    if (!logJobId || !selectedLogJob) {
       setError('Please add or select a job first.')
       return
     }
-    const qty = Number(logQuantity)
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setError(
-        selectedLogJob?.paymentType === 'daily'
-          ? 'Enter valid days worked.'
-          : 'Enter valid hours worked.',
-      )
-      return
+
+    let payload: Record<string, unknown>
+    if (selectedLogJob.paymentType === 'daily') {
+      const qty = Number(logQuantity)
+      if (!Number.isFinite(qty) || qty <= 0 || qty > 31) {
+        setError('Enter valid days worked (between 0.25 and 31).')
+        return
+      }
+      payload = editingLogId
+        ? { id: editingLogId, workDate: logDate, quantity: qty, notes: logNotes.trim() }
+        : { jobProfileId: logJobId, workDate: logDate, quantity: qty, notes: logNotes.trim() || undefined }
+    } else {
+      if (!hourlyPreview.valid) {
+        setError(hourlyPreview.error || 'Enter valid start time, end time, and break duration.')
+        return
+      }
+      const brk = Math.max(0, Math.round(Number(logBreakMinutes) || 0))
+      payload = editingLogId
+        ? {
+            id: editingLogId,
+            workDate: logDate,
+            startTime: logStartTime,
+            endTime: logEndTime,
+            breakMinutes: brk,
+            notes: logNotes.trim(),
+          }
+        : {
+            jobProfileId: logJobId,
+            workDate: logDate,
+            startTime: logStartTime,
+            endTime: logEndTime,
+            breakMinutes: brk,
+            notes: logNotes.trim() || undefined,
+          }
     }
+
     setSaving(true)
     setError(null)
     try {
       const res = await fetch('/api/work/shifts', {
         method: editingLogId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          editingLogId
-            ? {
-                id: editingLogId,
-                workDate: logDate,
-                quantity: qty,
-                notes: logNotes.trim(),
-              }
-            : {
-                jobProfileId: logJobId,
-                workDate: logDate,
-                quantity: qty,
-                notes: logNotes.trim() || undefined,
-              },
-        ),
+        body: JSON.stringify(payload),
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Failed to save daily log')
+      const data = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(data?.error || 'Failed to save daily log')
       setEditingLogId(null)
-      setLogQuantity('')
+      setLogQuantity('1')
+      setLogStartTime('09:00')
+      setLogEndTime('17:00')
+      setLogBreakMinutes('0')
       setLogNotes('')
       setLogDate(todayYmd)
       await fetchAll()
@@ -321,6 +406,9 @@ export function WorkEarningsClient() {
     setLogJobId(l.jobProfileId)
     setLogDate(l.workDate)
     setLogQuantity(String(l.quantity))
+    setLogStartTime(l.startTime || '09:00')
+    setLogEndTime(l.endTime || '17:00')
+    setLogBreakMinutes(String(l.breakMinutes ?? 0))
     setLogNotes(l.notes || '')
     setTab('daily_log')
   }
@@ -422,7 +510,7 @@ export function WorkEarningsClient() {
             Work &amp; Earnings
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Add a job, log daily hours or days, and track payments received.
+            Track your earnings, received payouts, pending balance, and days worked.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -436,6 +524,14 @@ export function WorkEarningsClient() {
           </button>
           <button
             type="button"
+            onClick={() => setTab('daily_log')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/80 px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm backdrop-blur transition hover:bg-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100"
+          >
+            <Clock className="h-4 w-4" />
+            Daily Log
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setPayDate(todayYmd)
               setPaymentModalOpen(true)
@@ -444,7 +540,7 @@ export function WorkEarningsClient() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-40 dark:bg-white dark:text-slate-900"
           >
             <Wallet className="h-4 w-4" />
-            Add Payment
+            Record Payment
           </button>
         </div>
       </div>
@@ -457,24 +553,34 @@ export function WorkEarningsClient() {
       )}
 
       {error && (
-        <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700 dark:border-rose-800/50 dark:bg-rose-950/40 dark:text-rose-200">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700 dark:border-rose-800/50 dark:bg-rose-950/40 dark:text-rose-200">
           <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} className="ml-3 text-rose-500">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchAll()}
+              className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              Retry
+            </button>
+            <button type="button" onClick={() => setError(null)} className="text-rose-500">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Simple Dashboard: 3 KPIs only */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {/* 4 Summary Cards */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
           <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500">
-            <span>This Month&apos;s Earnings</span>
+            <span>Total Earnings</span>
             <IndianRupee className="h-4 w-4 text-slate-400" />
           </div>
           <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {formatRupees(dashboard.monthEarningsMinor)}
           </p>
+          <p className="mt-1 text-xs text-slate-500">This month</p>
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
@@ -485,6 +591,7 @@ export function WorkEarningsClient() {
           <p className="mt-2 text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
             {formatRupees(dashboard.receivedMinor)}
           </p>
+          <p className="mt-1 text-xs text-slate-500">Payments received</p>
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
@@ -495,16 +602,29 @@ export function WorkEarningsClient() {
           <p className="mt-2 text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
             {formatRupees(dashboard.pendingMinor)}
           </p>
+          <p className="mt-1 text-xs text-slate-500">Unpaid balance</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+          <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span>Work Days</span>
+            <Calendar className="h-4 w-4 text-blue-500" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {dashboard.monthWorkDays}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Days worked this month</p>
         </div>
       </div>
 
-      {/* 3 Simple Sections Navigation */}
-      <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80">
+      {/* 4-Tab Navigation */}
+      <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80">
         {(
           [
+            { key: 'overview', label: 'Overview' },
+            { key: 'jobs', label: `Jobs (${jobs.length})` },
             { key: 'daily_log', label: 'Daily Log' },
             { key: 'payments', label: 'Payments' },
-            { key: 'jobs', label: `Jobs (${jobs.length})` },
           ] as Array<{ key: SectionTab; label: string }>
         ).map((item) => {
           const active = tab === item.key
@@ -530,6 +650,98 @@ export function WorkEarningsClient() {
           Loading Work &amp; Earnings...
         </div>
       ) : null}
+
+      {/* SECTION 0: OVERVIEW */}
+      {!loading && tab === 'overview' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {/* Recent Work */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Recent Work
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTab('daily_log')}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
+              >
+                View All
+              </button>
+            </div>
+            {logs.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">
+                No work entries yet. Click &quot;+ Daily Log&quot; to record today&apos;s work.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {logs.slice(0, 5).map((l) => {
+                  const job = jobs.find((j) => j._id === l.jobProfileId)
+                  return (
+                    <div key={l._id} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {job ? `${job.jobTitle} · ${job.companyName}` : 'Work Entry'}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {l.workDate} · {l.quantity} {l.paymentType === 'daily' ? 'days' : 'hrs'}
+                        </p>
+                      </div>
+                      <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatRupees(l.finalEarningsMinor)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Recent Payments */}
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Recent Payments
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTab('payments')}
+                className="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
+              >
+                View All
+              </button>
+            </div>
+            {payments.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">
+                No payments recorded yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {payments.slice(0, 5).map((p) => {
+                  const jb = (Array.isArray(dashboard.jobBalances) ? dashboard.jobBalances : []).find(
+                    (b) => b.jobProfileId === p.jobProfileId,
+                  )
+                  const statusLabel = jb && jb.pendingMinor === 0 ? 'Paid' : 'Received'
+                  return (
+                    <div key={p._id} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {p.employerName}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {p.paymentDate} · {statusLabel}
+                        </p>
+                      </div>
+                      <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                        +{formatRupees(p.receivedAmountMinor)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* SECTION 1: DAILY LOG */}
       {!loading && tab === 'daily_log' && (
@@ -577,7 +789,7 @@ export function WorkEarningsClient() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                     Job
@@ -610,22 +822,65 @@ export function WorkEarningsClient() {
                   />
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    {selectedLogJob?.paymentType === 'daily' ? 'Days Worked' : 'Hours Worked'}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.25"
-                    min="0.25"
-                    max={selectedLogJob?.paymentType === 'daily' ? '31' : '24'}
-                    value={logQuantity}
-                    onChange={(e) => setLogQuantity(e.target.value)}
-                    placeholder={selectedLogJob?.paymentType === 'daily' ? 'e.g., 1' : 'e.g., 6'}
-                    required
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                  />
-                </div>
+                {selectedLogJob?.paymentType === 'daily' ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Days Worked
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="31"
+                      value={logQuantity}
+                      onChange={(e) => setLogQuantity(e.target.value)}
+                      placeholder="e.g., 1"
+                      required
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Start Time
+                      </label>
+                      <input
+                        type="time"
+                        value={logStartTime}
+                        onChange={(e) => setLogStartTime(e.target.value)}
+                        required
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        End Time
+                      </label>
+                      <input
+                        type="time"
+                        value={logEndTime}
+                        onChange={(e) => setLogEndTime(e.target.value)}
+                        required
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Break Duration (min, optional)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="480"
+                        value={logBreakMinutes}
+                        onChange={(e) => setLogBreakMinutes(e.target.value)}
+                        placeholder="0"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -644,17 +899,32 @@ export function WorkEarningsClient() {
               <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
                 <div className="text-sm text-slate-600 dark:text-slate-300">
                   {selectedLogJob ? (
-                    <>
-                      Rate:{' '}
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {formatRupees(selectedLogJob.rateMinor)}/
-                        {selectedLogJob.paymentType === 'daily' ? 'day' : 'hour'}
-                      </span>{' '}
-                      · Today&apos;s Earnings:{' '}
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                        {formatRupees(previewEarningsMinor)}
+                    selectedLogJob.paymentType === 'hourly' && !hourlyPreview.valid ? (
+                      <span className="text-rose-600 dark:text-rose-400 font-medium">
+                        {hourlyPreview.error}
                       </span>
-                    </>
+                    ) : (
+                      <>
+                        {selectedLogJob.paymentType === 'hourly' ? (
+                          <>
+                            Net Hours:{' '}
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {hourlyPreview.netHours}h
+                            </span>{' '}
+                            ·{' '}
+                          </>
+                        ) : null}
+                        Rate:{' '}
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {formatRupees(selectedLogJob.rateMinor)}/
+                          {selectedLogJob.paymentType === 'daily' ? 'day' : 'hour'}
+                        </span>{' '}
+                        · Today&apos;s Earnings:{' '}
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatRupees(previewEarningsMinor)}
+                        </span>
+                      </>
+                    )
                   ) : null}
                 </div>
                 <button
@@ -768,13 +1038,13 @@ export function WorkEarningsClient() {
               </span>
             </div>
 
-            {dashboard.jobBalances.length === 0 ? (
+            {(Array.isArray(dashboard.jobBalances) ? dashboard.jobBalances : []).length === 0 ? (
               <p className="py-4 text-sm text-slate-500">
                 Add a job and log work to see your earnings balance.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {dashboard.jobBalances.map((jb) => (
+                {(Array.isArray(dashboard.jobBalances) ? dashboard.jobBalances : []).map((jb) => (
                   <div
                     key={jb.jobProfileId}
                     className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"

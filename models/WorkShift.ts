@@ -8,8 +8,15 @@ export interface IWorkShift extends Document {
   jobProfileId: mongoose.Types.ObjectId
   workDate: string
   paymentType: WorkPaymentType
+  startTime: string
+  endTime: string
+  isOvernight: boolean
+  breakMinutes: number
+  netMinutes: number
+  netHours: number
   quantity: number // Hours worked (if hourly) or Days worked (if daily)
   appliedRateMinor: number // Snapshotted rate at log time to preserve historical earnings
+  calculatedEarningsMinor: number
   finalEarningsMinor: number
   currency: string
   notes?: string
@@ -28,8 +35,15 @@ const WorkShiftSchema = new Schema<IWorkShift>(
       enum: ['hourly', 'daily'],
       default: 'hourly',
     },
+    startTime: { type: String, required: true, maxlength: 5 },
+    endTime: { type: String, required: true, maxlength: 5 },
+    isOvernight: { type: Boolean, default: false },
+    breakMinutes: { type: Number, default: 0, min: 0 },
+    netMinutes: { type: Number, required: true, min: 1 },
+    netHours: { type: Number, required: true, min: 0.01 },
     quantity: { type: Number, required: true, min: 0.1 },
     appliedRateMinor: { type: Number, required: true, min: 0 },
+    calculatedEarningsMinor: { type: Number, required: true, min: 0 },
     finalEarningsMinor: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'INR', uppercase: true, maxlength: 6 },
     notes: { type: String, trim: true, maxlength: 400 },

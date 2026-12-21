@@ -301,20 +301,29 @@ export function EmailAttendanceConfirmClient() {
         ) : (
           <>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Attendance Status
-              </label>
-              <select
-                value={selectedStatus}
-                onChange={(e) => setSelectedStatus(e.target.value as AttendanceStatusValue)}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-              >
-                {STATUS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              <p className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
+                Select Attendance Status
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {STATUS_OPTIONS.map((opt) => {
+                  const active = selectedStatus === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSelectedStatus(opt.value)}
+                      className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {active ? `✓ ${opt.label}` : opt.label}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
 
             {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
