@@ -1807,3 +1807,160 @@ export const appUpdatesApi = {
     })
   },
 }
+
+// ── Part-Time Work & Earnings ────────────────────────────────────────────────
+
+export type MobileWorkPaymentType = 'hourly' | 'daily' | 'weekly' | 'monthly'
+export type MobileWorkShiftType = 'regular' | 'overtime' | 'extra_day' | 'saturday' | 'sunday' | 'holiday'
+export type MobileWorkPaymentStatus = 'pending' | 'partially_paid' | 'paid'
+
+export interface MobileWorkJobProfile {
+  _id: string
+  companyName: string
+  jobTitle: string
+  paymentType: MobileWorkPaymentType
+  baseHourlyRateMinor: number
+  baseDailyRateMinor: number
+  weeklyWorkingDays: number
+  standardWorkingHours: number
+  defaultBreakMinutes: number
+  currency: string
+  regularPaymentDay?: number | null
+  saturdayMultiplier: number
+  sundayMultiplier: number
+  overtimeMultiplier: number
+  holidayMultiplier: number
+  customHolidayRateMinor?: number | null
+  notes?: string
+  isActive: boolean
+}
+
+export interface MobileWorkShift {
+  _id: string
+  jobProfileId: string
+  workDate: string
+  startTime: string
+  endTime: string
+  breakMinutes: number
+  netMinutes: number
+  netHours: number
+  shiftType: MobileWorkShiftType
+  calculatedEarningsMinor: number
+  manualAdjustmentMinor: number
+  finalEarningsMinor: number
+  currency: string
+  isOvernight: boolean
+  notes?: string
+  adjustmentReason?: string
+}
+
+export interface MobileWorkPayment {
+  _id: string
+  jobProfileId: string
+  employerName: string
+  periodStart: string
+  periodEnd: string
+  expectedAmountMinor: number
+  receivedAmountMinor: number
+  currency: string
+  paymentDate?: string | null
+  paymentMethod?: string
+  status: MobileWorkPaymentStatus
+  notes?: string
+}
+
+export interface MobileWorkDashboardResponse {
+  timezone: string
+  currency: string
+  jobs: MobileWorkJobProfile[]
+  shifts: MobileWorkShift[]
+  payments: MobileWorkPayment[]
+  dashboard: {
+    todayHours: number
+    weekHours: number
+    monthHours: number
+    regularEarningsMinor: number
+    overtimeEarningsMinor: number
+    weekendEarningsMinor: number
+    extraDayEarningsMinor: number
+    totalExpectedMinor: number
+    receivedIncomeMinor: number
+    pendingPaymentMinor: number
+    weeklySeries: Array<{ date: string; label: string; hours: number; expectedMinor: number }>
+    monthlySeries: Array<{ month: string; hours: number; expectedMinor: number; receivedMinor: number }>
+  }
+}
+
+export const workApi = {
+  getDashboard() {
+    return apiRequest<MobileWorkDashboardResponse>('/api/work/shifts')
+  },
+  createJob(input: {
+    companyName: string
+    jobTitle: string
+    paymentType: MobileWorkPaymentType
+    baseHourlyRate?: number
+    baseDailyRate?: number
+    weeklyWorkingDays?: number
+    standardWorkingHours?: number
+    defaultBreakMinutes?: number
+    currency?: string
+    regularPaymentDay?: number | null
+    saturdayMultiplier?: number
+    sundayMultiplier?: number
+    overtimeMultiplier?: number
+    holidayMultiplier?: number
+    customHolidayRate?: number | null
+    notes?: string
+  }) {
+    return apiRequest<{ job: MobileWorkJobProfile }>('/api/work/jobs', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  deleteJob(id: string) {
+    return apiRequest<{ ok: boolean }>(`/api/work/jobs?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+  createShift(input: {
+    jobProfileId: string
+    workDate: string
+    startTime: string
+    endTime: string
+    breakMinutes?: number
+    shiftType?: MobileWorkShiftType
+    notes?: string
+  }) {
+    return apiRequest<{ shift: MobileWorkShift }>('/api/work/shifts', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  deleteShift(id: string) {
+    return apiRequest<{ ok: boolean }>(`/api/work/shifts?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+  createPayment(input: {
+    jobProfileId: string
+    periodStart: string
+    periodEnd: string
+    expectedAmount?: number
+    receivedAmount?: number
+    paymentDate?: string | null
+    dueDate?: string | null
+    paymentMethod?: string
+    notes?: string
+  }) {
+    return apiRequest<{ payment: MobileWorkPayment }>('/api/work/payments', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  deletePayment(id: string) {
+    return apiRequest<{ ok: boolean }>(`/api/work/payments?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+}

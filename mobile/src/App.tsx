@@ -36,6 +36,7 @@ import InvitationsScreen from '../app/invitations'
 import DraftsScreen from '../app/drafts'
 import PlanningScreen from '../app/planning'
 import FinanceHubScreen from '../app/finance-hub'
+import WorkEarningsScreen from '../app/work-earnings'
 import SecurityScreen from '../app/security'
 import FloatingLauncherSettingsScreen from '../app/floating-launcher'
 import CommandCenterScreen from '../app/command-center'
@@ -300,6 +301,7 @@ function RootNavigationGate() {
               <RootStack.Screen name="Drafts" component={DraftsScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Planning" component={PlanningScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="FinanceHub" component={FinanceHubScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="WorkEarnings" component={WorkEarningsScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Security" component={SecurityScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="FloatingLauncher" component={FloatingLauncherSettingsScreen} options={{ headerShown: false }} />
             </>

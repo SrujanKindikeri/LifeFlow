@@ -33,6 +33,7 @@ export type RootStackParamList = {
   Drafts: undefined
   Planning: { section?: 'weekly' | 'goals' | 'intelligence' } | undefined
   FinanceHub: { section?: 'subscriptions' | 'savings' | 'budgets' | 'people' | 'review' | 'analytics' } | undefined
+  WorkEarnings: undefined
   Security: undefined
   FloatingLauncher: undefined
   CommandCenter: undefined
@@ -177,6 +178,9 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
     case '/analytics':
     case '/app/analytics':
       return { rootScreen: 'FinanceHub', params: { section: 'analytics' } }
+    case '/work-earnings':
+    case '/app/work-earnings':
+      return { rootScreen: 'WorkEarnings' }
     case '/security':
     case '/app/settings/security':
       return { rootScreen: 'Security' }

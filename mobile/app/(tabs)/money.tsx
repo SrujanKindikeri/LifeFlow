@@ -349,12 +349,31 @@ export default function MoneyScreen() {
     <Screen refreshing={refreshing} onRefresh={handleRefresh}>
       <View style={styles.topHeader}>
         <Text style={[styles.screenTitle, { color: palette.text }]}>Money Tracking</Text>
-        <TouchableOpacity
-          onPress={() => (tab === 'budgets' ? setBudgetModalOpen(true) : openNewTx('expense'))}
-          style={[styles.addCircleBtn, { backgroundColor: palette.accent }]}
-        >
-          <Ionicons name="add" size={22} color="#FFFFFF" />
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('WorkEarnings')}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 16,
+              backgroundColor: palette.surface,
+              borderWidth: 1,
+              borderColor: palette.border,
+            }}
+          >
+            <Ionicons name="briefcase-outline" size={14} color={palette.accent} />
+            <Text style={{ fontSize: 12, fontWeight: '600', color: palette.text }}>Work</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => (tab === 'budgets' ? setBudgetModalOpen(true) : openNewTx('expense'))}
+            style={[styles.addCircleBtn, { backgroundColor: palette.accent }]}
+          >
+            <Ionicons name="add" size={22} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <SyncBanner syncState={syncState} onSyncPress={() => void handleRefresh()} />

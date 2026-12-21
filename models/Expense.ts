@@ -17,7 +17,7 @@ export type ExpenseCategory =
 
 export type EntryType = 'expense' | 'income'
 
-export type ExpenseSource = 'personal' | 'group_bill' | 'subscription'
+export type ExpenseSource = 'personal' | 'group_bill' | 'subscription' | 'work_earnings'
  
 export type PaymentMethod =
   | 'upi'
@@ -226,7 +226,7 @@ const ExpenseSchema = new Schema<IExpense>(
     // Source tracking — personal expense vs. share from group bill vs. auto-generated subscription
     source: {
       type: String,
-      enum: ['personal', 'group_bill', 'subscription'],
+      enum: ['personal', 'group_bill', 'subscription', 'work_earnings'],
       default: 'personal',
     },
     sourceGroupBillId: {
