@@ -60,6 +60,8 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
 
   const profileMenuRef = useRef<HTMLDivElement>(null)
   const pushedHistoryRef = useRef(false)
+  const closedByNavRef = useRef(false)
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null)
 
   const liveCount   = useNotificationTone()
   const unreadCount = liveCount > 0 ? liveCount : initialCount
@@ -77,6 +79,7 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
 
   // Close drawer and profile menu automatically on route change
   useEffect(() => {
+    closedByNavRef.current = true
     setDrawerOpen(false)
     setProfileMenuOpen(false)
   }, [pathname])
@@ -85,17 +88,19 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
   useEffect(() => {
     if (!drawerOpen) return
 
+    closedByNavRef.current = false
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     document.body.setAttribute('data-nav-drawer-open', 'true')
 
     if (typeof window !== 'undefined' && window.history?.pushState) {
-      window.history.pushState({ ...(window.history.state ?? {}), lfNavDrawer: true }, '')
+      window.history.pushState({ lfNavDrawer: true }, '')
       pushedHistoryRef.current = true
     }
 
     function onPopState() {
       pushedHistoryRef.current = false
+      closedByNavRef.current = true
       setDrawerOpen(false)
     }
 
@@ -111,9 +116,11 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
       document.body.removeAttribute('data-nav-drawer-open')
       window.removeEventListener('popstate', onPopState)
       document.removeEventListener('keydown', onKeyDown)
-      if (pushedHistoryRef.current && window.history.state?.lfNavDrawer) {
+      if (!closedByNavRef.current && pushedHistoryRef.current && window.history.state?.lfNavDrawer) {
         pushedHistoryRef.current = false
         window.history.back()
+      } else {
+        pushedHistoryRef.current = false
       }
     }
   }, [drawerOpen])
@@ -176,17 +183,30 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', stiffness: 400, damping: 36 }}
-              drag="x"
-              dragConstraints={{ left: -272, right: 0 }}
-              dragElastic={0.08}
-              onDragEnd={(_e, info) => {
-                if (info.offset.x < -60 || info.velocity.x < -300) {
+              onTouchStart={(e) => {
+                const t = e.touches[0]
+                if (t) touchStartRef.current = { x: t.clientX, y: t.clientY }
+              }}
+              onTouchEnd={(e) => {
+                const start = touchStartRef.current
+                touchStartRef.current = null
+                const t = e.changedTouches[0]
+                if (!start || !t) return
+                const dx = t.clientX - start.x
+                const dy = Math.abs(t.clientY - start.y)
+                if (dx < -60 && dy < 48) {
                   setDrawerOpen(false)
                 }
               }}
               className="absolute left-0 top-0 bottom-0 w-[272px] max-w-[85vw] z-50"
             >
-              <Sidebar isDrawer onNavigate={() => setDrawerOpen(false)} />
+              <Sidebar
+                isDrawer
+                onNavigate={() => {
+                  closedByNavRef.current = true
+                  setDrawerOpen(false)
+                }}
+              />
             </motion.div>
           </div>
         )}

@@ -142,7 +142,7 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
     <>
       {!isDrawer && tabletExpanded && (
         <div
-          className="fixed inset-0 z-19 bg-black/20 backdrop-blur-[2px] md:block lg:hidden"
+          className="fixed inset-0 z-[19] bg-black/20 backdrop-blur-[2px] md:block lg:hidden"
           onClick={() => setTabletExpanded(false)}
           aria-hidden="true"
         />
