@@ -420,6 +420,10 @@ export async function PATCH(req: NextRequest) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    if (isDatabaseUnavailableError(error)) {
+      logger.error('[me PATCH] DB unavailable:', { errorMessage: error instanceof Error ? error.message : String(error) })
+      return NextResponse.json({ error: 'Database temporarily unavailable. Please retry.', retryable: true }, { status: 503 })
+    }
     logger.error('[me PATCH]', { errorMessage: error instanceof Error ? error.message : String(error) })
     return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 })
   }

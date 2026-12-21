@@ -37,43 +37,59 @@ export async function fetchAuthMeOnce(): Promise<{
   }
 
   inFlightPromise = (async () => {
-    try {
-      const res = await fetch('/api/auth/me', {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(20_000)
-          : undefined,
-      })
-      const json = (await res.json().catch(() => null)) as (AuthMeResponse & { error?: string }) | null
-      if (!res.ok) {
+    const MAX_ATTEMPTS = 2
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        const res = await fetch('/api/auth/me', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(15_000)
+            : undefined,
+        })
+        const json = (await res.json().catch(() => null)) as (AuthMeResponse & { error?: string }) | null
+        if (!res.ok) {
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < MAX_ATTEMPTS) {
+            await new Promise((r) => setTimeout(r, 300))
+            continue
+          }
+          return {
+            data: null,
+            status: res.status,
+            error: json?.error || `Request failed with HTTP ${res.status}`,
+          }
+        }
+        if (json?.user) {
+          cachedResult = {
+            data: json,
+            status: res.status,
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          }
+        }
+        return { data: json, status: res.status }
+      } catch (err) {
+        if (attempt + 1 < MAX_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, 300))
+          continue
+        }
+        const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
         return {
           data: null,
-          status: res.status,
-          error: json?.error || `Request failed with HTTP ${res.status}`,
+          status: 0,
+          error: isTimeout
+            ? 'Profile request timed out. Please retry.'
+            : 'Unable to reach LifeFlow server. Check your connection and retry.',
         }
       }
-      if (json?.user) {
-        cachedResult = {
-          data: json,
-          status: res.status,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        }
-      }
-      return { data: json, status: res.status }
-    } catch (err) {
-      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
-      return {
-        data: null,
-        status: 0,
-        error: isTimeout
-          ? 'Profile request timed out. Please retry.'
-          : 'Unable to reach LifeFlow server. Check your connection and retry.',
-      }
-    } finally {
-      inFlightPromise = null
     }
-  })()
+    return {
+      data: null,
+      status: 0,
+      error: 'Unable to reach LifeFlow server. Check your connection and retry.',
+    }
+  })().finally(() => {
+    inFlightPromise = null
+  })
 
   return inFlightPromise
 }

@@ -142,6 +142,19 @@ export function ProfileClient({
   })
   const [savingProfile,setSavingProfile]=useState(false)
 
+  // ── Independent Regional & Payment Preferences state ───────────────────────
+  const [regionalPrefs, setRegionalPrefs] = useState<{ currency: string; timezone: string } | null>(null)
+  const [regionalLoading, setRegionalLoading] = useState(true)
+  const [regionalError, setRegionalError] = useState<string | null>(null)
+  const [savingRegional, setSavingRegional] = useState(false)
+  const regionalInFlightRef = useRef(false)
+
+  const [paymentUpiId, setPaymentUpiId] = useState<string | null>(null)
+  const [paymentLoading, setPaymentLoading] = useState(true)
+  const [paymentError, setPaymentError] = useState<string | null>(null)
+  const [savingPayment, setSavingPayment] = useState(false)
+  const paymentInFlightRef = useRef(false)
+
   const hasUnsavedChanges = Boolean(
     !loading &&
       user &&
@@ -407,12 +420,12 @@ export function ProfileClient({
       }
 
       setUser(data.user)
-      setProfileForm({
-        name:     data.user.name,
-        currency: data.user.currency,
-        timezone: data.user.timezone,
-        upiId:    data.user.upiId ?? '',
-      })
+      setProfileForm((prev) => ({
+        name:     data.user!.name,
+        currency: regionalPrefs ? prev.currency : data.user!.currency,
+        timezone: regionalPrefs ? prev.timezone : data.user!.timezone,
+        upiId:    paymentUpiId !== null ? prev.upiId : (data.user!.upiId ?? ''),
+      }))
 
       // Sync server-stored appearance prefs into ThemeProvider (canonical source).
       // This ensures the theme persists correctly after logout/login even if
@@ -420,7 +433,9 @@ export function ProfileClient({
       const serverPrefs = data.user.appearancePreferences ?? DEFAULT_APPEARANCE
       applyAppearance(serverPrefs)
       // Update timezone in ThemeProvider for correct Night Shift scheduling.
-      setTimezone(data.user.timezone ?? 'Asia/Kolkata')
+      if (!regionalPrefs) {
+        setTimezone(data.user.timezone ?? 'Asia/Kolkata')
+      }
       // Pre-warm the AudioContext now that we have a confirmed user interaction.
       prewarmAudio()
     } catch {
@@ -434,9 +449,148 @@ export function ProfileClient({
       fetchInFlightRef.current = false
       setLoading(false)
     }
-  }, [toastError, applyAppearance, setTimezone])
+  }, [toastError, applyAppearance, setTimezone, regionalPrefs, paymentUpiId])
 
-  useEffect(() => { void fetchUser(false) }, [fetchUser])
+  const fetchRegionalPreferences = useCallback(async () => {
+    if (regionalInFlightRef.current) return
+    regionalInFlightRef.current = true
+    setRegionalLoading(true)
+    setRegionalError(null)
+    try {
+      const MAX_ATTEMPTS = 2
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        try {
+          const res = await fetch('/api/profile/regional-preferences', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(12_000)
+              : undefined,
+          })
+          const json = (await res.json().catch(() => null)) as { currency?: string; timezone?: string; error?: string } | null
+          if (res.status === 401) {
+            invalidateAuthMeCache()
+            window.location.assign('/api/auth/clear-session?reason=session_expired')
+            return
+          }
+          if (!res.ok) {
+            if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < MAX_ATTEMPTS) {
+              await new Promise((r) => setTimeout(r, 300))
+              continue
+            }
+            throw new Error(json?.error || `Failed to load regional preferences (HTTP ${res.status})`)
+          }
+          const nextCurrency = json?.currency || 'INR'
+          const nextTimezone = json?.timezone || 'Asia/Kolkata'
+          setRegionalPrefs({ currency: nextCurrency, timezone: nextTimezone })
+          setProfileForm((prev) => ({
+            ...prev,
+            currency: nextCurrency,
+            timezone: nextTimezone,
+          }))
+          setTimezone(nextTimezone)
+          return
+        } catch (err) {
+          const isAbortOrNetwork = err instanceof Error && (
+            err.name === 'AbortError' ||
+            err.name === 'TimeoutError' ||
+            err.name === 'TypeError' ||
+            /aborted|ECONNRESET|network/i.test(err.message)
+          )
+          if (isAbortOrNetwork && attempt + 1 < MAX_ATTEMPTS) {
+            await new Promise((r) => setTimeout(r, 300))
+            continue
+          }
+          throw err
+        }
+      }
+    } catch (err) {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      const message = offline
+        ? 'You are offline. Reconnect to load regional preferences.'
+        : err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+          ? 'Regional preferences request timed out. Please retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Failed to load regional preferences.'
+      setRegionalError(message)
+    } finally {
+      regionalInFlightRef.current = false
+      setRegionalLoading(false)
+    }
+  }, [setTimezone])
+
+  const fetchPaymentPreferences = useCallback(async () => {
+    if (paymentInFlightRef.current) return
+    paymentInFlightRef.current = true
+    setPaymentLoading(true)
+    setPaymentError(null)
+    try {
+      const MAX_ATTEMPTS = 2
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        try {
+          const res = await fetch('/api/profile/payment-preferences', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(12_000)
+              : undefined,
+          })
+          const json = (await res.json().catch(() => null)) as { upiId?: string | null; error?: string } | null
+          if (res.status === 401) {
+            invalidateAuthMeCache()
+            window.location.assign('/api/auth/clear-session?reason=session_expired')
+            return
+          }
+          if (!res.ok) {
+            if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt + 1 < MAX_ATTEMPTS) {
+              await new Promise((r) => setTimeout(r, 300))
+              continue
+            }
+            throw new Error(json?.error || `Failed to load payment preferences (HTTP ${res.status})`)
+          }
+          const nextUpi = json?.upiId ?? ''
+          setPaymentUpiId(nextUpi)
+          setProfileForm((prev) => ({
+            ...prev,
+            upiId: nextUpi,
+          }))
+          return
+        } catch (err) {
+          const isAbortOrNetwork = err instanceof Error && (
+            err.name === 'AbortError' ||
+            err.name === 'TimeoutError' ||
+            err.name === 'TypeError' ||
+            /aborted|ECONNRESET|network/i.test(err.message)
+          )
+          if (isAbortOrNetwork && attempt + 1 < MAX_ATTEMPTS) {
+            await new Promise((r) => setTimeout(r, 300))
+            continue
+          }
+          throw err
+        }
+      }
+    } catch (err) {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      const message = offline
+        ? 'You are offline. Reconnect to load payment preferences.'
+        : err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+          ? 'Payment preferences request timed out. Please retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Failed to load payment preferences.'
+      setPaymentError(message)
+    } finally {
+      paymentInFlightRef.current = false
+      setPaymentLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void fetchUser(false)
+    void fetchRegionalPreferences()
+    void fetchPaymentPreferences()
+  }, [fetchUser, fetchRegionalPreferences, fetchPaymentPreferences])
 
   // ── Detect push support and current subscription status ──────────────────
 
@@ -634,6 +788,87 @@ export function ProfileClient({
   }
 
   // ── Profile / account helpers ─────────────────────────────────────────────
+
+  async function saveRegionalPreferences() {
+    setSavingRegional(true)
+    setRegionalError(null)
+    try {
+      const res = await fetch('/api/profile/regional-preferences', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currency: profileForm.currency,
+          timezone: profileForm.timezone,
+        }),
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(12_000)
+          : undefined,
+      })
+      const data = (await res.json().catch(() => null)) as { currency?: string; timezone?: string; error?: string } | null
+      if (!res.ok) {
+        throw new Error(data?.error ?? `Failed to save regional preferences (HTTP ${res.status})`)
+      }
+      const savedCurrency = data?.currency || profileForm.currency
+      const savedTimezone = data?.timezone || profileForm.timezone
+      setRegionalPrefs({ currency: savedCurrency, timezone: savedTimezone })
+      setProfileForm((f) => ({ ...f, currency: savedCurrency, timezone: savedTimezone }))
+      setUser((prev) => (prev ? { ...prev, currency: savedCurrency, timezone: savedTimezone } : prev))
+      setTimezone(savedTimezone)
+      invalidateAuthMeCache()
+      success('Regional preferences saved')
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to save regional preferences'
+      setRegionalError(message)
+      toastError(message)
+    } finally {
+      setSavingRegional(false)
+    }
+  }
+
+  async function savePaymentPreferences() {
+    const rawUpi = profileForm.upiId.trim()
+    if (rawUpi !== '' && !/^[a-zA-Z0-9._\-+]+@[a-zA-Z0-9]+$/.test(rawUpi.toLowerCase())) {
+      setUpiError('Enter a valid UPI ID (e.g. srujan@upi, name@okaxis).')
+      return
+    }
+    setUpiError(null)
+    setPaymentError(null)
+    const prevUpi = paymentUpiId ?? (user?.upiId ?? null)
+
+    setSavingPayment(true)
+    try {
+      const res = await fetch('/api/profile/payment-preferences', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ upiId: rawUpi }),
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(12_000)
+          : undefined,
+      })
+      const data = (await res.json().catch(() => null)) as { upiId?: string | null; error?: string } | null
+      if (!res.ok) {
+        throw new Error(data?.error ?? `Failed to save payment preferences (HTTP ${res.status})`)
+      }
+      const newUpi = data?.upiId ?? null
+      setPaymentUpiId(newUpi ?? '')
+      setProfileForm((f) => ({ ...f, upiId: newUpi ?? '' }))
+      setUser((prev) => (prev ? { ...prev, upiId: newUpi } : prev))
+      invalidateAuthMeCache()
+      if (newUpi !== (prevUpi || null)) {
+        success(newUpi ? 'UPI ID saved' : 'UPI ID removed')
+      } else {
+        success('Payment preferences saved')
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to save payment preferences'
+      setPaymentError(message)
+      toastError(message)
+    } finally {
+      setSavingPayment(false)
+    }
+  }
 
   async function saveProfile() {
     if (!profileForm.name.trim()) { toastError('Name is required'); return }
@@ -833,20 +1068,8 @@ export function ProfileClient({
   const displayAvatar  = user?.avatar   // undefined until /api/auth/me resolves — intentional
   const initials       = displayName.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 
-  // ── Render guard — only for catastrophic fetch failure ───────────────────
-  // (loading skeleton is handled inline below — we never show a blank page)
-  if (!loading && !user) {
-    return (
-      <div className="text-center py-16 px-4">
-        <p className="mb-4" style={{ color: 'var(--text-muted)' }}>
-          {loadError?.message || 'Failed to load profile.'}
-        </p>
-        <GlassButton variant="primary" size="sm" onClick={() => void fetchUser(true)}>
-          Retry
-        </GlassButton>
-      </div>
-    )
-  }
+  // ── Non-destructive profile load error banner (never hides independent tabs) ─
+  const showProfileLoadBanner = !loading && !user && Boolean(loadError)
 
   // ── Push UI helpers ───────────────────────────────────────────────────────
 
@@ -1019,6 +1242,25 @@ export function ProfileClient({
         </div>
       </nav>
 
+      {showProfileLoadBanner && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border"
+          style={{
+            background: 'rgba(255,59,48,0.08)',
+            borderColor: 'rgba(255,59,48,0.24)',
+          }}
+        >
+          <div className="flex items-center gap-2 text-xs font-medium" style={{ color: '#FF3B30' }}>
+            <AlertTriangle size={14} />
+            <span>{loadError?.message || 'Failed to load full profile details.'}</span>
+          </div>
+          <GlassButton variant="secondary" size="sm" onClick={() => void fetchUser(true)}>
+            <RefreshCw size={12} /> Retry Profile
+          </GlassButton>
+        </div>
+      )}
+
       {/* Unsaved Changes Banner */}
       {hasUnsavedChanges && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] text-xs">
@@ -1119,19 +1361,91 @@ export function ProfileClient({
             transition={{ duration: 0.16 }}
             className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
           >
-            <div className="lg:col-span-6">
-              <ProfileSection title="Regional & Payment Preferences" icon={<SlidersHorizontal size={14} />}>
-                {loading ? (
+            <div className="lg:col-span-6 flex flex-col gap-5">
+              <ProfileSection title="Regional Preferences" icon={<SlidersHorizontal size={14} />}>
+                {regionalLoading && regionalPrefs === null ? (
                   <div className="flex flex-col gap-3">
                     <Skeleton className="h-10 rounded-xl" />
                     <Skeleton className="h-10 rounded-xl" />
                   </div>
                 ) : (
                   <div className="flex flex-col gap-4">
+                    {regionalError && (
+                      <div
+                        role="alert"
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-xs"
+                        style={{
+                          background: 'rgba(255,59,48,0.08)',
+                          borderColor: 'rgba(255,59,48,0.24)',
+                          color: '#FF3B30',
+                        }}
+                      >
+                        <span>{regionalError}</span>
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void fetchRegionalPreferences()}
+                          loading={regionalLoading}
+                        >
+                          <RefreshCw size={12} /> Retry
+                        </GlassButton>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <GlassSelect label="Currency" value={profileForm.currency} onChange={(v) => setProfileForm((f) => ({ ...f, currency: v }))} options={CURRENCIES} />
-                      <GlassSelect label="Timezone" value={profileForm.timezone} onChange={(v) => setProfileForm((f) => ({ ...f, timezone: v }))} options={TIMEZONES} />
+                      <GlassSelect
+                        label="Currency"
+                        value={profileForm.currency}
+                        onChange={(v) => setProfileForm((f) => ({ ...f, currency: v }))}
+                        options={CURRENCIES}
+                      />
+                      <GlassSelect
+                        label="Timezone"
+                        value={profileForm.timezone}
+                        onChange={(v) => setProfileForm((f) => ({ ...f, timezone: v }))}
+                        options={TIMEZONES}
+                      />
                     </div>
+                    <div className="flex justify-end">
+                      <GlassButton
+                        variant="primary"
+                        onClick={() => void saveRegionalPreferences()}
+                        loading={savingRegional}
+                      >
+                        <Save size={13} /> Save Regional Preferences
+                      </GlassButton>
+                    </div>
+                  </div>
+                )}
+              </ProfileSection>
+
+              <ProfileSection title="Payment Preferences" icon={<SlidersHorizontal size={14} />}>
+                {paymentLoading && paymentUpiId === null ? (
+                  <div className="flex flex-col gap-3">
+                    <Skeleton className="h-10 rounded-xl" />
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-4">
+                    {paymentError && (
+                      <div
+                        role="alert"
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-xs"
+                        style={{
+                          background: 'rgba(255,59,48,0.08)',
+                          borderColor: 'rgba(255,59,48,0.24)',
+                          color: '#FF3B30',
+                        }}
+                      >
+                        <span>{paymentError}</span>
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void fetchPaymentPreferences()}
+                          loading={paymentLoading}
+                        >
+                          <RefreshCw size={12} /> Retry
+                        </GlassButton>
+                      </div>
+                    )}
                     <div className="flex flex-col gap-1">
                       <GlassInput
                         label="UPI ID"
@@ -1153,8 +1467,12 @@ export function ProfileClient({
                       )}
                     </div>
                     <div className="flex justify-end">
-                      <GlassButton variant="primary" onClick={saveProfile} loading={savingProfile}>
-                        <Save size={13} /> Save Preferences
+                      <GlassButton
+                        variant="primary"
+                        onClick={() => void savePaymentPreferences()}
+                        loading={savingPayment}
+                      >
+                        <Save size={13} /> Save Payment Preferences
                       </GlassButton>
                     </div>
                   </div>
