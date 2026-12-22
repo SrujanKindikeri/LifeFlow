@@ -5,6 +5,8 @@ import { requireAuth } from '@/lib/session'
 import { requireVerifiedAcademicProfile } from '@/lib/academic/verification'
 import { attendanceRecordSchema } from '@/lib/academic/validations'
 import { calculateAttendanceSummary, type AttendanceRecordLike } from '@/lib/academic/engine'
+import { getLocalYmdAndWeekday } from '@/lib/academic/attendance-scheduler'
+import { isBeforeAttendanceDeadline } from '@/lib/academic/email-attendance'
 import { serializeDoc } from '@/lib/academic/server'
 import AcademicInstitution from '@/models/AcademicInstitution'
 import AcademicSubject from '@/models/AcademicSubject'
@@ -19,6 +21,9 @@ export async function GET(req: NextRequest) {
 
     const semesterId = req.nextUrl.searchParams.get('semesterId')
     const subjectId = req.nextUrl.searchParams.get('subjectId')
+    const statusFilter = req.nextUrl.searchParams.get('status')
+    const fromDate = req.nextUrl.searchParams.get('from')
+    const toDate = req.nextUrl.searchParams.get('to')
     const query: Record<string, unknown> = { userId }
     if (semesterId && isValidObjectId(semesterId)) query.semesterId = semesterId
     if (subjectId && isValidObjectId(subjectId)) query.subjectId = subjectId
@@ -43,7 +48,15 @@ export async function GET(req: NextRequest) {
       ),
     )
 
-    return NextResponse.json({ records: serialized, summaries, policy })
+    const filteredRecords = serialized.filter((rec) => {
+      const r = rec as { status?: string; date?: string }
+      if (statusFilter && statusFilter !== 'all' && r.status !== statusFilter) return false
+      if (fromDate && r.date && r.date < fromDate) return false
+      if (toDate && r.date && r.date > toDate) return false
+      return true
+    })
+
+    return NextResponse.json({ records: filteredRecords, summaries, policy })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -69,6 +82,26 @@ export async function POST(req: NextRequest) {
     await connectDB()
     const unverified = await requireVerifiedAcademicProfile(userId)
     if (unverified) return unverified
+
+    // Enforce 6:30 PM IST closing deadline for today's daily timetable confirmations
+    if (body?.timetableEntryId) {
+      const now = new Date()
+      const tz = 'Asia/Kolkata'
+      const { ymd } = getLocalYmdAndWeekday(now, tz)
+      if (date === ymd) {
+        const deadline = await isBeforeAttendanceDeadline(ymd, tz, now)
+        if (!deadline.allowed || now.getTime() >= deadline.deadlineAt.getTime()) {
+          return NextResponse.json(
+            {
+              error: `Daily attendance confirmation closed at ${deadline.deadlineLabel} IST.`,
+              code: 'ATTENDANCE_DEADLINE_PASSED',
+              deadlinePassed: true,
+            },
+            { status: 403 },
+          )
+        }
+      }
+    }
     const subject = await AcademicSubject.findOne({ _id: subjectId, userId })
     if (!subject) {
       return NextResponse.json({ error: 'Subject not found' }, { status: 404 })

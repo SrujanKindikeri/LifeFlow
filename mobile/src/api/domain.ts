@@ -1284,6 +1284,15 @@ export const academicApi = {
     const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
     return apiRequest<Record<string, unknown>>(`/api/academic/attendance${qs}`, { method: 'GET' })
   },
+  listSubjectAttendance(subjectId: string, semesterId?: string) {
+    const params = new URLSearchParams({ subjectId })
+    if (semesterId) params.set('semesterId', semesterId)
+    return apiRequest<{
+      records: Array<Record<string, unknown>>
+      summaries: Array<Record<string, unknown>>
+      policy: { targetPercentage: number; countExcusedAsPresent: boolean }
+    }>(`/api/academic/attendance?${params.toString()}`, { method: 'GET' })
+  },
   recordAttendance(data: Record<string, unknown>) {
     return apiRequest<Record<string, unknown>>('/api/academic/attendance', { method: 'POST', body: data })
   },

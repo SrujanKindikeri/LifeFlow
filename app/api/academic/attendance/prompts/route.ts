@@ -9,8 +9,11 @@ import {
   respondToAttendancePrompt,
   syncTodaysAttendancePrompts,
 } from '@/lib/academic/attendance-scheduler'
+import { isBeforeAttendanceDeadline } from '@/lib/academic/email-attendance'
+import { computeDailyAttendanceSummary } from '@/lib/academic/daily-attendance-summary'
 import AcademicTimetableEntry from '@/models/AcademicTimetableEntry'
 import AttendancePrompt from '@/models/AttendancePrompt'
+import AttendanceSession from '@/models/AttendanceSession'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,7 +32,7 @@ export async function GET() {
     })
 
     const { ymd, dayOfWeek } = getLocalYmdAndWeekday(now, tz)
-    const [pendingPrompts, todaysClasses] = await Promise.all([
+    const [pendingPrompts, todaysClasses, todaysSessions, deadline] = await Promise.all([
       AttendancePrompt.find({
         userId: auth.userId,
         status: { $in: ['pending', 'snoozed'] },
@@ -41,12 +44,54 @@ export async function GET() {
       AcademicTimetableEntry.find({ userId: auth.userId, dayOfWeek })
         .sort({ startTime: 1 })
         .lean(),
+      AttendanceSession.find({ userId: auth.userId, date: ymd }).lean(),
+      isBeforeAttendanceDeadline(ymd, tz, now),
     ])
+
+    const sessionByEntryId = new Map<string, (typeof todaysSessions)[number]>()
+    const sessionBySubjectAndTime = new Map<string, (typeof todaysSessions)[number]>()
+    for (const s of todaysSessions) {
+      if (s.timetableEntryId) {
+        sessionByEntryId.set(s.timetableEntryId.toString(), s)
+      }
+      if (s.subjectId && s.startTime) {
+        const key = `${s.subjectId.toString()}:${s.startTime}`
+        if (!sessionBySubjectAndTime.has(key)) {
+          sessionBySubjectAndTime.set(key, s)
+        }
+      }
+    }
+
+    const enrichedClasses = todaysClasses.map((entry) => {
+      const base = serializeDoc(entry) as Record<string, unknown>
+      const timeKey = entry.subjectId && entry.startTime
+        ? `${entry.subjectId.toString()}:${entry.startTime}`
+        : ''
+      const matched =
+        sessionByEntryId.get(entry._id.toString()) ??
+        (timeKey ? sessionBySubjectAndTime.get(timeKey) : undefined)
+      return {
+        ...base,
+        timetableEntryId: entry._id.toString(),
+        status: matched?.status ?? 'pending',
+        confirmedAt: matched?.confirmedAt ?? null,
+      }
+    })
+
+    const deadlinePassed = !deadline.allowed || now.getTime() >= deadline.deadlineAt.getTime()
+    const remainingMs = Math.max(0, deadline.deadlineAt.getTime() - now.getTime())
+    const summary = computeDailyAttendanceSummary(enrichedClasses)
 
     return NextResponse.json({
       date: ymd,
-      pendingPrompts: pendingPrompts.map(serializeDoc),
-      todaysClasses: todaysClasses.map(serializeDoc),
+      timezone: tz,
+      deadlineAt: deadline.deadlineAt.toISOString(),
+      deadlineLabel: `${deadline.deadlineLabel} IST`,
+      deadlinePassed,
+      remainingMs,
+      summary,
+      pendingPrompts: deadlinePassed ? [] : pendingPrompts.map(serializeDoc),
+      todaysClasses: enrichedClasses,
     })
   } catch (err) {
     return handleApiAuthError(err)
@@ -75,6 +120,21 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
+    const now = new Date()
+    const tz = 'Asia/Kolkata'
+    const { ymd } = getLocalYmdAndWeekday(now, tz)
+    const deadline = await isBeforeAttendanceDeadline(ymd, tz, now)
+    if (!deadline.allowed || now.getTime() >= deadline.deadlineAt.getTime()) {
+      return NextResponse.json(
+        {
+          error: `Daily attendance confirmation closed at ${deadline.deadlineLabel} IST.`,
+          code: 'ATTENDANCE_DEADLINE_PASSED',
+          deadlinePassed: true,
+        },
+        { status: 403 },
+      )
+    }
+
     const res = await respondToAttendancePrompt({
       userId: auth.userId,
       lifeFlowId: auth.lifeFlowId,

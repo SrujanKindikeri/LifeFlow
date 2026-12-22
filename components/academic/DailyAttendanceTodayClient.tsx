@@ -14,6 +14,10 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react'
+import {
+  computeDailyAttendanceSummary,
+  formatRemainingCountdown,
+} from '@/lib/academic/daily-attendance-summary'
 
 type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
 
@@ -40,9 +44,9 @@ const ATTENDANCE_STATUS_OPTIONS: Array<{
   {
     value: 'excused',
     label: 'Excused',
-    activeClass: 'bg-orange-500 text-white border-orange-500 shadow-sm',
+    activeClass: 'bg-blue-600 text-white border-blue-600 shadow-sm',
     idleClass:
-      'bg-orange-50/70 text-orange-700 border-orange-200 hover:bg-orange-100 dark:bg-orange-950/30 dark:text-orange-300 dark:border-orange-800/50 dark:hover:bg-orange-950/50',
+      'bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800/50 dark:hover:bg-blue-950/50',
   },
   {
     value: 'cancelled',
@@ -54,9 +58,9 @@ const ATTENDANCE_STATUS_OPTIONS: Array<{
   {
     value: 'holiday',
     label: 'Holiday',
-    activeClass: 'bg-blue-600 text-white border-blue-600 shadow-sm',
+    activeClass: 'bg-purple-600 text-white border-purple-600 shadow-sm',
     idleClass:
-      'bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800/50 dark:hover:bg-blue-950/50',
+      'bg-purple-50/70 text-purple-700 border-purple-200 hover:bg-purple-100 dark:bg-purple-950/30 dark:text-purple-300 dark:border-purple-800/50 dark:hover:bg-purple-950/50',
   },
 ]
 
@@ -87,13 +91,15 @@ interface DailyAttendanceView {
   classes: DailySubjectClass[]
 }
 
-function formatRemaining(ms: number): string {
-  if (ms <= 0) return 'Closed'
-  const totalMins = Math.floor(ms / 60_000)
-  const hrs = Math.floor(totalMins / 60)
-  const mins = totalMins % 60
-  if (hrs > 0) return `${hrs}h ${mins}m left`
-  return `${mins}m left`
+function formatDisplayDate(dateYmd: string): string {
+  const [y, m, d] = dateYmd.split('-').map(Number)
+  if (!y || !m || !d) return dateYmd
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
 }
 
 function formatStatusLabel(status: AttendanceStatusValue): string {
@@ -122,7 +128,7 @@ function StatusBadge({ status }: { status: DailySubjectClass['status'] }) {
       )
     case 'cancelled':
       return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-500/15 text-slate-700 dark:text-slate-300">
           <Ban size={13} /> Cancelled
         </span>
       )
@@ -134,7 +140,7 @@ function StatusBadge({ status }: { status: DailySubjectClass['status'] }) {
       )
     default:
       return (
-        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
           Pending
         </span>
       )
@@ -242,46 +248,85 @@ export function DailyAttendanceTodayClient() {
     )
   }
 
+  const summary = computeDailyAttendanceSummary(view.classes)
+
   return (
     <div className="w-full max-w-2xl space-y-4">
       <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-              LifeFlow Daily Attendance
+              {view.deadlinePassed ? "Today's Attendance Completed" : 'LifeFlow Daily Attendance'}
             </p>
             <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-0.5">
-              {view.studentName}&apos;s Timetable
+              {view.deadlinePassed
+                ? `Today's Attendance — ${formatDisplayDate(view.date)}`
+                : `${view.studentName}'s Timetable`}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1">
-              <Calendar size={13} /> {view.date} · {view.confirmedCount}/{view.totalCount} confirmed
+              <Calendar size={13} /> {view.date} · {summary.confirmedCount}/{summary.totalCount} confirmed ({summary.confirmationPct}%)
             </p>
           </div>
           <div className="text-right">
             <span
               className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full ${
                 view.deadlinePassed
-                  ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  ? summary.pendingCount === 0
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                   : 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
               }`}
             >
               <Clock size={12} />
               {view.deadlinePassed
-                ? `Closed (${view.deadlineLabel})`
-                : `${formatRemaining(remainingMs)} · Until ${view.deadlineLabel}`}
+                ? `Closed (${view.deadlineLabel} IST)`
+                : `${formatRemainingCountdown(remainingMs)} · Until ${view.deadlineLabel} IST`}
             </span>
           </div>
         </div>
 
         {view.deadlinePassed && (
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/70 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-slate-500">Total Classes</p>
+              <p className="text-base font-bold text-slate-900 dark:text-white tabular-nums">{summary.totalCount}</p>
+            </div>
+            <div className="rounded-xl bg-emerald-500/10 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">Present</p>
+              <p className="text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">{summary.presentCount}</p>
+            </div>
+            <div className="rounded-xl bg-red-500/10 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-red-700 dark:text-red-300">Absent</p>
+              <p className="text-base font-bold text-red-700 dark:text-red-300 tabular-nums">{summary.absentCount}</p>
+            </div>
+            <div className="rounded-xl bg-blue-500/10 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-blue-700 dark:text-blue-300">Excused</p>
+              <p className="text-base font-bold text-blue-700 dark:text-blue-300 tabular-nums">{summary.excusedCount}</p>
+            </div>
+            <div className="rounded-xl bg-slate-500/10 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300">Cancelled</p>
+              <p className="text-base font-bold text-slate-700 dark:text-slate-200 tabular-nums">{summary.cancelledCount}</p>
+            </div>
+            <div className="rounded-xl bg-purple-500/10 px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase text-purple-700 dark:text-purple-300">
+                {summary.pendingCount > 0 ? 'Pending / Not Confirmed' : 'Holiday'}
+              </p>
+              <p className="text-base font-bold text-purple-700 dark:text-purple-300 tabular-nums">
+                {summary.pendingCount > 0 ? summary.pendingCount : summary.holidayCount}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {view.deadlinePassed && summary.pendingCount > 0 && (
           <div className="mt-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-            Attendance confirmation closed at {view.deadlineLabel}. Records are now read-only.
+            Confirmation closed at {view.deadlineLabel} IST. {summary.pendingCount} unconfirmed class(es) remain marked as Pending / Not Confirmed (read-only).
           </div>
         )}
 
         {view.allConfirmed && (
           <div className="mt-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-            <CheckCircle2 size={15} /> All classes for today have been confirmed!
+            <CheckCircle2 size={15} /> All classes for today have been confirmed (100%).
           </div>
         )}
 
@@ -336,35 +381,37 @@ export function DailyAttendanceTodayClient() {
                   </div>
                 </div>
 
-                <div
-                  role="group"
-                  aria-label={`Attendance status for ${cls.subjectName}`}
-                  className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0"
-                >
-                  {ATTENDANCE_STATUS_OPTIONS.map((opt) => {
-                    const isSelected = cls.status === opt.value
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={isSelected}
-                        disabled={view.deadlinePassed || isBusy || isSelected}
-                        onClick={() => {
-                          if (!isSelected) {
-                            void markClass(cls.entryId, opt.value)
-                          }
-                        }}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-default ${
-                          isSelected
-                            ? opt.activeClass
-                            : `${opt.idleClass} disabled:opacity-45`
-                        }`}
-                      >
-                        {isBusy && !isSelected ? opt.label : isSelected ? `✓ ${opt.label}` : opt.label}
-                      </button>
-                    )
-                  })}
-                </div>
+                {!view.deadlinePassed && (
+                  <div
+                    role="group"
+                    aria-label={`Attendance status for ${cls.subjectName}`}
+                    className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0"
+                  >
+                    {ATTENDANCE_STATUS_OPTIONS.map((opt) => {
+                      const isSelected = cls.status === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={isSelected}
+                          disabled={isBusy || isSelected}
+                          onClick={() => {
+                            if (!isSelected) {
+                              void markClass(cls.entryId, opt.value)
+                            }
+                          }}
+                          className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-default ${
+                            isSelected
+                              ? opt.activeClass
+                              : `${opt.idleClass} disabled:opacity-45`
+                          }`}
+                        >
+                          {isBusy && !isSelected ? opt.label : isSelected ? `✓ ${opt.label}` : opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             )
           })}

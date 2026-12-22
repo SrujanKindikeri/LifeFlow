@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { Plus, Trash2, Check, AlertTriangle, Calendar, FileText, BookOpen, Pencil } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Plus, Trash2, Check, AlertTriangle, Calendar, FileText, BookOpen, Pencil, ChevronRight } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { GlassInput, GlassSelect, GlassTextarea } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { calculateAttendanceSummary, type AttendanceRecordLike, type AttendanceStatus } from '@/lib/academic/engine'
 import { WeeklyTimetableGrid } from './WeeklyTimetableGrid'
 import { AttendancePromptsBanner } from './AttendancePromptsBanner'
+import { SubjectAttendanceDetails, type AttendanceHistoryRecord } from './SubjectAttendanceDetails'
 import { ExamPrepModule } from './ExamPrepModule'
 import type {
   AcademicAssignmentItem,
@@ -573,13 +574,15 @@ export function AcademicManagerModule({
 export function AttendanceModule({
   subjects,
   records,
+  semesters,
   targetPercent,
   countExcusedAsPresent,
   today,
   onRefresh,
 }: {
   subjects: AcademicSubjectItem[]
-  records: Array<AttendanceRecordLike & { _id: string; note?: string; source?: string; confirmedAt?: string | null }>
+  records: Array<AttendanceHistoryRecord>
+  semesters?: AcademicSemesterItem[]
   activeSemesterId?: string
   targetPercent: number
   countExcusedAsPresent: boolean
@@ -591,10 +594,51 @@ export function AttendanceModule({
   const [customTarget, setCustomTarget] = useState(String(targetPercent))
   const [simAttend, setSimAttend] = useState('0')
   const [simMiss, setSimMiss] = useState('0')
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null)
+
+  useEffect(() => {
+    function onPopState() {
+      setSelectedSubjectId(null)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  function openSubjectDetails(subjectId: string) {
+    setSelectedSubjectId(subjectId)
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({ subjectAttendanceId: subjectId }, '')
+    }
+  }
+
+  function closeSubjectDetails() {
+    setSelectedSubjectId(null)
+    if (typeof window !== 'undefined' && window.history?.state?.subjectAttendanceId) {
+      window.history.back()
+    }
+  }
 
   const defaultTarget = Number(customTarget) || targetPercent
   const simPlusAttend = Math.max(0, Number(simAttend) || 0)
   const simPlusMiss = Math.max(0, Number(simMiss) || 0)
+
+  const selectedSubject = selectedSubjectId
+    ? subjects.find((s) => s._id === selectedSubjectId) ?? null
+    : null
+
+  if (selectedSubject) {
+    const semesterName = semesters?.find((sem) => sem._id === selectedSubject.semesterId)?.name
+    return (
+      <SubjectAttendanceDetails
+        subject={selectedSubject}
+        semesterName={semesterName}
+        initialRecords={records.filter((r) => r.subjectId === selectedSubject._id)}
+        targetPercent={selectedSubject.attendanceTargetOverride ?? defaultTarget}
+        countExcusedAsPresent={countExcusedAsPresent}
+        onBack={closeSubjectDetails}
+      />
+    )
+  }
 
   // 7-day trend from recorded dates
   const [y, m, d] = today.split('-').map(Number)
@@ -632,8 +676,8 @@ export function AttendanceModule({
         </div>
       </div>
 
-      {/* Today's Timetable */}
-      <AttendancePromptsBanner />
+      {/* Today's Timetable & Daily Confirmation */}
+      <AttendancePromptsBanner onUpdated={onRefresh} />
 
       {subjects.length === 0 ? (
         <EmptyState icon="📋" title="No subjects found" description="Add subjects in Academic Manager to track attendance." />
@@ -651,14 +695,30 @@ export function AttendanceModule({
           const estTotal = sum.totalCountedClasses + simPlusAttend + simPlusMiss
           const estPct = estTotal > 0 ? Math.round((estAttended / estTotal) * 10000) / 100 : 100
           return (
-            <div key={sub._id} className="glass rounded-2xl p-4 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
+            <div
+              key={sub._id}
+              role="button"
+              tabIndex={0}
+              onClick={() => openSubjectDetails(sub._id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  openSubjectDetails(sub._id)
+                }
+              }}
+              aria-label={`View attendance history for ${sub.code} ${sub.name}`}
+              className="glass rounded-2xl p-4 flex flex-col gap-2 cursor-pointer transition-all hover:scale-[1.005] active:scale-[0.995] focus-ring text-left"
+            >
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                   {sub.code} · {sub.name}
                 </span>
-                <span className={cn('text-sm font-bold tabular-nums', sum.belowTarget ? 'text-rose-600' : 'text-emerald-600')}>
-                  {sum.totalCountedClasses > 0 ? `${sum.percentage}%` : '—'}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className={cn('text-sm font-bold tabular-nums', sum.belowTarget ? 'text-rose-600' : 'text-emerald-600')}>
+                    {sum.totalCountedClasses > 0 ? `${sum.percentage}%` : '—'}
+                  </span>
+                  <ChevronRight size={14} style={{ color: 'var(--text-faint)' }} />
+                </div>
               </div>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 Recorded: Attended {sum.attendedCount} / {sum.totalCountedClasses} · Missed {sum.absentCount} · Target {subTarget}%

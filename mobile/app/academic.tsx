@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -103,9 +103,32 @@ export default function AcademicScreen() {
   const [timetableEntries, setTimetableEntries] = useState<Array<Record<string, any>>>([])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [todaysClasses, setTodaysClasses] = useState<Array<Record<string, any>>>([])
+  const [dailyDate, setDailyDate] = useState<string>('')
+  const [dailyDeadlineAt, setDailyDeadlineAt] = useState<string | null>(null)
+  const [dailyDeadlinePassed, setDailyDeadlinePassed] = useState<boolean>(false)
+  const [dailyRemainingMs, setDailyRemainingMs] = useState<number>(0)
+  const [dailySummary, setDailySummary] = useState<{
+    totalCount: number
+    presentCount: number
+    absentCount: number
+    excusedCount: number
+    cancelledCount: number
+    holidayCount: number
+    pendingCount: number
+    confirmedCount: number
+    confirmationPct: number
+  } | null>(null)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [placementOpportunities, setPlacementOpportunities] = useState<Array<Record<string, any>>>([])
   const [busyActionId, setBusyActionId] = useState<string | null>(null)
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [subjectHistoryRecords, setSubjectHistoryRecords] = useState<Array<Record<string, any>>>([])
+  const [subjectHistoryLoading, setSubjectHistoryLoading] = useState<boolean>(false)
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'>('all')
+  const [historyMonthFilter, setHistoryMonthFilter] = useState<string>('all')
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [selectedHistoryRecord, setSelectedHistoryRecord] = useState<Record<string, any> | null>(null)
 
   // Quick Add modal
   const [quickModal, setQuickModal] = useState(false)
@@ -174,7 +197,13 @@ export default function AcademicScreen() {
       setCareerItems((car.items as Array<Record<string, unknown>>) ?? [])
       setDecks((fls.decks as Array<Record<string, unknown>>) ?? [])
       setTimetableEntries((tt.entries as Array<Record<string, unknown>>) ?? [])
-      setTodaysClasses((promptsRes.todaysClasses as Array<Record<string, unknown>>) ?? [])
+      const pr = promptsRes as Record<string, unknown>
+      setTodaysClasses((pr.todaysClasses as Array<Record<string, unknown>>) ?? [])
+      setDailyDate(String(pr.date ?? ''))
+      setDailyDeadlineAt(pr.deadlineAt ? String(pr.deadlineAt) : null)
+      setDailyDeadlinePassed(Boolean(pr.deadlinePassed))
+      setDailyRemainingMs(Number(pr.remainingMs ?? 0))
+      setDailySummary((pr.summary as typeof dailySummary) ?? null)
       setPlacementOpportunities((placRes.opportunities as Array<Record<string, unknown>>) ?? [])
     } catch (err) {
       loadLocal()
@@ -187,14 +216,61 @@ export default function AcademicScreen() {
     }
   }, [db, userId, loadLocal, user?.name, overview])
 
+  useEffect(() => {
+    if (!dailyDeadlineAt || dailyDeadlinePassed) return
+    const timer = setInterval(() => {
+      const left = Math.max(0, new Date(dailyDeadlineAt).getTime() - Date.now())
+      setDailyRemainingMs(left)
+      if (left === 0) {
+        setDailyDeadlinePassed(true)
+      }
+    }, 15_000)
+    return () => clearInterval(timer)
+  }, [dailyDeadlineAt, dailyDeadlinePassed])
+
+  const openSubjectHistory = useCallback(async (subjectId: string, semesterId?: string) => {
+    setSelectedSubjectId(subjectId)
+    setHistoryStatusFilter('all')
+    setHistoryMonthFilter('all')
+    setSubjectHistoryLoading(true)
+    try {
+      const res = await academicApi.listSubjectAttendance(subjectId, semesterId)
+      setSubjectHistoryRecords(Array.isArray(res.records) ? res.records : [])
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load subject attendance history', 'warning')
+    } finally {
+      setSubjectHistoryLoading(false)
+    }
+  }, [showToast])
+
+  const subjectHistoryMonths = useMemo(() => {
+    const s = new Set<string>()
+    for (const r of subjectHistoryRecords) {
+      const d = String(r.date ?? '')
+      if (d.length >= 7) s.add(d.slice(0, 7))
+    }
+    return Array.from(s).sort((a, b) => b.localeCompare(a))
+  }, [subjectHistoryRecords])
+  const filteredSubjectHistory = useMemo(() => {
+    return subjectHistoryRecords.filter((r) => {
+      if (historyMonthFilter !== 'all' && !String(r.date ?? '').startsWith(historyMonthFilter)) return false
+      if (historyStatusFilter !== 'all' && String(r.status ?? '') !== historyStatusFilter) return false
+      return true
+    })
+  }, [subjectHistoryRecords, historyMonthFilter, historyStatusFilter])
+
   const handleMarkClassStatus = async (
     cls: Record<string, unknown>,
     status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday',
   ) => {
+    if (dailyDeadlinePassed) {
+      showToast('Daily attendance confirmation closed at 6:30 PM IST.', 'warning')
+      return
+    }
     const key = String(cls.timetableEntryId ?? cls._id ?? cls.subjectId ?? '')
     setBusyActionId(key)
     try {
-      const todayIso = new Date().toISOString().slice(0, 10)
+      const todayIso = dailyDate || new Date().toISOString().slice(0, 10)
       await academicApi.recordAttendance({
         subjectId: cls.subjectId,
         date: todayIso,
@@ -204,7 +280,11 @@ export default function AcademicScreen() {
       showToast(`Marked ${status}`, 'success')
       await fetchAll()
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to mark attendance', 'danger')
+      const msg = err instanceof Error ? err.message : 'Unable to mark attendance'
+      if (/6:30 PM|closed|deadline/i.test(msg)) {
+        setDailyDeadlinePassed(true)
+      }
+      showToast(msg, 'danger')
     } finally {
       setBusyActionId(null)
     }
@@ -302,6 +382,14 @@ export default function AcademicScreen() {
   const activeSemester = overview?.activeSemester as Record<string, any> | null
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const attendanceSummaries = (overview?.attendanceSummaries as Array<Record<string, any>>) ?? []
+  const selectedSubjectObj = useMemo(
+    () => (selectedSubjectId ? subjects.find((s) => String(s._id) === selectedSubjectId) ?? null : null),
+    [selectedSubjectId, subjects],
+  )
+  const selectedSubjectSummary = useMemo(
+    () => (selectedSubjectId ? attendanceSummaries.find((a) => String(a.subjectId) === selectedSubjectId) ?? null : null),
+    [selectedSubjectId, attendanceSummaries],
+  )
 
   const submitQuick = async () => {
     if (!quickTitle.trim() || !userId) {
@@ -597,77 +685,297 @@ export default function AcademicScreen() {
         <>
           {todaysClasses.length > 0 && (
             <View style={{ marginBottom: 14 }}>
-              <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 8 }]}>
-                Today&apos;s Classes ({todaysClasses.length})
-              </Text>
+              <GlassCard style={{ marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={[styles.sectionTitle, { color: palette.text, flex: 1 }]}>
+                    {dailyDeadlinePassed
+                      ? `Today's Attendance Completed${dailyDate ? ` — ${dailyDate}` : ''}`
+                      : `Today's Classes (${todaysClasses.length})`}
+                  </Text>
+                  <Badge
+                    label={
+                      dailyDeadlinePassed
+                        ? 'Closed (6:30 PM IST)'
+                        : `${Math.ceil(dailyRemainingMs / 60000)}m left`
+                    }
+                    tone={dailyDeadlinePassed ? (dailySummary?.pendingCount === 0 ? 'success' : 'neutral') : 'accent'}
+                  />
+                </View>
+                {dailySummary ? (
+                  <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                    Total: {dailySummary.totalCount} · Present: {dailySummary.presentCount} · Absent: {dailySummary.absentCount} · Excused: {dailySummary.excusedCount} · Cancelled: {dailySummary.cancelledCount}
+                    {dailySummary.holidayCount > 0 ? ` · Holiday: ${dailySummary.holidayCount}` : ''}
+                    {dailySummary.pendingCount > 0 ? ` · Pending: ${dailySummary.pendingCount}` : ''}
+                    {` · Confirmation: ${dailySummary.confirmationPct}%`}
+                  </Text>
+                ) : null}
+                {dailyDeadlinePassed && dailySummary?.pendingCount === 0 ? (
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#16A34A', marginTop: 4 }}>
+                    All required confirmations submitted (100%).
+                  </Text>
+                ) : null}
+              </GlassCard>
+
               {todaysClasses.map((cls, idx) => {
                 const key = String(cls.timetableEntryId ?? cls._id ?? idx)
-                const currentStatus = String(cls.status ?? '').toLowerCase()
+                const currentStatus = String(cls.status ?? 'pending').toLowerCase()
                 const busy = busyActionId === key
                 const statuses = [
                   { id: 'present' as const, label: 'Present', color: '#16A34A' },
                   { id: 'absent' as const, label: 'Absent', color: '#DC2626' },
-                  { id: 'excused' as const, label: 'Excused', color: '#D97706' },
+                  { id: 'excused' as const, label: 'Excused', color: '#2563EB' },
                   { id: 'cancelled' as const, label: 'Cancelled', color: '#64748B' },
-                  { id: 'holiday' as const, label: 'Holiday', color: '#2563EB' },
+                  { id: 'holiday' as const, label: 'Holiday', color: '#7C3AED' },
                 ]
+                const statusColor =
+                  statuses.find((s) => s.id === currentStatus)?.color ?? '#D97706'
+                const statusLabel =
+                  statuses.find((s) => s.id === currentStatus)?.label ?? 'Pending'
                 return (
                   <GlassCard key={key} style={{ marginBottom: 10 }}>
-                    <Text style={[styles.cardTitle, { color: palette.text }]}>
-                      {String(cls.subjectName ?? 'Class')}
-                    </Text>
-                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
-                      {String(cls.startTime ?? '')} - {String(cls.endTime ?? '')}
-                      {cls.room ? ` · Room ${String(cls.room)}` : ''}
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                      {statuses.map((st) => {
-                        const selected = currentStatus === st.id
-                        return (
-                          <TouchableOpacity
-                            key={st.id}
-                            disabled={busy}
-                            onPress={() => void handleMarkClassStatus(cls, st.id)}
-                            style={{
-                              paddingHorizontal: 10,
-                              paddingVertical: 6,
-                              borderRadius: 999,
-                              backgroundColor: selected ? st.color : palette.surface,
-                              borderWidth: 1,
-                              borderColor: selected ? st.color : palette.border,
-                              opacity: busy ? 0.6 : 1,
-                            }}
-                          >
-                            <Text style={{ fontSize: 11.5, fontWeight: '600', color: selected ? '#FFF' : palette.text }}>
-                              {st.label}
-                            </Text>
-                          </TouchableOpacity>
-                        )
-                      })}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                        {String(cls.subjectName ?? cls.subjectCode ?? 'Class')}
+                      </Text>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: `${statusColor}22` }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: statusColor }}>{statusLabel}</Text>
+                      </View>
                     </View>
+                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: dailyDeadlinePassed ? 0 : 8 }]}>
+                      {cls.subjectCode ? `${String(cls.subjectCode)} · ` : ''}
+                      {String(cls.startTime ?? '')} - {String(cls.endTime ?? '')}
+                      {cls.facultyName ? ` · ${String(cls.facultyName)}` : ''}
+                      {cls.roomNumber || cls.room ? ` · Room ${String(cls.roomNumber ?? cls.room)}` : ''}
+                    </Text>
+                    {!dailyDeadlinePassed && (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {statuses.map((st) => {
+                          const selected = currentStatus === st.id
+                          return (
+                            <TouchableOpacity
+                              key={st.id}
+                              disabled={busy || selected}
+                              onPress={() => void handleMarkClassStatus(cls, st.id)}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 6,
+                                borderRadius: 999,
+                                backgroundColor: selected ? st.color : palette.surface,
+                                borderWidth: 1,
+                                borderColor: selected ? st.color : palette.border,
+                                opacity: busy ? 0.6 : 1,
+                              }}
+                            >
+                              <Text style={{ fontSize: 11.5, fontWeight: '600', color: selected ? '#FFF' : palette.text }}>
+                                {selected ? `✓ ${st.label}` : st.label}
+                              </Text>
+                            </TouchableOpacity>
+                          )
+                        })}
+                      </View>
+                    )}
                   </GlassCard>
                 )
               })}
             </View>
           )}
-          {attendanceSummaries.length === 0 ? (
+          {selectedSubjectId && selectedSubjectObj ? (
+            <View style={{ marginBottom: 14 }}>
+              <TouchableOpacity
+                onPress={() => setSelectedSubjectId(null)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 }}
+              >
+                <Ionicons name="arrow-back" size={18} color={palette.accent} />
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: palette.accent }}>
+                  Back to Attendance
+                </Text>
+              </TouchableOpacity>
+
+              <GlassCard style={{ marginBottom: 10 }}>
+                <Text style={[styles.cardTitle, { color: palette.text }]}>
+                  {String(selectedSubjectObj.code ?? '')} · {String(selectedSubjectObj.name ?? 'Subject')}
+                </Text>
+                {selectedSubjectObj.facultyName ? (
+                  <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                    Faculty: {String(selectedSubjectObj.facultyName)}
+                  </Text>
+                ) : null}
+                {selectedSubjectSummary ? (
+                  <Text style={[styles.cardSub, { color: selectedSubjectSummary.belowTarget ? '#ef4444' : '#16A34A', marginTop: 4 }]}>
+                    Attendance: {String(selectedSubjectSummary.percentage)}% ({String(selectedSubjectSummary.attendedCount)}/{String(selectedSubjectSummary.totalCountedClasses)}) · Target {String(selectedSubjectSummary.targetPercentage ?? 75)}%
+                    {!selectedSubjectSummary.belowTarget && Number(selectedSubjectSummary.totalCountedClasses) > 0
+                      ? ` · Can skip ${String(selectedSubjectSummary.canSkipSafelyCount ?? 0)} more`
+                      : ''}
+                  </Text>
+                ) : null}
+                {selectedSubjectSummary ? (
+                  <Text style={[styles.cardSub, { color: palette.textMuted, marginTop: 4 }]}>
+                    Present: {subjectHistoryRecords.filter((r) => r.status === 'present').length} · Absent: {String(selectedSubjectSummary.absentCount ?? 0)} · Excused: {String(selectedSubjectSummary.excusedCount ?? 0)} · Cancelled: {String(selectedSubjectSummary.cancelledCount ?? 0)}
+                  </Text>
+                ) : null}
+              </GlassCard>
+
+              {subjectHistoryMonths.length > 0 && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    {['all', ...subjectHistoryMonths].map((m) => {
+                      const active = historyMonthFilter === m
+                      return (
+                        <TouchableOpacity
+                          key={m}
+                          onPress={() => setHistoryMonthFilter(m)}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 999,
+                            backgroundColor: active ? palette.accent : palette.surface,
+                            borderWidth: 1,
+                            borderColor: active ? palette.accent : palette.border,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '600', color: active ? '#FFF' : palette.text }}>
+                            {m === 'all' ? 'All Months' : m}
+                          </Text>
+                        </TouchableOpacity>
+                      )
+                    })}
+                  </View>
+                </ScrollView>
+              )}
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {(['all', 'present', 'absent', 'excused', 'cancelled', 'holiday'] as const).map((st) => {
+                    const active = historyStatusFilter === st
+                    return (
+                      <TouchableOpacity
+                        key={st}
+                        onPress={() => setHistoryStatusFilter(st)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 999,
+                          backgroundColor: active ? palette.accent : palette.surface,
+                          borderWidth: 1,
+                          borderColor: active ? palette.accent : palette.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '600', color: active ? '#FFF' : palette.text }}>
+                          {st.charAt(0).toUpperCase() + st.slice(1)}
+                        </Text>
+                      </TouchableOpacity>
+                    )
+                  })}
+                </View>
+              </ScrollView>
+
+              {subjectHistoryLoading ? (
+                <ActivityIndicator color={palette.accent} style={{ marginVertical: 20 }} />
+              ) : filteredSubjectHistory.length === 0 ? (
+                <EmptyState icon="calendar-outline" title="No attendance records" subtitle="No matching attendance sessions for this subject." />
+              ) : (
+                filteredSubjectHistory.map((rec, idx) => {
+                  const st = String(rec.status ?? 'pending')
+                  const colorMap: Record<string, string> = {
+                    present: '#16A34A',
+                    absent: '#DC2626',
+                    excused: '#2563EB',
+                    cancelled: '#64748B',
+                    holiday: '#7C3AED',
+                    pending: '#D97706',
+                  }
+                  const col = colorMap[st] ?? '#D97706'
+                  return (
+                    <TouchableOpacity
+                      key={String(rec._id ?? idx)}
+                      activeOpacity={0.75}
+                      onPress={() => setSelectedHistoryRecord(rec)}
+                    >
+                      <GlassCard style={{ marginBottom: 8 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={[styles.cardTitle, { color: palette.text }]}>{String(rec.date ?? '')}</Text>
+                          <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: `${col}22` }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: col }}>
+                              {st.charAt(0).toUpperCase() + st.slice(1)}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                          {rec.startTime && rec.endTime ? `${String(rec.startTime)}–${String(rec.endTime)} · ` : ''}
+                          {String(rec.facultyName ?? selectedSubjectObj.facultyName ?? rec.sessionLabel ?? 'Session')}
+                          {rec.roomNumber ? ` · Room ${String(rec.roomNumber)}` : ''}
+                        </Text>
+                      </GlassCard>
+                    </TouchableOpacity>
+                  )
+                })
+              )}
+
+              <Modal
+                visible={Boolean(selectedHistoryRecord)}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setSelectedHistoryRecord(null)}
+              >
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}>
+                  <GlassCard>
+                    <Text style={[styles.cardTitle, { color: palette.text, marginBottom: 8 }]}>
+                      Class Attendance Details
+                    </Text>
+                    {selectedHistoryRecord ? (
+                      <>
+                        <Text style={[styles.cardSub, { color: palette.text }]}>
+                          Date: {String(selectedHistoryRecord.date ?? '—')}
+                        </Text>
+                        <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                          Time: {selectedHistoryRecord.startTime && selectedHistoryRecord.endTime ? `${String(selectedHistoryRecord.startTime)}–${String(selectedHistoryRecord.endTime)}` : '—'}
+                        </Text>
+                        <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                          Faculty: {String(selectedHistoryRecord.facultyName ?? selectedSubjectObj.facultyName ?? '—')}
+                        </Text>
+                        <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                          Room: {String(selectedHistoryRecord.roomNumber ?? '—')}
+                        </Text>
+                        <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 12 }]}>
+                          Status: {String(selectedHistoryRecord.status ?? 'pending')}
+                        </Text>
+                      </>
+                    ) : null}
+                    <Button title="Close" onPress={() => setSelectedHistoryRecord(null)} />
+                  </GlassCard>
+                </View>
+              </Modal>
+            </View>
+          ) : attendanceSummaries.length === 0 ? (
             <EmptyState icon="checkmark-circle-outline" title="No attendance records" subtitle="Add subjects to track attendance summaries." />
           ) : (
-            attendanceSummaries.map((a) => (
-              <GlassCard key={String(a.subjectId)} style={{ marginBottom: 10 }}>
-                <Text style={[styles.cardTitle, { color: palette.text }]}>
-                  {String(subjects.find((s) => s._id === a.subjectId)?.name ?? 'Subject')} — {String(a.percentage)}%
-                </Text>
-                <Text style={[styles.cardSub, { color: a.belowTarget ? '#ef4444' : palette.textMuted }]}>
-                  Attended {String(a.attendedCount)}/{String(a.totalCountedClasses)}
-                  {a.impossibilityReason
-                    ? ` · ${String(a.impossibilityReason)}`
-                    : a.belowTarget
-                      ? ` · Need ${String(a.classesNeededToReachTarget)} consecutive classes`
-                      : ''}
-                </Text>
-              </GlassCard>
-            ))
+            attendanceSummaries.map((a) => {
+              const subObj = subjects.find((s) => s._id === a.subjectId)
+              return (
+                <TouchableOpacity
+                  key={String(a.subjectId)}
+                  activeOpacity={0.75}
+                  onPress={() => void openSubjectHistory(String(a.subjectId), subObj?.semesterId ? String(subObj.semesterId) : undefined)}
+                >
+                  <GlassCard style={{ marginBottom: 10 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                        {String(subObj?.code ? `${subObj.code} · ` : '')}{String(subObj?.name ?? 'Subject')} — {String(a.percentage)}%
+                      </Text>
+                      <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+                    </View>
+                    <Text style={[styles.cardSub, { color: a.belowTarget ? '#ef4444' : palette.textMuted }]}>
+                      Attended {String(a.attendedCount)}/{String(a.totalCountedClasses)}
+                      {a.impossibilityReason
+                        ? ` · ${String(a.impossibilityReason)}`
+                        : a.belowTarget
+                          ? ` · Need ${String(a.classesNeededToReachTarget)} consecutive classes`
+                          : ''}
+                    </Text>
+                  </GlassCard>
+                </TouchableOpacity>
+              )
+            })
           )}
         </>
       )}

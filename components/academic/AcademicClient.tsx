@@ -682,6 +682,7 @@ export function AcademicClient({ initialTab = 'overview' }: { initialTab?: Acade
             <AttendanceModule
               subjects={subjects}
               records={attendanceRecords}
+              semesters={semesters}
               activeSemesterId={selectedSemesterId}
               targetPercent={currentInstitution?.attendanceTargetPercent ?? 75}
               countExcusedAsPresent={Boolean(currentInstitution?.countExcusedAsPresent)}
