@@ -10,7 +10,6 @@ import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
 import { calculateAttendanceSummary, type AttendanceRecordLike, type AttendanceStatus } from '@/lib/academic/engine'
 import { WeeklyTimetableGrid } from './WeeklyTimetableGrid'
-import { AttendancePromptsBanner } from './AttendancePromptsBanner'
 import { SubjectAttendanceDetails, type AttendanceHistoryRecord } from './SubjectAttendanceDetails'
 import { ExamPrepModule } from './ExamPrepModule'
 import type {
@@ -675,9 +674,6 @@ export function AttendanceModule({
           />
         </div>
       </div>
-
-      {/* Today's Timetable & Daily Confirmation */}
-      <AttendancePromptsBanner onUpdated={onRefresh} />
 
       {subjects.length === 0 ? (
         <EmptyState icon="📋" title="No subjects found" description="Add subjects in Academic Manager to track attendance." />
