@@ -1,10 +1,10 @@
 ﻿{
     "version":  "0.5.5",
-    "releasedAt":  "2026-12-22T16:26:49.9938548Z",
+    "releasedAt":  "2026-12-23T08:23:40.2301962Z",
     "downloadUrl":  "https://github.com/SrujanKindikeri/LifeFlow/releases/download/v0.5.5/LifeFlow-v0.5.5.apk",
     "versionCode":  12,
     "filename":  "LifeFlow-v0.5.5.apk",
-    "sizeBytes":  65545130,
+    "sizeBytes":  65539702,
     "packageId":  "com.lifeflow.app",
-    "sha256":  "f9740ab2b45bad2fd55b16a429188e62428e527aaa6c135e130270ec001a10bc"
+    "sha256":  "ae473c7f290d4d0a5d9adf569dcef840f507ce339f9043319b9265c17161038e"
 }

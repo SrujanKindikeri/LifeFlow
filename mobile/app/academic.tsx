@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -102,23 +102,6 @@ export default function AcademicScreen() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [timetableEntries, setTimetableEntries] = useState<Array<Record<string, any>>>([])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [todaysClasses, setTodaysClasses] = useState<Array<Record<string, any>>>([])
-  const [dailyDate, setDailyDate] = useState<string>('')
-  const [dailyDeadlineAt, setDailyDeadlineAt] = useState<string | null>(null)
-  const [dailyDeadlinePassed, setDailyDeadlinePassed] = useState<boolean>(false)
-  const [dailyRemainingMs, setDailyRemainingMs] = useState<number>(0)
-  const [dailySummary, setDailySummary] = useState<{
-    totalCount: number
-    presentCount: number
-    absentCount: number
-    excusedCount: number
-    cancelledCount: number
-    holidayCount: number
-    pendingCount: number
-    confirmedCount: number
-    confirmationPct: number
-  } | null>(null)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [placementOpportunities, setPlacementOpportunities] = useState<Array<Record<string, any>>>([])
   const [busyActionId, setBusyActionId] = useState<string | null>(null)
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null)
@@ -179,7 +162,7 @@ export default function AcademicScreen() {
       setProfileLoaded(true)
       setOverview(ov)
       if (db) db.saveAcademicOverviewCache(userId, ov)
-      const [asg, exm, gpa, stu, car, fls, tt, promptsRes, placRes] = await Promise.all([
+      const [asg, exm, gpa, stu, car, fls, tt, placRes] = await Promise.all([
         academicApi.listAssignments(),
         academicApi.listExams(),
         academicApi.getGpa(),
@@ -187,7 +170,6 @@ export default function AcademicScreen() {
         academicApi.listCareer(),
         academicApi.listFlashcards(),
         academicApi.listTimetable().catch(() => ({ entries: [] })),
-        academicApi.listAttendancePrompts().catch(() => ({ pendingPrompts: [], todaysClasses: [] })),
         academicApi.listPlacementOpportunities().catch(() => ({ opportunities: [] })),
       ])
       setAssignments((asg.items as Array<Record<string, unknown>>) ?? [])
@@ -197,13 +179,6 @@ export default function AcademicScreen() {
       setCareerItems((car.items as Array<Record<string, unknown>>) ?? [])
       setDecks((fls.decks as Array<Record<string, unknown>>) ?? [])
       setTimetableEntries((tt.entries as Array<Record<string, unknown>>) ?? [])
-      const pr = promptsRes as Record<string, unknown>
-      setTodaysClasses((pr.todaysClasses as Array<Record<string, unknown>>) ?? [])
-      setDailyDate(String(pr.date ?? ''))
-      setDailyDeadlineAt(pr.deadlineAt ? String(pr.deadlineAt) : null)
-      setDailyDeadlinePassed(Boolean(pr.deadlinePassed))
-      setDailyRemainingMs(Number(pr.remainingMs ?? 0))
-      setDailySummary((pr.summary as typeof dailySummary) ?? null)
       setPlacementOpportunities((placRes.opportunities as Array<Record<string, unknown>>) ?? [])
     } catch (err) {
       loadLocal()
@@ -215,18 +190,6 @@ export default function AcademicScreen() {
       setHasLoadedOnce(true)
     }
   }, [db, userId, loadLocal, user?.name, overview])
-
-  useEffect(() => {
-    if (!dailyDeadlineAt || dailyDeadlinePassed) return
-    const timer = setInterval(() => {
-      const left = Math.max(0, new Date(dailyDeadlineAt).getTime() - Date.now())
-      setDailyRemainingMs(left)
-      if (left === 0) {
-        setDailyDeadlinePassed(true)
-      }
-    }, 15_000)
-    return () => clearInterval(timer)
-  }, [dailyDeadlineAt, dailyDeadlinePassed])
 
   const openSubjectHistory = useCallback(async (subjectId: string, semesterId?: string) => {
     setSelectedSubjectId(subjectId)
@@ -258,37 +221,6 @@ export default function AcademicScreen() {
       return true
     })
   }, [subjectHistoryRecords, historyMonthFilter, historyStatusFilter])
-
-  const handleMarkClassStatus = async (
-    cls: Record<string, unknown>,
-    status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday',
-  ) => {
-    if (dailyDeadlinePassed) {
-      showToast('Daily attendance confirmation closed at 6:30 PM IST.', 'warning')
-      return
-    }
-    const key = String(cls.timetableEntryId ?? cls._id ?? cls.subjectId ?? '')
-    setBusyActionId(key)
-    try {
-      const todayIso = dailyDate || new Date().toISOString().slice(0, 10)
-      await academicApi.recordAttendance({
-        subjectId: cls.subjectId,
-        date: todayIso,
-        status,
-        timetableEntryId: cls.timetableEntryId ?? cls._id,
-      })
-      showToast(`Marked ${status}`, 'success')
-      await fetchAll()
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to mark attendance'
-      if (/6:30 PM|closed|deadline/i.test(msg)) {
-        setDailyDeadlinePassed(true)
-      }
-      showToast(msg, 'danger')
-    } finally {
-      setBusyActionId(null)
-    }
-  }
 
   const handlePlacementAction = async (
     opportunityId: string,
@@ -683,102 +615,6 @@ export default function AcademicScreen() {
 
       {tab === 'attendance' && (
         <>
-          {todaysClasses.length > 0 && (
-            <View style={{ marginBottom: 14 }}>
-              <GlassCard style={{ marginBottom: 10 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <Text style={[styles.sectionTitle, { color: palette.text, flex: 1 }]}>
-                    {dailyDeadlinePassed
-                      ? `Today's Attendance Completed${dailyDate ? ` — ${dailyDate}` : ''}`
-                      : `Today's Classes (${todaysClasses.length})`}
-                  </Text>
-                  <Badge
-                    label={
-                      dailyDeadlinePassed
-                        ? 'Closed (6:30 PM IST)'
-                        : `${Math.ceil(dailyRemainingMs / 60000)}m left`
-                    }
-                    tone={dailyDeadlinePassed ? (dailySummary?.pendingCount === 0 ? 'success' : 'neutral') : 'accent'}
-                  />
-                </View>
-                {dailySummary ? (
-                  <Text style={[styles.cardSub, { color: palette.textMuted }]}>
-                    Total: {dailySummary.totalCount} · Present: {dailySummary.presentCount} · Absent: {dailySummary.absentCount} · Excused: {dailySummary.excusedCount} · Cancelled: {dailySummary.cancelledCount}
-                    {dailySummary.holidayCount > 0 ? ` · Holiday: ${dailySummary.holidayCount}` : ''}
-                    {dailySummary.pendingCount > 0 ? ` · Pending: ${dailySummary.pendingCount}` : ''}
-                    {` · Confirmation: ${dailySummary.confirmationPct}%`}
-                  </Text>
-                ) : null}
-                {dailyDeadlinePassed && dailySummary?.pendingCount === 0 ? (
-                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#16A34A', marginTop: 4 }}>
-                    All required confirmations submitted (100%).
-                  </Text>
-                ) : null}
-              </GlassCard>
-
-              {todaysClasses.map((cls, idx) => {
-                const key = String(cls.timetableEntryId ?? cls._id ?? idx)
-                const currentStatus = String(cls.status ?? 'pending').toLowerCase()
-                const busy = busyActionId === key
-                const statuses = [
-                  { id: 'present' as const, label: 'Present', color: '#16A34A' },
-                  { id: 'absent' as const, label: 'Absent', color: '#DC2626' },
-                  { id: 'excused' as const, label: 'Excused', color: '#2563EB' },
-                  { id: 'cancelled' as const, label: 'Cancelled', color: '#64748B' },
-                  { id: 'holiday' as const, label: 'Holiday', color: '#7C3AED' },
-                ]
-                const statusColor =
-                  statuses.find((s) => s.id === currentStatus)?.color ?? '#D97706'
-                const statusLabel =
-                  statuses.find((s) => s.id === currentStatus)?.label ?? 'Pending'
-                return (
-                  <GlassCard key={key} style={{ marginBottom: 10 }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
-                        {String(cls.subjectName ?? cls.subjectCode ?? 'Class')}
-                      </Text>
-                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: `${statusColor}22` }}>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: statusColor }}>{statusLabel}</Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: dailyDeadlinePassed ? 0 : 8 }]}>
-                      {cls.subjectCode ? `${String(cls.subjectCode)} · ` : ''}
-                      {String(cls.startTime ?? '')} - {String(cls.endTime ?? '')}
-                      {cls.facultyName ? ` · ${String(cls.facultyName)}` : ''}
-                      {cls.roomNumber || cls.room ? ` · Room ${String(cls.roomNumber ?? cls.room)}` : ''}
-                    </Text>
-                    {!dailyDeadlinePassed && (
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        {statuses.map((st) => {
-                          const selected = currentStatus === st.id
-                          return (
-                            <TouchableOpacity
-                              key={st.id}
-                              disabled={busy || selected}
-                              onPress={() => void handleMarkClassStatus(cls, st.id)}
-                              style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 6,
-                                borderRadius: 999,
-                                backgroundColor: selected ? st.color : palette.surface,
-                                borderWidth: 1,
-                                borderColor: selected ? st.color : palette.border,
-                                opacity: busy ? 0.6 : 1,
-                              }}
-                            >
-                              <Text style={{ fontSize: 11.5, fontWeight: '600', color: selected ? '#FFF' : palette.text }}>
-                                {selected ? `✓ ${st.label}` : st.label}
-                              </Text>
-                            </TouchableOpacity>
-                          )
-                        })}
-                      </View>
-                    )}
-                  </GlassCard>
-                )
-              })}
-            </View>
-          )}
           {selectedSubjectId && selectedSubjectObj ? (
             <View style={{ marginBottom: 14 }}>
               <TouchableOpacity
