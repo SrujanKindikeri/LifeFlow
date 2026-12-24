@@ -1,7 +1,16 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type RoomPrivacy = 'private' | 'friends' | 'invite_only' | 'public'
-export type RoomSourceType = 'catalog' | 'custom_url' | 'local_file' | 'screen_share' | 'youtube'
+export type RoomSourceType =
+  | 'catalog'
+  | 'custom_url'
+  | 'local_file'
+  | 'screen_share'
+  | 'youtube'
+  | 'vimeo'
+  | 'dailymotion'
+  | 'hls'
+  | 'dash'
 export type LocalFileStatus = 'none' | 'matched' | 'mismatched'
 
 export interface IYouTubeRequest {
@@ -54,6 +63,17 @@ export interface IWatchRoom extends Document {
     sharedByUserId?: string
     sharedByName?: string
   }
+  sharedVideo?: {
+    provider: string
+    videoId?: string
+    playlistId?: string
+    url: string
+    title: string
+    thumbnailUrl?: string
+    durationSeconds?: number
+    sharedByUserId?: string
+    sharedByName?: string
+  }
   allowSharedControl: boolean
   youtubeRequests: IYouTubeRequest[]
   privacy: RoomPrivacy
@@ -101,7 +121,17 @@ const WatchRoomSchema = new Schema<IWatchRoom>(
     hostId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     sourceType: {
       type: String,
-      enum: ['catalog', 'custom_url', 'local_file', 'screen_share', 'youtube'],
+      enum: [
+        'catalog',
+        'custom_url',
+        'local_file',
+        'screen_share',
+        'youtube',
+        'vimeo',
+        'dailymotion',
+        'hls',
+        'dash',
+      ],
       default: 'catalog',
     },
     movieId: { type: String, required: true, trim: true, maxlength: 120 },
@@ -115,8 +145,20 @@ const WatchRoomSchema = new Schema<IWatchRoom>(
     },
     youtube: {
       videoId: { type: String, maxlength: 32 },
+      playlistId: { type: String, maxlength: 128 },
       title: { type: String, maxlength: 200 },
       thumbnailUrl: { type: String, maxlength: 500 },
+      sharedByUserId: { type: String, maxlength: 64 },
+      sharedByName: { type: String, maxlength: 80 },
+    },
+    sharedVideo: {
+      provider: { type: String, maxlength: 32 },
+      videoId: { type: String, maxlength: 64 },
+      playlistId: { type: String, maxlength: 128 },
+      url: { type: String, maxlength: 1000 },
+      title: { type: String, maxlength: 200 },
+      thumbnailUrl: { type: String, maxlength: 500 },
+      durationSeconds: { type: Number, min: 0 },
       sharedByUserId: { type: String, maxlength: 64 },
       sharedByName: { type: String, maxlength: 80 },
     },
@@ -157,6 +199,14 @@ const WatchRoomSchema = new Schema<IWatchRoom>(
   },
   { timestamps: true },
 )
+
+const existingWatchRoomModel = mongoose.models.WatchRoom
+if (
+  existingWatchRoomModel &&
+  !existingWatchRoomModel.schema.path('sharedVideo.provider')
+) {
+  delete mongoose.models.WatchRoom
+}
 
 const WatchRoom: Model<IWatchRoom> =
   mongoose.models.WatchRoom || mongoose.model<IWatchRoom>('WatchRoom', WatchRoomSchema)

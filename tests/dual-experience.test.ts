@@ -1913,4 +1913,133 @@ describe('LifeFlow Dual Experience Architecture', () => {
       else process.env.ENTERTAINMENT_TURN_TTL_SECONDS = prevTtl
     }
   })
+
+  it('auto-detects universal video links in Watch Together chat with SSRF protection', async () => {
+    const host = await createUser({ name: 'UniversalHost' })
+    const viewer = await createUser({ name: 'UniversalViewer' })
+
+    const { POST: createRoom } = await import('@/app/api/entertainment/rooms/route')
+    const { POST: joinRoom } = await import('@/app/api/entertainment/rooms/join/route')
+    const { POST: postMessage } = await import('@/app/api/entertainment/rooms/[roomId]/messages/route')
+    const { GET: getRoom } = await import('@/app/api/entertainment/rooms/[roomId]/route')
+
+    currentAuthUser = { userId: String(host._id), name: host.name, email: host.email }
+    const createRes = await createRoom(
+      new NextRequest('http://localhost/api/entertainment/rooms', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Universal Video Room',
+          sourceType: 'screen_share',
+          movieId: 'screen-share',
+          privacy: 'public',
+        }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    expect(createRes.status).toBe(201)
+    const { room } = await createRes.json()
+
+    currentAuthUser = { userId: String(viewer._id), name: viewer.name, email: viewer.email }
+    await joinRoom(
+      new NextRequest('http://localhost/api/entertainment/rooms/join', {
+        method: 'POST',
+        body: JSON.stringify({ roomId: room._id }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    // 1. SSRF / private IP / local file URLs must be rejected
+    for (const unsafeUrl of [
+      'http://127.0.0.1:3000/secret.mp4',
+      'http://169.254.169.254/latest/meta-data/video.mp4',
+      'http://192.168.1.50/movie.mp4',
+      'http://localhost:8080/stream.m3u8',
+    ]) {
+      const blockedRes = await postMessage(
+        new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ content: unsafeUrl, type: 'text' }),
+          headers: { 'Content-Type': 'application/json' },
+        }),
+        { params: Promise.resolve({ roomId: room._id }) },
+      )
+      expect(blockedRes.status).toBe(400)
+    }
+
+    // 2. Vimeo link auto-loads into shared room player
+    const vimeoRes = await postMessage(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: 'Watch https://vimeo.com/76979871', type: 'text' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(vimeoRes.status).toBe(201)
+    const vimeoData = await vimeoRes.json()
+    expect(vimeoData.message.type).toBe('video_share')
+    expect(vimeoData.autoLoadedRoom.sourceType).toBe('vimeo')
+
+    // 3. Dailymotion link auto-loads into shared room player
+    const dmRes = await postMessage(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: 'https://www.dailymotion.com/video/x84sh87', type: 'text' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(dmRes.status).toBe(201)
+    expect((await dmRes.json()).autoLoadedRoom.sourceType).toBe('dailymotion')
+
+    // 4. Direct MP4 & HLS links auto-load cleanly
+    const mp4Res = await postMessage(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          content: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+          type: 'text',
+        }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(mp4Res.status).toBe(201)
+    expect((await mp4Res.json()).autoLoadedRoom.sourceType).toBe('custom_url')
+
+    const hlsRes = await postMessage(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          content: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+          type: 'text',
+        }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(hlsRes.status).toBe(201)
+    expect((await hlsRes.json()).autoLoadedRoom.sourceType).toBe('hls')
+
+    // 5. Unsupported platform preserves chat card without overwriting active room playback
+    const unsupRes = await postMessage(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: 'https://example.com/some-video-page', type: 'text' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(unsupRes.status).toBe(201)
+    const unsupData = await unsupRes.json()
+    expect(unsupData.message.sharedVideo.status).toBe('unsupported')
+    expect(unsupData.autoLoadedRoom).toBeUndefined()
+
+    const roomState = await (
+      await getRoom(new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}`), {
+        params: Promise.resolve({ roomId: room._id }),
+      })
+    ).json()
+    expect(roomState.room.sourceType).toBe('hls')
+  })
 })

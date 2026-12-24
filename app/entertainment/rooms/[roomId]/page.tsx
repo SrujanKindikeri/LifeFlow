@@ -32,6 +32,10 @@ import {
 } from 'lucide-react'
 import { Room as LiveKitRoom, RoomEvent, type RemoteTrack } from 'livekit-client'
 import { YouTubeSyncPlayer, type YouTubePlayerHealth } from '@/components/entertainment/YouTubeSyncPlayer'
+import {
+  UniversalVideoPlayer,
+  type UniversalPlayerProvider,
+} from '@/components/entertainment/UniversalVideoPlayer'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
@@ -53,11 +57,31 @@ interface RoomState {
   roomCode: string
   name: string
   hostId: string
-  sourceType?: 'catalog' | 'custom_url' | 'local_file' | 'screen_share' | 'youtube'
+  sourceType?:
+    | 'catalog'
+    | 'custom_url'
+    | 'local_file'
+    | 'screen_share'
+    | 'youtube'
+    | 'vimeo'
+    | 'dailymotion'
+    | 'hls'
+    | 'dash'
   movieId?: string
   movieTitle: string
   posterGradient?: string
   streamUrl: string
+  sharedVideo?: {
+    provider: string
+    videoId?: string
+    playlistId?: string
+    url: string
+    title: string
+    thumbnailUrl?: string
+    durationSeconds?: number
+    sharedByUserId?: string
+    sharedByName?: string
+  }
   localFile?: {
     fileName?: string
     fileSize?: number
@@ -98,7 +122,7 @@ interface ChatMessage {
   _id: string
   senderId: string
   senderName: string
-  type: 'text' | 'system' | 'reaction' | 'youtube_share'
+  type: 'text' | 'system' | 'reaction' | 'youtube_share' | 'video_share'
   content: string
   youtube?: {
     videoId?: string
@@ -106,6 +130,18 @@ interface ChatMessage {
     url: string
     title: string
     thumbnailUrl?: string
+  }
+  sharedVideo?: {
+    provider: string
+    videoId?: string
+    playlistId?: string
+    url: string
+    sourceLabel?: string
+    title: string
+    thumbnailUrl?: string
+    durationSeconds?: number
+    status: 'playable' | 'unsupported' | 'failed'
+    errorMessage?: string
   }
   createdAt: string
 }
@@ -730,8 +766,10 @@ export default function WatchTogetherRoomPage() {
               ...prev,
               playback: d.playback ?? prev.playback,
               sourceType: d.sourceType ?? prev.sourceType,
+              streamUrl: d.streamUrl ?? prev.streamUrl,
+              sharedVideo: d.sharedVideo ?? prev.sharedVideo,
               youtube: d.youtube ?? prev.youtube,
-              movieTitle: d.youtube?.title ?? prev.movieTitle,
+              movieTitle: d.movieTitle ?? d.youtube?.title ?? d.sharedVideo?.title ?? prev.movieTitle,
             }
           })
           if (!isHost && (d.sourceType ?? room?.sourceType) !== 'youtube') {
@@ -2309,7 +2347,13 @@ export default function WatchTogetherRoomPage() {
           prev.some((m) => m._id === d.message._id) ? prev : [...prev, d.message],
         )
       }
+      if (d.autoLoadedRoom) {
+        setRoom((prev) => (prev ? { ...prev, ...d.autoLoadedRoom } : prev))
+      }
       if (type === 'text') setChatInput('')
+    } else {
+      const d = await res.json().catch(() => ({}))
+      error(d.error || 'Could not send message.')
     }
   }
 
@@ -3288,6 +3332,26 @@ export default function WatchTogetherRoomPage() {
                   </>
                 )}
               </div>
+            ) : room.sourceType === 'vimeo' ||
+              room.sourceType === 'dailymotion' ||
+              room.sourceType === 'hls' ||
+              room.sourceType === 'dash' ||
+              (room.sourceType === 'custom_url' && room.streamUrl) ? (
+              <div className="p-3 sm:p-4">
+                <UniversalVideoPlayer
+                  provider={
+                    (room.sharedVideo?.provider as UniversalPlayerProvider) ||
+                    (room.sourceType === 'custom_url' ? 'mp4' : (room.sourceType as UniversalPlayerProvider))
+                  }
+                  url={room.sharedVideo?.url || room.streamUrl}
+                  videoId={room.sharedVideo?.videoId}
+                  title={room.sharedVideo?.title || room.movieTitle}
+                  sharedByName={room.sharedVideo?.sharedByName}
+                  canControl={isHost || Boolean(room.allowSharedControl)}
+                  playback={room.playback}
+                  onLocalControl={(payload) => void handleYouTubeSyncControl(payload)}
+                />
+              </div>
             ) : (
               <video
                 ref={videoRef}
@@ -3548,6 +3612,55 @@ export default function WatchTogetherRoomPage() {
                     >
                       {m.content}
                     </p>
+                    {m.type === 'video_share' && m.sharedVideo && (
+                      <div className="mt-2 rounded-xl overflow-hidden glass-subtle p-2 space-y-1.5">
+                        {m.sharedVideo.thumbnailUrl && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={m.sharedVideo.thumbnailUrl}
+                            alt={m.sharedVideo.title}
+                            className="w-full h-24 object-cover rounded-lg bg-black"
+                          />
+                        )}
+                        <div className="flex items-start justify-between gap-2">
+                          <p
+                            className="text-[11px] font-semibold line-clamp-2"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {m.sharedVideo.title}
+                          </p>
+                          <span
+                            className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full shrink-0"
+                            style={{
+                              background:
+                                m.sharedVideo.status === 'playable'
+                                  ? 'var(--success-dim)'
+                                  : 'var(--warning-dim)',
+                              color:
+                                m.sharedVideo.status === 'playable'
+                                  ? 'var(--success-text)'
+                                  : 'var(--warning-text)',
+                            }}
+                          >
+                            {m.sharedVideo.sourceLabel || m.sharedVideo.provider}
+                          </span>
+                        </div>
+                        {m.sharedVideo.errorMessage && (
+                          <p className="text-[10px]" style={{ color: 'var(--danger-text)' }}>
+                            {m.sharedVideo.errorMessage}
+                          </p>
+                        )}
+                        <a
+                          href={m.sharedVideo.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] font-semibold hover:underline inline-block"
+                          style={{ color: 'var(--accent-text)' }}
+                        >
+                          Open Original Link
+                        </a>
+                      </div>
+                    )}
                     {m.type === 'youtube_share' && m.youtube && (
                       <div className="mt-2 rounded-xl overflow-hidden glass-subtle p-2 space-y-2">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
