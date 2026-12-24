@@ -7,8 +7,8 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(): Promise<NextResponse> {
   try {
-    await requireAuth({ skipActivityUpdate: true })
-    return NextResponse.json(getServerRtcConfig())
+    const auth = await requireAuth({ skipActivityUpdate: true })
+    return NextResponse.json(getServerRtcConfig(auth.userId))
   } catch (err) {
     return handleApiAuthError(err)
   }

@@ -1832,4 +1832,35 @@ describe('LifeFlow Dual Experience Architecture', () => {
     expect(hostSyncState.playback.isPlaying).toBe(true)
     expect(hostSyncState.playback.currentTime).toBeGreaterThanOrEqual(42)
   })
+
+  it('generates time-limited HMAC-SHA1 TURN credentials for UDP/TCP/TLS without exposing secret', async () => {
+    const prevUrls = process.env.ENTERTAINMENT_TURN_URLS
+    const prevSecret = process.env.ENTERTAINMENT_TURN_SECRET
+    const prevTtl = process.env.ENTERTAINMENT_TURN_TTL_SECONDS
+    try {
+      process.env.ENTERTAINMENT_TURN_URLS =
+        'turn:turn.lifeflow.test:3478?transport=udp,turn:turn.lifeflow.test:3478?transport=tcp,turns:turn.lifeflow.test:5349?transport=tcp'
+      process.env.ENTERTAINMENT_TURN_SECRET = 'super-secret-coturn-key'
+      process.env.ENTERTAINMENT_TURN_TTL_SECONDS = '3600'
+
+      const { getServerRtcConfig } = await import('@/lib/entertainment/rtcConfig')
+      const cfg = getServerRtcConfig('user123')
+      expect(cfg.hasTurn).toBe(true)
+      expect(cfg.turnTransports).toEqual(['udp', 'tcp', 'tls'])
+      expect(cfg.credentialTtlSeconds).toBe(3600)
+      const turnServer = cfg.iceServers.find((s) => Array.isArray(s.urls))
+      expect(turnServer).toBeDefined()
+      expect(turnServer?.username).toMatch(/^\d+:user123$/)
+      expect(turnServer?.credential).toBeTruthy()
+      expect(turnServer?.credential).not.toBe('super-secret-coturn-key')
+      expect(JSON.stringify(cfg)).not.toContain('super-secret-coturn-key')
+    } finally {
+      if (prevUrls === undefined) delete process.env.ENTERTAINMENT_TURN_URLS
+      else process.env.ENTERTAINMENT_TURN_URLS = prevUrls
+      if (prevSecret === undefined) delete process.env.ENTERTAINMENT_TURN_SECRET
+      else process.env.ENTERTAINMENT_TURN_SECRET = prevSecret
+      if (prevTtl === undefined) delete process.env.ENTERTAINMENT_TURN_TTL_SECONDS
+      else process.env.ENTERTAINMENT_TURN_TTL_SECONDS = prevTtl
+    }
+  })
 })

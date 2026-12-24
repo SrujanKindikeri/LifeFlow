@@ -121,6 +121,7 @@ interface StreamTelemetry {
   bandwidthWarning: string | null
   iceState: string | null
   pcState: string | null
+  candidateType: 'host' | 'srflx' | 'prflx' | 'relay' | null
   sdpStatus: 'idle' | 'offer-sent' | 'offer-received' | 'answer-sent' | 'completed'
   hostTrackStatus: string
   receivedTrackCount: number
@@ -211,6 +212,7 @@ export default function WatchTogetherRoomPage() {
     bandwidthWarning: null,
     iceState: null,
     pcState: null,
+    candidateType: null,
     sdpStatus: 'idle',
     hostTrackStatus: 'none',
     receivedTrackCount: 0,
@@ -254,6 +256,7 @@ export default function WatchTogetherRoomPage() {
   const playPromiseRef = useRef<Promise<void> | null>(null)
   const desiredPlayStateRef = useRef<boolean>(false)
   const playbackEpochRef = useRef<number>(0)
+  const viewerUnlockedRef = useRef<boolean>(false)
   const lastMessageTimeRef = useRef<string | null>(null)
   const lastAppliedSeqRef = useRef<number>(0)
 
@@ -415,8 +418,20 @@ export default function WatchTogetherRoomPage() {
     }
 
     // Do not call play() before metadata is available or while already playing
-    if (!video.srcObject || video.readyState < 1 || !video.paused) return
+    if (!video.srcObject || video.readyState < 1) return
+    if (!video.paused) {
+      if (viewerUnlockedRef.current && video.muted) {
+        video.muted = false
+        video.volume = 1
+      }
+      return
+    }
     if (playPromiseRef.current) return
+
+    if (viewerUnlockedRef.current) {
+      video.muted = false
+      video.volume = 1
+    }
 
     suppressSyncEventRef.current = true
     const p = video.play()
@@ -428,7 +443,9 @@ export default function WatchTogetherRoomPage() {
         video.pause()
         return
       }
-      setNeedsPlayGesture(false)
+      if (viewerUnlockedRef.current || !video.muted) {
+        setNeedsPlayGesture(false)
+      }
       setTelemetry((t) => ({
         ...t,
         videoReadyState: video.readyState,
@@ -448,7 +465,12 @@ export default function WatchTogetherRoomPage() {
       setNeedsPlayGesture(true)
       setTelemetry((t) => ({
         ...t,
-        playbackError: playErr instanceof Error ? playErr.message : 'Autoplay blocked',
+        playbackError:
+          errName === 'NotAllowedError'
+            ? 'Browser autoplay blocked — click Enable Playback'
+            : playErr instanceof Error
+              ? playErr.message
+              : 'Autoplay blocked',
       }))
       try {
         await video.play()
@@ -1400,11 +1422,23 @@ export default function WatchTogetherRoomPage() {
       let bytesReceived = 0
       let framesReceived = 0
       let framesDecoded = 0
+      let candidateType: StreamTelemetry['candidateType'] = null
+      let activeLocalCandidateId: string | null = null
+      let activeRemoteCandidateId: string | null = null
+      const candidateTypes = new Map<string, StreamTelemetry['candidateType']>()
 
       try {
         const stats = await peers[0].getStats()
         stats.forEach((report) => {
+          if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+            const cType = report.candidateType as StreamTelemetry['candidateType'] | undefined
+            if (cType) candidateTypes.set(report.id, cType)
+          }
           if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+            if (report.nominated || !activeLocalCandidateId) {
+              activeLocalCandidateId = report.localCandidateId ?? null
+              activeRemoteCandidateId = report.remoteCandidateId ?? null
+            }
             if (typeof report.currentRoundTripTime === 'number') {
               maxRttMs = Math.round(report.currentRoundTripTime * 1000)
             }
@@ -1423,6 +1457,17 @@ export default function WatchTogetherRoomPage() {
             }
           }
         })
+
+        const remoteType = activeRemoteCandidateId
+          ? candidateTypes.get(activeRemoteCandidateId) ?? null
+          : null
+        const localType = activeLocalCandidateId
+          ? candidateTypes.get(activeLocalCandidateId) ?? null
+          : null
+        candidateType =
+          remoteType === 'relay' || localType === 'relay'
+            ? 'relay'
+            : remoteType || localType
 
         const v = videoRef.current
         const vw = v?.videoWidth ?? 0
@@ -1466,6 +1511,7 @@ export default function WatchTogetherRoomPage() {
           packetLossPct: lossPct,
           bitrateKbps: outBitrateKbps,
           bandwidthWarning,
+          candidateType: candidateType ?? prev.candidateType,
           bytesReceived,
           framesReceived,
           framesDecoded,
@@ -2390,30 +2436,33 @@ export default function WatchTogetherRoomPage() {
           {(() => {
             const diagLabel =
               streamError || telemetry.iceState === 'failed' || telemetry.pcState === 'failed'
-                ? 'Connection Failed'
-                : isHost
-                  ? hostMovieStreamRef.current
-                    ? room.playback.isPlaying
-                      ? 'Playing'
-                      : 'Receiving Frames'
-                    : 'Waiting for host'
-                  : needsPlayGesture && hasRemoteStream
-                    ? 'Playback Blocked'
-                    : telemetry.hasDecodedFrames
-                      ? telemetry.buffering
-                        ? 'Buffering'
-                        : room.playback.isPlaying
-                          ? 'Playing'
-                          : 'Receiving Frames'
-                      : hasRemoteStream
+                ? 'Connection failed'
+                : connectionStatus === 'reconnecting' || telemetry.iceState === 'disconnected'
+                  ? 'Reconnecting'
+                  : isHost
+                    ? hostMovieStreamRef.current
+                      ? room.playback.isPlaying
+                        ? 'Playing'
+                        : 'Buffering'
+                      : 'Waiting for host'
+                    : needsPlayGesture && hasRemoteStream
+                      ? 'Waiting for viewer playback permission'
+                      : telemetry.hasDecodedFrames
                         ? telemetry.buffering
                           ? 'Buffering'
-                          : 'Receiving Tracks'
-                        : telemetry.iceState === 'connected' || telemetry.iceState === 'completed'
-                          ? 'ICE Connected'
+                          : room.playback.isPlaying
+                            ? 'Playing'
+                            : 'Buffering'
+                        : hasRemoteStream
+                          ? telemetry.buffering
+                            ? 'Buffering'
+                            : 'Establishing secure media connection'
                           : telemetry.iceState === 'checking' || telemetry.pcState === 'connecting'
-                            ? 'Connecting'
-                            : 'Waiting for host'
+                            ? 'Establishing secure media connection'
+                            : telemetry.sdpStatus === 'offer-received' ||
+                                telemetry.sdpStatus === 'answer-sent'
+                              ? 'Connecting to host'
+                              : 'Waiting for host'
 
             return (
               <div
@@ -2430,6 +2479,7 @@ export default function WatchTogetherRoomPage() {
                 </span>
                 <span>Peer: {telemetry.pcState ?? 'idle'}</span>
                 <span>ICE: {telemetry.iceState ?? 'idle'}</span>
+                <span>Candidate: {telemetry.candidateType ?? '—'}</span>
                 <span>SDP: {telemetry.sdpStatus}</span>
                 {isHost ? (
                   <span>Host Tracks: {telemetry.hostTrackStatus}</span>
@@ -2584,19 +2634,41 @@ export default function WatchTogetherRoomPage() {
                       </div>
                     )}
                     {needsPlayGesture && hasRemoteStream && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (videoRef.current) {
-                            videoRef.current.muted = false
-                            setNeedsPlayGesture(false)
-                            void applyVideoPlayback(videoRef.current, true)
-                          }
-                        }}
-                        className="absolute bottom-3 right-14 z-20 px-3.5 py-2 rounded-xl bg-black/80 hover:bg-black text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Volume2 size={14} /> Enable Playback
-                      </button>
+                      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center text-white gap-3 bg-black/65 backdrop-blur-xs">
+                        <Volume2 size={32} className="opacity-90" />
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold">
+                            Waiting for viewer playback permission
+                          </p>
+                          <p className="text-xs opacity-80">
+                            Click once to unlock synchronized video and audio playback.
+                          </p>
+                        </div>
+                        <GlassButton
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            viewerUnlockedRef.current = true
+                            if (incomingMovieStream) {
+                              for (const track of incomingMovieStream.getTracks()) {
+                                track.enabled = true
+                              }
+                            }
+                            if (videoRef.current) {
+                              videoRef.current.muted = false
+                              videoRef.current.volume = 1
+                              setNeedsPlayGesture(false)
+                              void applyVideoPlayback(
+                                videoRef.current,
+                                desiredPlayStateRef.current || Boolean(room?.playback?.isPlaying) || true,
+                              )
+                            }
+                          }}
+                          icon={<Volume2 size={14} />}
+                        >
+                          Enable Playback
+                        </GlassButton>
+                      </div>
                     )}
                     <button
                       type="button"

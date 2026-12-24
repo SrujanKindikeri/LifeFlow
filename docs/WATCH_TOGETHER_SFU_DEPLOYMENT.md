@@ -16,10 +16,12 @@ Configure these server-only environment variables in `.env.local` (development) 
 | `LIVEKIT_URL` | Yes | Public WebSocket URL of the LiveKit SFU server | `wss://your-project.livekit.cloud` or `wss://sfu.yourdomain.com` |
 | `LIVEKIT_API_KEY` | Yes | LiveKit API Key used server-side to mint short-lived room tokens | `APIxxxxxxxxxxxx` |
 | `LIVEKIT_API_SECRET` | Yes | LiveKit API Secret (server-side only; never sent to browser) | `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` |
-| `ENTERTAINMENT_TURN_URL` | Recommended | TURN relay URL (`turn:` or `turns:` with `?transport=tcp` for restrictive firewalls) | `turns:turn.yourdomain.com:5349?transport=tcp` |
-| `ENTERTAINMENT_TURN_USERNAME` | With TURN | TURN authentication username | `lifeflow-turn` |
-| `ENTERTAINMENT_TURN_CREDENTIAL` | With TURN | TURN authentication password/credential | `strong-secret-token` |
-| `ENTERTAINMENT_STUN_URL` | Optional | Custom STUN URL (defaults to Google public STUN if omitted) | `stun:stun.l.google.com:19302` |
+| `ENTERTAINMENT_TURN_URLS` | Recommended | Comma-separated TURN relay URLs (UDP, TCP, and TLS) | `turn:turn.yourdomain.com:3478?transport=udp,turn:turn.yourdomain.com:3478?transport=tcp,turns:turn.yourdomain.com:5349?transport=tcp` |
+| `ENTERTAINMENT_TURN_SECRET` | Recommended | Coturn `use-auth-secret` shared secret for time-limited HMAC-SHA1 credentials (server-only) | `strong-hmac-secret` |
+| `ENTERTAINMENT_TURN_TTL_SECONDS` | Optional | Lifetime of ephemeral TURN credentials in seconds (default `7200`, clamped `300..86400`) | `7200` |
+| `ENTERTAINMENT_TURN_USERNAME` | Static Fallback | Static TURN username (used only if `ENTERTAINMENT_TURN_SECRET` is unset) | `lifeflow-turn` |
+| `ENTERTAINMENT_TURN_CREDENTIAL` | Static Fallback | Static TURN password (used only if `ENTERTAINMENT_TURN_SECRET` is unset) | `strong-secret-token` |
+| `ENTERTAINMENT_STUN_URLS` | Optional | Comma-separated custom STUN URLs (defaults to Google public STUN if omitted) | `stun:stun.l.google.com:19302` |
 
 ### Token Security Model
 - `POST /api/entertainment/rooms/[roomId]/livekit-token` verifies:
