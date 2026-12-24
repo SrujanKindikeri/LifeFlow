@@ -978,23 +978,28 @@ export default function WatchTogetherRoomPage() {
         setTelemetry((t) => ({ ...t, iceState: pc.iceConnectionState }))
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           console.info('[HostRTC] Participant connected', { peerUserId })
-        } else if (pc.iceConnectionState === 'failed') {
-          pc.restartIce()
-          void pc
-            .createOffer({ iceRestart: true })
-            .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-            .then((offer) =>
-              fetch(`/api/entertainment/rooms/${roomId}/signal`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  toUserId: peerUserId,
-                  type: 'stream-offer',
-                  payload: offer,
+        } else if (
+          pc.iceConnectionState === 'disconnected' ||
+          pc.iceConnectionState === 'failed'
+        ) {
+          pc.restartIce?.()
+          if (pc.iceConnectionState === 'failed') {
+            void pc
+              .createOffer({ iceRestart: true })
+              .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+              .then((offer) =>
+                fetch(`/api/entertainment/rooms/${roomId}/signal`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    toUserId: peerUserId,
+                    type: 'stream-offer',
+                    payload: offer,
+                  }),
                 }),
-              }),
-            )
-            .catch(() => {})
+              )
+              .catch(() => {})
+          }
         }
       }
 
@@ -1319,8 +1324,25 @@ export default function WatchTogetherRoomPage() {
             pc.oniceconnectionstatechange = () => {
               console.info('[ViewerRTC] ICE connection state', { state: pc.iceConnectionState })
               setTelemetry((t) => ({ ...t, iceState: pc.iceConnectionState }))
-              if (pc.iceConnectionState === 'failed') {
-                setStreamError('Peer connection failed (restrictive network). Click Reconnect Stream.')
+              if (pc.iceConnectionState === 'disconnected') {
+                setTelemetry((t) => ({ ...t, buffering: true }))
+                try {
+                  pc.restartIce?.()
+                } catch {
+                  // ignore
+                }
+              } else if (pc.iceConnectionState === 'failed') {
+                void fetch('/api/entertainment/rtc-config', { cache: 'no-store' })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((cfg) => {
+                    if (cfg?.iceServers) setRtcConfig({ iceServers: cfg.iceServers })
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    setStreamError(
+                      'Peer connection failed (restrictive network). Click Reconnect Stream.',
+                    )
+                  })
               }
             }
             pc.ontrack = (ev) => {

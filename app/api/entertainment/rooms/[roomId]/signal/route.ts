@@ -103,6 +103,20 @@ export async function POST(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
+    if (parsed.data.toUserId === auth.userId) {
+      return NextResponse.json({ error: 'Cannot signal self' }, { status: 400 })
+    }
+
+    const isTargetMember =
+      parsed.data.toUserId === String(room.hostId) ||
+      (room.participants ?? []).some((p) => p.userId === parsed.data.toUserId)
+    if (!isTargetMember) {
+      return NextResponse.json(
+        { error: 'Target user is not a member of this room' },
+        { status: 403 },
+      )
+    }
+
     await RoomSignal.create({
       roomId: new mongoose.Types.ObjectId(roomId),
       fromUserId: auth.userId,
