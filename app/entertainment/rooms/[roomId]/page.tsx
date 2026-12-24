@@ -122,10 +122,15 @@ interface StreamTelemetry {
   buffering: boolean
   bandwidthWarning: string | null
   iceState: string | null
+  iceGatheringState: string | null
   pcState: string | null
   candidateType: 'host' | 'srflx' | 'prflx' | 'relay' | null
+  selectedPair: string | null
+  connectionType: 'direct' | 'relay' | null
   sdpStatus: 'idle' | 'offer-sent' | 'offer-received' | 'answer-sent' | 'completed'
   hostTrackStatus: string
+  audioTrackStatus: string
+  reconnectAttempts: number
   receivedTrackCount: number
   remoteStreamId: string | null
   videoReadyState: number
@@ -145,6 +150,7 @@ const DEFAULT_ICE_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
   ],
+  iceCandidatePoolSize: 4,
 }
 
 function formatTime(secs: number): string {
@@ -213,10 +219,15 @@ export default function WatchTogetherRoomPage() {
     buffering: false,
     bandwidthWarning: null,
     iceState: null,
+    iceGatheringState: null,
     pcState: null,
     candidateType: null,
+    selectedPair: null,
+    connectionType: null,
     sdpStatus: 'idle',
     hostTrackStatus: 'none',
+    audioTrackStatus: 'none',
+    reconnectAttempts: 0,
     receivedTrackCount: 0,
     remoteStreamId: null,
     videoReadyState: 0,
@@ -283,7 +294,7 @@ export default function WatchTogetherRoomPage() {
       if (!cancelled && rtcRes?.ok) {
         const cfg = await rtcRes.json().catch(() => null)
         if (cfg?.iceServers) {
-          setRtcConfig({ iceServers: cfg.iceServers })
+          setRtcConfig({ iceServers: cfg.iceServers, iceCandidatePoolSize: 4 })
         }
         if (cfg?.mode === 'sfu') setTransportMode('sfu')
         if (cfg?.hasTurn) setHasTurnConfig(true)
@@ -970,6 +981,10 @@ export default function WatchTogetherRoomPage() {
         }
       }
 
+      pc.onicegatheringstatechange = () => {
+        setTelemetry((t) => ({ ...t, iceGatheringState: pc.iceGatheringState }))
+      }
+
       pc.oniceconnectionstatechange = () => {
         console.info('[HostRTC] ICE connection state', {
           peerUserId,
@@ -982,6 +997,7 @@ export default function WatchTogetherRoomPage() {
           pc.iceConnectionState === 'disconnected' ||
           pc.iceConnectionState === 'failed'
         ) {
+          setTelemetry((t) => ({ ...t, reconnectAttempts: t.reconnectAttempts + 1 }))
           pc.restartIce?.()
           if (pc.iceConnectionState === 'failed') {
             void pc
@@ -1302,6 +1318,26 @@ export default function WatchTogetherRoomPage() {
             remoteMovieStreamRef.current = new MediaStream()
 
             const pc = new RTCPeerConnection(rtcConfig)
+            let checkingStallTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+              if (
+                pc.iceConnectionState === 'checking' ||
+                pc.iceConnectionState === 'new'
+              ) {
+                if (hasTurnConfig) {
+                  setTelemetry((t) => ({ ...t, reconnectAttempts: t.reconnectAttempts + 1 }))
+                  setRtcConfig((prev) => ({ ...prev, iceTransportPolicy: 'relay' }))
+                  void requestHostStream()
+                } else {
+                  setStreamError(
+                    'Direct P2P timed out across networks (ICE: checking). Configure a TURN relay on the server.',
+                  )
+                }
+              }
+            }, 10000)
+
+            pc.onicegatheringstatechange = () => {
+              setTelemetry((t) => ({ ...t, iceGatheringState: pc.iceGatheringState }))
+            }
             pc.onicecandidate = (ev) => {
               if (ev.candidate) {
                 void fetch(`/api/entertainment/rooms/${roomId}/signal`, {
@@ -1324,14 +1360,31 @@ export default function WatchTogetherRoomPage() {
             pc.oniceconnectionstatechange = () => {
               console.info('[ViewerRTC] ICE connection state', { state: pc.iceConnectionState })
               setTelemetry((t) => ({ ...t, iceState: pc.iceConnectionState }))
-              if (pc.iceConnectionState === 'disconnected') {
-                setTelemetry((t) => ({ ...t, buffering: true }))
+              if (
+                pc.iceConnectionState === 'connected' ||
+                pc.iceConnectionState === 'completed'
+              ) {
+                if (checkingStallTimer) {
+                  clearTimeout(checkingStallTimer)
+                  checkingStallTimer = null
+                }
+              } else if (pc.iceConnectionState === 'disconnected') {
+                setTelemetry((t) => ({
+                  ...t,
+                  buffering: true,
+                  reconnectAttempts: t.reconnectAttempts + 1,
+                }))
                 try {
                   pc.restartIce?.()
                 } catch {
                   // ignore
                 }
               } else if (pc.iceConnectionState === 'failed') {
+                if (checkingStallTimer) {
+                  clearTimeout(checkingStallTimer)
+                  checkingStallTimer = null
+                }
+                setTelemetry((t) => ({ ...t, reconnectAttempts: t.reconnectAttempts + 1 }))
                 void fetch('/api/entertainment/rtc-config', { cache: 'no-store' })
                   .then((r) => (r.ok ? r.json() : null))
                   .then((cfg) => {
@@ -1554,6 +1607,18 @@ export default function WatchTogetherRoomPage() {
           remoteType === 'relay' || localType === 'relay'
             ? 'relay'
             : remoteType || localType
+        const selectedPair =
+          localType && remoteType ? `${localType} -> ${remoteType}` : null
+        const connectionType: StreamTelemetry['connectionType'] =
+          candidateType === 'relay' ? 'relay' : candidateType ? 'direct' : null
+        const activeStream = isHost ? hostMovieStreamRef.current : incomingMovieStream
+        const audioTracks = activeStream?.getAudioTracks() ?? []
+        const audioTrackStatus =
+          audioTracks.length === 0
+            ? 'none'
+            : audioTracks
+                .map((t) => `${t.readyState}${t.muted ? ' (muted)' : ''}`)
+                .join(', ')
 
         const v = videoRef.current
         const vw = v?.videoWidth ?? 0
@@ -1598,6 +1663,9 @@ export default function WatchTogetherRoomPage() {
           bitrateKbps: outBitrateKbps,
           bandwidthWarning,
           candidateType: candidateType ?? prev.candidateType,
+          selectedPair: selectedPair ?? prev.selectedPair,
+          connectionType: connectionType ?? prev.connectionType,
+          audioTrackStatus,
           bytesReceived,
           framesReceived,
           framesDecoded,
@@ -2365,11 +2433,23 @@ export default function WatchTogetherRoomPage() {
               <Wifi size={11} />
               {isYouTubeRoom && youtubeHealth === 'error'
                 ? 'Player Error'
-                : connectionStatus === 'connected'
-                  ? 'Live Sync'
-                  : connectionStatus === 'connecting'
-                    ? 'Connecting…'
-                    : 'Reconnecting…'}
+                : isLocalRoom
+                  ? streamError || telemetry.iceState === 'failed' || telemetry.pcState === 'failed'
+                    ? 'Media Failed'
+                    : isHost
+                      ? hostMovieStreamRef.current
+                        ? 'Media Live'
+                        : 'Waiting for Media'
+                      : telemetry.hasDecodedFrames
+                        ? 'Media Live'
+                        : telemetry.iceState === 'checking' || telemetry.pcState === 'connecting'
+                          ? 'Connecting Media…'
+                          : 'Waiting for Media'
+                  : connectionStatus === 'connected'
+                    ? 'Live Sync'
+                    : connectionStatus === 'connecting'
+                      ? 'Connecting…'
+                      : 'Reconnecting…'}
             </span>
 
             {isLocalRoom && telemetry.quality !== 'idle' && (
@@ -2660,8 +2740,19 @@ export default function WatchTogetherRoomPage() {
                   {transportMode === 'mesh' && !hasTurnConfig ? ' (No TURN)' : ''}
                 </span>
                 <span>Peer: {telemetry.pcState ?? 'idle'}</span>
+                <span>ICE Gather: {telemetry.iceGatheringState ?? 'new'}</span>
                 <span>ICE: {telemetry.iceState ?? 'idle'}</span>
-                <span>Candidate: {telemetry.candidateType ?? '—'}</span>
+                <span>
+                  Path:{' '}
+                  {telemetry.connectionType === 'relay'
+                    ? 'TURN Relay'
+                    : telemetry.connectionType === 'direct'
+                      ? 'Direct P2P'
+                      : '—'}
+                </span>
+                <span>Pair: {telemetry.selectedPair ?? '—'}</span>
+                <span>Audio: {telemetry.audioTrackStatus}</span>
+                <span>Retries: {telemetry.reconnectAttempts}</span>
                 <span>SDP: {telemetry.sdpStatus}</span>
                 {isHost ? (
                   <span>Host Tracks: {telemetry.hostTrackStatus}</span>
