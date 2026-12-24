@@ -1,0 +1,40 @@
+# LifeFlow — Production Coturn TURN Server Configuration
+# Copy to /etc/turnserver.conf (or mount into coturn container) and replace placeholders.
+# NEVER commit real secrets to GitHub.
+
+listening-port=3478
+tls-listening-port=5349
+min-port=49152
+max-port=65535
+
+# Set to your Azure VM's public IPv4 address (and private IP if behind 1:1 NAT, e.g. external-ip=PUBLIC_IP/PRIVATE_IP)
+# external-ip=YOUR_PUBLIC_IP
+
+realm=turn.yourdomain.com
+server-name=turn.yourdomain.com
+
+# Time-limited HMAC-SHA1 ephemeral credentials (matches ENTERTAINMENT_TURN_SECRET)
+use-auth-secret
+static-auth-secret=REPLACE_WITH_STRONG_RANDOM_SECRET
+lt-cred-mech
+
+# TLS certificates for turns:...:5349?transport=tcp (from Certbot / Let's Encrypt)
+# cert=/etc/letsencrypt/live/turn.yourdomain.com/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.yourdomain.com/privkey.pem
+
+# Security & abuse prevention
+fingerprint
+no-multicast-peers
+no-loopback-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+
+# Bandwidth & allocation limits
+total-quota=200
+user-quota=12
+max-bps=1500000
+stale-nonce=600
+no-stdout-log
+simple-log

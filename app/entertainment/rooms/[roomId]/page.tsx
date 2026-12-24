@@ -1180,6 +1180,37 @@ export default function WatchTogetherRoomPage() {
     }).catch(() => {})
   }, [isHost, roomId, room?.hostId, room?.sourceType])
 
+  const handleReconnectStream = useCallback(async () => {
+    setStreamError(null)
+    for (const pc of moviePeersRef.current.values()) {
+      pc.close()
+    }
+    moviePeersRef.current.clear()
+    pendingMovieIceRef.current.clear()
+    setTelemetry((t) => ({
+      ...t,
+      buffering: true,
+      reconnectAttempts: t.reconnectAttempts + 1,
+    }))
+    try {
+      const rtcRes = await fetch('/api/entertainment/rtc-config', { cache: 'no-store' })
+      if (rtcRes.ok) {
+        const cfg = await rtcRes.json().catch(() => null)
+        if (cfg?.iceServers) {
+          setRtcConfig({
+            iceServers: cfg.iceServers,
+            iceCandidatePoolSize: 4,
+            iceTransportPolicy: 'all',
+          })
+        }
+        if (typeof cfg?.hasTurn === 'boolean') setHasTurnConfig(cfg.hasTurn)
+      }
+    } catch {
+      // ignore rtc-config refresh failure
+    }
+    await requestHostStream()
+  }, [requestHostStream])
+
   useEffect(() => {
     if (transportMode === 'sfu') return
     if (isHost || loading || room?.sourceType !== 'local_file') return
@@ -2666,7 +2697,7 @@ export default function WatchTogetherRoomPage() {
               <GlassButton
                 variant="secondary"
                 size="xs"
-                onClick={() => void requestHostStream()}
+                onClick={() => void handleReconnectStream()}
                 icon={<RefreshCw size={13} />}
               >
                 Reconnect Stream
@@ -2895,7 +2926,7 @@ export default function WatchTogetherRoomPage() {
                         <GlassButton
                           variant="secondary"
                           size="xs"
-                          onClick={() => void requestHostStream()}
+                          onClick={() => void handleReconnectStream()}
                           icon={<RefreshCw size={12} />}
                         >
                           Request Stream
