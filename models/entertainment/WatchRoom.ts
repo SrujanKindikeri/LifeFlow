@@ -7,6 +7,7 @@ export type LocalFileStatus = 'none' | 'matched' | 'mismatched'
 export interface IYouTubeRequest {
   requestId: string
   videoId: string
+  playlistId?: string
   title: string
   thumbnailUrl: string
   requestedByUserId: string
@@ -47,6 +48,7 @@ export interface IWatchRoom extends Document {
   }
   youtube?: {
     videoId?: string
+    playlistId?: string
     title?: string
     thumbnailUrl?: string
     sharedByUserId?: string

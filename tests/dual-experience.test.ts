@@ -1086,6 +1086,30 @@ describe('LifeFlow Dual Experience Architecture', () => {
     expect(chatData.message.type).toBe('youtube_share')
     expect(chatData.message.youtube.videoId).toBe('dQw4w9WgXcQ')
 
+    // Also verify Shorts, Live, YouTube Music, Playlist, and extra query params in Watch Together chat
+    for (const [sampleUrl, expectedVideoId, expectedPlaylistId] of [
+      ['https://www.youtube.com/shorts/abcdefghijk?si=share1', 'abcdefghijk', ''],
+      ['https://www.youtube.com/live/1234567890a?feature=share', '1234567890a', ''],
+      ['https://music.youtube.com/watch?v=9bZkp7q19f0&t=12', '9bZkp7q19f0', ''],
+      ['https://www.youtube.com/playlist?list=PL1234567890abcdef', '', 'PL1234567890abcdef'],
+    ] as const) {
+      const r = await postMessage(
+        new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ content: sampleUrl, type: 'text' }),
+          headers: { 'Content-Type': 'application/json' },
+        }),
+        { params: Promise.resolve({ roomId: room._id }) },
+      )
+      expect(r.status).toBe(201)
+      const d = await r.json()
+      expect(d.message.type).toBe('youtube_share')
+      expect(d.message.youtube.videoId).toBe(expectedVideoId)
+      if (expectedPlaylistId) {
+        expect(d.message.youtube.playlistId).toBe(expectedPlaylistId)
+      }
+    }
+
     // 3. Viewer requests YouTube playback; viewer cannot accept directly
     const reqRes = await patchRoom(
       new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}`, {

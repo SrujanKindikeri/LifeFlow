@@ -9,7 +9,11 @@ import WatchRoom from '@/models/entertainment/WatchRoom'
 import WatchRoomMessage from '@/models/entertainment/WatchRoomMessage'
 import { canAccessRoom } from '@/lib/entertainment/permissions'
 import { emitRoomEvent } from '@/lib/entertainment/roomEvents'
-import { extractFirstYouTubeUrl, fetchYouTubeOEmbedTitle } from '@/lib/entertainment/youtube'
+import {
+  extractFirstYouTubeMusicOrVideoUrl,
+  fetchYouTubeOEmbedTitle,
+  hasUnsupportedYouTubeDomainUrl,
+} from '@/lib/entertainment/youtube'
 
 export const dynamic = 'force-dynamic'
 
@@ -97,9 +101,22 @@ export async function POST(
       .lean()
     const senderName = user?.entertainmentProfile?.displayName || user?.name || auth.name
 
+    if (parsed.data.type === 'text' && hasUnsupportedYouTubeDomainUrl(parsed.data.content)) {
+      return NextResponse.json(
+        { error: 'Unsupported or invalid YouTube / YouTube Music link.' },
+        { status: 400 },
+      )
+    }
+
     const ytParsed =
-      parsed.data.type === 'text' ? extractFirstYouTubeUrl(parsed.data.content) : null
-    const ytTitle = ytParsed ? await fetchYouTubeOEmbedTitle(ytParsed.videoId) : null
+      parsed.data.type === 'text'
+        ? extractFirstYouTubeMusicOrVideoUrl(parsed.data.content)
+        : null
+    const ytTitle = ytParsed
+      ? ytParsed.kind === 'playlist'
+        ? `YouTube Playlist (${ytParsed.playlistId})`
+        : await fetchYouTubeOEmbedTitle(ytParsed.videoId)
+      : null
 
     const msg = await WatchRoomMessage.create({
       roomId: new mongoose.Types.ObjectId(roomId),
@@ -111,10 +128,11 @@ export async function POST(
       ...(ytParsed
         ? {
             youtube: {
-              videoId: ytParsed.videoId,
-              url: ytParsed.canonicalUrl,
-              title: ytTitle || `YouTube Video (${ytParsed.videoId})`,
-              thumbnailUrl: ytParsed.thumbnailUrl,
+              videoId: ytParsed.videoId || '',
+              playlistId: ytParsed.playlistId || '',
+              url: ytParsed.canonicalUrl.slice(0, 500),
+              title: (ytTitle || 'YouTube Video').slice(0, 200),
+              thumbnailUrl: ytParsed.thumbnailUrl || '',
             },
           }
         : {}),

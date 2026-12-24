@@ -8,7 +8,10 @@ import WatchRoom from '@/models/entertainment/WatchRoom'
 import WatchRoomMessage from '@/models/entertainment/WatchRoomMessage'
 import { canAccessRoom, deduplicateParticipants, isRoomHost } from '@/lib/entertainment/permissions'
 import { emitRoomEvent } from '@/lib/entertainment/roomEvents'
-import { fetchYouTubeOEmbedTitle, parseYouTubeUrl } from '@/lib/entertainment/youtube'
+import {
+  fetchYouTubeOEmbedTitle,
+  parseYouTubeMusicOrVideoUrl,
+} from '@/lib/entertainment/youtube'
 
 export const dynamic = 'force-dynamic'
 
@@ -116,14 +119,18 @@ export async function PATCH(
       if (!allowed) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
-      const ytFromUrl = parsed.data.youtubeUrl ? parseYouTubeUrl(parsed.data.youtubeUrl) : null
-      const videoId = parsed.data.videoId ?? ytFromUrl?.videoId
-      if (!videoId) {
+      const ytFromUrl = parsed.data.youtubeUrl
+        ? parseYouTubeMusicOrVideoUrl(parsed.data.youtubeUrl)
+        : null
+      const videoId = parsed.data.videoId ?? ytFromUrl?.videoId ?? ''
+      const playlistId = ytFromUrl?.playlistId ?? ''
+      if (!videoId && !playlistId) {
         return NextResponse.json({ error: 'Valid YouTube URL or videoId is required.' }, { status: 400 })
       }
       const title =
-        parsed.data.title?.trim() || (await fetchYouTubeOEmbedTitle(videoId))
-      const thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+        parsed.data.title?.trim() ||
+        (videoId ? await fetchYouTubeOEmbedTitle(videoId) : `YouTube Playlist (${playlistId})`)
+      const thumbnailUrl = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : ''
       const requestId = new mongoose.Types.ObjectId().toString()
 
       room.youtubeRequests = [
@@ -131,6 +138,7 @@ export async function PATCH(
         {
           requestId,
           videoId,
+          ...(playlistId ? { playlistId } : {}),
           title,
           thumbnailUrl,
           requestedByUserId: auth.userId,
@@ -156,24 +164,30 @@ export async function PATCH(
       const reqItem = parsed.data.requestId
         ? (room.youtubeRequests ?? []).find((r) => r.requestId === parsed.data.requestId)
         : undefined
-      const ytFromUrl = parsed.data.youtubeUrl ? parseYouTubeUrl(parsed.data.youtubeUrl) : null
-      const videoId = reqItem?.videoId ?? parsed.data.videoId ?? ytFromUrl?.videoId
-      if (!videoId) {
+      const ytFromUrl = parsed.data.youtubeUrl
+        ? parseYouTubeMusicOrVideoUrl(parsed.data.youtubeUrl)
+        : null
+      const videoId = reqItem?.videoId ?? parsed.data.videoId ?? ytFromUrl?.videoId ?? ''
+      const playlistId = reqItem?.playlistId ?? ytFromUrl?.playlistId ?? ''
+      if (!videoId && !playlistId) {
         return NextResponse.json({ error: 'Valid YouTube videoId or requestId is required.' }, { status: 400 })
       }
       const title =
-        reqItem?.title ?? parsed.data.title?.trim() ?? (await fetchYouTubeOEmbedTitle(videoId))
+        reqItem?.title ??
+        parsed.data.title?.trim() ??
+        (videoId ? await fetchYouTubeOEmbedTitle(videoId) : `YouTube Playlist (${playlistId})`)
       const thumbnailUrl =
-        reqItem?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+        reqItem?.thumbnailUrl || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '')
 
       if (reqItem) {
         reqItem.status = 'accepted'
       }
       room.sourceType = 'youtube'
-      room.movieId = `yt:${videoId}`
+      room.movieId = videoId ? `yt:${videoId}` : `yt-pl:${playlistId}`
       room.movieTitle = title
       room.youtube = {
         videoId,
+        ...(playlistId ? { playlistId } : {}),
         title,
         thumbnailUrl,
         sharedByUserId: reqItem?.requestedByUserId ?? auth.userId,

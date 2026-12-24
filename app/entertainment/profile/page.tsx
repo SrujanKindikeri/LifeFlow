@@ -184,6 +184,54 @@ export default function EntertainmentProfilePage() {
     void loadProfileData()
   }, [])
 
+  async function handleCopyLifeFlowId(e: React.MouseEvent<HTMLButtonElement>) {
+    e.preventDefault()
+    e.stopPropagation()
+    const value = account?.publicId?.trim()
+    if (!value) {
+      error('LifeFlow ID is not available yet.')
+      return
+    }
+
+    let copied = false
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value)
+        copied = true
+      } catch {
+        copied = false
+      }
+    }
+
+    if (!copied && typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea')
+      textarea.value = value
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.top = '-9999px'
+      textarea.style.left = '-9999px'
+      document.body.appendChild(textarea)
+      textarea.focus()
+      textarea.select()
+      textarea.setSelectionRange(0, value.length)
+      try {
+        copied = document.execCommand('copy')
+      } catch {
+        copied = false
+      } finally {
+        document.body.removeChild(textarea)
+      }
+    }
+
+    if (copied) {
+      setCopiedId(true)
+      success('LifeFlow ID copied!')
+      setTimeout(() => setCopiedId(false), 2500)
+    } else {
+      error('Could not copy LifeFlow ID. Please copy it manually.')
+    }
+  }
+
   async function loadProfileData() {
     setLoading(true)
     try {
@@ -511,14 +559,7 @@ export default function EntertainmentProfilePage() {
                     type="button"
                     variant={copiedId ? 'success' : 'secondary'}
                     size="sm"
-                    onClick={() => {
-                      if (!account?.publicId || typeof navigator === 'undefined' || !navigator.clipboard) return
-                      void navigator.clipboard.writeText(account.publicId).then(() => {
-                        setCopiedId(true)
-                        success('LifeFlow ID copied')
-                        setTimeout(() => setCopiedId(false), 2500)
-                      })
-                    }}
+                    onClick={(e) => void handleCopyLifeFlowId(e)}
                     icon={copiedId ? <Check size={14} /> : <Copy size={14} />}
                   >
                     {copiedId ? 'Copied' : 'Copy LifeFlow ID'}

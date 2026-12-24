@@ -27,6 +27,8 @@ interface YTPlayer {
   setPlaybackRate: (rate: number) => void
   loadVideoById: (videoId: string, startSeconds?: number) => void
   cueVideoById: (videoId: string, startSeconds?: number) => void
+  loadPlaylist?: (playlist: string | { list: string; listType?: string }) => void
+  cuePlaylist?: (playlist: string | { list: string; listType?: string }) => void
   destroy: () => void
 }
 
@@ -34,7 +36,7 @@ interface YTNamespace {
   Player: new (
     el: HTMLElement | string,
     opts: {
-      videoId: string
+      videoId?: string
       width?: string | number
       height?: string | number
       playerVars?: Record<string, string | number>
@@ -104,7 +106,7 @@ function mapYouTubeErrorCode(code: number): string {
       return 'This YouTube video is private, deleted, or unavailable.'
     case 101:
     case 150:
-      return 'The video owner has disabled embedding, or it is restricted by copyright/region/age.'
+      return 'Embedding is disabled by the video owner, or playback is restricted by age, region, or copyright.'
     default:
       return `YouTube playback error (code ${code}).`
   }
@@ -122,6 +124,7 @@ export interface YouTubePlaybackState {
 
 interface YouTubeSyncPlayerProps {
   videoId: string
+  playlistId?: string
   title: string
   sharedByName?: string
   canControl: boolean
@@ -139,6 +142,7 @@ interface YouTubeSyncPlayerProps {
 
 export function YouTubeSyncPlayer({
   videoId,
+  playlistId,
   title,
   sharedByName,
   canControl,
@@ -261,7 +265,7 @@ export function YouTubeSyncPlayer({
         hostContainerRef.current.appendChild(mountNode)
 
         const player = new YT.Player(mountNode, {
-          videoId: initialVideoId,
+          ...(initialVideoId ? { videoId: initialVideoId } : {}),
           width: '100%',
           height: '100%',
           playerVars: {
@@ -272,6 +276,9 @@ export function YouTubeSyncPlayer({
             modestbranding: 1,
             enablejsapi: 1,
             origin: window.location.origin,
+            ...(!initialVideoId && playlistId
+              ? { listType: 'playlist', list: playlistId }
+              : {}),
           },
           events: {
             onReady: (e) => {
@@ -513,14 +520,23 @@ export function YouTubeSyncPlayer({
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 text-white p-6 text-center gap-3">
             <AlertTriangle size={28} className="text-amber-400" />
             <div className="space-y-1 max-w-md">
+              <p className="text-xs uppercase tracking-wider font-semibold text-amber-300">
+                External Playback Mode
+              </p>
               <p className="text-sm font-bold">Unable to play embedded YouTube video</p>
               <p className="text-xs text-white/75">{errorMessage}</p>
             </div>
             <a
-              href={`https://www.youtube.com/watch?v=${videoId}`}
+              href={
+                videoId
+                  ? `https://www.youtube.com/watch?v=${videoId}`
+                  : playlistId
+                    ? `https://www.youtube.com/playlist?list=${playlistId}`
+                    : 'https://www.youtube.com'
+              }
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-semibold"
             >
               Open on YouTube <ExternalLink size={12} />
             </a>
@@ -542,7 +558,7 @@ export function YouTubeSyncPlayer({
               : health === 'buffering'
                 ? 'Buffering'
                 : health === 'error'
-                  ? 'Error'
+                  ? 'External Playback Mode (Embed Restricted)'
                   : 'Paused'}{' '}
             • {formatTime(displayTime)}
             {duration > 0 ? ` / ${formatTime(duration)}` : ''}

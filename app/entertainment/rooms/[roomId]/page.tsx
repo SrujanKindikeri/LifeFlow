@@ -63,6 +63,7 @@ interface RoomState {
   }
   youtube?: {
     videoId?: string
+    playlistId?: string
     title?: string
     thumbnailUrl?: string
     sharedByUserId?: string
@@ -98,10 +99,11 @@ interface ChatMessage {
   type: 'text' | 'system' | 'reaction' | 'youtube_share'
   content: string
   youtube?: {
-    videoId: string
+    videoId?: string
+    playlistId?: string
     url: string
     title: string
-    thumbnailUrl: string
+    thumbnailUrl?: string
   }
   createdAt: string
 }
@@ -1975,12 +1977,17 @@ export default function WatchTogetherRoomPage() {
     return () => clearInterval(interval)
   }, [room])
 
-  async function handleRequestOrPlayYouTube(videoId: string, title: string) {
+  async function handleRequestOrPlayYouTube(videoId: string, title: string, youtubeUrl?: string) {
     const action = isHost ? 'accept_youtube' : 'request_youtube'
     const res = await fetch(`/api/entertainment/rooms/${roomId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, videoId, title }),
+      body: JSON.stringify({
+        action,
+        ...(videoId ? { videoId } : {}),
+        ...(youtubeUrl ? { youtubeUrl } : {}),
+        title,
+      }),
     })
     const d = await res.json().catch(() => ({}))
     if (!res.ok) {
@@ -2510,10 +2517,11 @@ export default function WatchTogetherRoomPage() {
         <div className="xl:col-span-2 space-y-4 min-w-0">
           {/* Large Movie Player */}
           <GlassCard padding="none" className="overflow-hidden relative">
-            {isYouTubeRoom && room.youtube?.videoId ? (
+            {isYouTubeRoom && (room.youtube?.videoId || room.youtube?.playlistId) ? (
               <div className="p-3 sm:p-4">
                 <YouTubeSyncPlayer
-                  videoId={room.youtube.videoId}
+                  videoId={room.youtube.videoId ?? ''}
+                  playlistId={room.youtube.playlistId}
                   title={room.youtube.title || room.movieTitle}
                   sharedByName={room.youtube.sharedByName}
                   canControl={canControlYouTube}
@@ -2926,8 +2934,9 @@ export default function WatchTogetherRoomPage() {
                           className="w-full"
                           onClick={() =>
                             void handleRequestOrPlayYouTube(
-                              m.youtube!.videoId,
+                              m.youtube!.videoId ?? '',
                               m.youtube!.title,
+                              m.youtube!.url,
                             )
                           }
                           icon={<Play size={11} fill="currentColor" />}

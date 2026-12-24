@@ -8,10 +8,11 @@ export interface IWatchRoomMessage extends Document {
   type: 'text' | 'system' | 'reaction' | 'youtube_share'
   content: string
   youtube?: {
-    videoId: string
+    videoId?: string
+    playlistId?: string
     url: string
     title: string
-    thumbnailUrl: string
+    thumbnailUrl?: string
   }
   createdAt: Date
 }
@@ -25,10 +26,11 @@ const WatchRoomMessageSchema = new Schema<IWatchRoomMessage>(
     type: { type: String, enum: ['text', 'system', 'reaction', 'youtube_share'], default: 'text' },
     content: { type: String, required: true, trim: true, maxlength: 1000 },
     youtube: {
-      videoId: { type: String, maxlength: 32 },
+      videoId: { type: String, maxlength: 32, default: '' },
+      playlistId: { type: String, maxlength: 128, default: '' },
       url: { type: String, maxlength: 500 },
       title: { type: String, maxlength: 200 },
-      thumbnailUrl: { type: String, maxlength: 500 },
+      thumbnailUrl: { type: String, maxlength: 500, default: '' },
     },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
