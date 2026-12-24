@@ -27,6 +27,8 @@ const patchRoomSchema = z.object({
       'reject_youtube',
       'update_shared_control',
       'switch_to_local',
+      'start_screen_share',
+      'stop_screen_share',
     ])
     .optional(),
   movieId: z.string().max(120).optional(),
@@ -239,9 +241,9 @@ export async function PATCH(
     }
 
     if (parsed.data.action === 'switch_to_local') {
-      room.sourceType = 'local_file'
-      room.movieId = `local-${room.roomCode.toLowerCase()}`
-      room.movieTitle = room.localFile?.fileName || 'Host Local Movie'
+      room.sourceType = 'screen_share'
+      room.movieId = `screen-${room.roomCode.toLowerCase()}`
+      room.movieTitle = parsed.data.movieTitle?.trim() || 'Host Screen Share'
       room.playback = {
         seq: (room.playback?.seq ?? 0) + 1,
         isPlaying: false,
@@ -255,12 +257,66 @@ export async function PATCH(
         roomId,
         hostId: String(room.hostId),
         eventType: 'movie_change',
-        sourceType: 'local_file',
+        sourceType: 'screen_share',
+        movieTitle: room.movieTitle,
         playback: room.playback,
       })
       return NextResponse.json({
         ok: true,
         sourceType: room.sourceType,
+        movieTitle: room.movieTitle,
+        playback: room.playback,
+      })
+    }
+
+    if (parsed.data.action === 'start_screen_share') {
+      room.sourceType = 'screen_share'
+      room.movieId = `screen-${room.roomCode.toLowerCase()}`
+      room.movieTitle = parsed.data.movieTitle?.trim() || 'Host Screen Share'
+      room.playback = {
+        seq: (room.playback?.seq ?? 0) + 1,
+        isPlaying: true,
+        currentTime: 0,
+        playbackRate: 1,
+        updatedAt: new Date(),
+        updatedBy: auth.userId,
+      }
+      await room.save()
+      emitRoomEvent(roomId, 'playback', {
+        roomId,
+        hostId: String(room.hostId),
+        eventType: 'play',
+        sourceType: 'screen_share',
+        movieTitle: room.movieTitle,
+        playback: room.playback,
+      })
+      return NextResponse.json({
+        ok: true,
+        sourceType: room.sourceType,
+        movieTitle: room.movieTitle,
+        playback: room.playback,
+      })
+    }
+
+    if (parsed.data.action === 'stop_screen_share') {
+      room.playback = {
+        seq: (room.playback?.seq ?? 0) + 1,
+        isPlaying: false,
+        currentTime: room.playback?.currentTime ?? 0,
+        playbackRate: 1,
+        updatedAt: new Date(),
+        updatedBy: auth.userId,
+      }
+      await room.save()
+      emitRoomEvent(roomId, 'playback', {
+        roomId,
+        hostId: String(room.hostId),
+        eventType: 'screen_share_stopped',
+        sourceType: room.sourceType,
+        playback: room.playback,
+      })
+      return NextResponse.json({
+        ok: true,
         playback: room.playback,
       })
     }

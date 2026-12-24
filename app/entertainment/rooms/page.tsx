@@ -79,7 +79,7 @@ export default function EntertainmentRoomsPage() {
     const title = isCustom
       ? customTitle.trim()
       : isLocal
-        ? roomName.trim() || 'Local Movie Watch Party'
+        ? roomName.trim() || 'Screen Share Watch Party'
         : movie?.title
     if (!title) {
       error('Please select a movie or enter a custom title.')
@@ -96,9 +96,9 @@ export default function EntertainmentRoomsPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: roomName.trim() || (isLocal ? 'Local Movie Watch Party' : `${title} Watch Party`),
-          sourceType: isLocal ? 'local_file' : isCustom ? 'custom_url' : 'catalog',
-          movieId: isLocal ? 'local-file' : isCustom ? `custom-${Date.now()}` : selectedMovieId,
+          name: roomName.trim() || (isLocal ? 'Screen Share Watch Party' : `${title} Watch Party`),
+          sourceType: isLocal ? 'screen_share' : isCustom ? 'custom_url' : 'catalog',
+          movieId: isLocal ? 'screen-share' : isCustom ? `custom-${Date.now()}` : selectedMovieId,
           ...(isLocal ? { movieTitle: title } : {}),
           ...(isCustom ? { movieTitle: title, streamUrl: customUrl.trim() } : {}),
           privacy,
@@ -215,7 +215,7 @@ export default function EntertainmentRoomsPage() {
                 onChange={(e) => setSelectedMovieId(e.target.value)}
                 className="glass-input w-full px-3 py-2 rounded-xl text-sm"
               >
-                <option value="__local__">Local Movie File (Computer-to-Computer)</option>
+                <option value="__local__">Screen Share Watch Party (VLC, Media Player, Browser)</option>
                 {catalog.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.title} ({m.releaseYear} • {m.durationMinutes}m)
@@ -227,7 +227,7 @@ export default function EntertainmentRoomsPage() {
 
             {selectedMovieId === '__local__' && (
               <div className="glass-subtle rounded-xl p-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                Only the room host selects a local movie file from their computer and streams it live to participants via WebRTC. Files are never uploaded or downloaded. (Desktop &amp; Web browsers on computers)
+                The room host shares their screen or movie player window (VLC, Windows Media Player, or a browser video player) with system audio over WebRTC. Viewers watch live in read-only mode. (Desktop &amp; Web browsers on computers)
               </div>
             )}
 

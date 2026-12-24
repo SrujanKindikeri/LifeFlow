@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic'
 
 const createRoomSchema = z.object({
   name: z.string().trim().min(2).max(100),
-  sourceType: z.enum(['catalog', 'custom_url', 'local_file']).default('catalog'),
+  sourceType: z.enum(['catalog', 'custom_url', 'local_file', 'screen_share']).default('catalog'),
   movieId: z.string().trim().min(1).max(120).default('local-file'),
   movieTitle: z.string().trim().min(1).max(200).optional(),
   streamUrl: z.string().url().max(1000).optional(),
@@ -82,7 +82,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       .select('name publicId avatar entertainmentProfile')
       .lean()
 
-    const isLocalFile = parsed.data.sourceType === 'local_file'
+    const isLocalFile =
+      parsed.data.sourceType === 'local_file' || parsed.data.sourceType === 'screen_share'
+    const isScreenShare = parsed.data.sourceType === 'screen_share'
     const catalogMovie = isLocalFile ? undefined : getMovieById(parsed.data.movieId)
     const movieTitle =
       parsed.data.movieTitle ??
@@ -112,8 +114,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       name: parsed.data.name,
       hostId: new mongoose.Types.ObjectId(auth.userId),
       sourceType: parsed.data.sourceType,
-      movieId: isLocalFile ? 'local-file' : parsed.data.movieId,
-      movieTitle,
+      movieId: isScreenShare ? 'screen-share' : isLocalFile ? 'local-file' : parsed.data.movieId,
+      movieTitle: isScreenShare && movieTitle === 'Watch Together' ? 'Host Screen Share' : movieTitle,
       streamUrl: streamUrl ?? '',
       posterGradient:
         parsed.data.posterGradient ??

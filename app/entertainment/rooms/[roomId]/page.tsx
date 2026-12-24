@@ -27,6 +27,8 @@ import {
   AlertTriangle,
   Maximize2,
   Minimize2,
+  Monitor,
+  MonitorOff,
 } from 'lucide-react'
 import { Room as LiveKitRoom, RoomEvent, type RemoteTrack } from 'livekit-client'
 import { YouTubeSyncPlayer, type YouTubePlayerHealth } from '@/components/entertainment/YouTubeSyncPlayer'
@@ -51,7 +53,7 @@ interface RoomState {
   roomCode: string
   name: string
   hostId: string
-  sourceType?: 'catalog' | 'custom_url' | 'local_file' | 'youtube'
+  sourceType?: 'catalog' | 'custom_url' | 'local_file' | 'screen_share' | 'youtube'
   movieId?: string
   movieTitle: string
   posterGradient?: string
@@ -194,10 +196,15 @@ export default function WatchTogetherRoomPage() {
   const [hasTurnConfig, setHasTurnConfig] = useState(false)
   const livekitRoomRef = useRef<LiveKitRoom | null>(null)
 
-  // Host-only local movie state (never uploaded)
+  // Host-only screen share & local movie state (never uploaded)
   const [hostLocalUrl, setHostLocalUrl] = useState<string | null>(null)
   const [hostFileName, setHostFileName] = useState<string | null>(null)
   const [loadingFile, setLoadingFile] = useState(false)
+  const [screenShareActive, setScreenShareActive] = useState(false)
+  const [screenShareLabel, setScreenShareLabel] = useState<string | null>(null)
+  const [screenShareAudioStatus, setScreenShareAudioStatus] = useState<
+    'none' | 'system-audio' | 'video-only'
+  >('none')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const localBlobUrlRef = useRef<string | null>(null)
 
@@ -727,8 +734,27 @@ export default function WatchTogetherRoomPage() {
               movieTitle: d.youtube?.title ?? prev.movieTitle,
             }
           })
-          if (!isHost && d.playback && (d.sourceType ?? room?.sourceType) !== 'youtube') {
-            syncPlaybackToVideo(d.playback, d.serverTime, d.eventType)
+          if (!isHost && (d.sourceType ?? room?.sourceType) !== 'youtube') {
+            if (d.eventType === 'screen_share_stopped') {
+              for (const pc of moviePeersRef.current.values()) pc.close()
+              moviePeersRef.current.clear()
+              pendingMovieIceRef.current.clear()
+              remoteMovieStreamRef.current = null
+              setIncomingMovieStream(null)
+              setNeedsPlayGesture(false)
+              setTelemetry((t) => ({
+                ...t,
+                buffering: false,
+                receivedTrackCount: 0,
+                remoteStreamId: null,
+                streamActive: false,
+                hasDecodedFrames: false,
+                audioTrackStatus: 'none',
+              }))
+              info('Host stopped sharing their screen.')
+            } else if (d.playback) {
+              syncPlaybackToVideo(d.playback, d.serverTime, d.eventType)
+            }
           }
         } catch {
           // ignore
@@ -1837,6 +1863,200 @@ export default function WatchTogetherRoomPage() {
     }
   }
 
+  const handleStopScreenShare = useCallback(async () => {
+    if (hostMovieStreamRef.current) {
+      for (const track of hostMovieStreamRef.current.getTracks()) {
+        track.onended = null
+        track.stop()
+      }
+      hostMovieStreamRef.current = null
+    }
+    if (transportMode === 'sfu' && livekitRoomRef.current) {
+      for (const pub of livekitRoomRef.current.localParticipant.trackPublications.values()) {
+        if (pub.track) {
+          await livekitRoomRef.current.localParticipant.unpublishTrack(pub.track).catch(() => {})
+        }
+      }
+    }
+    for (const pc of moviePeersRef.current.values()) {
+      pc.close()
+    }
+    moviePeersRef.current.clear()
+    pendingMovieIceRef.current.clear()
+    if (videoRef.current && videoRef.current.srcObject) {
+      videoRef.current.srcObject = null
+    }
+    setScreenShareActive(false)
+    setScreenShareLabel(null)
+    setScreenShareAudioStatus('none')
+    setTelemetry((t) => ({
+      ...t,
+      hostTrackStatus: 'none',
+      audioTrackStatus: 'none',
+    }))
+    if (roomId && isHost) {
+      await fetch(`/api/entertainment/rooms/${roomId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'stop_screen_share' }),
+      }).catch(() => {})
+    }
+  }, [isHost, roomId, transportMode])
+
+  const handleStartScreenShare = useCallback(async () => {
+    if (!isHost || !roomId) return
+    setStreamError(null)
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      const msg =
+        'Screen sharing requires a secure HTTPS connection (or localhost). Please open LifeFlow over HTTPS.'
+      setStreamError(msg)
+      error(msg)
+      return
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+      const msg =
+        'Screen and system-audio capture is only supported on desktop browsers and the LifeFlow Windows Desktop app.'
+      setStreamError(msg)
+      error(msg)
+      return
+    }
+
+    try {
+      setLoadingFile(true)
+      let stream: MediaStream
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 60 } },
+          audio: true,
+        })
+      } catch (audioErr) {
+        const errName = audioErr instanceof Error ? audioErr.name : ''
+        if (errName === 'NotAllowedError' || errName === 'AbortError') {
+          throw audioErr
+        }
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 60 } },
+          audio: false,
+        })
+      }
+
+      const videoTrack = stream.getVideoTracks()[0]
+      if (!videoTrack) {
+        for (const t of stream.getTracks()) t.stop()
+        setStreamError('No video track was captured from the selected screen or window.')
+        return
+      }
+
+      if (hostMovieStreamRef.current) {
+        for (const t of hostMovieStreamRef.current.getTracks()) {
+          t.onended = null
+          t.stop()
+        }
+      }
+      hostMovieStreamRef.current = stream
+      const audioTracks = stream.getAudioTracks()
+      const hasSysAudio = audioTracks.length > 0
+      const label = videoTrack.label || 'Shared Screen'
+
+      setScreenShareActive(true)
+      setScreenShareLabel(label)
+      setScreenShareAudioStatus(hasSysAudio ? 'system-audio' : 'video-only')
+
+      const trackSummary = stream
+        .getTracks()
+        .map((t) => `${t.kind}:${t.readyState}`)
+        .join(', ')
+      setTelemetry((t) => ({
+        ...t,
+        hostTrackStatus: trackSummary || 'none',
+        audioTrackStatus: hasSysAudio ? 'system-audio (live)' : 'none (video only)',
+      }))
+
+      videoTrack.onended = () => {
+        void handleStopScreenShare()
+      }
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        videoRef.current.muted = true
+        void videoRef.current.play().catch(() => {})
+      }
+
+      await fetch(`/api/entertainment/rooms/${roomId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'start_screen_share',
+          movieTitle: `Screen Share: ${label}`,
+        }),
+      })
+
+      if (transportMode === 'sfu' && livekitRoomRef.current) {
+        const lkRoom = livekitRoomRef.current
+        for (const pub of lkRoom.localParticipant.trackPublications.values()) {
+          if (pub.track) {
+            await lkRoom.localParticipant.unpublishTrack(pub.track).catch(() => {})
+          }
+        }
+        for (const track of stream.getTracks()) {
+          await lkRoom.localParticipant
+            .publishTrack(track, {
+              name: track.kind === 'video' ? 'movie-video' : 'movie-audio',
+              simulcast: track.kind === 'video',
+            })
+            .catch(() => {})
+        }
+      } else {
+        for (const p of room?.participants ?? []) {
+          if (p.userId === myUserId) continue
+          await streamMovieToParticipant(p.userId, true)
+        }
+      }
+
+      success(
+        hasSysAudio
+          ? 'Screen sharing started with system audio!'
+          : 'Screen sharing started (video only — share a tab or check "Share system audio" for audio).',
+      )
+    } catch (shareErr) {
+      const errName = shareErr instanceof Error ? shareErr.name : ''
+      if (errName === 'NotAllowedError') {
+        const msg =
+          'Screen sharing permission was cancelled or denied. Allow screen capture in your browser or OS settings.'
+        setStreamError(msg)
+        error(msg)
+      } else if (errName === 'NotFoundError') {
+        const msg = 'No screen or window source was available to capture.'
+        setStreamError(msg)
+        error(msg)
+      } else if (errName === 'NotReadableError') {
+        const msg = 'Unable to capture the selected window. Try sharing your entire screen or another window.'
+        setStreamError(msg)
+        error(msg)
+      } else {
+        const msg =
+          shareErr instanceof Error && shareErr.message
+            ? shareErr.message
+            : 'Could not start screen sharing.'
+        setStreamError(msg)
+        error(msg)
+      }
+    } finally {
+      setLoadingFile(false)
+    }
+  }, [
+    isHost,
+    roomId,
+    room?.participants,
+    myUserId,
+    transportMode,
+    streamMovieToParticipant,
+    handleStopScreenShare,
+    error,
+    success,
+  ])
+
   async function handleSelectLocalMovie() {
     if (!isHost) return
     const desktopBridge = getElectronDesktopBridge()
@@ -2391,7 +2611,7 @@ export default function WatchTogetherRoomPage() {
     return <div className="h-[70vh] rounded-2xl glass animate-pulse" />
   }
 
-  const isLocalRoom = room.sourceType === 'local_file'
+  const isLocalRoom = room.sourceType === 'local_file' || room.sourceType === 'screen_share'
   const isYouTubeRoom = room.sourceType === 'youtube' && Boolean(room.youtube?.videoId)
   const canControlYouTube = isHost || Boolean(room.allowSharedControl)
   const pendingYouTubeRequests = (room.youtubeRequests ?? []).filter((r) => r.status === 'pending')
@@ -2507,7 +2727,7 @@ export default function WatchTogetherRoomPage() {
             )}
           </div>
           <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-            {isYouTubeRoom ? 'YouTube Watch Together' : isLocalRoom ? 'Host WebRTC Stream' : 'Playing'}:{' '}
+            {isYouTubeRoom ? 'YouTube Watch Together' : isLocalRoom ? 'Host Screen Share' : 'Playing'}:{' '}
             <strong style={{ color: 'var(--text-primary)' }}>{room.movieTitle}</strong> •{' '}
             {isYouTubeRoom
               ? canControlYouTube
@@ -2663,36 +2883,89 @@ export default function WatchTogetherRoomPage() {
         </GlassCard>
       )}
 
-      {/* Host-only Local Movie Selector Banner */}
+      {/* Host-only Screen Sharing Banner */}
       {isLocalRoom && !isYouTubeRoom && (
         <GlassCard padding="sm" className="space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="text-sm font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-                <FolderOpen size={15} style={{ color: 'var(--accent)' }} />
+                <Monitor size={15} style={{ color: 'var(--accent)' }} />
                 <span>
                   {isHost
-                    ? 'Host Local Movie Stream (Zero Upload)'
-                    : 'Live Movie Stream from Host'}
+                    ? screenShareActive
+                      ? `Sharing Screen: ${screenShareLabel || 'Active'}`
+                      : 'Host Screen & Movie Player Sharing'
+                    : `Live Screen Share from ${room.participants.find((p) => p.userId === room.hostId)?.name || 'Host'}`}
                 </span>
               </h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 {isHost
-                  ? 'Select a movie from your computer to stream directly to participants over WebRTC.'
-                  : 'You are receiving the live stream directly from the host. No file selection or download required.'}
+                  ? 'Share your VLC, Windows Media Player, or browser video window with system audio over WebRTC.'
+                  : 'Watching the host’s shared screen live. No file selection or download required.'}
               </p>
+              {isHost && screenShareActive && (
+                <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
+                  <span
+                    className="px-2 py-0.5 rounded-full font-semibold"
+                    style={{
+                      background:
+                        screenShareAudioStatus === 'system-audio'
+                          ? 'var(--success-dim)'
+                          : 'var(--warning-dim)',
+                      color:
+                        screenShareAudioStatus === 'system-audio'
+                          ? 'var(--success-text)'
+                          : 'var(--warning-text)',
+                    }}
+                  >
+                    {screenShareAudioStatus === 'system-audio'
+                      ? 'Video + System Audio'
+                      : 'Video Only (No System Audio)'}
+                  </span>
+                  {screenShareLabel &&
+                    /vlc|media player|potplayer|mpc|mpv|window/i.test(screenShareLabel) && (
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        External player detected: control playback inside {screenShareLabel}; use room Play/Pause markers below to signal viewers.
+                      </span>
+                    )}
+                </div>
+              )}
             </div>
 
             {isHost ? (
-              <GlassButton
-                variant="primary"
-                size="sm"
-                loading={loadingFile}
-                onClick={() => void handleSelectLocalMovie()}
-                icon={<FolderOpen size={14} />}
-              >
-                {hostFileName ? 'Change Local Movie' : 'Select Movie From Computer'}
-              </GlassButton>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {screenShareActive ? (
+                  <>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      loading={loadingFile}
+                      onClick={() => void handleStartScreenShare()}
+                      icon={<Monitor size={14} />}
+                    >
+                      Change Window
+                    </GlassButton>
+                    <GlassButton
+                      variant="danger"
+                      size="sm"
+                      onClick={() => void handleStopScreenShare()}
+                      icon={<MonitorOff size={14} />}
+                    >
+                      Stop Sharing
+                    </GlassButton>
+                  </>
+                ) : (
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    loading={loadingFile}
+                    onClick={() => void handleStartScreenShare()}
+                    icon={<Monitor size={14} />}
+                  >
+                    Share Screen
+                  </GlassButton>
+                )}
+              </div>
             ) : (
               <GlassButton
                 variant="secondary"
@@ -2846,31 +3119,45 @@ export default function WatchTogetherRoomPage() {
                 style={isFullscreen || isTheaterFallback ? { width: '100vw', height: '100vh' } : undefined}
               >
                 {isHost ? (
-                  hostLocalUrl ? (
+                  screenShareActive || hostLocalUrl ? (
                     <>
                       <video
                         ref={videoRef}
-                        src={hostLocalUrl}
+                        src={screenShareActive ? undefined : (hostLocalUrl ?? undefined)}
                         crossOrigin="anonymous"
-                        controls
+                        controls={!screenShareActive}
+                        muted={screenShareActive}
+                        autoPlay={screenShareActive}
                         playsInline
-                        onLoadedData={() => void ensureHostStreamPublished(false)}
-                        onCanPlay={() => void ensureHostStreamPublished(false)}
-                        onPlay={() => {
-                          void ensureHostStreamPublished(false)
-                          void pushHostPlayback(true, 'play')
+                        onLoadedData={() => {
+                          if (!screenShareActive) void ensureHostStreamPublished(false)
                         }}
-                        onPlaying={() => void pushHostPlayback(true, 'play')}
-                        onWaiting={() => void pushHostPlayback(false, 'buffering')}
-                        onPause={() => void pushHostPlayback(false, 'pause')}
-                        onSeeked={() => void pushHostPlayback(!videoRef.current?.paused, 'seek')}
-                        onRateChange={() => void pushHostPlayback(!videoRef.current?.paused, 'rate')}
-                        onEnded={() => void pushHostPlayback(false, 'pause')}
-                        onError={() => {
-                          const msg =
-                            'This video file or codec is not supported by your browser. Please use an MP4 (H.264/AAC) or WebM (VP8/VP9) file.'
-                          setStreamError(msg)
-                          error(msg)
+                        onCanPlay={() => {
+                          if (!screenShareActive) void ensureHostStreamPublished(false)
+                        }}
+                        onPlay={() => {
+                          if (!screenShareActive) {
+                            void ensureHostStreamPublished(false)
+                            void pushHostPlayback(true, 'play')
+                          }
+                        }}
+                        onPlaying={() => {
+                          if (!screenShareActive) void pushHostPlayback(true, 'play')
+                        }}
+                        onWaiting={() => {
+                          if (!screenShareActive) void pushHostPlayback(false, 'buffering')
+                        }}
+                        onPause={() => {
+                          if (!screenShareActive) void pushHostPlayback(false, 'pause')
+                        }}
+                        onSeeked={() => {
+                          if (!screenShareActive) void pushHostPlayback(!videoRef.current?.paused, 'seek')
+                        }}
+                        onRateChange={() => {
+                          if (!screenShareActive) void pushHostPlayback(!videoRef.current?.paused, 'rate')
+                        }}
+                        onEnded={() => {
+                          if (!screenShareActive) void pushHostPlayback(false, 'pause')
                         }}
                         className="w-full h-full object-contain bg-black"
                       />
@@ -2894,17 +3181,23 @@ export default function WatchTogetherRoomPage() {
                     </>
                   ) : (
                     <div className="w-full h-full bg-black/85 flex flex-col items-center justify-center p-6 text-center text-white gap-3">
-                      <FolderOpen size={36} className="opacity-70" />
-                      <p className="text-sm font-semibold">
-                        Select a local movie from your computer to stream to this room
-                      </p>
+                      <Monitor size={36} className="opacity-70" />
+                      <div className="space-y-1 max-w-md">
+                        <p className="text-sm font-semibold">
+                          Share your screen or movie player window (VLC, Windows Media Player, or browser)
+                        </p>
+                        <p className="text-xs opacity-75">
+                          Check &ldquo;Share system audio&rdquo; or &ldquo;Share tab audio&rdquo; so participants hear the movie.
+                        </p>
+                      </div>
                       <GlassButton
                         variant="primary"
                         size="sm"
-                        onClick={() => void handleSelectLocalMovie()}
-                        icon={<FolderOpen size={14} />}
+                        loading={loadingFile}
+                        onClick={() => void handleStartScreenShare()}
+                        icon={<Monitor size={14} />}
                       >
-                        Select Movie From Computer
+                        Share Screen
                       </GlassButton>
                     </div>
                   )
@@ -3019,8 +3312,12 @@ export default function WatchTogetherRoomPage() {
                   <GlassButton
                     variant="primary"
                     size="xs"
-                    disabled={isLocalRoom && !hostLocalUrl}
+                    disabled={isLocalRoom && !screenShareActive && !hostLocalUrl}
                     onClick={() => {
+                      if (screenShareActive) {
+                        void pushHostPlayback(!room.playback.isPlaying, !room.playback.isPlaying ? 'play' : 'pause')
+                        return
+                      }
                       const v = videoRef.current
                       if (!v) return
                       if (v.paused) void v.play()
@@ -3033,8 +3330,12 @@ export default function WatchTogetherRoomPage() {
                   <GlassButton
                     variant="secondary"
                     size="xs"
-                    disabled={isLocalRoom && !hostLocalUrl}
+                    disabled={isLocalRoom && !screenShareActive && !hostLocalUrl}
                     onClick={() => {
+                      if (screenShareActive) {
+                        void pushHostPlayback(true, 'restart')
+                        return
+                      }
                       if (videoRef.current) {
                         videoRef.current.currentTime = 0
                         void videoRef.current.play().catch(() => {})

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   ipcMain,
   Menu,
   Notification,
@@ -80,6 +81,7 @@ const ALLOWED_PERMISSIONS = new Set([
   'clipboard-sanitized-write',
   'notifications',
   'media',
+  'display-capture',
   'fullscreen',
 ])
 
@@ -276,6 +278,25 @@ function setupSessionSecurityAndDownloads(uiOrigin: string): void {
     (_webContents, permission, callback) => {
       callback(ALLOWED_PERMISSIONS.has(permission))
     },
+  )
+
+  persistentSession.setDisplayMediaRequestHandler(
+    async (_request, callback) => {
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] })
+        if (sources.length === 0) {
+          callback({})
+          return
+        }
+        callback({
+          video: sources[0],
+          ...(process.platform === 'win32' ? { audio: 'loopback' } : {}),
+        })
+      } catch {
+        callback({})
+      }
+    },
+    { useSystemPicker: true },
   )
 
   persistentSession.on('will-download', (_event, item) => {

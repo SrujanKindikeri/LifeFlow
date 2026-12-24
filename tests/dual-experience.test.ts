@@ -1224,7 +1224,33 @@ describe('LifeFlow Dual Experience Architecture', () => {
       { params: Promise.resolve({ roomId: room._id }) },
     )
     expect(switchRes.status).toBe(200)
-    expect((await switchRes.json()).sourceType).toBe('local_file')
+    expect((await switchRes.json()).sourceType).toBe('screen_share')
+
+    // Host starts and stops screen share
+    currentAuthUser = { userId: String(host._id), name: host.name, email: host.email }
+    const startShareRes = await patchRoom(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'start_screen_share', movieTitle: 'Screen Share: VLC' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(startShareRes.status).toBe(200)
+    const startShareData = await startShareRes.json()
+    expect(startShareData.sourceType).toBe('screen_share')
+    expect(startShareData.playback.isPlaying).toBe(true)
+
+    const stopShareRes = await patchRoom(
+      new NextRequest(`http://localhost/api/entertainment/rooms/${room._id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'stop_screen_share' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ roomId: room._id }) },
+    )
+    expect(stopShareRes.status).toBe(200)
+    expect((await stopShareRes.json()).playback.isPlaying).toBe(false)
   })
 
   it('resolves invitees by ObjectId, LifeFlow ID, and email, prevents duplicates/self-invites, and supports full invitation lifecycle', async () => {

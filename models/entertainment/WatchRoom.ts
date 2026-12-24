@@ -1,7 +1,7 @@
 import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type RoomPrivacy = 'private' | 'friends' | 'invite_only' | 'public'
-export type RoomSourceType = 'catalog' | 'custom_url' | 'local_file' | 'youtube'
+export type RoomSourceType = 'catalog' | 'custom_url' | 'local_file' | 'screen_share' | 'youtube'
 export type LocalFileStatus = 'none' | 'matched' | 'mismatched'
 
 export interface IYouTubeRequest {
@@ -101,7 +101,7 @@ const WatchRoomSchema = new Schema<IWatchRoom>(
     hostId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     sourceType: {
       type: String,
-      enum: ['catalog', 'custom_url', 'local_file', 'youtube'],
+      enum: ['catalog', 'custom_url', 'local_file', 'screen_share', 'youtube'],
       default: 'catalog',
     },
     movieId: { type: String, required: true, trim: true, maxlength: 120 },
