@@ -245,10 +245,15 @@ export default function WatchTogetherRoomPage() {
 
   const [micOn, setMicOn] = useState(false)
   const [camOn, setCamOn] = useState(false)
+  const [avState, setAvState] = useState<
+    'idle' | 'connecting' | 'connected' | 'permission-required' | 'device-unavailable' | 'reconnecting'
+  >('idle')
+  const [avError, setAvError] = useState<string | null>(null)
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({})
   const localStreamRef = useRef<MediaStream | null>(null)
   const localVideoRef = useRef<HTMLVideoElement | null>(null)
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map())
+  const pendingAvIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map())
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const playerContainerRef = useRef<HTMLDivElement | null>(null)
@@ -1194,20 +1199,50 @@ export default function WatchTogetherRoomPage() {
       }
 
       pc.ontrack = (ev) => {
-        const stream = ev.streams[0]
-        if (stream) {
-          setRemoteStreams((prev) => ({ ...prev, [peerUserId]: stream }))
+        const stream = ev.streams[0] ?? new MediaStream([ev.track])
+        setRemoteStreams((prev) => ({ ...prev, [peerUserId]: stream }))
+        setAvState('connected')
+        setAvError(null)
+      }
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'checking') {
+          setAvState('connecting')
+        } else if (
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed'
+        ) {
+          setAvState('connected')
+          setAvError(null)
+        } else if (pc.iceConnectionState === 'disconnected') {
+          setAvState('reconnecting')
+          try {
+            pc.restartIce?.()
+          } catch {
+            // ignore
+          }
         }
       }
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'connecting') {
+          setAvState('connecting')
+        } else if (pc.connectionState === 'connected') {
+          setAvState('connected')
+          setAvError(null)
+        } else if (pc.connectionState === 'disconnected') {
+          setAvState('reconnecting')
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
           peersRef.current.delete(peerUserId)
+          pendingAvIceRef.current.delete(peerUserId)
           setRemoteStreams((prev) => {
             const next = { ...prev }
             delete next[peerUserId]
             return next
           })
+          if (pc.connectionState === 'failed') {
+            setAvState('reconnecting')
+          }
         }
       }
 
@@ -1375,6 +1410,21 @@ export default function WatchTogetherRoomPage() {
             await pc.setRemoteDescription(
               new RTCSessionDescription(sig.payload as RTCSessionDescriptionInit),
             )
+            const queued = pendingAvIceRef.current.get(sig.fromUserId)
+            if (queued && queued.length > 0) {
+              pendingAvIceRef.current.delete(sig.fromUserId)
+              for (const c of queued) {
+                await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {})
+              }
+            }
+            if (localStreamRef.current) {
+              const existingTracks = new Set(pc.getSenders().map((s) => s.track?.id).filter(Boolean))
+              for (const track of localStreamRef.current.getTracks()) {
+                if (!existingTracks.has(track.id)) {
+                  pc.addTrack(track, localStreamRef.current)
+                }
+              }
+            }
             const answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
             await fetch(`/api/entertainment/rooms/${roomId}/signal`, {
@@ -1386,10 +1436,22 @@ export default function WatchTogetherRoomPage() {
             await pc.setRemoteDescription(
               new RTCSessionDescription(sig.payload as RTCSessionDescriptionInit),
             )
+            const queued = pendingAvIceRef.current.get(sig.fromUserId)
+            if (queued && queued.length > 0) {
+              pendingAvIceRef.current.delete(sig.fromUserId)
+              for (const c of queued) {
+                await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {})
+              }
+            }
           } else if (sig.type === 'ice-candidate') {
-            await pc
-              .addIceCandidate(new RTCIceCandidate(sig.payload as RTCIceCandidateInit))
-              .catch(() => {})
+            const candidate = sig.payload as RTCIceCandidateInit
+            if (pc.remoteDescription) {
+              await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {})
+            } else {
+              const arr = pendingAvIceRef.current.get(sig.fromUserId) ?? []
+              arr.push(candidate)
+              pendingAvIceRef.current.set(sig.fromUserId, arr)
+            }
           }
         }
       } catch {
@@ -1709,9 +1771,61 @@ export default function WatchTogetherRoomPage() {
   async function toggleMedia(kind: 'mic' | 'cam') {
     const nextMic = kind === 'mic' ? !micOn : micOn
     const nextCam = kind === 'cam' ? !camOn : camOn
+    setAvError(null)
 
     try {
       if (nextMic || nextCam) {
+        if (typeof window !== 'undefined' && !window.isSecureContext) {
+          const msg =
+            'Microphone and camera require a secure HTTPS connection (or localhost). Please open LifeFlow over HTTPS.'
+          setAvState('permission-required')
+          setAvError(msg)
+          error(msg)
+          return
+        }
+
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+          const msg = 'Your browser does not support camera or microphone access.'
+          setAvState('device-unavailable')
+          setAvError(msg)
+          error(msg)
+          return
+        }
+
+        if (navigator.permissions?.query) {
+          try {
+            if (nextMic) {
+              const micPerm = await navigator.permissions.query({
+                name: 'microphone' as PermissionName,
+              })
+              if (micPerm.state === 'denied') {
+                const msg =
+                  'Microphone permission is blocked. Allow microphone access in your browser or OS settings and try again.'
+                setAvState('permission-required')
+                setAvError(msg)
+                error(msg)
+                return
+              }
+            }
+            if (nextCam) {
+              const camPerm = await navigator.permissions.query({
+                name: 'camera' as PermissionName,
+              })
+              if (camPerm.state === 'denied') {
+                const msg =
+                  'Camera permission is blocked. Allow camera access in your browser or OS settings and try again.'
+                setAvState('permission-required')
+                setAvError(msg)
+                error(msg)
+                return
+              }
+            }
+          } catch {
+            // Some browsers do not support permissions.query for camera/microphone; fall through to getUserMedia
+          }
+        }
+
+        setAvState('connecting')
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: nextMic,
           video: nextCam,
@@ -1735,12 +1849,21 @@ export default function WatchTogetherRoomPage() {
             body: JSON.stringify({ toUserId: p.userId, type: 'offer', payload: offer }),
           })
         }
+        setAvState(peersRef.current.size > 0 ? 'connecting' : 'connected')
       } else {
         if (localStreamRef.current) {
           for (const t of localStreamRef.current.getTracks()) t.stop()
           localStreamRef.current = null
         }
         if (localVideoRef.current) localVideoRef.current.srcObject = null
+        for (const [peerUserId, pc] of peersRef.current.entries()) {
+          for (const sender of pc.getSenders()) pc.removeTrack(sender)
+          if (pc.getReceivers().every((r) => !r.track || r.track.readyState === 'ended')) {
+            pc.close()
+            peersRef.current.delete(peerUserId)
+          }
+        }
+        setAvState(Object.keys(remoteStreams).length > 0 ? 'connected' : 'idle')
       }
 
       setMicOn(nextMic)
@@ -1751,8 +1874,38 @@ export default function WatchTogetherRoomPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ micOn: nextMic, camOn: nextCam }),
       })
-    } catch {
-      error('Could not access microphone/camera. Please check permissions.')
+    } catch (mediaErr) {
+      const errName = mediaErr instanceof Error ? mediaErr.name : ''
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        const msg =
+          'Microphone/camera permission denied. Allow access in your browser site settings and try again.'
+        setAvState('permission-required')
+        setAvError(msg)
+        error(msg)
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        const msg = 'No microphone or camera device was found on this computer.'
+        setAvState('device-unavailable')
+        setAvError(msg)
+        error(msg)
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        const msg = 'Microphone or camera is currently in use by another application.'
+        setAvState('device-unavailable')
+        setAvError(msg)
+        error(msg)
+      } else if (errName === 'OverconstrainedError') {
+        const msg = 'Requested microphone/camera settings are not supported by your device.'
+        setAvState('device-unavailable')
+        setAvError(msg)
+        error(msg)
+      } else {
+        const msg =
+          mediaErr instanceof Error && mediaErr.message
+            ? mediaErr.message
+            : 'Could not access microphone/camera. Please check permissions.'
+        setAvState('permission-required')
+        setAvError(msg)
+        error(msg)
+      }
     }
   }
 
@@ -2795,11 +2948,47 @@ export default function WatchTogetherRoomPage() {
           </GlassCard>
 
           {/* Live Voice / Video Strip */}
-          {(camOn || micOn || Object.keys(remoteStreams).length > 0) && (
+          {(camOn || micOn || Object.keys(remoteStreams).length > 0 || avState !== 'idle' || avError) && (
             <GlassCard padding="sm" className="space-y-2.5">
-              <p className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
-                Live Voice &amp; Video Chat
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Live Voice &amp; Video Chat
+                </p>
+                {avState !== 'idle' && (
+                  <span
+                    className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                    style={{
+                      background:
+                        avState === 'connected'
+                          ? 'var(--success-dim, rgba(16,185,129,0.14))'
+                          : avState === 'permission-required' || avState === 'device-unavailable'
+                            ? 'var(--danger-dim, rgba(239,68,68,0.14))'
+                            : 'var(--glass-subtle-bg)',
+                      color:
+                        avState === 'connected'
+                          ? 'var(--success)'
+                          : avState === 'permission-required' || avState === 'device-unavailable'
+                            ? 'var(--danger-text)'
+                            : 'var(--text-secondary)',
+                    }}
+                  >
+                    {avState === 'connecting'
+                      ? 'Connecting'
+                      : avState === 'connected'
+                        ? 'Connected'
+                        : avState === 'permission-required'
+                          ? 'Permission Required'
+                          : avState === 'device-unavailable'
+                            ? 'Device Unavailable'
+                            : 'Reconnecting'}
+                  </span>
+                )}
+              </div>
+              {avError && (
+                <p className="text-xs font-medium" style={{ color: 'var(--danger-text)' }}>
+                  {avError}
+                </p>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {(camOn || micOn) && (
                   <div className="rounded-xl overflow-hidden bg-black relative aspect-video">

@@ -268,6 +268,10 @@ function loadOfflineScreen(
 function setupSessionSecurityAndDownloads(uiOrigin: string): void {
   const persistentSession = session.fromPartition(DESKTOP_PARTITION)
 
+  persistentSession.setPermissionCheckHandler((_webContents, permission) => {
+    return ALLOWED_PERMISSIONS.has(permission)
+  })
+
   persistentSession.setPermissionRequestHandler(
     (_webContents, permission, callback) => {
       callback(ALLOWED_PERMISSIONS.has(permission))
