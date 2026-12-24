@@ -35,10 +35,10 @@ const securityHeaders = [
     key:   'Referrer-Policy',
     value: 'strict-origin-when-cross-origin',
   },
-  // Disable browser features that LifeFlow doesn't use
+  // Allow camera & microphone on same-origin for Entertainment Watch Together voice/video
   {
     key:   'Permissions-Policy',
-    value: 'camera=(), microphone=(), geolocation=(), payment=()',
+    value: 'camera=(self), microphone=(self), geolocation=(), payment=()',
   },
   // Force HTTPS in production (HSTS)
   // max-age=31536000 = 1 year; includeSubDomains covers all subdomains
@@ -63,15 +63,18 @@ const securityHeaders = [
       "default-src 'self'",
       // Next.js dev HMR needs 'unsafe-eval'; omit it in production builds.
       process.env.NODE_ENV === 'production'
-        ? "script-src 'self' 'unsafe-inline'"
-        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+        ? "script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.youtube.com https://s.ytimg.com",
       "style-src 'self' 'unsafe-inline'",
-      // Images: self + data URIs (for inline SVGs / recharts)
-      "img-src 'self' data: blob:",
+      // Images: self + https + data URIs (for inline SVGs / recharts / movie posters)
+      "img-src 'self' https: data: blob:",
+      // Media: self + https + localhost loopback (Electron local movie streaming) + blob/data
+      "media-src 'self' https: http://127.0.0.1:* http://localhost:* blob: data:",
       // Fonts served from same origin
       "font-src 'self'",
-      // API calls: only to self + Google Vision (if OCR provider is google_vision)
-      "connect-src 'self' https://vision.googleapis.com",
+      // API & WebRTC/LiveKit SFU calls: self + Google Vision + HTTPS/WSS SFU endpoints
+      "connect-src 'self' https://vision.googleapis.com https: wss:",
+      "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com",
       "object-src 'none'",
       "frame-ancestors 'self'",
       "base-uri 'self'",

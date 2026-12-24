@@ -18,7 +18,7 @@ export default async function RootPage() {
     if (session.emailVerified === false) {
       redirect('/verify-email')
     }
-    redirect('/app/dashboard')
+    redirect('/experience')
   } else {
     redirect('/login')
   }

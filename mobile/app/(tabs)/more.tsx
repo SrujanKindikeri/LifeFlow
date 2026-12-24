@@ -24,6 +24,13 @@ interface ModuleItem {
 
 const MODULE_GROUPS: Array<{ title: string; items: ModuleItem[] }> = [
   {
+    title: 'Experiences',
+    items: [
+      { label: 'LifeFlow Entertainment', subtitle: 'Movies, watchlist & Watch Together rooms', icon: 'film-outline', route: '/entertainment', color: '#E11D48' },
+      { label: 'Experience Selector', subtitle: 'Switch between Personal & Entertainment', icon: 'swap-horizontal-outline', route: '/experience', color: '#6366F1' },
+    ],
+  },
+  {
     title: 'Core & Intelligence',
     items: [
       { label: 'Document Vault', subtitle: 'PIN-locked encrypted files', icon: 'shield-checkmark-outline', route: '/vault', featureKey: 'vault', color: '#2563EB' },

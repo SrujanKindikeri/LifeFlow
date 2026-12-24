@@ -52,6 +52,37 @@ interface LifeflowDesktopWindowApi {
     configureFirewall: () => Promise<{ ok: boolean; message: string } & DesktopLanBridgeStatus>
     testConnection: () => Promise<DesktopLanTestResult>
   }
+  entertainment?: {
+    selectLocalMovie: () => Promise<{
+      canceled: boolean
+      fileName?: string
+      fileSize?: number
+      sha256?: string
+      localStreamUrl?: string
+    }>
+    selectLocalMusic?: () => Promise<{
+      canceled: boolean
+      tracks: Array<{
+        trackKey: string
+        fileName: string
+        fileSize: number
+        mimeType: string
+        localStreamUrl?: string
+        missing?: boolean
+      }>
+    }>
+    loadLocalMusicLibrary?: () => Promise<
+      Array<{
+        trackKey: string
+        fileName: string
+        fileSize: number
+        mimeType: string
+        localStreamUrl?: string
+        missing?: boolean
+      }>
+    >
+    removeLocalMusicTrack?: (trackKey: string) => Promise<{ ok: boolean }>
+  }
 }
 
 export function getElectronDesktopBridge(): LifeflowDesktopWindowApi | null {

@@ -29,6 +29,13 @@ const desktopBridge = {
     configureFirewall: () => ipcRenderer.invoke('lifeflow:desktop:lan-firewall'),
     testConnection: () => ipcRenderer.invoke('lifeflow:desktop:lan-test'),
   },
+  entertainment: {
+    selectLocalMovie: () => ipcRenderer.invoke('lifeflow:desktop:select-local-movie'),
+    selectLocalMusic: () => ipcRenderer.invoke('lifeflow:desktop:select-local-music'),
+    loadLocalMusicLibrary: () => ipcRenderer.invoke('lifeflow:desktop:load-local-music'),
+    removeLocalMusicTrack: (trackKey: string) =>
+      ipcRenderer.invoke('lifeflow:desktop:remove-local-music', String(trackKey)),
+  },
 }
 
 contextBridge.exposeInMainWorld('lifeflowDesktop', desktopBridge)

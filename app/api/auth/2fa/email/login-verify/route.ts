@@ -342,7 +342,7 @@ export async function POST(req: NextRequest) {
 
     const res = NextResponse.json({
       message: 'Verified and signed in successfully',
-      redirectTo: '/app/dashboard',
+      redirectTo: '/experience',
       user: { name: user.name, email: user.email },
       persistent: rememberMe,
       sessionId: String(authSession._id),

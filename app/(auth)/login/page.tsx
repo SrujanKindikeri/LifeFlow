@@ -59,7 +59,7 @@ function LoginPageContent() {
           signal: controller.signal,
         })
         if (res.ok && !cancelled) {
-          router.replace(safeNextPath ?? '/app/dashboard')
+          router.replace(safeNextPath ?? '/experience')
         }
       } catch {
         // Not signed in, offline, or timed out — stay on login page
@@ -247,8 +247,8 @@ function LoginPageContent() {
       // Use a full browser navigation so the session cookie is guaranteed to
       // be in the browser jar before the next request hits the proxy.
       // The server returns redirectTo: '/admin/dashboard' for admins, or
-      // '/app/dashboard' for regular users.
-      const nextDest = typeof json.redirectTo === 'string' ? json.redirectTo : '/app/dashboard'
+      // '/experience' for regular users.
+      const nextDest = typeof json.redirectTo === 'string' ? json.redirectTo : '/experience'
       window.location.assign(safeNextPath ?? nextDest)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -300,7 +300,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
+      window.location.assign(safeNextPath ?? json.redirectTo ?? '/experience')
     } catch {
       error('Something went wrong. Please try again.')
     } finally {
@@ -382,7 +382,7 @@ function LoginPageContent() {
       }
 
       success('Welcome back!')
-      window.location.assign(safeNextPath ?? json.redirectTo ?? '/app/dashboard')
+      window.location.assign(safeNextPath ?? json.redirectTo ?? '/experience')
     } catch {
       setEmailOtpError('Something went wrong. Please try again.')
     } finally {

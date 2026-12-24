@@ -26,6 +26,8 @@
     "dexie": "4.4.6",
     "framer-motion": "^13.2.0",
     "iron-session": "^9.0.1",
+    "livekit-client": "^2.26.3",
+    "livekit-server-sdk": "^2.21.0",
     "lucide-react": "^1.42.0",
     "marked": "^18.4.0",
     "mongoose": "^9.9.5",

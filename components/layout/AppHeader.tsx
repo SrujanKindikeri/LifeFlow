@@ -1,6 +1,6 @@
 'use client'
 
-import { Bell, Search, Menu, X, User, LogOut } from 'lucide-react'
+import { Bell, Search, Menu, X, User, LogOut, Film, Sparkles } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -351,6 +351,31 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <User size={14} /> Profile &amp; Settings
+                    </Link>
+                    <Link
+                      href="/entertainment/home"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false)
+                        void fetch('/api/experience', {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ experience: 'entertainment' }),
+                        }).catch(() => {})
+                      }}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-medium nav-hover"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Film size={14} className="text-rose-500" /> Switch to Entertainment
+                    </Link>
+                    <Link
+                      href="/experience"
+                      role="menuitem"
+                      onClick={() => setProfileMenuOpen(false)}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-medium nav-hover"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Sparkles size={14} className="text-indigo-500" /> Experience Selector
                     </Link>
                     <button
                       type="button"

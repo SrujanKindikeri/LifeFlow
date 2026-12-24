@@ -275,7 +275,7 @@ describe('LifeFlow Complete Authentication Audit (Phases 1-9)', () => {
       )
       expect(res.status).toBe(200)
       const json = (await res.json()) as { redirectTo: string; twoFactorRequired: boolean }
-      expect(json.redirectTo).toBe('/app/dashboard')
+      expect(json.redirectTo).toBe('/experience')
       expect(json.twoFactorRequired).toBe(false)
     })
 
@@ -856,7 +856,7 @@ describe('LifeFlow Complete Authentication Audit (Phases 1-9)', () => {
       )
       expect(res.status).toBe(200)
       const json = (await res.json()) as { redirectTo: string }
-      expect(json.redirectTo).toBe('/app/dashboard')
+      expect(json.redirectTo).toBe('/experience')
     })
 
     it('login with null accountStatus succeeds (treats null as active)', async () => {

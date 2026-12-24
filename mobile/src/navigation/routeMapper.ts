@@ -38,6 +38,8 @@ export type RootStackParamList = {
   FloatingLauncher: undefined
   CommandCenter: undefined
   Legal: { docKey?: 'terms' | 'privacy' | 'cookies' | 'retention' } | undefined
+  Experience: undefined
+  Entertainment: { tab?: 'discover' | 'watchlist' | 'rooms' | 'friends' } | undefined
 }
 
 export type AppRouteInput =
@@ -191,6 +193,18 @@ export function parseAppRouteTarget(target: AppRouteInput): ParsedRouteTarget {
       return { rootScreen: 'CommandCenter' }
     case '/legal':
       return { rootScreen: 'Legal', params }
+    case '/experience':
+      return { rootScreen: 'Experience' }
+    case '/entertainment':
+    case '/entertainment/home':
+    case '/entertainment/discover':
+      return { rootScreen: 'Entertainment', params: { tab: 'discover' } }
+    case '/entertainment/watchlist':
+      return { rootScreen: 'Entertainment', params: { tab: 'watchlist' } }
+    case '/entertainment/rooms':
+      return { rootScreen: 'Entertainment', params: { tab: 'rooms' } }
+    case '/entertainment/friends':
+      return { rootScreen: 'Entertainment', params: { tab: 'friends' } }
     default:
       if (clean.startsWith('/app/projects/')) {
         return { rootScreen: 'Projects', params: { projectId: clean.replace('/app/projects/', '') } }

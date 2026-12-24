@@ -27,6 +27,7 @@ import {
   type ResolvedDesktopConfig,
 } from './config'
 import { DesktopConnectionManager } from './connectionManager'
+import { extractSetCookieList, mergeCookieStrings } from './cookieUtils'
 import {
   getDesktopDeviceId,
   isDesktopCategoryEnabled,
@@ -64,12 +65,22 @@ import { DesktopFocusMonitor } from './focusMonitor'
 import { IslandDataService } from './islandDataService'
 import { DynamicIslandManager } from './islandManager'
 import { StudyTimerManager } from './studyTimerManager'
+import {
+  loadRegisteredLocalMusicLibrary,
+  removeLocalMusicFromLibrary,
+  selectAndRegisterLocalMovie,
+  selectAndRegisterLocalMusic,
+  stopLocalMediaServer,
+} from './localMediaServer'
 
 const APP_USER_MODEL_ID = 'com.lifeflow.desktop'
 const ALLOWED_PERMISSIONS = new Set([
   'clipboard-read',
+  'clipboard-write',
   'clipboard-sanitized-write',
   'notifications',
+  'media',
+  'fullscreen',
 ])
 
 const MAX_DESKTOP_LOG_BYTES = 2 * 1024 * 1024
@@ -272,6 +283,25 @@ function setupSessionSecurityAndDownloads(uiOrigin: string): void {
   })
 
   persistentSession.webRequest.onCompleted((details) => {
+    if (
+      details.url.includes('/api/auth/logout') &&
+      details.statusCode >= 200 &&
+      details.statusCode < 400
+    ) {
+      if (sqliteStore && !sqliteStore.isClosed()) {
+        for (const active of sqliteStore.listActiveSessions()) {
+          sqliteStore.revokeSessionBySid(active.sid)
+        }
+      }
+      if (activeUiOrigin) {
+        void Promise.all([
+          persistentSession.cookies.remove(activeUiOrigin, 'lifeflow_session').catch(() => {}),
+          persistentSession.cookies.remove(activeUiOrigin, 'lifeflow_refresh').catch(() => {}),
+          persistentSession.cookies.remove(activeUiOrigin, 'lifeflow_desktop_sid').catch(() => {}),
+        ])
+      }
+      islandManager?.pushStateUpdate()
+    }
     if (details.statusCode >= 500) {
       writeDesktopLog('error', 'HTTP 5xx response', {
         statusCode: details.statusCode,
@@ -790,14 +820,46 @@ async function hydrateSessionFromMainCookie(forceRefresh = false): Promise<void>
     const persistentSession = session.fromPartition(DESKTOP_PARTITION)
     const cookies = await persistentSession.cookies.get({ url: activeUiOrigin })
     if (!cookies || cookies.length === 0) return
-    const hasSessionCookie = cookies.some((c) => c.name === 'lifeflow_session' || c.name === 'lifeflow_desktop_sid')
+    const hasSessionCookie = cookies.some(
+      (c) =>
+        c.name === 'lifeflow_session' ||
+        c.name === 'lifeflow_desktop_sid' ||
+        c.name === 'lifeflow_refresh',
+    )
     if (!hasSessionCookie) return
 
-    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+    let cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
     const targetOrigin = connectionManager?.getActiveOrigin() || activeUiOrigin
-    const res = await fetch(`${targetOrigin}/api/auth/me`, {
+    let res = await fetch(`${targetOrigin}/api/auth/me`, {
       headers: { Cookie: cookieHeader, Accept: 'application/json' },
     })
+
+    // If short-lived access session expired while Keep Me Signed In refresh cookie is valid,
+    // exchange the refresh token to restore the authenticated session seamlessly.
+    if (res.status === 401 && cookies.some((c) => c.name === 'lifeflow_refresh')) {
+      const refreshRes = await fetch(`${targetOrigin}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { Cookie: cookieHeader, Accept: 'application/json' },
+      })
+      if (refreshRes.ok) {
+        const setCookies = extractSetCookieList(refreshRes.headers)
+        if (setCookies.length > 0) {
+          cookieHeader = mergeCookieStrings(cookieHeader, setCookies)
+        }
+        res = await fetch(`${targetOrigin}/api/auth/me`, {
+          headers: { Cookie: cookieHeader, Accept: 'application/json' },
+        })
+      }
+    }
+
+    if (res.status === 401) {
+      for (const active of sqliteStore.listActiveSessions()) {
+        sqliteStore.revokeSessionBySid(active.sid)
+      }
+      islandManager?.pushStateUpdate()
+      return
+    }
+
     if (!res.ok) return
     const data = (await res.json().catch(() => ({}))) as { user?: Record<string, unknown> }
     const u = data.user
@@ -1661,6 +1723,25 @@ if (!gotSingleInstanceLock) {
 
     ipcMain.handle('lifeflow:desktop:lan-status', () => buildLanSnapshot())
 
+    ipcMain.handle('lifeflow:desktop:select-local-movie', async () => {
+      return await selectAndRegisterLocalMovie(mainWindow)
+    })
+
+    ipcMain.handle('lifeflow:desktop:select-local-music', async () => {
+      return await selectAndRegisterLocalMusic(mainWindow, app.getPath('userData'))
+    })
+
+    ipcMain.handle('lifeflow:desktop:load-local-music', async () => {
+      return await loadRegisteredLocalMusicLibrary(app.getPath('userData'))
+    })
+
+    ipcMain.handle('lifeflow:desktop:remove-local-music', (_event, trackKey: string) => {
+      if (typeof trackKey === 'string' && trackKey.trim()) {
+        removeLocalMusicFromLibrary(app.getPath('userData'), trackKey.trim())
+      }
+      return { ok: true }
+    })
+
     ipcMain.handle('lifeflow:desktop:lan-toggle', async (_event, enabled: boolean) => {
       const nextEnabled = Boolean(enabled)
       if (activeLanToggleHandler) {
@@ -1810,6 +1891,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true
+    stopLocalMediaServer()
     void shutdownDesktopServices()
   })
 

@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
-import { PanelLeftClose, PanelLeftOpen, LogOut, X } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, LogOut, X, Film } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
@@ -390,6 +390,40 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
               </Link>
             )
           })}
+
+          {/* Switch to Entertainment */}
+          <Link
+            href="/entertainment/home"
+            onClick={() => {
+              onNavigate?.()
+              void fetch('/api/experience', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ experience: 'entertainment' }),
+              }).catch(() => {})
+            }}
+            title="Switch to Entertainment"
+            className="w-full"
+          >
+            <motion.div
+              whileHover={{ x: 2 }}
+              className={cn(
+                'nav-hover flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
+                showLabels ? 'justify-start' : 'justify-center lg:justify-start',
+              )}
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Film size={15} className="shrink-0 text-rose-500" />
+              <span
+                className={cn(
+                  'overflow-hidden whitespace-nowrap',
+                  showLabels ? 'inline' : 'hidden lg:inline',
+                )}
+              >
+                Entertainment
+              </span>
+            </motion.div>
+          </Link>
 
           {/* Logout */}
           <button

@@ -2013,3 +2013,92 @@ export const workApi = {
     })
   },
 }
+
+export const entertainmentApi = {
+  getExperience() {
+    return apiRequest<{ lastExperience: 'personal' | 'entertainment' }>('/api/experience')
+  },
+  setExperience(experience: 'personal' | 'entertainment') {
+    return apiRequest<{ ok: boolean; experience: 'personal' | 'entertainment' }>('/api/experience', {
+      method: 'PATCH',
+      body: { experience },
+    })
+  },
+  getCatalog(q?: string, genre?: string) {
+    const params = new URLSearchParams()
+    if (q) params.set('q', q)
+    if (genre && genre !== 'All') params.set('genre', genre)
+    const qs = params.toString()
+    return apiRequest<{
+      items: Array<{
+        id: string
+        title: string
+        tagline: string
+        overview: string
+        genres: string[]
+        releaseYear: number
+        durationMinutes: number
+        rating: number
+        streamUrl: string
+      }>
+      genres: string[]
+    }>(`/api/entertainment/catalog${qs ? `?${qs}` : ''}`)
+  },
+  getWatchlist() {
+    return apiRequest<{
+      items: Array<{
+        _id: string
+        movieId: string
+        title: string
+        status: 'want_to_watch' | 'watching' | 'watched'
+        rating: number
+      }>
+    }>('/api/entertainment/watchlist')
+  },
+  addToWatchlist(movieId: string) {
+    return apiRequest<{ item: unknown }>('/api/entertainment/watchlist', {
+      method: 'POST',
+      body: { movieId },
+    })
+  },
+  removeFromWatchlist(movieId: string) {
+    return apiRequest<{ ok: boolean }>(`/api/entertainment/watchlist/${encodeURIComponent(movieId)}`, {
+      method: 'DELETE',
+    })
+  },
+  getRooms() {
+    return apiRequest<{
+      rooms: Array<{
+        _id: string
+        roomCode: string
+        name: string
+        movieTitle: string
+        privacy: string
+        participants: Array<{ userId: string; name: string }>
+      }>
+    }>('/api/entertainment/rooms')
+  },
+  createRoom(input: { name: string; movieId: string; privacy?: 'friends' | 'invite_only' | 'public' }) {
+    return apiRequest<{ room: { _id: string; roomCode: string; name: string } }>('/api/entertainment/rooms', {
+      method: 'POST',
+      body: input,
+    })
+  },
+  joinRoom(roomCode: string) {
+    return apiRequest<{ room: { _id: string; roomCode: string; name: string } }>('/api/entertainment/rooms/join', {
+      method: 'POST',
+      body: { roomCode },
+    })
+  },
+  getFriends() {
+    return apiRequest<{
+      friends: Array<{ friendshipId: string; userId: string; name: string; publicId: string }>
+      incoming: Array<{ friendshipId: string; userId: string; name: string; publicId: string }>
+    }>('/api/entertainment/friends')
+  },
+  getInvitations() {
+    return apiRequest<{
+      invitations: Array<{ _id: string; roomId: string; roomCode: string; roomName: string; inviterName: string }>
+    }>('/api/entertainment/invitations')
+  },
+}

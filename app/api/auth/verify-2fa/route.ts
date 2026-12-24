@@ -219,6 +219,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       message: 'Logged in successfully',
+      redirectTo: '/experience',
       user: { name: user.name, email: user.email },
       ...(sessionToken ? { sessionToken } : {}),
     })

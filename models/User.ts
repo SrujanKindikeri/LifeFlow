@@ -297,6 +297,44 @@ export interface IUser extends Document {
   latestConsentAt?: Date | null
   latestConsentId?: string | null
   aiWordLimitPreference?: 300 | 500 | 1000 | 2000 | 'unlimited'
+  /** Last selected LifeFlow experience ('personal' | 'entertainment') */
+  lastExperience?: 'personal' | 'entertainment'
+  /** Isolated Entertainment experience profile & playback preferences */
+  entertainmentProfile?: {
+    displayName?: string
+    username?: string
+    bio?: string
+    coverImage?: string
+    favoriteGenres?: string[]
+    preferredLanguages?: string[]
+    subtitlesEnabled?: boolean
+    preferredSubtitleLanguage?: string
+    defaultQuality?: 'auto' | '1080p' | '720p' | '480p'
+    autoplayNext?: boolean
+    contentPreference?: 'all' | 'family_friendly' | 'mature'
+    defaultRoomPrivacy?: 'private' | 'friends' | 'public'
+    allowFriendRequests?: boolean
+    allowRoomInvites?: 'everyone' | 'friends' | 'none'
+    allowRoomChat?: boolean
+    preferredMicEnabled?: boolean
+    preferredCameraEnabled?: boolean
+    watchTogetherNotifications?: boolean
+    autoSyncPlayback?: boolean
+    showOnlineStatus?: boolean
+    notifications?: {
+      friendRequests?: boolean
+      roomInvitations?: boolean
+      watchPartyActivity?: boolean
+      friendActivity?: boolean
+      productUpdates?: boolean
+    }
+    appearance?: {
+      theme?: 'light' | 'dark' | 'system'
+      accentColor?: string
+      compactMode?: boolean
+      reducedMotion?: boolean
+    }
+  }
   createdAt: Date
   updatedAt: Date
 }
@@ -651,6 +689,46 @@ const UserSchema = new Schema<IUser>(
     aiWordLimitPreference: {
       type: Schema.Types.Mixed,
       default: 1000,
+    },
+    lastExperience: {
+      type: String,
+      enum: ['personal', 'entertainment'],
+      default: 'personal',
+    },
+    entertainmentProfile: {
+      displayName: { type: String, maxlength: 60 },
+      username: { type: String, maxlength: 40 },
+      bio: { type: String, maxlength: 240 },
+      coverImage: { type: String, maxlength: 500 },
+      favoriteGenres: { type: [String], default: [] },
+      preferredLanguages: { type: [String], default: ['English'] },
+      subtitlesEnabled: { type: Boolean, default: true },
+      preferredSubtitleLanguage: { type: String, default: 'English', maxlength: 40 },
+      defaultQuality: { type: String, enum: ['auto', '1080p', '720p', '480p'], default: 'auto' },
+      autoplayNext: { type: Boolean, default: true },
+      contentPreference: { type: String, enum: ['all', 'family_friendly', 'mature'], default: 'all' },
+      defaultRoomPrivacy: { type: String, enum: ['private', 'friends', 'public'], default: 'friends' },
+      allowFriendRequests: { type: Boolean, default: true },
+      allowRoomInvites: { type: String, enum: ['everyone', 'friends', 'none'], default: 'friends' },
+      allowRoomChat: { type: Boolean, default: true },
+      preferredMicEnabled: { type: Boolean, default: true },
+      preferredCameraEnabled: { type: Boolean, default: false },
+      watchTogetherNotifications: { type: Boolean, default: true },
+      autoSyncPlayback: { type: Boolean, default: true },
+      showOnlineStatus: { type: Boolean, default: true },
+      notifications: {
+        friendRequests: { type: Boolean, default: true },
+        roomInvitations: { type: Boolean, default: true },
+        watchPartyActivity: { type: Boolean, default: true },
+        friendActivity: { type: Boolean, default: true },
+        productUpdates: { type: Boolean, default: false },
+      },
+      appearance: {
+        theme: { type: String, enum: ['light', 'dark', 'system'], default: 'light' },
+        accentColor: { type: String, default: '#2563EB', maxlength: 20 },
+        compactMode: { type: Boolean, default: false },
+        reducedMotion: { type: Boolean, default: false },
+      },
     },
   },
   { timestamps: true }

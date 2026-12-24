@@ -68,6 +68,15 @@ import type { AdminSessionData } from '@/lib/admin-auth'
 // ── Routes where logged-in users should NOT be sent ───────────────────────────
 const AUTH_ONLY_PATHS = ['/login', '/signup', '/check-email']
 
+function isProtectedExperiencePath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/app') ||
+    pathname.startsWith('/experience') ||
+    pathname.startsWith('/personal') ||
+    pathname.startsWith('/entertainment')
+  )
+}
+
 // ── Routes always exempt from maintenance mode ────────────────────────────────
 // These must be reachable regardless of the maintenance_mode setting to avoid
 // locking out administrators and breaking health checks / auth flows.
@@ -359,10 +368,10 @@ export async function proxy(req: NextRequest) {
     const isDesktopLoggedIn = deskSess.isLoggedIn === true && Boolean(deskSess.userId)
 
     if (isDesktopLoggedIn && AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
-      return NextResponse.redirect(new URL('/app/dashboard', publicOrigin))
+      return NextResponse.redirect(new URL('/experience', publicOrigin))
     }
 
-    if (pathname.startsWith('/app') && !isDesktopLoggedIn) {
+    if (isProtectedExperiencePath(pathname) && !isDesktopLoggedIn) {
       const loginUrl = new URL('/login', publicOrigin)
       loginUrl.searchParams.set('from', pathname)
       return NextResponse.redirect(loginUrl)
@@ -441,7 +450,7 @@ export async function proxy(req: NextRequest) {
   // The actual cookie destruction + 401 for API requests is handled in
   // requireAuth() in lib/session.ts. This proxy check is an early short-circuit
   // for /app/* page navigations so the user never sees a protected page flash.
-  if (isVerified && pathname.startsWith('/app')) {
+  if (isVerified && isProtectedExperiencePath(pathname)) {
     const now = Date.now()
 
     const rememberMe = Boolean(session.rememberMe)
@@ -479,7 +488,7 @@ export async function proxy(req: NextRequest) {
   // Unverified users are deliberately NOT redirected here: they need to reach
   // /verify-email or /check-email to complete verification.
   if (isVerified && AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
-    return NextResponse.redirect(new URL('/app/dashboard', publicOrigin))
+    return NextResponse.redirect(new URL('/experience', publicOrigin))
   }
 
   // Also redirect authenticated admins away from /login
@@ -493,8 +502,8 @@ export async function proxy(req: NextRequest) {
     }
   }
 
-  // ── Protect /app/* routes ─────────────────────────────────────────────────
-  if (pathname.startsWith('/app')) {
+  // ── Protect /app/*, /experience, /personal/*, /entertainment/* routes ─────
+  if (isProtectedExperiencePath(pathname)) {
     if (!isLoggedIn) {
       // Not logged in at all → send to login, preserving the destination
       const loginUrl = new URL('/login', publicOrigin)
@@ -581,6 +590,12 @@ export const config = {
   // /_next/* is intentionally excluded: static assets must always be served.
   matcher: [
     '/app/:path*',
+    '/experience',
+    '/experience/:path*',
+    '/personal',
+    '/personal/:path*',
+    '/entertainment',
+    '/entertainment/:path*',
     '/login',
     '/signup',
     '/check-email',

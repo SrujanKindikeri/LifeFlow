@@ -41,6 +41,8 @@ import SecurityScreen from '../app/security'
 import FloatingLauncherSettingsScreen from '../app/floating-launcher'
 import CommandCenterScreen from '../app/command-center'
 import LegalScreen from '../app/legal'
+import ExperienceSelectScreen from '../app/experience'
+import EntertainmentScreen from '../app/entertainment'
 
 import { AppProviders, useAppTheme, useAuthSync } from './providers/AppProviders'
 import { FloatingAssistant } from './components/FloatingAssistant'
@@ -305,6 +307,8 @@ function RootNavigationGate() {
               <RootStack.Screen name="WorkEarnings" component={WorkEarningsScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="Security" component={SecurityScreen} options={{ headerShown: false }} />
               <RootStack.Screen name="FloatingLauncher" component={FloatingLauncherSettingsScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Experience" component={ExperienceSelectScreen} options={{ headerShown: false }} />
+              <RootStack.Screen name="Entertainment" component={EntertainmentScreen} options={{ headerShown: false }} />
             </>
           ) : (
             <RootStack.Screen name="Auth" component={AuthNavigator} />
