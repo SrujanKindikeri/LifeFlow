@@ -17,6 +17,10 @@ import {
   MessageSquare,
   AlertTriangle,
   Clock,
+  Download,
+  ExternalLink,
+  FileText,
+  Paperclip,
   X,
 } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -40,13 +44,51 @@ interface ConversationSummary {
   expiresAt: string
 }
 
+interface ChatAttachmentItem {
+  id: string
+  name: string
+  extension: string
+  mimeType: string
+  sizeBytes: number
+  previewUrl?: string
+}
+
 interface ChatMessageItem {
   _id: string
   role: 'user' | 'assistant'
   content: string
   period: AssistantPeriod
   mode?: 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
+  editedAt?: string | null
+  attachments?: ChatAttachmentItem[]
   createdAt: string
+}
+
+const ACCEPTED_ATTACHMENT_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'pdf',
+  'doc',
+  'docx',
+  'txt',
+  'xls',
+  'xlsx',
+  'csv',
+  'ppt',
+  'pptx',
+])
+const MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function isImageMime(mime: string, ext: string): boolean {
+  return mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp'].includes(ext.toLowerCase())
 }
 
 interface AssistantApiResponse {
@@ -140,13 +182,47 @@ export function AssistantClient() {
   const [asking, setAsking] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+  const [preEditDraft, setPreEditDraft] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachmentItem[]>([])
+  const [uploadingFiles, setUploadingFiles] = useState(false)
+  const [uploadProgressPct, setUploadProgressPct] = useState(0)
+  const [dragActive, setDragActive] = useState(false)
 
   const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
 
   const chatScrollEndRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const dragDepthRef = useRef(0)
   const tempMsgIdRef = useRef(0)
+
+  // Prevent browser/Electron default file-opening navigation when dropping files anywhere
+  useEffect(() => {
+    const preventNav = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault()
+      }
+    }
+    const resetDrag = () => {
+      dragDepthRef.current = 0
+      setDragActive(false)
+    }
+    window.addEventListener('dragover', preventNav)
+    window.addEventListener('drop', preventNav)
+    window.addEventListener('drop', resetDrag)
+    window.addEventListener('dragend', resetDrag)
+    window.addEventListener('blur', resetDrag)
+    return () => {
+      window.removeEventListener('dragover', preventNav)
+      window.removeEventListener('drop', preventNav)
+      window.removeEventListener('drop', resetDrag)
+      window.removeEventListener('dragend', resetDrag)
+      window.removeEventListener('blur', resetDrag)
+    }
+  }, [])
 
   const loadWorkspace = useCallback(
     async (conversationId?: string | null, isNewChat = false) => {
@@ -310,9 +386,161 @@ export function AssistantClient() {
     }
   }
 
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    const rawFiles = Array.from(fileList)
+    if (rawFiles.length === 0 || uploadingFiles || asking) return
+
+    const existingKeys = new Set(pendingAttachments.map((a) => `${a.name}:${a.sizeBytes}`))
+    const files: File[] = []
+    for (const f of rawFiles) {
+      const key = `${f.name}:${f.size}`
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key)
+        files.push(f)
+      }
+    }
+    if (files.length === 0) {
+      toastError('File(s) already attached.')
+      return
+    }
+    if (pendingAttachments.length + files.length > 5) {
+      toastError('You can attach up to 5 files per message.')
+      return
+    }
+
+    for (const f of files) {
+      const ext = f.name.includes('.') ? f.name.split('.').pop()!.toLowerCase() : ''
+      if (!ACCEPTED_ATTACHMENT_EXTS.has(ext)) {
+        toastError(`Unsupported file type ".${ext || 'unknown'}".`)
+        return
+      }
+      if (f.size <= 0) {
+        toastError(`File "${f.name}" is empty.`)
+        return
+      }
+      if (f.size > MAX_ATTACHMENT_SIZE_BYTES) {
+        toastError(`File "${f.name}" exceeds the 10 MB limit.`)
+        return
+      }
+    }
+
+    setUploadingFiles(true)
+    setUploadProgressPct(15)
+    setErrorBanner(null)
+    try {
+      const formData = new FormData()
+      for (const f of files) {
+        formData.append('files', f)
+      }
+      if (activeConversationId) {
+        formData.append('conversationId', activeConversationId)
+      }
+      setUploadProgressPct(55)
+      const res = await fetch('/api/ai-assistant/attachments', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      })
+      setUploadProgressPct(90)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const msg = data.error || 'Could not upload attachment(s).'
+        setErrorBanner(msg)
+        toastError(msg)
+        return
+      }
+      const uploaded = (data.attachments ?? []) as ChatAttachmentItem[]
+      const withPreview = uploaded.map((att, idx) => {
+        const orig = files[idx]
+        const previewUrl =
+          orig && isImageMime(att.mimeType, att.extension) ? URL.createObjectURL(orig) : undefined
+        return { ...att, previewUrl }
+      })
+      setPendingAttachments((prev) => [...prev, ...withPreview])
+      setUploadProgressPct(100)
+    } catch {
+      toastError('Network error while uploading file(s).')
+    } finally {
+      setUploadingFiles(false)
+      setTimeout(() => setUploadProgressPct(0), 300)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const removePendingAttachment = (id: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((a) => a.id === id)
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+      return prev.filter((a) => a.id !== id)
+    })
+  }
+
+  const startEditingMessage = (msg: ChatMessageItem) => {
+    if (asking || savingEdit || uploadingFiles) return
+    setPreEditDraft(question)
+    setEditingMessageId(msg._id)
+    setQuestion(msg.content)
+    setTimeout(() => composerRef.current?.focus(), 0)
+  }
+
+  const cancelEditingMessage = () => {
+    setEditingMessageId(null)
+    setQuestion(preEditDraft)
+    setPreEditDraft('')
+  }
+
+  const handleSaveEdit = async () => {
+    if (!editingMessageId || savingEdit || asking) return
+    const nextContent = question.trim()
+    if (!nextContent) {
+      toastError('Message cannot be empty.')
+      return
+    }
+    setSavingEdit(true)
+    setErrorBanner(null)
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ messageId: editingMessageId, content: nextContent }),
+      })
+      const data = (await res.json().catch(() => ({}))) as AssistantApiResponse & {
+        message?: ChatMessageItem
+      }
+      if (!res.ok) {
+        const msg = data.error || 'Could not update message.'
+        setErrorBanner(msg)
+        toastError(msg)
+        return
+      }
+      if (Array.isArray(data.messages)) {
+        setMessages(data.messages)
+      } else if (data.message) {
+        setMessages((prev) =>
+          prev.map((m) => (m._id === editingMessageId ? data.message! : m)),
+        )
+      }
+      setEditingMessageId(null)
+      setQuestion(preEditDraft)
+      setPreEditDraft('')
+      toastSuccess('Message updated.')
+    } catch {
+      toastError('Network error while saving edit.')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
   const handleSend = async (promptText?: string, regenerate = false) => {
-    const q = (promptText ?? question).trim()
-    if (!q || asking) return
+    if (editingMessageId) {
+      await handleSaveEdit()
+      return
+    }
+    const rawQ = (promptText ?? question).trim()
+    const attached = !promptText && !regenerate ? pendingAttachments : []
+    const q = rawQ || (attached.length > 0 ? 'Attached file(s).' : '')
+    if (!q || asking || uploadingFiles) return
 
     setErrorBanner(null)
     tempMsgIdRef.current += 1
@@ -326,10 +554,14 @@ export function AssistantClient() {
           role: 'user',
           content: q,
           period,
+          attachments: attached,
           createdAt: '',
         },
       ])
-      if (!promptText) setQuestion('')
+      if (!promptText) {
+        setQuestion('')
+        setPendingAttachments([])
+      }
     }
 
     setAsking(true)
@@ -337,18 +569,23 @@ export function AssistantClient() {
       const res = await fetch('/api/ai-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           question: q,
           period,
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
           ...(regenerate ? { regenerate: true } : {}),
+          ...(attached.length > 0 ? { attachmentIds: attached.map((a) => a.id) } : {}),
         }),
       })
       const data = (await res.json().catch(() => ({}))) as AssistantApiResponse
       if (!res.ok) {
         if (!regenerate) {
           setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
-          if (!promptText) setQuestion(q)
+          if (!promptText) {
+            setQuestion(rawQ)
+            setPendingAttachments(attached)
+          }
         }
         const msg = data.error || 'LifeFlow AI could not process that request.'
         setErrorBanner(msg)
@@ -361,7 +598,12 @@ export function AssistantClient() {
         persistActiveConversationId(resolvedId)
       }
       if (Array.isArray(data.conversations)) setConversations(data.conversations)
-      if (Array.isArray(data.messages)) setMessages(data.messages)
+      if (Array.isArray(data.messages)) {
+        for (const a of attached) {
+          if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
+        }
+        setMessages(data.messages)
+      }
       if (data.vaultPermissionRequest) {
         setVaultPermissionRequest(data.vaultPermissionRequest)
         setLastVaultQuestion(q)
@@ -371,7 +613,10 @@ export function AssistantClient() {
     } catch {
       if (!regenerate) {
         setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
-        if (!promptText) setQuestion(q)
+        if (!promptText) {
+          setQuestion(rawQ)
+          setPendingAttachments(attached)
+        }
       }
       setErrorBanner('Network error while reaching LifeFlow AI. Please try again.')
     } finally {
@@ -656,7 +901,52 @@ export function AssistantClient() {
       )}
 
       {/* Open, Flat Main Conversation Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col min-h-0">
+      <div
+        className="relative flex-1 min-w-0 flex flex-col min-h-0"
+        onDragEnter={(e) => {
+          if (editingMessageId) return
+          if (!e.dataTransfer?.types?.includes('Files')) return
+          e.preventDefault()
+          dragDepthRef.current += 1
+          setDragActive(true)
+        }}
+        onDragOver={(e) => {
+          if (editingMessageId) return
+          if (!e.dataTransfer?.types?.includes('Files')) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'copy'
+        }}
+        onDragLeave={(e) => {
+          if (!e.dataTransfer?.types?.includes('Files')) return
+          e.preventDefault()
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+          if (dragDepthRef.current === 0) {
+            setDragActive(false)
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          dragDepthRef.current = 0
+          setDragActive(false)
+          if (!editingMessageId && e.dataTransfer?.files?.length) {
+            void handleUploadFiles(e.dataTransfer.files)
+          }
+        }}
+      >
+        {/* Full Chat-Area Liquid Glass Drop Overlay */}
+        {dragActive && !editingMessageId && (
+          <div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-white/80 backdrop-blur-md shadow-lg">
+            <div className="flex flex-col items-center gap-2 px-6 py-5 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 shadow-xs">
+                <Paperclip size={22} />
+              </div>
+              <p className="text-sm font-semibold text-slate-900">Drop files here to attach</p>
+              <p className="text-xs text-slate-500">
+                Images, PDF, Word, Excel, PowerPoint, or Text (up to 5 files, 10 MB each)
+              </p>
+            </div>
+          </div>
+        )}
         {/* Minimal Header — no enclosing box or divider */}
         <header className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -746,8 +1036,93 @@ export function AssistantClient() {
                     className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     {m.role === 'user' ? (
-                      <div className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm bg-blue-600 text-white">
-                        <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
+                      <div className="max-w-[85%] flex flex-col items-end gap-1 group">
+                        <div className="rounded-2xl px-4 py-2.5 text-sm bg-blue-600 text-white space-y-2">
+                          {Array.isArray(m.attachments) && m.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {m.attachments.map((att) => {
+                                const img = isImageMime(att.mimeType, att.extension)
+                                const url = att.previewUrl || `/api/ai-assistant/attachments/${att.id}`
+                                return img ? (
+                                  <a
+                                    key={att.id}
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="block overflow-hidden rounded-xl border border-white/25 bg-white/10"
+                                    title={`Open ${att.name}`}
+                                  >
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                      src={url}
+                                      alt={att.name}
+                                      className="h-24 w-28 object-cover"
+                                    />
+                                  </a>
+                                ) : (
+                                  <div
+                                    key={att.id}
+                                    className="flex items-center gap-2 rounded-xl border border-white/25 bg-white/15 px-2.5 py-1.5 text-xs text-white"
+                                  >
+                                    <FileText size={14} className="shrink-0" />
+                                    <div className="min-w-0">
+                                      <p className="truncate max-w-[160px] font-semibold">{att.name}</p>
+                                      <p className="text-[10px] text-white/80">
+                                        {att.extension.toUpperCase()} · {formatFileSize(att.sizeBytes)}
+                                      </p>
+                                    </div>
+                                    <a
+                                      href={url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="rounded-lg p-1 hover:bg-white/20"
+                                      title="Open attachment"
+                                    >
+                                      <ExternalLink size={12} />
+                                    </a>
+                                    <a
+                                      href={`${url}?download=1`}
+                                      className="rounded-lg p-1 hover:bg-white/20"
+                                      title="Download attachment"
+                                    >
+                                      <Download size={12} />
+                                    </a>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                          <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
+                        </div>
+
+                        <div className="flex items-center gap-2 px-1">
+                          {m.editedAt && (
+                            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              Edited
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(m._id, m.content)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[11px] hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {copiedMsgId === m._id ? <Check size={11} /> : <Copy size={11} />}
+                            <span>{copiedMsgId === m._id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          {!m._id.startsWith('local-') && (
+                            <button
+                              type="button"
+                              disabled={asking || savingEdit || uploadingFiles}
+                              onClick={() => startEditingMessage(m)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[11px] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] disabled:opacity-40"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <Pencil size={11} />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="w-full space-y-2 text-sm">
@@ -835,33 +1210,157 @@ export function AssistantClient() {
 
         {/* Simple Bottom Message Composer */}
         <div className="px-4 sm:px-6 pb-3 pt-2 shrink-0">
-          <div
-            className="max-w-3xl mx-auto w-full rounded-2xl border border-[#E9EBF0] bg-white px-3 py-2 flex items-end gap-2"
-          >
-            <textarea
-              ref={composerRef}
-              rows={1}
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void handleSend()
-                }
-              }}
-              placeholder="Message LifeFlow AI…"
-              className="flex-1 bg-transparent border-0 outline-none px-1.5 py-1.5 text-sm resize-none min-h-[38px] max-h-[220px] leading-relaxed text-[#171717] placeholder:text-[#858B98]"
-            />
-            <button
-              type="button"
-              disabled={asking || !question.trim()}
-              onClick={() => void handleSend()}
-              aria-label="Send message"
-              className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-white transition-opacity disabled:opacity-40"
-              style={{ background: '#3478F6' }}
+          <div className="max-w-3xl mx-auto w-full space-y-2">
+            {/* Edit Mode Banner */}
+            {editingMessageId && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs text-blue-800">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Pencil size={12} />
+                  Editing sent message
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={savingEdit || !question.trim()}
+                    onClick={() => void handleSaveEdit()}
+                    className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
+                  >
+                    {savingEdit ? 'Saving…' : 'Save Changes'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={cancelEditingMessage}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Upload Progress */}
+            {uploadingFiles && (
+              <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>Uploading attachment(s)…</span>
+                  <span>{uploadProgressPct}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-200"
+                    style={{ width: `${uploadProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Pending Attachment Previews */}
+            {pendingAttachments.length > 0 && !editingMessageId && (
+              <div className="flex flex-wrap gap-2">
+                {pendingAttachments.map((att) => {
+                  const img = isImageMime(att.mimeType, att.extension)
+                  return (
+                    <div
+                      key={att.id}
+                      className="relative flex items-center gap-2 rounded-xl border border-[#E9EBF0] bg-white p-1.5 pr-7 shadow-xs"
+                    >
+                      {img && att.previewUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={att.previewUrl}
+                          alt={att.name}
+                          className="h-10 w-10 rounded-lg object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                          <FileText size={16} />
+                        </div>
+                      )}
+                      <div className="min-w-0 text-[11px]">
+                        <p className="truncate max-w-[140px] font-semibold text-slate-900">{att.name}</p>
+                        <p className="text-slate-500">
+                          {att.extension.toUpperCase()} · {formatFileSize(att.sizeBytes)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removePendingAttachment(att.id)}
+                        aria-label={`Remove ${att.name}`}
+                        className="absolute right-1.5 top-1.5 rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <div
+              className={`rounded-2xl border bg-white px-3 py-2 flex items-end gap-2 transition-colors ${
+                dragActive
+                  ? 'border-blue-500 bg-blue-50/40'
+                  : editingMessageId
+                    ? 'border-blue-400 ring-2 ring-blue-100'
+                    : 'border-[#E9EBF0]'
+              }`}
             >
-              <Send size={15} />
-            </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".png,.jpg,.jpeg,.webp,.pdf,.doc,.docx,.txt,.xls,.xlsx,.csv,.ppt,.pptx"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void handleUploadFiles(e.target.files)
+                  }
+                }}
+              />
+              {!editingMessageId && (
+                <button
+                  type="button"
+                  disabled={asking || uploadingFiles}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach files"
+                  title="Attach images, PDFs, documents, spreadsheets, or presentations"
+                  className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
+                >
+                  <Paperclip size={16} />
+                </button>
+              )}
+
+              <textarea
+                ref={composerRef}
+                rows={1}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void handleSend()
+                  }
+                }}
+                placeholder={editingMessageId ? 'Edit your message…' : 'Message LifeFlow AI…'}
+                className="flex-1 bg-transparent border-0 outline-none px-1.5 py-1.5 text-sm resize-none min-h-[38px] max-h-[220px] leading-relaxed text-[#171717] placeholder:text-[#858B98]"
+              />
+              <button
+                type="button"
+                disabled={
+                  asking ||
+                  uploadingFiles ||
+                  savingEdit ||
+                  (!question.trim() && (editingMessageId ? true : pendingAttachments.length === 0))
+                }
+                onClick={() => void handleSend()}
+                aria-label={editingMessageId ? 'Save changes' : 'Send message'}
+                className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-white transition-opacity disabled:opacity-40"
+                style={{ background: '#3478F6' }}
+              >
+                {editingMessageId ? <Check size={15} /> : <Send size={15} />}
+              </button>
+            </div>
           </div>
         </div>
       </div>

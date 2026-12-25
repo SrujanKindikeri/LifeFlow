@@ -97,6 +97,14 @@ function classifySafeError(msg: string): {
       isLocalConfigIssue: false,
     }
   }
+  if (/chunkloaderror|failed to load chunk|loading chunk/.test(lower)) {
+    return {
+      category: 'Stale Application Chunk',
+      safeSummary: 'A newer version of the application is active and an older script chunk is no longer available.',
+      hint: 'Reload the page to fetch the latest application scripts.',
+      isLocalConfigIssue: false,
+    }
+  }
   return {
     category: 'Application Runtime',
     safeSummary: 'An unexpected application error occurred while rendering this view.',
@@ -117,6 +125,16 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
       if (typeof window !== 'undefined') {
         const h = window.location.hostname
         setIsLoopbackHost(h === '127.0.0.1' || h === 'localhost')
+
+        // Auto-recover once if a stale Turbopack/Webpack chunk URL failed to load
+        const msg = error?.message ?? ''
+        if (/ChunkLoadError|Failed to load chunk|Loading chunk/i.test(msg)) {
+          const lastReload = Number(window.sessionStorage.getItem('lf_chunk_reload_at') || '0')
+          if (Date.now() - lastReload > 15_000) {
+            window.sessionStorage.setItem('lf_chunk_reload_at', String(Date.now()))
+            window.location.reload()
+          }
+        }
       }
     } catch { /* ignore */ }
   }, [error])

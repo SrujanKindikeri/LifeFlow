@@ -297,8 +297,8 @@ export interface IUser extends Document {
   latestConsentAt?: Date | null
   latestConsentId?: string | null
   aiWordLimitPreference?: 300 | 500 | 1000 | 2000 | 'unlimited'
-  /** Last selected LifeFlow experience ('personal' | 'entertainment') */
-  lastExperience?: 'personal' | 'entertainment'
+  /** Last selected LifeFlow experience ('personal' | 'entertainment' | 'playflow') */
+  lastExperience?: 'personal' | 'entertainment' | 'playflow'
   /** Isolated Entertainment experience profile & playback preferences */
   entertainmentProfile?: {
     displayName?: string
@@ -334,6 +334,14 @@ export interface IUser extends Document {
       compactMode?: boolean
       reducedMotion?: boolean
     }
+  }
+  playflowProfile?: {
+    favoriteGame?: 'ludo' | 'chess' | 'none'
+    defaultGame?: 'ludo' | 'chess' | 'none'
+    soundEnabled?: boolean
+    profileVisibility?: 'everyone' | 'friends' | 'private'
+    gameInvitePreference?: 'everyone' | 'friends' | 'none'
+    matchResultNotifications?: boolean
   }
   createdAt: Date
   updatedAt: Date
@@ -692,7 +700,7 @@ const UserSchema = new Schema<IUser>(
     },
     lastExperience: {
       type: String,
-      enum: ['personal', 'entertainment'],
+      enum: ['personal', 'entertainment', 'playflow'],
       default: 'personal',
     },
     entertainmentProfile: {
@@ -729,6 +737,14 @@ const UserSchema = new Schema<IUser>(
         compactMode: { type: Boolean, default: false },
         reducedMotion: { type: Boolean, default: false },
       },
+    },
+    playflowProfile: {
+      favoriteGame: { type: String, enum: ['ludo', 'chess', 'none'], default: 'none' },
+      defaultGame: { type: String, enum: ['ludo', 'chess', 'none'], default: 'none' },
+      soundEnabled: { type: Boolean, default: true },
+      profileVisibility: { type: String, enum: ['everyone', 'friends', 'private'], default: 'friends' },
+      gameInvitePreference: { type: String, enum: ['everyone', 'friends', 'none'], default: 'friends' },
+      matchResultNotifications: { type: Boolean, default: true },
     },
   },
   { timestamps: true }

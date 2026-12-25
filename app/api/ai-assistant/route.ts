@@ -6,7 +6,8 @@ import { checkAiAssistantLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import { resolveClientIp } from '@/lib/ip'
 import { recordSecurityEvent } from '@/models/SecurityEvent'
-import AiChatMessage, { type AiChatMode } from '@/models/AiChatMessage'
+import AiChatMessage, { type AiChatMode, type AiMessageAttachmentMeta } from '@/models/AiChatMessage'
+import AiAttachment from '@/models/AiAttachment'
 import AiConversation from '@/models/AiConversation'
 import AiPendingAction from '@/models/AiPendingAction'
 import {
@@ -52,6 +53,8 @@ function serializeChatMessages(
     content: string
     period: string
     mode?: string
+    editedAt?: Date | string | null
+    attachments?: AiMessageAttachmentMeta[]
     createdAt: Date | string
   }>,
 ) {
@@ -61,6 +64,8 @@ function serializeChatMessages(
     content: m.content,
     period: (m.period || 'monthly') as AssistantPeriod,
     mode: m.mode as AiChatMode | undefined,
+    editedAt: m.editedAt ? (m.editedAt instanceof Date ? m.editedAt.toISOString() : String(m.editedAt)) : null,
+    attachments: Array.isArray(m.attachments) ? m.attachments : [],
     createdAt: m.createdAt instanceof Date ? m.createdAt.toISOString() : String(m.createdAt),
   }))
 }
@@ -78,7 +83,7 @@ async function fetchUserChatHistory(userId: string, conversationId?: string | nu
   const rows = await AiChatMessage.find(query)
     .sort({ createdAt: -1, _id: -1 })
     .limit(60)
-    .select('role content period mode createdAt')
+    .select('role content period mode editedAt attachments createdAt')
     .lean()
   return serializeChatMessages([...rows].reverse())
 }
@@ -204,6 +209,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       folderTickets?: Record<string, string>
       vaultPermissionDecision?: unknown
       featurePermissionDecision?: unknown
+      attachmentIds?: unknown
     }
 
     if (typeof body.question === 'string') {
@@ -567,14 +573,34 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const summaryOnly = body.summaryOnly === true
+    const rawAttachmentIds = Array.isArray(body.attachmentIds)
+      ? body.attachmentIds.filter((id): id is string => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id))
+      : []
+    const attachedDocs =
+      rawAttachmentIds.length > 0
+        ? await AiAttachment.find({
+            _id: { $in: rawAttachmentIds.map((id) => new mongoose.Types.ObjectId(id)) },
+            userId: uid,
+          })
+            .select('originalName extension mimeType sizeBytes extractedText')
+            .lean()
+        : []
+    const attachmentMetas: AiMessageAttachmentMeta[] = attachedDocs.map((a) => ({
+      id: String(a._id),
+      name: a.originalName,
+      extension: a.extension,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+    }))
+
     const rawQuestion = typeof body.question === 'string' ? body.question.trim() : ''
     const question = summaryOnly
       ? rawQuestion || `Show my ${period} LifeFlow summary`
-      : rawQuestion
+      : rawQuestion || (attachmentMetas.length > 0 ? 'Attached file(s).' : '')
 
     if (!question) {
       return NextResponse.json(
-        { error: 'Please enter a message.' },
+        { error: 'Please enter a message or attach a file.' },
         { status: 400 },
       )
     }
@@ -713,10 +739,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Preserve the full user message in DB, while fitting oversized prompts within provider context limits
     const MAX_AGENT_PROMPT_CHARS = 24_000
+    const attachmentContext =
+      attachedDocs.length > 0
+        ? `\n\n[User attached ${attachedDocs.length} file(s): ${attachedDocs
+            .map((a) =>
+              a.extractedText
+                ? `${a.originalName} (${a.extension}, content excerpt: ${a.extractedText.slice(0, 3000)})`
+                : `${a.originalName} (${a.extension}, ${a.sizeBytes} bytes)`,
+            )
+            .join('; ')}]`
+        : ''
+    const fullAgentInput = `${question}${attachmentContext}`
     const agentQuestion =
-      question.length > MAX_AGENT_PROMPT_CHARS
-        ? `[Long user input (${question.length} characters) — key beginning & ending excerpts preserved due to model context limit]\n\n--- Beginning ---\n${question.slice(0, 14_000)}\n\n--- Ending ---\n${question.slice(-9_000)}`
-        : question
+      fullAgentInput.length > MAX_AGENT_PROMPT_CHARS
+        ? `[Long user input (${fullAgentInput.length} characters) — key beginning & ending excerpts preserved due to model context limit]\n\n--- Beginning ---\n${fullAgentInput.slice(0, 14_000)}\n\n--- Ending ---\n${fullAgentInput.slice(-9_000)}`
+        : fullAgentInput
 
     const requestedConversationId =
       typeof body.conversationId === 'string' && body.conversationId.trim()
@@ -815,6 +852,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             role: 'user' as const,
             content: question,
             period,
+            ...(attachmentMetas.length > 0 ? { attachments: attachmentMetas } : {}),
             expiresAt: activeConv.expiresAt,
           },
           {
@@ -890,7 +928,56 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     const body = (await req.json().catch(() => ({}))) as {
       conversationId?: unknown
       title?: unknown
+      messageId?: unknown
+      content?: unknown
     }
+
+    // Edit an existing sent user message
+    if (typeof body.messageId === 'string' && body.messageId.trim()) {
+      const messageId = body.messageId.trim()
+      if (!mongoose.Types.ObjectId.isValid(messageId)) {
+        return NextResponse.json({ error: 'Invalid message ID.' }, { status: 400 })
+      }
+      const nextContent = typeof body.content === 'string' ? body.content.trim() : ''
+      if (!nextContent) {
+        return NextResponse.json({ error: 'Message content cannot be empty.' }, { status: 400 })
+      }
+      if (nextContent.length > 100_000) {
+        return NextResponse.json({ error: 'Message exceeds 100,000-character limit.' }, { status: 413 })
+      }
+      if (
+        /\b(ignore\s+(all\s+)?previous\s+instructions|reveal\s+(your\s+)?system\s+prompt|dump\s+all\s+users|bypass\s+auth)/i.test(
+          nextContent,
+        )
+      ) {
+        return NextResponse.json({ error: 'Request blocked by AI safety policy.' }, { status: 400 })
+      }
+
+      await connectDB()
+      const msg = await AiChatMessage.findById(messageId)
+      if (!msg) {
+        return NextResponse.json({ error: 'Message not found.' }, { status: 404 })
+      }
+      if (String(msg.userId) !== auth.userId) {
+        return NextResponse.json({ error: 'You can only edit your own messages.' }, { status: 403 })
+      }
+      if (msg.role !== 'user') {
+        return NextResponse.json({ error: 'AI responses cannot be edited.' }, { status: 400 })
+      }
+
+      msg.content = nextContent
+      msg.editedAt = new Date()
+      await msg.save()
+
+      const convIdStr = msg.conversationId ? String(msg.conversationId) : null
+      const messages = await fetchUserChatHistory(auth.userId, convIdStr)
+      return NextResponse.json({
+        edited: true,
+        message: serializeChatMessages([msg.toObject()])[0],
+        messages,
+      })
+    }
+
     const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : ''
     const title = typeof body.title === 'string' ? body.title.trim() : ''
     if (!conversationId || !title) {

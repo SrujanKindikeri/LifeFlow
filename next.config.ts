@@ -97,10 +97,20 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        // Apply to all routes
+        // Apply security headers to all routes
         source: '/(.*)',
         headers: securityHeaders,
       },
+      ...(process.env.NODE_ENV !== 'production'
+        ? [
+            {
+              // Prevent browsers from caching dev HTML/RSC responses that reference
+              // ephemeral Turbopack dev chunk hashes across restarts.
+              source: '/((?!_next/static|_next/image|favicon.ico).*)',
+              headers: [{ key: 'Cache-Control', value: 'no-store, must-revalidate' }],
+            },
+          ]
+        : []),
     ]
   },
 

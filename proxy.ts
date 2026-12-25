@@ -73,7 +73,8 @@ function isProtectedExperiencePath(pathname: string): boolean {
     pathname.startsWith('/app') ||
     pathname.startsWith('/experience') ||
     pathname.startsWith('/personal') ||
-    pathname.startsWith('/entertainment')
+    pathname.startsWith('/entertainment') ||
+    pathname.startsWith('/playflow')
   )
 }
 

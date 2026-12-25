@@ -8,7 +8,7 @@ import User from '@/models/User'
 export const dynamic = 'force-dynamic'
 
 const experienceSchema = z.object({
-  experience: z.enum(['personal', 'entertainment']),
+  experience: z.enum(['personal', 'entertainment', 'playflow']),
 })
 
 export async function GET(): Promise<NextResponse> {
@@ -23,7 +23,7 @@ export async function GET(): Promise<NextResponse> {
         email?: string
         publicId?: string
         avatar?: string
-        lastExperience?: 'personal' | 'entertainment'
+        lastExperience?: 'personal' | 'entertainment' | 'playflow'
       } | null>()
 
     if (!user) {
@@ -52,7 +52,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     const parsed = experienceSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Invalid experience. Must be "personal" or "entertainment".' },
+        { error: 'Invalid experience. Must be "personal", "entertainment", or "playflow".' },
         { status: 400 },
       )
     }

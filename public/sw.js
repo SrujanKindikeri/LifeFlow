@@ -45,7 +45,7 @@
  * since service workers cannot use process.env directly, we rely on the
  * build-time replacement via a placeholder comment:
  */
-const CACHE_VERSION  = 'v2'  // replaced by deployment pipeline
+const CACHE_VERSION  = 'v3'  // replaced by deployment pipeline
 const SHELL_CACHE    = `lifeflow-shell-${CACHE_VERSION}`
 const STATIC_CACHE   = `lifeflow-static-${CACHE_VERSION}`
 

@@ -4,6 +4,14 @@ import type { AssistantPeriod } from '@/lib/ai/context'
 export type AiChatRole = 'user' | 'assistant'
 export type AiChatMode = 'ai_provider' | 'summary' | 'unconfigured' | 'provider_error' | 'scoped_refusal'
 
+export interface AiMessageAttachmentMeta {
+  id: string
+  name: string
+  extension: string
+  mimeType: string
+  sizeBytes: number
+}
+
 export interface IAiChatMessage extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -13,10 +21,23 @@ export interface IAiChatMessage extends Document {
   content: string
   period: AssistantPeriod
   mode?: AiChatMode
+  editedAt?: Date
+  attachments?: AiMessageAttachmentMeta[]
   expiresAt?: Date
   createdAt: Date
   updatedAt: Date
 }
+
+const AiMessageAttachmentSchema = new Schema<AiMessageAttachmentMeta>(
+  {
+    id: { type: String, required: true },
+    name: { type: String, required: true, maxlength: 220 },
+    extension: { type: String, required: true, maxlength: 16 },
+    mimeType: { type: String, required: true, maxlength: 140 },
+    sizeBytes: { type: Number, required: true, min: 0 },
+  },
+  { _id: false },
+)
 
 const AiChatMessageSchema = new Schema<IAiChatMessage>(
   {
@@ -31,6 +52,8 @@ const AiChatMessageSchema = new Schema<IAiChatMessage>(
       enum: ['ai_provider', 'summary', 'unconfigured', 'provider_error', 'scoped_refusal'],
       default: undefined,
     },
+    editedAt: { type: Date, default: undefined },
+    attachments: { type: [AiMessageAttachmentSchema], default: undefined },
     expiresAt: { type: Date, index: true },
   },
   { timestamps: true, collection: 'aichatmessages' },
@@ -38,6 +61,14 @@ const AiChatMessageSchema = new Schema<IAiChatMessage>(
 
 AiChatMessageSchema.index({ userId: 1, createdAt: 1 })
 AiChatMessageSchema.index({ userId: 1, conversationId: 1, createdAt: 1 })
+
+const existingAiMsgModel = mongoose.models.AiChatMessage as Model<IAiChatMessage> | undefined
+if (
+  existingAiMsgModel &&
+  (!existingAiMsgModel.schema.path('editedAt') || !existingAiMsgModel.schema.path('attachments'))
+) {
+  delete mongoose.models.AiChatMessage
+}
 
 const AiChatMessage: Model<IAiChatMessage> =
   mongoose.models.AiChatMessage || mongoose.model<IAiChatMessage>('AiChatMessage', AiChatMessageSchema)

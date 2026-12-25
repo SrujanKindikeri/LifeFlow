@@ -44,7 +44,7 @@ export default async function ExperiencePage() {
   let userEmail = fallbackEmail
   let userAvatar: string | null = null
   let publicId = ''
-  let lastExperience: 'personal' | 'entertainment' = 'personal'
+  let lastExperience: 'personal' | 'entertainment' | 'playflow' = 'personal'
 
   try {
     await connectDB()
@@ -55,7 +55,7 @@ export default async function ExperiencePage() {
         email?: string
         avatar?: string | null
         publicId?: string
-        lastExperience?: 'personal' | 'entertainment'
+        lastExperience?: 'personal' | 'entertainment' | 'playflow'
       } | null>()
     if (user) {
       userName = user.name ?? fallbackName

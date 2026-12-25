@@ -32,11 +32,13 @@ function checkFriendRequestRateLimit(userId: string): boolean {
 
 const requestFriendSchema = z.object({
   identifier: z.string().trim().min(2).max(150),
+  source: z.enum(['entertainment', 'playflow']).optional(),
 })
 
 const respondFriendSchema = z.object({
   friendshipId: z.string().min(1),
-  action: z.enum(['accept', 'decline', 'remove']),
+  action: z.enum(['accept', 'decline', 'remove', 'block']),
+  source: z.enum(['entertainment', 'playflow']).optional(),
 })
 
 type RelationStatus = 'none' | 'friends' | 'incoming_pending' | 'outgoing_pending' | 'blocked'
@@ -146,20 +148,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const usersMap = new Map<
       string,
-      { name: string; username: string; publicId: string; avatar: string | null }
+      { name: string; username: string; publicId: string; avatar: string | null; isOnline: boolean }
     >()
+    const onlineCutoff = Date.now() - 5 * 60 * 1000
     if (otherUserIds.length > 0) {
       const otherUsers = await User.find({
         _id: { $in: otherUserIds.map((id) => new mongoose.Types.ObjectId(id)) },
       })
-        .select('name publicId avatar entertainmentProfile.displayName entertainmentProfile.username')
+        .select('name publicId avatar lastActiveAt updatedAt entertainmentProfile.displayName entertainmentProfile.username')
         .lean()
       for (const u of otherUsers) {
+        const tsSource = (u as unknown as { lastActiveAt?: Date; updatedAt?: Date }).lastActiveAt
+          ?? (u as unknown as { updatedAt?: Date }).updatedAt
+        const lastActiveMs = tsSource ? new Date(tsSource).getTime() : 0
         usersMap.set(String(u._id), {
           name: u.entertainmentProfile?.displayName || u.name,
           username: u.entertainmentProfile?.username || u.publicId.toLowerCase(),
           publicId: u.publicId,
           avatar: u.avatar ?? null,
+          isOnline: lastActiveMs >= onlineCutoff,
         })
       }
     }
@@ -176,6 +183,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         username: '',
         publicId: '',
         avatar: null,
+        isOnline: false,
       }
 
       const item = {
@@ -305,13 +313,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       await existing.save()
 
       if (target.entertainmentProfile?.notifications?.friendRequests !== false) {
+        const isPlayFlow = parsed.data.source === 'playflow'
         void createNotificationForUser({
           userId: String(target._id),
           title: 'New Friend Request',
-          message: `${auth.name} sent you a friend request in LifeFlow Entertainment.`,
+          message: `${auth.name} sent you a friend request${isPlayFlow ? ' in PlayFlow' : ' in LifeFlow Entertainment'}.`,
           type: 'general',
-          category: 'entertainment',
-          deepLink: '/entertainment/friends',
+          category: isPlayFlow ? 'system' : 'entertainment',
+          deepLink: isPlayFlow ? '/playflow/friends' : '/entertainment/friends',
           relatedEntityId: String(existing._id),
         })
       }
@@ -326,13 +335,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     })
 
     if (target.entertainmentProfile?.notifications?.friendRequests !== false) {
+      const isPlayFlow = parsed.data.source === 'playflow'
       void createNotificationForUser({
         userId: String(target._id),
         title: 'New Friend Request',
-        message: `${auth.name} sent you a friend request in LifeFlow Entertainment.`,
+        message: `${auth.name} sent you a friend request${isPlayFlow ? ' in PlayFlow' : ' in LifeFlow Entertainment'}.`,
         type: 'general',
-        category: 'entertainment',
-        deepLink: '/entertainment/friends',
+        category: isPlayFlow ? 'system' : 'entertainment',
+        deepLink: isPlayFlow ? '/playflow/friends' : '/entertainment/friends',
         relatedEntityId: String(created._id),
       })
     }
@@ -371,6 +381,21 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ ok: true })
     }
 
+    if (parsed.data.action === 'block') {
+      const blocked = await EntertainmentFriend.findOneAndUpdate(
+        {
+          _id: friendshipObjId,
+          $or: [{ requesterId: userObjId }, { recipientId: userObjId }],
+        },
+        { $set: { status: 'blocked' } },
+        { returnDocument: 'after' },
+      )
+      if (!blocked) {
+        return NextResponse.json({ error: 'Friendship or request not found' }, { status: 404 })
+      }
+      return NextResponse.json({ ok: true, status: blocked.status })
+    }
+
     const nextStatus = parsed.data.action === 'accept' ? 'accepted' : 'declined'
     const updated = await EntertainmentFriend.findOneAndUpdate(
       {
@@ -390,13 +415,14 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     }
 
     if (nextStatus === 'accepted') {
+      const isPlayFlow = parsed.data.source === 'playflow'
       void createNotificationForUser({
         userId: String(updated.requesterId),
         title: 'Friend Request Accepted',
-        message: `${auth.name} accepted your friend request in LifeFlow Entertainment.`,
+        message: `${auth.name} accepted your friend request${isPlayFlow ? ' in PlayFlow' : ' in LifeFlow Entertainment'}.`,
         type: 'general',
-        category: 'entertainment',
-        deepLink: '/entertainment/friends',
+        category: isPlayFlow ? 'system' : 'entertainment',
+        deepLink: isPlayFlow ? '/playflow/friends' : '/entertainment/friends',
         relatedEntityId: String(updated._id),
       })
     }

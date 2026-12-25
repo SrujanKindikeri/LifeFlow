@@ -16,6 +16,9 @@ import {
   ArrowRight,
   LogOut,
   Clock,
+  Gamepad2,
+  Trophy,
+  Dices,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -27,7 +30,7 @@ interface ExperienceSelectorClientProps {
   userEmail: string
   userAvatar: string | null
   publicId: string
-  lastExperience: 'personal' | 'entertainment'
+  lastExperience: 'personal' | 'entertainment' | 'playflow'
 }
 
 export function ExperienceSelectorClient({
@@ -38,7 +41,7 @@ export function ExperienceSelectorClient({
   lastExperience,
 }: ExperienceSelectorClientProps) {
   const router = useRouter()
-  const [selecting, setSelecting] = useState<'personal' | 'entertainment' | null>(null)
+  const [selecting, setSelecting] = useState<'personal' | 'entertainment' | 'playflow' | null>(null)
   const [signingOut, setSigningOut] = useState(false)
 
   const initials =
@@ -50,7 +53,7 @@ export function ExperienceSelectorClient({
       .join('')
       .toUpperCase() || 'LF'
 
-  async function handleSelect(experience: 'personal' | 'entertainment') {
+  async function handleSelect(experience: 'personal' | 'entertainment' | 'playflow') {
     if (selecting) return
     setSelecting(experience)
     try {
@@ -63,7 +66,12 @@ export function ExperienceSelectorClient({
         body: JSON.stringify({ experience }),
       }).catch(() => {})
     } finally {
-      const target = experience === 'entertainment' ? '/entertainment/home' : '/app/dashboard'
+      const target =
+        experience === 'playflow'
+          ? '/playflow/home'
+          : experience === 'entertainment'
+            ? '/entertainment/home'
+            : '/app/dashboard'
       router.push(target)
     }
   }
@@ -201,14 +209,18 @@ export function ExperienceSelectorClient({
             >
               Resume last used:{' '}
               <strong style={{ color: 'var(--text-primary)' }}>
-                {lastExperience === 'entertainment' ? 'LifeFlow Entertainment' : 'LifeFlow Personal'}
+                {lastExperience === 'playflow'
+                  ? 'PlayFlow'
+                  : lastExperience === 'entertainment'
+                    ? 'LifeFlow Entertainment'
+                    : 'LifeFlow Personal'}
               </strong>
             </GlassButton>
           </div>
         </motion.div>
 
-        {/* Two Liquid Glass Experience Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
+        {/* Three Liquid Glass Experience Cards */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-6">
           {/* Card 1: LifeFlow Personal */}
           <GlassCard
             hover
@@ -349,6 +361,84 @@ export function ExperienceSelectorClient({
             <div className="pt-4 flex items-center justify-between" style={{ borderTop: '1px solid var(--border)' }}>
               <span className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
                 {selecting === 'entertainment' ? 'Opening Entertainment…' : 'Enter Entertainment'}
+              </span>
+              <span
+                className="w-8 h-8 rounded-full flex items-center justify-center"
+                style={{ background: 'var(--accent-dim)', color: 'var(--accent)' }}
+              >
+                <ArrowRight size={16} />
+              </span>
+            </div>
+          </GlassCard>
+
+          {/* Card 3: PlayFlow */}
+          <GlassCard
+            hover
+            catchlight
+            level="elevated"
+            padding="lg"
+            highlight={lastExperience === 'playflow'}
+            onClick={() => void handleSelect('playflow')}
+            className="flex flex-col justify-between gap-6"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-3 mb-5">
+                <div
+                  className="w-12 h-12 rounded-2xl flex items-center justify-center"
+                  style={{
+                    background: 'var(--accent-dim)',
+                    color: 'var(--accent)',
+                    border: '1px solid rgba(37,99,235,0.20)',
+                  }}
+                >
+                  <Gamepad2 size={24} />
+                </div>
+                {lastExperience === 'playflow' && (
+                  <span
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
+                    style={{
+                      background: 'var(--accent-dim)',
+                      color: 'var(--accent-text)',
+                    }}
+                  >
+                    Last Used
+                  </span>
+                )}
+              </div>
+
+              <h2 className="text-xl sm:text-2xl font-bold mb-1" style={{ color: 'var(--text-primary)' }}>
+                PlayFlow
+              </h2>
+              <p className="text-xs font-semibold mb-2" style={{ color: 'var(--accent-text)' }}>
+                Play. Compete. Connect.
+              </p>
+              <p className="text-sm mb-5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                Multiplayer board &amp; party games with LifeFlow friends, live rooms, leaderboards, and solo AI.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <div className="glass-subtle rounded-xl px-3 py-2 flex items-center gap-2">
+                  <Dices size={14} style={{ color: 'var(--accent)' }} className="shrink-0" />
+                  <span className="truncate">Ludo Party</span>
+                </div>
+                <div className="glass-subtle rounded-xl px-3 py-2 flex items-center gap-2">
+                  <Users size={14} style={{ color: 'var(--info)' }} className="shrink-0" />
+                  <span className="truncate">Play with Friends</span>
+                </div>
+                <div className="glass-subtle rounded-xl px-3 py-2 flex items-center gap-2">
+                  <Trophy size={14} style={{ color: 'var(--success)' }} className="shrink-0" />
+                  <span className="truncate">Leaderboards</span>
+                </div>
+                <div className="glass-subtle rounded-xl px-3 py-2 flex items-center gap-2">
+                  <Sparkles size={14} style={{ color: 'var(--warning)' }} className="shrink-0" />
+                  <span className="truncate">Solo AI</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 flex items-center justify-between" style={{ borderTop: '1px solid var(--border)' }}>
+              <span className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
+                {selecting === 'playflow' ? 'Opening PlayFlow…' : 'Enter PlayFlow'}
               </span>
               <span
                 className="w-8 h-8 rounded-full flex items-center justify-center"

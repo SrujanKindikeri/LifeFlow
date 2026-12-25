@@ -3,8 +3,6 @@
 import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { useToast } from '@/components/ui/Toast'
-import { clearActiveUser } from '@/lib/sync/account-guard'
-import { teardownSyncEngine } from '@/lib/sync/engine'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import type { ModuleName } from '@/models/ModuleEvent'
 
@@ -119,6 +117,10 @@ export function SessionHeartbeat() {
         if (res.status === 410 && !revokedRef.current) {
           revokedRef.current = true
           if (intervalRef.current) clearInterval(intervalRef.current)
+          const [{ clearActiveUser }, { teardownSyncEngine }] = await Promise.all([
+            import('@/lib/sync/account-guard'),
+            import('@/lib/sync/engine'),
+          ])
           teardownSyncEngine()
           clearActiveUser()
           await fetch('/api/auth/logout', {
