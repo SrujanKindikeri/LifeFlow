@@ -9,14 +9,20 @@ import { useAppTheme, useAuthSync } from '../src/providers/AppProviders'
 export default function ExperienceSelectScreen() {
   const { palette } = useAppTheme()
   const { user } = useAuthSync()
-  const [lastExperience, setLastExperience] = useState<'personal' | 'entertainment'>('personal')
+  const [lastExperience, setLastExperience] = useState<'personal' | 'entertainment' | 'playflow'>('personal')
   const [switching, setSwitching] = useState(false)
 
   useEffect(() => {
     void entertainmentApi
       .getExperience()
       .then((res) => {
-        if (res.lastExperience) setLastExperience(res.lastExperience)
+        if (
+          res.lastExperience === 'personal' ||
+          res.lastExperience === 'entertainment' ||
+          res.lastExperience === 'playflow'
+        ) {
+          setLastExperience(res.lastExperience)
+        }
       })
       .catch(() => {})
   }, [])
@@ -40,7 +46,11 @@ export default function ExperienceSelectScreen() {
     <Screen>
       <PageHeader
         title="Choose Experience"
-        subtitle={`Welcome back, ${user?.name?.split(' ')[0] || 'User'}`}
+        subtitle={
+          lastExperience === 'playflow'
+            ? `Welcome back, ${user?.name?.split(' ')[0] || 'User'} · Last used: PlayFlow (Web & Desktop)`
+            : `Welcome back, ${user?.name?.split(' ')[0] || 'User'}`
+        }
       />
 
       <View style={styles.cards}>

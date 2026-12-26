@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/session'
 import { connectDB } from '@/lib/db'
 import { getUserConsentState } from '@/lib/legal/consent'
 import { isDesktopShellMode } from '@/lib/desktopBridge'
+import { recordLastUsedExperience } from '@/lib/experience-server'
 import { UpdatedTermsBanner } from '@/components/legal/UpdatedTermsBanner'
 import { PlayFlowShell } from '@/components/playflow/PlayFlowShell'
 
@@ -13,8 +14,10 @@ export default async function PlayFlowLayout({
 }) {
   if (!isDesktopShellMode()) {
     let consentRequired = false
+    let authenticatedUserId: string | null = null
     try {
-      await requireAuth({ skipActivityUpdate: true, allowMissingConsent: false })
+      const auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: false })
+      authenticatedUserId = auth.userId
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (message.includes('Dynamic server usage')) {
@@ -50,6 +53,10 @@ export default async function PlayFlowLayout({
           </div>
         )
       }
+    }
+
+    if (authenticatedUserId) {
+      await recordLastUsedExperience(authenticatedUserId, 'playflow')
     }
   }
 

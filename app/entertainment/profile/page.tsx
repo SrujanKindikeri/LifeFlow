@@ -355,6 +355,9 @@ export default function EntertainmentProfilePage() {
   }
 
   async function handleSwitchPersonal() {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('lifeflow_last_experience', 'personal')
+    }
     await fetch('/api/experience', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

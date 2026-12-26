@@ -3,6 +3,7 @@ import { requireAuth }              from '@/lib/session'
 import { connectDB }                from '@/lib/db'
 import { getUserConsentState }      from '@/lib/legal/consent'
 import { isDesktopShellMode }       from '@/lib/desktopBridge'
+import { recordLastUsedExperience } from '@/lib/experience-server'
 import { Sidebar }                  from '@/components/layout/Sidebar'
 import { AppHeader }                 from '@/components/layout/AppHeader'
 import { CommandPaletteShell }       from '@/components/ui/CommandPaletteShell'
@@ -23,8 +24,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   if (!isDesktopShellMode()) {
     let consentRequired = false
+    let authenticatedUserId: string | null = null
     try {
-      await requireAuth({ skipActivityUpdate: true, allowMissingConsent: false })
+      const auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: false })
+      authenticatedUserId = auth.userId
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (message.includes('Dynamic server usage')) {
@@ -64,6 +67,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <UpdatedTermsBanner initialConsentState={consentState} />
         </div>
       )
+    }
+
+    if (authenticatedUserId) {
+      await recordLastUsedExperience(authenticatedUserId, 'personal')
     }
   }
 

@@ -2016,10 +2016,10 @@ export const workApi = {
 
 export const entertainmentApi = {
   getExperience() {
-    return apiRequest<{ lastExperience: 'personal' | 'entertainment' }>('/api/experience')
+    return apiRequest<{ lastExperience: 'personal' | 'entertainment' | 'playflow' }>('/api/experience')
   },
-  setExperience(experience: 'personal' | 'entertainment') {
-    return apiRequest<{ ok: boolean; experience: 'personal' | 'entertainment' }>('/api/experience', {
+  setExperience(experience: 'personal' | 'entertainment' | 'playflow') {
+    return apiRequest<{ ok: boolean; experience: 'personal' | 'entertainment' | 'playflow'; redirectTo?: string }>('/api/experience', {
       method: 'PATCH',
       body: { experience },
     })

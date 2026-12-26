@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { connectDB } from '@/lib/db'
+import { getExperienceRoute, normalizeExperience } from '@/lib/experience'
 import User from '@/models/User'
 
 export const dynamic = 'force-dynamic'
@@ -31,7 +32,7 @@ export async function GET(): Promise<NextResponse> {
     }
 
     return NextResponse.json({
-      lastExperience: user.lastExperience ?? 'personal',
+      lastExperience: normalizeExperience(user.lastExperience),
       user: {
         id: auth.userId,
         name: user.name ?? auth.name,
@@ -65,10 +66,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({
       ok: true,
       experience: parsed.data.experience,
-      redirectTo:
-        parsed.data.experience === 'entertainment'
-          ? '/entertainment/home'
-          : '/app/dashboard',
+      redirectTo: getExperienceRoute(parsed.data.experience),
     })
   } catch (err) {
     return handleApiAuthError(err)

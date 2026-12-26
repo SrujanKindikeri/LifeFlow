@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { motion } from 'framer-motion'
 import {
@@ -24,13 +24,21 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
+import {
+  getExperienceLabel,
+  getExperienceRoute,
+  LAST_EXPERIENCE_STORAGE_KEY,
+  normalizeExperience,
+  type LifeFlowExperience,
+} from '@/lib/experience'
 
 interface ExperienceSelectorClientProps {
   userName: string
   userEmail: string
   userAvatar: string | null
   publicId: string
-  lastExperience: 'personal' | 'entertainment' | 'playflow'
+  lastExperience: LifeFlowExperience
+  isDesktopShell?: boolean
 }
 
 export function ExperienceSelectorClient({
@@ -39,10 +47,24 @@ export function ExperienceSelectorClient({
   userAvatar,
   publicId,
   lastExperience,
+  isDesktopShell = false,
 }: ExperienceSelectorClientProps) {
   const router = useRouter()
-  const [selecting, setSelecting] = useState<'personal' | 'entertainment' | 'playflow' | null>(null)
+  const [resolvedLastExperience, setResolvedLastExperience] = useState<LifeFlowExperience>(() =>
+    normalizeExperience(lastExperience),
+  )
+  const [selecting, setSelecting] = useState<LifeFlowExperience | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+
+  useEffect(() => {
+    const normalized = normalizeExperience(lastExperience)
+    if (isDesktopShell && typeof window !== 'undefined') {
+      const stored = window.localStorage.getItem(LAST_EXPERIENCE_STORAGE_KEY)
+      setResolvedLastExperience(stored ? normalizeExperience(stored, normalized) : normalized)
+      return
+    }
+    setResolvedLastExperience(normalized)
+  }, [lastExperience, isDesktopShell])
 
   const initials =
     userName
@@ -53,12 +75,12 @@ export function ExperienceSelectorClient({
       .join('')
       .toUpperCase() || 'LF'
 
-  async function handleSelect(experience: 'personal' | 'entertainment' | 'playflow') {
+  async function handleSelect(experience: LifeFlowExperience) {
     if (selecting) return
     setSelecting(experience)
     try {
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem('lifeflow_last_experience', experience)
+        window.localStorage.setItem(LAST_EXPERIENCE_STORAGE_KEY, experience)
       }
       await fetch('/api/experience', {
         method: 'PATCH',
@@ -66,13 +88,7 @@ export function ExperienceSelectorClient({
         body: JSON.stringify({ experience }),
       }).catch(() => {})
     } finally {
-      const target =
-        experience === 'playflow'
-          ? '/playflow/home'
-          : experience === 'entertainment'
-            ? '/entertainment/home'
-            : '/app/dashboard'
-      router.push(target)
+      router.push(getExperienceRoute(experience))
     }
   }
 
@@ -202,18 +218,14 @@ export function ExperienceSelectorClient({
             <GlassButton
               variant="secondary"
               size="sm"
-              onClick={() => void handleSelect(lastExperience)}
+              onClick={() => void handleSelect(resolvedLastExperience)}
               disabled={selecting !== null}
               icon={<Clock size={14} style={{ color: 'var(--accent)' }} />}
               iconRight={<ArrowRight size={14} />}
             >
               Resume last used:{' '}
               <strong style={{ color: 'var(--text-primary)' }}>
-                {lastExperience === 'playflow'
-                  ? 'PlayFlow'
-                  : lastExperience === 'entertainment'
-                    ? 'LifeFlow Entertainment'
-                    : 'LifeFlow Personal'}
+                {getExperienceLabel(resolvedLastExperience)}
               </strong>
             </GlassButton>
           </div>
@@ -227,7 +239,7 @@ export function ExperienceSelectorClient({
             catchlight
             level="elevated"
             padding="lg"
-            highlight={lastExperience === 'personal'}
+            highlight={resolvedLastExperience === 'personal'}
             onClick={() => void handleSelect('personal')}
             className="flex flex-col justify-between gap-6"
           >
@@ -243,7 +255,7 @@ export function ExperienceSelectorClient({
                 >
                   <LayoutDashboard size={24} />
                 </div>
-                {lastExperience === 'personal' && (
+                {resolvedLastExperience === 'personal' && (
                   <span
                     className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
                     style={{
@@ -302,7 +314,7 @@ export function ExperienceSelectorClient({
             catchlight
             level="elevated"
             padding="lg"
-            highlight={lastExperience === 'entertainment'}
+            highlight={resolvedLastExperience === 'entertainment'}
             onClick={() => void handleSelect('entertainment')}
             className="flex flex-col justify-between gap-6"
           >
@@ -318,7 +330,7 @@ export function ExperienceSelectorClient({
                 >
                   <Film size={24} />
                 </div>
-                {lastExperience === 'entertainment' && (
+                {resolvedLastExperience === 'entertainment' && (
                   <span
                     className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
                     style={{
@@ -377,7 +389,7 @@ export function ExperienceSelectorClient({
             catchlight
             level="elevated"
             padding="lg"
-            highlight={lastExperience === 'playflow'}
+            highlight={resolvedLastExperience === 'playflow'}
             onClick={() => void handleSelect('playflow')}
             className="flex flex-col justify-between gap-6"
           >
@@ -393,7 +405,7 @@ export function ExperienceSelectorClient({
                 >
                   <Gamepad2 size={24} />
                 </div>
-                {lastExperience === 'playflow' && (
+                {resolvedLastExperience === 'playflow' && (
                   <span
                     className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
                     style={{

@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/session'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
 import { isDesktopShellMode } from '@/lib/desktopBridge'
+import { normalizeExperience, type LifeFlowExperience } from '@/lib/experience'
 import { ExperienceSelectorClient } from './ExperienceSelectorClient'
 
 export const dynamic = 'force-dynamic'
@@ -16,6 +17,7 @@ export default async function ExperiencePage() {
         userAvatar={null}
         publicId=""
         lastExperience="personal"
+        isDesktopShell
       />
     )
   }
@@ -49,7 +51,7 @@ export default async function ExperiencePage() {
   let userEmail = fallbackEmail
   let userAvatar: string | null = null
   let publicId = ''
-  let lastExperience: 'personal' | 'entertainment' | 'playflow' = 'personal'
+  let lastExperience: LifeFlowExperience = 'personal'
 
   try {
     await connectDB()
@@ -60,16 +62,14 @@ export default async function ExperiencePage() {
         email?: string
         avatar?: string | null
         publicId?: string
-        lastExperience?: 'personal' | 'entertainment' | 'playflow'
+        lastExperience?: string | null
       } | null>()
     if (user) {
       userName = user.name ?? fallbackName
       userEmail = user.email ?? fallbackEmail
       userAvatar = user.avatar ?? null
       publicId = user.publicId ?? ''
-      if (user.lastExperience === 'entertainment') {
-        lastExperience = 'entertainment'
-      }
+      lastExperience = normalizeExperience(user.lastExperience)
     }
   } catch {
     // Non-fatal fallback to session info

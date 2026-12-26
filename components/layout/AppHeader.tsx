@@ -357,6 +357,9 @@ export function AppHeader({ unreadCount: initialCount = 0 }: AppHeaderProps) {
                       role="menuitem"
                       onClick={() => {
                         setProfileMenuOpen(false)
+                        if (typeof window !== 'undefined') {
+                          window.localStorage.setItem('lifeflow_last_experience', 'entertainment')
+                        }
                         void fetch('/api/experience', {
                           method: 'PATCH',
                           headers: { 'Content-Type': 'application/json' },

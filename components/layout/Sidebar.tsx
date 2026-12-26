@@ -396,6 +396,9 @@ export function Sidebar({ isDrawer = false, onNavigate }: SidebarProps = {}) {
             href="/entertainment/home"
             onClick={() => {
               onNavigate?.()
+              if (typeof window !== 'undefined') {
+                window.localStorage.setItem('lifeflow_last_experience', 'entertainment')
+              }
               void fetch('/api/experience', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
