@@ -25,11 +25,10 @@ export default async function PlayFlowLayout({
       } else if (
         message === 'UserNotFound' ||
         message === 'AccountDeleted' ||
-        message === 'SessionExpired'
+        message === 'SessionExpired' ||
+        message === 'Unauthorized'
       ) {
         redirect('/api/auth/clear-session?reason=session_expired')
-      } else if (message === 'Unauthorized') {
-        redirect('/login')
       } else {
         throw err
       }

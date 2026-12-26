@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSession, resolvePublicOrigin } from '@/lib/session'
+import { getSession, resolvePublicOrigin, shouldUseSecureCookie } from '@/lib/session'
 import logger from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -37,6 +37,17 @@ export async function GET(req: NextRequest) {
   // Use a 302 (temporary) so browsers do not cache the clear-session URL as
   // a permanent redirect to /login.
   const response = NextResponse.redirect(loginUrl, { status: 302 })
+  const secure = shouldUseSecureCookie(req.headers)
+  const expiredCookieOpts = {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure,
+    maxAge: 0,
+    expires: new Date(0),
+  }
+  response.cookies.set('lifeflow_session', '', expiredCookieOpts)
+  response.cookies.set('lifeflow_admin_session', '', expiredCookieOpts)
   response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate')
   return response
 }

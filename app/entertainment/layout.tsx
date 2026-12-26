@@ -25,31 +25,31 @@ export default async function EntertainmentLayout({
       } else if (
         message === 'UserNotFound' ||
         message === 'AccountDeleted' ||
-        message === 'SessionExpired'
+        message === 'SessionExpired' ||
+        message === 'Unauthorized'
       ) {
         redirect('/api/auth/clear-session?reason=session_expired')
-      } else if (message === 'Unauthorized') {
-        redirect('/login')
       } else {
         throw err
       }
     }
 
     if (consentRequired) {
+      let consentState: Awaited<ReturnType<typeof getUserConsentState>> | null = null
       try {
         const auth = await requireAuth({ skipActivityUpdate: true, allowMissingConsent: true })
         await connectDB()
-        const consentState = await getUserConsentState(auth.userId, 'user')
-        if (consentState?.needsReacceptance) {
-          return (
-            <div className="app-bg app-shell-min-h flex w-full">
-              <UpdatedTermsBanner initialConsentState={consentState} />
-            </div>
-          )
-        }
+        consentState = await getUserConsentState(auth.userId, 'user')
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         if (msg.includes('Dynamic server usage')) throw err
+      }
+      if (consentState?.needsReacceptance) {
+        return (
+          <div className="app-bg app-shell-min-h flex w-full">
+            <UpdatedTermsBanner initialConsentState={consentState} />
+          </div>
+        )
       }
     }
   }

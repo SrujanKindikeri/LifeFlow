@@ -32,10 +32,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       }
       if (message === 'ConsentRequired') {
         consentRequired = true
-      } else if (message === 'UserNotFound' || message === 'AccountDeleted' || message === 'SessionExpired') {
+      } else if (
+        message === 'UserNotFound' ||
+        message === 'AccountDeleted' ||
+        message === 'SessionExpired' ||
+        message === 'Unauthorized'
+      ) {
         redirect('/api/auth/clear-session?reason=session_expired')
-      } else if (message === 'Unauthorized') {
-        redirect('/login')
       } else {
         throw err
       }

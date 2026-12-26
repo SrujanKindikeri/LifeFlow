@@ -442,65 +442,79 @@ export async function proxy(req: NextRequest) {
   }
 
   // ── Inactivity + absolute expiry check (page requests only) ──────────────
-  // Only enforce on /app/* routes for a logged-in, verified session.
-  // The proxy cannot call session.destroy() — it has no Set-Cookie context that
-  // the browser will honour for the final response. Instead we redirect to
-  // /api/auth/clear-session, a Route Handler that IS allowed to emit Set-Cookie,
-  // which destroys the cookie and then redirects to /login.
-  //
-  // The actual cookie destruction + 401 for API requests is handled in
-  // requireAuth() in lib/session.ts. This proxy check is an early short-circuit
-  // for /app/* page navigations so the user never sees a protected page flash.
-  if (isVerified && isProtectedExperiencePath(pathname)) {
+  let isSessionTimedOut = false
+  let timeoutReason: 'inactivity_expired' | 'absolute_expired' | null = null
+  if (isVerified) {
     const now = Date.now()
-
     const rememberMe = Boolean(session.rememberMe)
 
-    // ── Inactivity check ──────────────────────────────────────────────────
     const idleTimeoutMs = getIdleTimeoutMs(rememberMe)
-    if (idleTimeoutMs > 0 && session.lastActiveAt) {
-      const idleMs = now - session.lastActiveAt
-      if (idleMs > idleTimeoutMs) {
-        const clearUrl = new URL('/api/auth/clear-session', publicOrigin)
-        clearUrl.searchParams.set('reason', 'inactivity_expired')
-        return NextResponse.redirect(clearUrl)
-      }
+    if (idleTimeoutMs > 0 && session.lastActiveAt && now - session.lastActiveAt > idleTimeoutMs) {
+      isSessionTimedOut = true
+      timeoutReason = 'inactivity_expired'
     }
 
-    // ── Absolute expiry check ─────────────────────────────────────────────
-    // Hard deadline from the moment of login — activity cannot extend it.
     const absoluteTimeoutMs = getAbsoluteTimeoutMs(rememberMe)
-    if (absoluteTimeoutMs > 0 && session.loginAt) {
-      const ageMs = now - session.loginAt
-      if (ageMs > absoluteTimeoutMs) {
-        const clearUrl = new URL('/api/auth/clear-session', publicOrigin)
-        clearUrl.searchParams.set('reason', 'absolute_expired')
-        return NextResponse.redirect(clearUrl)
-      }
+    if (!isSessionTimedOut && absoluteTimeoutMs > 0 && session.loginAt && now - session.loginAt > absoluteTimeoutMs) {
+      isSessionTimedOut = true
+      timeoutReason = 'absolute_expired'
     }
-    // Note: if lastActiveAt or loginAt is absent (old session before this
-    // feature), we let the request through. requireAuth() in lib/session.ts
-    // will enforce both checks on the first authenticated API request and
-    // stamp the timestamps, giving those users a grace period rather than
-    // immediately logging everyone out on first deploy.
+  }
+
+  if (isVerified && isSessionTimedOut && isProtectedExperiencePath(pathname)) {
+    const clearUrl = new URL('/api/auth/clear-session', publicOrigin)
+    clearUrl.searchParams.set('reason', timeoutReason ?? 'inactivity_expired')
+    console.info('[AUTH_PROXY]', {
+      pathname,
+      branch: 'protected_timeout',
+      isLoggedIn,
+      isVerified,
+      redirectDestination: clearUrl.pathname,
+      reason: timeoutReason,
+    })
+    return NextResponse.redirect(clearUrl)
   }
 
   // ── Redirect verified+authenticated users away from pure-auth pages ────────
-  // Unverified users are deliberately NOT redirected here: they need to reach
-  // /verify-email or /check-email to complete verification.
-  if (isVerified && AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
-    return NextResponse.redirect(new URL('/experience', publicOrigin))
-  }
-
-  // Also redirect authenticated admins away from /login
+  // Never redirect away if the session has timed out or a logout/expiry reason
+  // is explicitly displayed on the login page (prevents redirect loops).
+  const hasAuthReason = Boolean(req.nextUrl.searchParams.get('reason'))
   if (AUTH_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
-    try {
-      if (await hasValidAdminSession(req, response)) {
-        return NextResponse.redirect(new URL('/admin/dashboard', publicOrigin))
-      }
-    } catch {
-      // Not an admin — let the request proceed normally
+    if (isVerified && isSessionTimedOut) {
+      response.cookies.delete('lifeflow_session')
+      return response
     }
+    if (isVerified && !hasAuthReason) {
+      const dest = new URL('/experience', publicOrigin)
+      console.info('[AUTH_PROXY]', {
+        pathname,
+        branch: 'auth_only_verified_redirect',
+        isLoggedIn,
+        isVerified,
+        redirectDestination: dest.pathname,
+        reason: 'already_authenticated',
+      })
+      return NextResponse.redirect(dest)
+    }
+    if (!hasAuthReason) {
+      try {
+        if (await hasValidAdminSession(req, response)) {
+          const dest = new URL('/admin/dashboard', publicOrigin)
+          console.info('[AUTH_PROXY]', {
+            pathname,
+            branch: 'auth_only_admin_redirect',
+            isLoggedIn,
+            isVerified,
+            redirectDestination: dest.pathname,
+            reason: 'admin_authenticated',
+          })
+          return NextResponse.redirect(dest)
+        }
+      } catch {
+        // Not an admin — let the request proceed normally
+      }
+    }
+    return response
   }
 
   // ── Protect /app/*, /experience, /personal/*, /entertainment/* routes ─────
@@ -597,6 +611,8 @@ export const config = {
     '/personal/:path*',
     '/entertainment',
     '/entertainment/:path*',
+    '/playflow',
+    '/playflow/:path*',
     '/login',
     '/signup',
     '/check-email',

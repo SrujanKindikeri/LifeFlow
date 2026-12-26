@@ -34,7 +34,12 @@ export default async function ExperiencePage() {
     if (message.includes('Dynamic server usage')) {
       throw err
     }
-    if (message === 'UserNotFound' || message === 'AccountDeleted' || message === 'SessionExpired') {
+    if (
+      message === 'UserNotFound' ||
+      message === 'AccountDeleted' ||
+      message === 'SessionExpired' ||
+      message === 'Unauthorized'
+    ) {
       redirect('/api/auth/clear-session?reason=session_expired')
     }
     redirect('/login')
