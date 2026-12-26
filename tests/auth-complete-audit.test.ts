@@ -32,7 +32,10 @@ describe('LifeFlow Complete Authentication Audit (Phases 1-9)', () => {
   let mongod: MongoMemoryServer | null = null
 
   async function ensureDb() {
-    if (!mongod) mongod = await MongoMemoryServer.create()
+    if (!mongod) {
+      await dbModule.invalidateDBCache()
+      mongod = await MongoMemoryServer.create()
+    }
     vi.stubEnv('MONGODB_URI', mongod.getUri())
     vi.stubEnv('MONGODB_DB_NAME', 'lifeflow_auth_audit_test')
     vi.stubEnv('SESSION_SECRET', 'test-session-secret-that-is-at-least-32-chars')

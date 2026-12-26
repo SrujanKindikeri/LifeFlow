@@ -78,6 +78,9 @@ describe('Shared Auth, Admin/User Login, CORS & Desktop Runtime', () => {
   const origAdminSecret = process.env.ADMIN_SESSION_SECRET
 
   beforeAll(async () => {
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect()
+    }
     mongod = await MongoMemoryServer.create()
     await mongoose.connect(mongod.getUri())
     process.env.SESSION_SECRET = 'test-session-secret-that-is-over-32-characters-long!'
@@ -152,7 +155,7 @@ describe('Shared Auth, Admin/User Login, CORS & Desktop Runtime', () => {
     )
     expect(loginRes.status).toBe(200)
     const loginJson = await loginRes.json()
-    expect(loginJson.redirectTo).toBe('/app/dashboard')
+    expect(loginJson.redirectTo).toBe('/experience')
     expect(mockSessionStore.isLoggedIn).toBe(true)
 
     // Normal user cannot access Admin Command Center

@@ -1,10 +1,8 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NextRequest } from 'next/server'
-import { describe, expect, it } from 'vitest'
 import { proxy } from '@/proxy'
 import { GET as clearSessionGet } from '@/app/api/auth/clear-session/route'
 import { sealSessionData } from '@/lib/session'
-
-process.env.TRUST_PROXY = 'true'
 
 function makeReq(
   path: string,
@@ -18,6 +16,20 @@ function makeReq(
 }
 
 describe('Auth Proxy — Redirect Loop Prevention & Nginx HTTPS', () => {
+  const prevTrustProxy = process.env.TRUST_PROXY
+
+  beforeEach(() => {
+    process.env.TRUST_PROXY = 'true'
+  })
+
+  afterEach(() => {
+    if (prevTrustProxy === undefined) {
+      delete process.env.TRUST_PROXY
+    } else {
+      process.env.TRUST_PROXY = prevTrustProxy
+    }
+  })
+
   it('allows unauthenticated access to /login, /signup, and /check-email', async () => {
     for (const path of ['/login', '/signup', '/check-email']) {
       const res = await proxy(makeReq(path, { forwardedProto: 'https' }))

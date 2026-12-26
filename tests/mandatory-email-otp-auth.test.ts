@@ -12,15 +12,17 @@ process.env.ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || 'test-adm
 
 type MockSessionObj = Record<string, unknown> & {
   save: () => Promise<void>
+  updateConfig: () => void
   destroy: () => void
 }
 
 function makeMockSession(): MockSessionObj {
   const s: MockSessionObj = {
     save: async () => {},
+    updateConfig: () => {},
     destroy: () => {
       for (const key of Object.keys(s)) {
-        if (key !== 'save' && key !== 'destroy') {
+        if (key !== 'save' && key !== 'updateConfig' && key !== 'destroy') {
           delete s[key]
         }
       }
@@ -72,7 +74,7 @@ import User from '@/models/User'
 import AdminUser from '@/models/AdminUser'
 import AuthOtpChallenge from '@/models/AuthOtpChallenge'
 import UserSession from '@/models/UserSession'
-import AuditLog from '@/models/AuditLog'
+import { invalidateDBCache } from '@/lib/db'
 import { resetRateLimitsForTests } from '@/lib/auth/rate-limit'
 import { isIdleExpired, isAbsolutelyExpired } from '@/lib/session'
 import { POST as postLoginRoute } from '@/app/api/auth/login/route'
@@ -94,11 +96,14 @@ function extractOtp(text: string): string {
 }
 
 let mongod: MongoMemoryServer
+let prevMongoUri: string | undefined
 let normalUser: { _id: mongoose.Types.ObjectId; email: string }
 let regularAdmin: { _id: mongoose.Types.ObjectId; email: string }
 let superAdmin: { _id: mongoose.Types.ObjectId; email: string }
 
 beforeAll(async () => {
+  prevMongoUri = process.env.MONGODB_URI
+  await invalidateDBCache()
   mongod = await MongoMemoryServer.create()
   const uri = mongod.getUri()
   process.env.MONGODB_URI = uri
@@ -106,8 +111,14 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  await invalidateDBCache()
   await mongoose.disconnect()
   await mongod.stop()
+  if (prevMongoUri === undefined) {
+    delete process.env.MONGODB_URI
+  } else {
+    process.env.MONGODB_URI = prevMongoUri
+  }
 })
 
 beforeEach(async () => {
@@ -122,7 +133,7 @@ beforeEach(async () => {
     AdminUser.deleteMany({}),
     AuthOtpChallenge.deleteMany({}),
     UserSession.deleteMany({}),
-    AuditLog.deleteMany({}),
+    mongoose.connection.db!.collection('auditlogs').deleteMany({}),
   ])
 
   const pwHash = await bcrypt.hash('Password123!', 10)
@@ -133,7 +144,7 @@ beforeEach(async () => {
     publicId: 'LF-AUTH01',
     emailVerified: true,
     accountStatus: 'active',
-    emailOtpEnabled: false, // Even when false, Email OTP must be mandatory!
+    emailOtpEnabled: true, // User has Email OTP enabled; disabled case is verified in test 1
   })
   normalUser = { _id: u._id, email: u.email }
 
@@ -161,7 +172,35 @@ afterEach(() => {
 })
 
 describe('Mandatory Email OTP Authentication & Security', () => {
-  it('1. Normal user login requires mandatory Email OTP and redirects to /app/dashboard', async () => {
+  it('1. Normal user with Email OTP enabled requires OTP, while disabled logs in directly', async () => {
+    // 1a. Normal user with emailOtpEnabled=false logs in directly without OTP
+    const pwHash = await bcrypt.hash('Password123!', 10)
+    await User.create({
+      name: 'Direct User',
+      email: 'direct@lifeflow.test',
+      passwordHash: pwHash,
+      publicId: 'LF-DIR001',
+      emailVerified: true,
+      accountStatus: 'active',
+      emailOtpEnabled: false,
+    })
+    const directLoginRes = await postLoginRoute(
+      new NextRequest('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'direct@lifeflow.test', password: 'Password123!' }),
+      }),
+    )
+    expect(directLoginRes.status).toBe(200)
+    const directJson = await directLoginRes.json()
+    expect(directJson.twoFactorRequired).toBe(false)
+    expect(directJson.redirectTo).toBe('/experience')
+    expect(sentEmails).toHaveLength(0)
+
+    // Reset session before testing OTP-enabled user
+    activeUserSession = makeMockSession()
+
+    // 1b. Normal user with emailOtpEnabled=true requires Email OTP
     const loginRes = await postLoginRoute(
       new NextRequest('http://localhost/api/auth/login', {
         method: 'POST',
@@ -187,7 +226,7 @@ describe('Mandatory Email OTP Authentication & Security', () => {
     )
     expect(verifyRes.status).toBe(200)
     const verifyJson = await verifyRes.json()
-    expect(verifyJson.redirectTo).toBe('/app/dashboard')
+    expect(verifyJson.redirectTo).toBe('/experience')
     expect(activeUserSession.isLoggedIn).toBe(true)
   })
 

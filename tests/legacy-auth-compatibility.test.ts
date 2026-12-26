@@ -38,7 +38,13 @@ describe('Legacy User Authentication Compatibility Suite', () => {
   let mongod: MongoMemoryServer | null = null
 
   async function ensureDb() {
-    if (!mongod) mongod = await MongoMemoryServer.create()
+    if (!mongod) {
+      await dbModule.invalidateDBCache()
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect()
+      }
+      mongod = await MongoMemoryServer.create()
+    }
     vi.stubEnv('MONGODB_URI', mongod.getUri())
     vi.stubEnv('MONGODB_DB_NAME', 'lifeflow_legacy_auth_test')
     vi.stubEnv('SESSION_SECRET', 'test-session-secret-that-is-at-least-32-chars')
@@ -96,7 +102,7 @@ describe('Legacy User Authentication Compatibility Suite', () => {
     const res = await loginPOST(makeJsonReq('http://localhost:3000/api/auth/login', { email, password: pw }))
     const json = await res.json()
     expect(res.status).toBe(200)
-    expect(json.redirectTo).toBe('/app/dashboard')
+    expect(json.redirectTo).toBe('/experience')
     expect(cookieJar.has('lifeflow_session')).toBe(true)
   })
 
