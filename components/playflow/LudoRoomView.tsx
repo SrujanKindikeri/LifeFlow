@@ -26,6 +26,12 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { LudoBoard } from '@/components/playflow/LudoBoard'
+import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import {
+  RoomParticipantsPanel,
+  type RoomSettingsPayload,
+  type RoomSpectatorItem,
+} from '@/components/playflow/RoomParticipantsPanel'
 import {
   getCurrentTurnColor,
   getLegalMoves,
@@ -59,6 +65,11 @@ export interface LudoRoomData {
   status: 'waiting' | 'playing' | 'finished' | 'expired' | 'closed'
   matchNumber: number
   players: LudoRoomPlayer[]
+  spectators?: RoomSpectatorItem[]
+  pendingSpectators?: RoomSpectatorItem[]
+  promotionRequests?: RoomSpectatorItem[]
+  settings?: Partial<RoomSettingsPayload>
+  spectatorCount?: number
   gameState: LudoGameState
   stateVersion: number
   turnDeadlineAt: string | null
@@ -190,6 +201,15 @@ export function LudoRoomView({
       'match-ended-by-host',
       'room-closed',
       'rematch',
+      'spectator-joined',
+      'spectator-left',
+      'spectator-requested',
+      'spectator-approved',
+      'spectator-rejected',
+      'spectator-removed',
+      'promotion-requested',
+      'role-changed',
+      'room-settings-updated',
     ]) {
       es.addEventListener(evtName, handleEvent)
     }
@@ -400,8 +420,9 @@ export function LudoRoomView({
     }
   }
 
-  const isHost = room.hostId === myUserId
   const myPlayer = room.players.find((p) => p.userId === myUserId) ?? null
+  const isSpectator = !myPlayer
+  const isHost = !isSpectator && room.hostId === myUserId
   const turnColor = getCurrentTurnColor(room.gameState)
   const turnPlayer = room.players.find((p) => p.color === turnColor) ?? null
   const isMyTurn = Boolean(myPlayer && turnPlayer && myPlayer.userId === turnPlayer.userId)
@@ -442,6 +463,7 @@ export function LudoRoomView({
             >
               {room.roomCode} <Copy size={11} />
             </button>
+            <SpectatorCountBadge count={room.spectatorCount ?? room.spectators?.length ?? 0} />
           </div>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
             {room.mode.replace('_', ' ').toUpperCase()} • Match #{room.matchNumber} • Time: {formatDuration(elapsedSec)}
@@ -465,7 +487,7 @@ export function LudoRoomView({
           >
             {isFullscreen ? 'Exit' : 'Fullscreen'}
           </GlassButton>
-          {room.status === 'waiting' && room.mode === 'friends' && (
+          {!isSpectator && room.status === 'waiting' && room.mode === 'friends' && (
             <GlassButton
               variant="secondary"
               size="xs"
@@ -495,7 +517,7 @@ export function LudoRoomView({
               Close Room
             </GlassButton>
           )}
-          {!isHost && room.status !== 'closed' && (
+          {!isHost && !isSpectator && room.status !== 'closed' && (
             <GlassButton
               variant="danger"
               size="xs"
@@ -507,6 +529,31 @@ export function LudoRoomView({
           )}
         </div>
       </GlassCard>
+
+      {isSpectator && room.status !== 'closed' && room.status !== 'expired' && (
+        <SpectatorBanner
+          spectatorCount={room.spectatorCount ?? room.spectators?.length ?? 0}
+          onLeave={() => void handlePatch('leave')}
+          leaving={actionBusy}
+        />
+      )}
+
+      {!isFullscreen && room.status !== 'closed' && room.status !== 'expired' && (
+        <RoomParticipantsPanel
+          roomId={room._id}
+          status={room.status}
+          hostId={room.hostId}
+          myUserId={myUserId}
+          maxPlayers={room.maxPlayers}
+          gameType={room.gameType}
+          players={room.players}
+          spectators={room.spectators}
+          pendingSpectators={room.pendingSpectators}
+          promotionRequests={room.promotionRequests}
+          settings={room.settings}
+          onRoomUpdated={(nextRoom) => applyIncomingRoom(nextRoom as LudoRoomData)}
+        />
+      )}
 
       {/* Host Disconnect Pause Banner */}
       {isPausedByHost && (

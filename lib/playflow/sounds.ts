@@ -64,4 +64,24 @@ export const playFlowSounds = {
     if (!enabled) return
     beep(660, 90, 'sine', 0.06)
   },
+  cardDeal: (enabled: boolean) => {
+    if (!enabled) return
+    beep(420, 45, 'triangle', 0.05)
+  },
+  chip: (enabled: boolean) => {
+    if (!enabled) return
+    beep(880, 40, 'sine', 0.06)
+    setTimeout(() => beep(1120, 35, 'sine', 0.05), 35)
+  },
+  bust: (enabled: boolean) => {
+    if (!enabled) return
+    beep(240, 140, 'sawtooth', 0.07)
+    setTimeout(() => beep(170, 180, 'sawtooth', 0.07), 120)
+  },
+  blackjack: (enabled: boolean) => {
+    if (!enabled) return
+    ;[587, 740, 880, 1175].forEach((f, i) => {
+      setTimeout(() => beep(f, 150, 'triangle', 0.09), i * 85)
+    })
+  },
 }

@@ -3,7 +3,14 @@ import GameMatch from '@/models/playflow/GameMatch'
 import PlayerStats from '@/models/playflow/PlayerStats'
 import GameInvitation from '@/models/playflow/GameInvitation'
 import EntertainmentFriend from '@/models/entertainment/EntertainmentFriend'
-import type { IGameRoom, IGameRoomPlayer } from '@/models/playflow/GameRoom'
+import {
+  DEFAULT_ROOM_SETTINGS,
+  type IGameRoom,
+  type IGameRoomPlayer,
+  type IGameRoomSettings,
+  type IGameRoomSpectator,
+  type RoomRole,
+} from '@/models/playflow/GameRoom'
 import type { LudoColor, LudoGameState } from '@/lib/playflow/ludoEngine'
 import {
   computeEloUpdate,
@@ -13,9 +20,56 @@ import {
 } from '@/lib/playflow/chessEngine'
 import type { XoGameState } from '@/lib/playflow/tictactoeEngine'
 import type { TycoonGameState } from '@/lib/playflow/propertyTycoonEngine'
+import type { SnakesLaddersGameState } from '@/lib/playflow/snakesLaddersEngine'
+import { normalizePlayerSeats } from '@/lib/playflow/roomSeatRules'
+import {
+  sanitizeBlackjackStateForClient,
+  type BlackjackGameState,
+} from '@/lib/playflow/blackjackEngine'
 
 export function isGameRoomHost(room: Pick<IGameRoom, 'hostId'>, userId: string): boolean {
   return String(room.hostId) === userId
+}
+
+export function normalizeRoomSettings(
+  input?: Partial<IGameRoomSettings> | null,
+  maxPlayers = 4,
+): IGameRoomSettings {
+  const minRaw = typeof input?.minPlayers === 'number' ? input.minPlayers : DEFAULT_ROOM_SETTINGS.minPlayers
+  const minPlayers = Math.max(2, Math.min(maxPlayers, Math.floor(minRaw)))
+  const maxSpecRaw =
+    typeof input?.maxSpectators === 'number' ? input.maxSpectators : DEFAULT_ROOM_SETTINGS.maxSpectators
+  const maxSpectators = Math.max(0, Math.min(100, Math.floor(maxSpecRaw)))
+  return {
+    minPlayers,
+    allowFriendsToJoin: input?.allowFriendsToJoin ?? DEFAULT_ROOM_SETTINGS.allowFriendsToJoin,
+    allowLateJoin: input?.allowLateJoin ?? DEFAULT_ROOM_SETTINGS.allowLateJoin,
+    allowSeatChanges: input?.allowSeatChanges ?? DEFAULT_ROOM_SETTINGS.allowSeatChanges,
+    lockPlayerJoins: input?.lockPlayerJoins ?? DEFAULT_ROOM_SETTINGS.lockPlayerJoins,
+    spectatorsEnabled: input?.spectatorsEnabled ?? DEFAULT_ROOM_SETTINGS.spectatorsEnabled,
+    maxSpectators,
+    allowFriendsToSpectate: input?.allowFriendsToSpectate ?? DEFAULT_ROOM_SETTINGS.allowFriendsToSpectate,
+    allowSpectatorRoomCode: input?.allowSpectatorRoomCode ?? DEFAULT_ROOM_SETTINGS.allowSpectatorRoomCode,
+    allowSpectatorRequests: input?.allowSpectatorRequests ?? DEFAULT_ROOM_SETTINGS.allowSpectatorRequests,
+    requireSpectatorApproval:
+      input?.requireSpectatorApproval ?? DEFAULT_ROOM_SETTINGS.requireSpectatorApproval,
+    allowRoleSwitching: input?.allowRoleSwitching ?? DEFAULT_ROOM_SETTINGS.allowRoleSwitching,
+    muteSpectatorChat: input?.muteSpectatorChat ?? DEFAULT_ROOM_SETTINGS.muteSpectatorChat,
+  }
+}
+
+export function resolveRoomRole(
+  room: Pick<IGameRoom, 'hostId' | 'players'> & {
+    spectators?: IGameRoomSpectator[]
+    pendingSpectators?: IGameRoomSpectator[]
+  },
+  userId: string,
+): RoomRole | null {
+  if (String(room.hostId) === userId) return 'HOST'
+  if ((room.players ?? []).some((p) => String(p.userId) === userId)) return 'PLAYER'
+  if ((room.spectators ?? []).some((s) => String(s.userId) === userId)) return 'SPECTATOR'
+  if ((room.pendingSpectators ?? []).some((s) => String(s.userId) === userId)) return 'PENDING_SPECTATOR'
+  return null
 }
 
 export function deduplicateGamePlayers(players: IGameRoomPlayer[]): IGameRoomPlayer[] {
@@ -40,13 +94,40 @@ export function deduplicateGamePlayers(players: IGameRoomPlayer[]): IGameRoomPla
   return Array.from(map.values())
 }
 
+export function deduplicateGameSpectators(spectators: IGameRoomSpectator[]): IGameRoomSpectator[] {
+  const map = new Map<string, IGameRoomSpectator>()
+  for (const raw of spectators ?? []) {
+    const s =
+      typeof (raw as unknown as { toObject?: () => IGameRoomSpectator }).toObject === 'function'
+        ? (raw as unknown as { toObject: () => IGameRoomSpectator }).toObject()
+        : raw
+    if (!s?.userId) continue
+    const uid = String(s.userId).trim()
+    if (!uid) continue
+    const existing = map.get(uid)
+    if (!existing || new Date(s.lastSeenAt || 0).getTime() >= new Date(existing.lastSeenAt || 0).getTime()) {
+      map.set(uid, {
+        ...s,
+        userId: uid,
+        membershipId: s.membershipId || existing?.membershipId || `spec-${uid}`,
+      })
+    }
+  }
+  return Array.from(map.values())
+}
+
 export async function canAccessGameRoom(
-  room: Pick<IGameRoom, '_id' | 'hostId' | 'privacy' | 'mode' | 'players'>,
+  room: Pick<IGameRoom, '_id' | 'hostId' | 'privacy' | 'mode' | 'players'> & {
+    spectators?: IGameRoomSpectator[]
+    pendingSpectators?: IGameRoomSpectator[]
+  },
   userId: string,
 ): Promise<boolean> {
   if (String(room.hostId) === userId) return true
   if (room.privacy === 'public' || room.mode === 'quick_match') return true
   if ((room.players ?? []).some((p) => p.userId === userId)) return true
+  if ((room.spectators ?? []).some((s) => s.userId === userId)) return true
+  if ((room.pendingSpectators ?? []).some((s) => s.userId === userId)) return true
 
   const userObjId = new mongoose.Types.ObjectId(userId)
   const invited = await GameInvitation.exists({
@@ -76,11 +157,28 @@ export function serializeGameRoom(room: IGameRoom | Record<string, unknown>) {
       ? (room as { toObject: () => Record<string, unknown> }).toObject()
       : (room as Record<string, unknown>)
   const r = plain as unknown as IGameRoom & { _id: unknown }
+  const players = normalizePlayerSeats(deduplicateGamePlayers(r.players ?? []), r.maxPlayers || 4)
+  const spectators = deduplicateGameSpectators(r.spectators ?? [])
+  const pendingSpectators = deduplicateGameSpectators(r.pendingSpectators ?? [])
+  const promotionRequests = deduplicateGameSpectators(r.promotionRequests ?? [])
+  const settings = normalizeRoomSettings(r.settings, r.maxPlayers || 4)
+  const gameState =
+    r.gameType === 'blackjack' && r.gameState
+      ? sanitizeBlackjackStateForClient(r.gameState as BlackjackGameState)
+      : r.gameState
   return {
     ...r,
     _id: String(r._id),
     hostId: String(r.hostId),
-    players: deduplicateGamePlayers(r.players ?? []),
+    players,
+    spectators,
+    spectatorCount: spectators.length,
+    pendingSpectators,
+    pendingSpectatorCount: pendingSpectators.length,
+    promotionRequests,
+    settings,
+    roomEvents: Array.isArray(r.roomEvents) ? r.roomEvents : [],
+    gameState,
   }
 }
 
@@ -109,6 +207,12 @@ export async function recordCompletedMatch(room: IGameRoom): Promise<string | nu
   }
   if (room.gameType === 'property_tycoon') {
     return recordCompletedTycoonMatch(room)
+  }
+  if (room.gameType === 'snakes_ladders') {
+    return recordCompletedSnakesLaddersMatch(room)
+  }
+  if (room.gameType === 'blackjack') {
+    return recordCompletedBlackjackMatch(room)
   }
   const ludoState = room.gameState as LudoGameState
   if (room.recordedMatchId) return room.recordedMatchId
@@ -769,6 +873,249 @@ export async function recordCompletedTycoonMatch(room: IGameRoom): Promise<strin
         existing.tycoonBreakdown[bucket].games += 1
         if (isWinner) existing.tycoonBreakdown[bucket].wins += 1
         else existing.tycoonBreakdown[bucket].losses += 1
+        existing.lastPlayedAt = completedAt
+        await existing.save()
+      }
+    }
+
+    return matchIdStr
+  } catch (err) {
+    const existingMatch = await GameMatch.findOne({
+      roomId: room._id,
+      matchNumber: room.matchNumber || 1,
+    }).lean()
+    if (existingMatch) {
+      return String(existingMatch._id)
+    }
+    throw err
+  }
+}
+
+async function recordCompletedSnakesLaddersMatch(room: IGameRoom): Promise<string | null> {
+  const slState = room.gameState as SnakesLaddersGameState
+  if (room.recordedMatchId) return room.recordedMatchId
+  if (slState?.phase !== 'finished' || !slState?.winnerId) return null
+
+  const completedAt = room.completedAt ?? new Date()
+  const startedAt = room.startedAt ?? room.createdAt ?? completedAt
+  const durationSeconds = Math.max(
+    1,
+    Math.round((completedAt.getTime() - startedAt.getTime()) / 1000),
+  )
+
+  const players = room.players || []
+  const winnerPlayer = players.find((p) => p.userId === slState.winnerId)
+  const rankings = slState.rankings ?? []
+
+  const participants = players.map((p) => {
+    const rankIdx = rankings.indexOf(p.userId)
+    return {
+      userId: p.userId,
+      name: p.name,
+      publicId: p.publicId ?? '',
+      avatar: p.avatar ?? null,
+      color: p.color,
+      isAi: Boolean(p.isAi),
+      rank: rankIdx >= 0 ? rankIdx + 1 : players.length,
+    }
+  })
+
+  try {
+    const created = await GameMatch.create({
+      roomId: room._id,
+      roomCode: room.roomCode,
+      matchNumber: room.matchNumber || 1,
+      gameType: 'snakes_ladders',
+      mode: room.mode,
+      outcome: 'completed',
+      isDraw: false,
+      moveCount: slState.moveCount ?? 0,
+      participants,
+      winnerId: winnerPlayer && !winnerPlayer.isAi ? winnerPlayer.userId : null,
+      winnerName: winnerPlayer?.name || 'Winner',
+      winnerColor: winnerPlayer?.color ?? null,
+      rankings: [],
+      durationSeconds,
+      startedAt,
+      completedAt,
+    })
+
+    const matchIdStr = String(created._id)
+    room.recordedMatchId = matchIdStr
+    room.completedAt = completedAt
+    await room.save()
+
+    for (const p of players) {
+      if (p.isAi || !mongoose.Types.ObjectId.isValid(p.userId)) continue
+      const isWinner = p.userId === slState.winnerId
+      const userObjId = new mongoose.Types.ObjectId(p.userId)
+      const existing = await PlayerStats.findOne({
+        userId: userObjId,
+        gameType: 'snakes_ladders',
+      })
+
+      if (!existing) {
+        await PlayerStats.create({
+          userId: userObjId,
+          userName: p.name,
+          publicId: p.publicId ?? '',
+          avatar: p.avatar ?? null,
+          gameType: 'snakes_ladders',
+          totalMatches: 1,
+          wins: isWinner ? 1 : 0,
+          losses: isWinner ? 0 : 1,
+          draws: 0,
+          friendsGames: room.mode === 'friends' ? 1 : 0,
+          currentStreak: isWinner ? 1 : 0,
+          bestStreak: isWinner ? 1 : 0,
+          achievements: isWinner ? ['First Snakes & Ladders Win'] : ['First Snakes & Ladders Match'],
+          lastPlayedAt: completedAt,
+        })
+      } else {
+        existing.userName = p.name
+        if (p.publicId) existing.publicId = p.publicId
+        existing.avatar = p.avatar ?? existing.avatar
+        existing.totalMatches += 1
+        if (isWinner) {
+          existing.wins += 1
+          existing.currentStreak += 1
+          existing.bestStreak = Math.max(existing.bestStreak, existing.currentStreak)
+        } else {
+          existing.losses += 1
+          existing.currentStreak = 0
+        }
+        if (room.mode === 'friends') existing.friendsGames += 1
+        existing.lastPlayedAt = completedAt
+        await existing.save()
+      }
+    }
+
+    return matchIdStr
+  } catch (err) {
+    const existingMatch = await GameMatch.findOne({
+      roomId: room._id,
+      matchNumber: room.matchNumber || 1,
+    }).lean()
+    if (existingMatch) {
+      return String(existingMatch._id)
+    }
+    throw err
+  }
+}
+
+async function recordCompletedBlackjackMatch(room: IGameRoom): Promise<string | null> {
+  const bjState = room.gameState as BlackjackGameState
+  if (room.recordedMatchId) return room.recordedMatchId
+  if (bjState?.phase !== 'finished') return null
+
+  const completedAt = room.completedAt ?? new Date()
+  const startedAt = room.startedAt ?? room.createdAt ?? completedAt
+  const durationSeconds = Math.max(
+    1,
+    Math.round((completedAt.getTime() - startedAt.getTime()) / 1000),
+  )
+
+  const players = room.players || []
+  const rankings = bjState.rankings ?? []
+  const winnerPlayer = players.find((p) => p.userId === bjState.winnerId)
+
+  const participants = players.map((p) => {
+    const rankIdx = rankings.indexOf(p.userId)
+    return {
+      userId: p.userId,
+      name: p.name,
+      publicId: p.publicId ?? '',
+      avatar: p.avatar ?? null,
+      color: p.color,
+      isAi: Boolean(p.isAi),
+      rank: rankIdx >= 0 ? rankIdx + 1 : players.length,
+    }
+  })
+
+  try {
+    const created = await GameMatch.create({
+      roomId: room._id,
+      roomCode: room.roomCode,
+      matchNumber: room.matchNumber || 1,
+      gameType: 'blackjack',
+      mode: room.mode,
+      outcome: 'completed',
+      isDraw: false,
+      moveCount: bjState.moveCount ?? 0,
+      participants,
+      winnerId: winnerPlayer && !winnerPlayer.isAi ? winnerPlayer.userId : null,
+      winnerName: winnerPlayer?.name || 'Table Winner',
+      winnerColor: winnerPlayer?.color ?? null,
+      rankings: [],
+      durationSeconds,
+      startedAt,
+      completedAt,
+    })
+
+    const matchIdStr = String(created._id)
+    room.recordedMatchId = matchIdStr
+    room.completedAt = completedAt
+    await room.save()
+
+    for (const p of players) {
+      if (p.isAi || !mongoose.Types.ObjectId.isValid(p.userId)) continue
+      const pState = bjState.players?.[p.userId]
+      const wonHands = pState?.wins ?? 0
+      const lostHands = pState?.losses ?? 0
+      const pushHands = pState?.pushes ?? 0
+      const bjHands = pState?.blackjacks ?? 0
+      const coinsWon = pState?.totalCoinsWon ?? 0
+      const coinsLost = pState?.totalCoinsLost ?? 0
+      const isMatchWinner =
+        p.userId === bjState.winnerId ||
+        (players.length === 1 && (pState?.balance ?? 0) >= (bjState.rules?.startingBalance ?? 1000))
+
+      const userObjId = new mongoose.Types.ObjectId(p.userId)
+      const existing = await PlayerStats.findOne({
+        userId: userObjId,
+        gameType: 'blackjack',
+      })
+
+      if (!existing) {
+        await PlayerStats.create({
+          userId: userObjId,
+          userName: p.name,
+          publicId: p.publicId ?? '',
+          avatar: p.avatar ?? null,
+          gameType: 'blackjack',
+          totalMatches: 1,
+          wins: isMatchWinner ? 1 : 0,
+          losses: isMatchWinner ? 0 : 1,
+          draws: pushHands,
+          pushes: pushHands,
+          blackjacks: bjHands,
+          coinsWon,
+          coinsLost,
+          friendsGames: room.mode === 'friends' ? 1 : 0,
+          currentStreak: isMatchWinner ? 1 : 0,
+          bestStreak: isMatchWinner ? 1 : 0,
+          achievements: bjHands > 0 ? ['Natural Blackjack'] : ['First Blackjack Table'],
+          lastPlayedAt: completedAt,
+        })
+      } else {
+        existing.userName = p.name
+        if (p.publicId) existing.publicId = p.publicId
+        existing.avatar = p.avatar ?? existing.avatar
+        existing.totalMatches += 1
+        if (isMatchWinner || wonHands > lostHands) {
+          existing.wins += 1
+          existing.currentStreak += 1
+          existing.bestStreak = Math.max(existing.bestStreak, existing.currentStreak)
+        } else {
+          existing.losses += 1
+          existing.currentStreak = 0
+        }
+        existing.draws += pushHands
+        existing.pushes = (existing.pushes ?? 0) + pushHands
+        existing.blackjacks = (existing.blackjacks ?? 0) + bjHands
+        existing.coinsWon = (existing.coinsWon ?? 0) + coinsWon
+        existing.coinsLost = (existing.coinsLost ?? 0) + coinsLost
+        if (room.mode === 'friends') existing.friendsGames += 1
         existing.lastPlayedAt = completedAt
         await existing.save()
       }

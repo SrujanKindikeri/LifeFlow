@@ -46,6 +46,18 @@ import {
   chooseTycoonAiStep,
   type TycoonGameState,
 } from '@/lib/playflow/propertyTycoonEngine'
+import {
+  applySnakesLaddersRoll,
+  type SnakesLaddersGameState,
+} from '@/lib/playflow/snakesLaddersEngine'
+import {
+  applyBlackjackAction,
+  applyBlackjackInsurance,
+  finishBlackjackMatch,
+  placeBlackjackBet,
+  startNextBlackjackRound,
+  type BlackjackGameState,
+} from '@/lib/playflow/blackjackEngine'
 import { emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
 import { recordCompletedMatch, serializeGameRoom } from '@/lib/playflow/matchService'
 
@@ -84,7 +96,19 @@ const actionSchema = z.object({
     'tycoon_trade_respond',
     'tycoon_end_turn',
     'tycoon_ai_step',
+    'sl_roll',
+    'sl_ai_step',
+    'bj_bet',
+    'bj_hit',
+    'bj_stand',
+    'bj_double',
+    'bj_split',
+    'bj_insurance',
+    'bj_decline_insurance',
+    'bj_next_round',
+    'bj_finish_match',
   ]),
+  betAmount: z.number().int().min(1).optional(),
   tokenIndex: z.number().int().min(0).max(3).optional(),
   cellIndex: z.number().int().min(0).max(8).optional(),
   spaceIndex: z.number().int().min(0).max(39).optional(),
@@ -143,7 +167,15 @@ export async function POST(
 
     const player = room.players.find((p) => p.userId === auth.userId)
     if (!player) {
-      return NextResponse.json({ error: 'You are not a participant in this room.' }, { status: 403 })
+      const isSpectator = (room.spectators ?? []).some((s) => s.userId === auth.userId)
+      return NextResponse.json(
+        {
+          error: isSpectator
+            ? 'Spectators have read-only access and cannot perform game actions.'
+            : 'You are not a participant in this room.',
+        },
+        { status: 403 },
+      )
     }
 
     if (room.status !== 'playing' || room.gameState.phase === 'finished') {
@@ -353,6 +385,131 @@ export async function POST(
       }
 
       return NextResponse.json({ error: 'Unsupported chess action.' }, { status: 400 })
+    }
+
+    if (room.gameType === 'blackjack') {
+      const bjState = room.gameState as BlackjackGameState
+      let nextState: BlackjackGameState
+      try {
+        switch (parsed.data.type) {
+          case 'bj_bet':
+            nextState = placeBlackjackBet(
+              bjState,
+              auth.userId,
+              parsed.data.betAmount ?? bjState.rules.minBet,
+              player.name,
+            )
+            break
+          case 'bj_hit':
+            nextState = applyBlackjackAction(bjState, auth.userId, 'hit', player.name)
+            break
+          case 'bj_stand':
+            nextState = applyBlackjackAction(bjState, auth.userId, 'stand', player.name)
+            break
+          case 'bj_double':
+            nextState = applyBlackjackAction(bjState, auth.userId, 'double', player.name)
+            break
+          case 'bj_split':
+            nextState = applyBlackjackAction(bjState, auth.userId, 'split', player.name)
+            break
+          case 'bj_insurance':
+            nextState = applyBlackjackInsurance(bjState, auth.userId, true, player.name)
+            break
+          case 'bj_decline_insurance':
+            nextState = applyBlackjackInsurance(bjState, auth.userId, false, player.name)
+            break
+          case 'bj_next_round':
+            if (String(room.hostId) !== auth.userId && room.mode !== 'solo') {
+              return NextResponse.json({ error: 'Only the host can start the next round.' }, { status: 403 })
+            }
+            nextState = startNextBlackjackRound(bjState)
+            break
+          case 'bj_finish_match':
+            if (String(room.hostId) !== auth.userId && room.mode !== 'solo') {
+              return NextResponse.json({ error: 'Only the host can finish the Blackjack session.' }, { status: 403 })
+            }
+            nextState = finishBlackjackMatch(bjState)
+            break
+          default:
+            return NextResponse.json({ error: 'Unsupported Blackjack action.' }, { status: 400 })
+        }
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Invalid Blackjack action.' },
+          { status: 400 },
+        )
+      }
+
+      room.gameState = nextState
+      room.stateVersion += 1
+      player.lastSeenAt = now
+      if (nextState.phase === 'finished') {
+        room.status = 'finished'
+        room.completedAt = now
+        room.turnDeadlineAt = null
+      }
+      room.markModified('gameState')
+      await room.save()
+
+      if (nextState.phase === 'finished') {
+        await recordCompletedMatch(room)
+      }
+
+      const serialized = serializeGameRoom(room)
+      emitPlayFlowEvent(roomId, nextState.phase === 'finished' ? 'match-finished' : 'move', {
+        room: serialized,
+      })
+      return NextResponse.json({ room: serialized })
+    }
+
+    if (room.gameType === 'snakes_ladders') {
+      const slState = room.gameState as SnakesLaddersGameState
+      const dice = crypto.randomInt(1, 7)
+      let result: { nextState: SnakesLaddersGameState; won: boolean }
+
+      try {
+        if (parsed.data.type === 'sl_roll') {
+          result = applySnakesLaddersRoll(slState, auth.userId, dice, player.name)
+        } else if (parsed.data.type === 'sl_ai_step') {
+          const currentId = slState.playerOrder[slState.turnIndex]
+          const aiPlayer = room.players.find((p) => p.userId === currentId && p.isAi)
+          if (!aiPlayer) {
+            return NextResponse.json({ error: 'It is not an AI turn.' }, { status: 400 })
+          }
+          result = applySnakesLaddersRoll(slState, aiPlayer.userId, dice, aiPlayer.name)
+        } else {
+          return NextResponse.json({ error: 'Unsupported Snakes & Ladders action.' }, { status: 400 })
+        }
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Invalid Snakes & Ladders action.' },
+          { status: 400 },
+        )
+      }
+
+      room.gameState = result.nextState
+      room.stateVersion += 1
+      player.lastSeenAt = now
+      if (result.nextState.phase === 'finished') {
+        room.status = 'finished'
+        room.completedAt = now
+        room.turnDeadlineAt = null
+      } else {
+        room.turnDeadlineAt = new Date(now.getTime() + 30_000)
+      }
+      room.markModified('gameState')
+      await room.save()
+
+      if (result.nextState.phase === 'finished') {
+        await recordCompletedMatch(room)
+      }
+
+      const serialized = serializeGameRoom(room)
+      emitPlayFlowEvent(roomId, result.nextState.phase === 'finished' ? 'match-finished' : 'move', {
+        room: serialized,
+        lastEvent: result.nextState.lastEvent,
+      })
+      return NextResponse.json({ room: serialized })
     }
 
     if (room.gameType === 'property_tycoon') {

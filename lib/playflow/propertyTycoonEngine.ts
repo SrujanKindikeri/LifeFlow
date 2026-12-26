@@ -1,4 +1,11 @@
-import crypto from 'node:crypto'
+function secureRandomInt(min: number, maxExclusive: number): number {
+  const range = maxExclusive - min
+  if (range <= 1) return min
+  const buf = new Uint32Array(1)
+  globalThis.crypto.getRandomValues(buf)
+  return min + (buf[0] % range)
+}
+
 import {
   CHANCE_CARDS,
   COLOR_GROUP_SPACES,
@@ -143,7 +150,7 @@ export function isValidTycoonState(state: unknown): state is TycoonGameState {
 function shuffleIds(ids: string[]): string[] {
   const arr = [...ids]
   for (let i = arr.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1)
+    const j = secureRandomInt(0, i + 1)
     const tmp = arr[i]
     arr[i] = arr[j]
     arr[j] = tmp
@@ -210,7 +217,7 @@ export function createInitialTycoonState(
 
 function logTx(state: TycoonGameState, text: string, amount?: number, actorId?: string): TycoonTransaction[] {
   const entry: TycoonTransaction = {
-    id: `tx-${state.moveCount + 1}-${crypto.randomInt(1000, 9999)}`,
+    id: `tx-${state.moveCount + 1}-${secureRandomInt(1000, 9999)}`,
     text,
     amount,
     actorId,
@@ -646,8 +653,8 @@ export function applyTycoonRoll(
   if (state.playerOrder[state.turnIndex] !== userId) throw new Error('It is not your turn.')
   if (state.turnPhase !== 'awaiting_roll') throw new Error('Cannot roll dice right now.')
 
-  const d1 = forcedDice ? forcedDice[0] : crypto.randomInt(1, 7)
-  const d2 = forcedDice ? forcedDice[1] : crypto.randomInt(1, 7)
+  const d1 = forcedDice ? forcedDice[0] : secureRandomInt(1, 7)
+  const d2 = forcedDice ? forcedDice[1] : secureRandomInt(1, 7)
   const sum = d1 + d2
   const isDoubles = d1 === d2
   const p = state.players[userId]
@@ -1167,7 +1174,7 @@ export function applyTycoonProposeTrade(
 
   const trade: TycoonTradeOffer = {
     ...offer,
-    id: `tr-${Date.now()}-${crypto.randomInt(100, 999)}`,
+    id: `tr-${Date.now()}-${secureRandomInt(100, 999)}`,
     fromUserId,
     status: 'pending',
   }

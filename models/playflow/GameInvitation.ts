@@ -23,7 +23,7 @@ const GameInvitationSchema = new Schema<IGameInvitation>(
     roomId: { type: Schema.Types.ObjectId, ref: 'GameRoom', required: true, index: true },
     roomCode: { type: String, required: true, uppercase: true, trim: true },
     roomName: { type: String, required: true, maxlength: 100 },
-    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon'], default: 'ludo' },
+    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'], default: 'ludo' },
     inviterId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     inviterName: { type: String, required: true, maxlength: 80 },
     inviteeId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -48,7 +48,7 @@ GameInvitationSchema.index(
 
 const existingInviteModel = mongoose.models.GameInvitation as Model<IGameInvitation> | undefined
 const inviteGameTypePath = existingInviteModel?.schema.path('gameType') as { enumValues?: string[] } | undefined
-if (existingInviteModel && !inviteGameTypePath?.enumValues?.includes('property_tycoon')) {
+if (existingInviteModel && !inviteGameTypePath?.enumValues?.includes('blackjack')) {
   delete mongoose.models.GameInvitation
 }
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { RefreshCw, Shield, Key, AlertTriangle } from 'lucide-react'
+import { RefreshCw, Shield, Key, AlertTriangle, UserCheck, ShieldAlert } from 'lucide-react'
 import { AdminCard, SectionHeader, ErrorState, LoadingSpinner, StatCard, StatusBadge } from '@/components/admin/AdminCard'
 import { formatRelativeTime } from '@/lib/utils'
 
@@ -13,8 +13,32 @@ interface SecurityData {
   recentActivity: Array<{ actorName: string; actorRole: string; action: string; result: string; target: unknown; at: string }>
 }
 
+interface RestrictedUserItem {
+  _id: string
+  publicId: string
+  name: string
+  email: string
+  accountStatus: string
+  suspendedAt?: string | null
+  suspendedReason?: string | null
+  suspendedBy?: string | null
+}
+
+interface UserSecurityEventItem {
+  _id: string
+  publicId: string | null
+  eventType: string
+  outcome: string
+  severity: string
+  metadata?: Record<string, unknown>
+  createdAt: string
+}
+
 export function SecurityClient() {
   const [data, setData]         = useState<SecurityData | null>(null)
+  const [restrictedUsers, setRestrictedUsers] = useState<RestrictedUserItem[]>([])
+  const [userEvents, setUserEvents] = useState<UserSecurityEventItem[]>([])
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null)
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -22,13 +46,48 @@ export function SecurityClient() {
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true); else setLoading(true)
     try {
-      const res  = await fetch('/api/admin/security')
+      const [res, userSecRes] = await Promise.all([
+        fetch('/api/admin/security'),
+        fetch('/api/admin/security/users').catch(() => null),
+      ])
       const json = await res.json()
       if (!res.ok) throw new Error(json.error?.message ?? 'Failed')
       setData(json)
+      if (userSecRes?.ok) {
+        const uJson = await userSecRes.json().catch(() => null)
+        if (uJson) {
+          setRestrictedUsers(uJson.restrictedUsers ?? [])
+          setUserEvents(uJson.securityEvents ?? [])
+        }
+      }
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed') }
     finally { setLoading(false); setRefreshing(false) }
   }, [])
+
+  const handleUserDecision = async (
+    userId: string,
+    decision: 'restore' | 'continue_restriction' | 'permanently_suspend',
+  ) => {
+    setActionBusyId(userId)
+    try {
+      const reason =
+        decision === 'restore'
+          ? 'Reviewed and restored by security administrator'
+          : decision === 'permanently_suspend'
+            ? 'Confirmed suspension after security review'
+            : 'Temporary restriction extended pending review'
+      const res = await fetch('/api/admin/security/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, decision, reason }),
+      })
+      if (res.ok) {
+        await load(true)
+      }
+    } finally {
+      setActionBusyId(null)
+    }
+  }
 
   useEffect(() => { void load() }, [load])
 
@@ -88,6 +147,85 @@ export function SecurityClient() {
                   </div>
                 ))}
               </div>}
+        </AdminCard>
+      </div>
+
+      {/* Restricted User Accounts & Admin Restoration Workflow */}
+      <div>
+        <SectionHeader title={`Restricted User Accounts (${restrictedUsers.length})`} />
+        <AdminCard padding="sm">
+          {restrictedUsers.length === 0 ? (
+            <p className="text-[13px] text-center py-4" style={{ color: 'var(--text-muted)' }}>
+              No restricted user accounts.
+            </p>
+          ) : (
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {restrictedUsers.map((u) => (
+                <div key={u._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-[12px]">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {u.name} <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>({u.publicId})</span>
+                    </p>
+                    <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {u.suspendedReason || 'Temporary security restriction'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={actionBusyId === u._id}
+                      onClick={() => void handleUserDecision(u._id, 'restore')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <UserCheck size={12} /> Restore
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusyId === u._id}
+                      onClick={() => void handleUserDecision(u._id, 'permanently_suspend')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ShieldAlert size={12} /> Keep Suspended
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </AdminCard>
+      </div>
+
+      {/* User Security & DLP Incidents */}
+      <div>
+        <SectionHeader title="Recent User Security & AI DLP Events" />
+        <AdminCard padding="sm">
+          {userEvents.length === 0 ? (
+            <p className="text-[13px] text-center py-4" style={{ color: 'var(--text-muted)' }}>
+              No security incidents recorded.
+            </p>
+          ) : (
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {userEvents.slice(0, 20).map((ev) => (
+                <div key={ev._id} className="flex items-center justify-between gap-3 py-2.5 text-[12px]">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {ev.eventType.replace(/_/g, ' ')}
+                    </span>
+                    {ev.publicId && (
+                      <span className="ml-1.5 font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        ({ev.publicId})
+                      </span>
+                    )}
+                    <p className="text-[11px] truncate" style={{ color: 'var(--text-faint)' }}>
+                      Severity: {ev.severity} · {formatRelativeTime(ev.createdAt)}
+                      {typeof ev.metadata?.category === 'string' ? ` · ${ev.metadata.category}` : ''}
+                    </p>
+                  </div>
+                  <StatusBadge status={ev.outcome} />
+                </div>
+              ))}
+            </div>
+          )}
         </AdminCard>
       </div>
     </div>

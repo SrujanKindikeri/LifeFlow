@@ -35,6 +35,12 @@ import {
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
+import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import {
+  RoomParticipantsPanel,
+  type RoomSettingsPayload,
+  type RoomSpectatorItem,
+} from '@/components/playflow/RoomParticipantsPanel'
 import {
   GROUP_COLORS,
   TYCOON_BOARD_SPACES,
@@ -68,6 +74,11 @@ export interface TycoonRoomData {
   status: 'waiting' | 'playing' | 'finished' | 'expired' | 'closed'
   matchNumber?: number
   players: TycoonRoomPlayer[]
+  spectators?: RoomSpectatorItem[]
+  pendingSpectators?: RoomSpectatorItem[]
+  promotionRequests?: RoomSpectatorItem[]
+  settings?: Partial<RoomSettingsPayload>
+  spectatorCount?: number
   gameState: TycoonGameState
   stateVersion: number
   turnDeadlineAt: string | null
@@ -164,10 +175,15 @@ export function PropertyTycoonRoomView({
     [soundEnabled],
   )
 
-  const isHost = room.hostId === myUserId || initialIsHost
+  const isSpectator = !room.players.some((p) => p.userId === myUserId)
+  const isHost = !isSpectator && (room.hostId === myUserId || initialIsHost)
   const gs = room.gameState
   const currentTurnUserId = gs.playerOrder?.[gs.turnIndex] ?? null
-  const isMyTurn = room.status === 'playing' && gs.phase === 'playing' && currentTurnUserId === myUserId
+  const isMyTurn =
+    !isSpectator &&
+    room.status === 'playing' &&
+    gs.phase === 'playing' &&
+    currentTurnUserId === myUserId
   const myState = gs.players?.[myUserId]
 
   useEffect(() => {
@@ -230,6 +246,15 @@ export function PropertyTycoonRoomView({
       }
     }
 
+    const onSpectatorUpdate = (ev: MessageEvent) => {
+      try {
+        const d = JSON.parse(ev.data)
+        if (d?.room) setRoom(d.room)
+      } catch {
+        // ignore
+      }
+    }
+
     es.addEventListener('connected', onUpdate)
     es.addEventListener('state', onUpdate)
     es.addEventListener('move', onUpdate)
@@ -239,6 +264,15 @@ export function PropertyTycoonRoomView({
     es.addEventListener('match-finished', onUpdate)
     es.addEventListener('match-ended-by-host', onUpdate)
     es.addEventListener('rematch', onUpdate)
+    es.addEventListener('spectator-joined', onSpectatorUpdate)
+    es.addEventListener('spectator-left', onSpectatorUpdate)
+    es.addEventListener('spectator-requested', onSpectatorUpdate)
+    es.addEventListener('spectator-approved', onSpectatorUpdate)
+    es.addEventListener('spectator-rejected', onSpectatorUpdate)
+    es.addEventListener('spectator-removed', onSpectatorUpdate)
+    es.addEventListener('promotion-requested', onSpectatorUpdate)
+    es.addEventListener('role-changed', onSpectatorUpdate)
+    es.addEventListener('room-settings-updated', onSpectatorUpdate)
     es.addEventListener('room-closed', onClosed)
     es.addEventListener('player-kicked', onKicked)
 
@@ -522,6 +556,7 @@ export function PropertyTycoonRoomView({
               {secondsLeft}s
             </span>
           )}
+          <SpectatorCountBadge count={room.spectatorCount ?? room.spectators?.length ?? 0} />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -549,7 +584,7 @@ export function PropertyTycoonRoomView({
           >
             {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </button>
-          {room.status === 'waiting' && room.mode !== 'solo' && (
+          {!isSpectator && room.status === 'waiting' && room.mode !== 'solo' && (
             <GlassButton variant="secondary" size="xs" onClick={() => void openInviteModal()}>
               <UserPlus className="mr-1 h-3.5 w-3.5" />
               Invite
@@ -565,7 +600,7 @@ export function PropertyTycoonRoomView({
               Close Room
             </GlassButton>
           )}
-          {!isHost && room.status !== 'closed' && (
+          {!isHost && !isSpectator && room.status !== 'closed' && (
             <GlassButton variant="secondary" size="xs" onClick={() => setLeavingOpen(true)}>
               <LogOut className="mr-1 h-3.5 w-3.5" />
               Leave
@@ -573,6 +608,31 @@ export function PropertyTycoonRoomView({
           )}
         </div>
       </div>
+
+      {isSpectator && room.status !== 'closed' && room.status !== 'expired' && (
+        <SpectatorBanner
+          spectatorCount={room.spectatorCount ?? room.spectators?.length ?? 0}
+          onLeave={() => void sendRoomPatch({ action: 'leave' })}
+          leaving={busy}
+        />
+      )}
+
+      {!isFullscreen && room.status !== 'closed' && room.status !== 'expired' && (
+        <RoomParticipantsPanel
+          roomId={room._id}
+          status={room.status}
+          hostId={room.hostId}
+          myUserId={myUserId}
+          maxPlayers={room.maxPlayers}
+          gameType={room.gameType}
+          players={room.players}
+          spectators={room.spectators}
+          pendingSpectators={room.pendingSpectators}
+          promotionRequests={room.promotionRequests}
+          settings={room.settings}
+          onRoomUpdated={(nextRoom) => setRoom(nextRoom as TycoonRoomData)}
+        />
+      )}
 
       {/* Closed / Expired */}
       {(room.status === 'closed' || room.status === 'expired') && (
@@ -970,7 +1030,7 @@ export function PropertyTycoonRoomView({
                 {room.status === 'finished' ? (
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <Trophy className="h-5 w-5 text-amber-500" />
-                    {(isHost || room.mode === 'solo') && (
+                    {!isSpectator && (isHost || room.mode === 'solo') && (
                       <GlassButton
                         variant="primary"
                         size="sm"
@@ -1139,7 +1199,7 @@ export function PropertyTycoonRoomView({
                     </span>
                   )}
                 </button>
-                {room.status === 'playing' && !myState?.bankrupt && (
+                {room.status === 'playing' && !isSpectator && !myState?.bankrupt && (
                   <GlassButton
                     variant="secondary"
                     size="xs"

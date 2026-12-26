@@ -26,6 +26,12 @@ import {
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
+import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import {
+  RoomParticipantsPanel,
+  type RoomSettingsPayload,
+  type RoomSpectatorItem,
+} from '@/components/playflow/RoomParticipantsPanel'
 import type { XoGameState, XoMark } from '@/lib/playflow/tictactoeEngine'
 import { playFlowSounds } from '@/lib/playflow/sounds'
 
@@ -54,6 +60,11 @@ export interface XoRoomData {
   status: 'waiting' | 'playing' | 'finished' | 'expired' | 'closed'
   matchNumber: number
   players: XoRoomPlayer[]
+  spectators?: RoomSpectatorItem[]
+  pendingSpectators?: RoomSpectatorItem[]
+  promotionRequests?: RoomSpectatorItem[]
+  settings?: Partial<RoomSettingsPayload>
+  spectatorCount?: number
   gameState: XoGameState
   stateVersion: number
   startedAt: string | null
@@ -146,6 +157,15 @@ export function XoRoomView({
       'match-ended-by-host',
       'room-closed',
       'rematch',
+      'spectator-joined',
+      'spectator-left',
+      'spectator-requested',
+      'spectator-approved',
+      'spectator-rejected',
+      'spectator-removed',
+      'promotion-requested',
+      'role-changed',
+      'room-settings-updated',
     ]) {
       es.addEventListener(evtName, onEvt)
     }
@@ -310,8 +330,9 @@ export function XoRoomView({
     }
   }
 
-  const isHost = room.hostId === myUserId
   const myPlayer = room.players.find((p) => p.userId === myUserId) ?? null
+  const isSpectator = !myPlayer
+  const isHost = !isSpectator && room.hostId === myUserId
   const myMark: XoMark | null = myPlayer ? (myPlayer.xoMark ?? (myPlayer.color === 'red' ? 'X' : 'O')) : null
   const playerX = room.players.find((p) => (p.xoMark ?? (p.color === 'red' ? 'X' : 'O')) === 'X') ?? null
   const playerO = room.players.find((p) => (p.xoMark ?? (p.color === 'red' ? 'X' : 'O')) === 'O') ?? null
@@ -343,6 +364,7 @@ export function XoRoomView({
             >
               {room.roomCode} <Copy size={11} />
             </button>
+            <SpectatorCountBadge count={room.spectatorCount ?? room.spectators?.length ?? 0} />
           </div>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
             X &amp; O • {room.mode.replace('_', ' ').toUpperCase()} • Round #{room.matchNumber}
@@ -366,7 +388,7 @@ export function XoRoomView({
           >
             {isFullscreen ? 'Exit' : 'Fullscreen'}
           </GlassButton>
-          {room.status === 'waiting' && room.mode === 'friends' && (
+          {!isSpectator && room.status === 'waiting' && room.mode === 'friends' && (
             <GlassButton variant="secondary" size="xs" onClick={() => void openInviteModal()} icon={<UserPlus size={14} />}>
               Invite
             </GlassButton>
@@ -381,13 +403,38 @@ export function XoRoomView({
               Close Room
             </GlassButton>
           )}
-          {!isHost && room.status !== 'closed' && (
+          {!isHost && !isSpectator && room.status !== 'closed' && (
             <GlassButton variant="danger" size="xs" onClick={() => setLeaveConfirmOpen(true)} icon={<LogOut size={14} />}>
               Leave Game
             </GlassButton>
           )}
         </div>
       </GlassCard>
+
+      {isSpectator && room.status !== 'closed' && room.status !== 'expired' && (
+        <SpectatorBanner
+          spectatorCount={room.spectatorCount ?? room.spectators?.length ?? 0}
+          onLeave={() => void handlePatch('leave')}
+          leaving={actionBusy}
+        />
+      )}
+
+      {!isFullscreen && room.status !== 'closed' && room.status !== 'expired' && (
+        <RoomParticipantsPanel
+          roomId={room._id}
+          status={room.status}
+          hostId={room.hostId}
+          myUserId={myUserId}
+          maxPlayers={room.maxPlayers}
+          gameType={room.gameType}
+          players={room.players}
+          spectators={room.spectators}
+          pendingSpectators={room.pendingSpectators}
+          promotionRequests={room.promotionRequests}
+          settings={room.settings}
+          onRoomUpdated={(nextRoom) => applyIncoming(nextRoom as XoRoomData)}
+        />
+      )}
 
       {isPausedByHost && (
         <GlassCard level="elevated" padding="sm" className="border-amber-300 bg-amber-50/80 flex items-center gap-2 text-xs font-medium text-amber-900">

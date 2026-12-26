@@ -101,16 +101,12 @@ const nextConfig: NextConfig = {
         source: '/(.*)',
         headers: securityHeaders,
       },
-      ...(process.env.NODE_ENV !== 'production'
-        ? [
-            {
-              // Prevent browsers from caching dev HTML/RSC responses that reference
-              // ephemeral Turbopack dev chunk hashes across restarts.
-              source: '/((?!_next/static|_next/image|favicon.ico).*)',
-              headers: [{ key: 'Cache-Control', value: 'no-store, must-revalidate' }],
-            },
-          ]
-        : []),
+      {
+        // Prevent browsers and proxies from caching HTML/RSC responses that
+        // reference build-specific chunk hashes across deployments or restarts.
+        source: '/((?!_next/static|_next/image|favicon.ico|icon-|badge-|manifest.webmanifest).*)',
+        headers: [{ key: 'Cache-Control', value: 'no-store, must-revalidate' }],
+      },
     ]
   },
 

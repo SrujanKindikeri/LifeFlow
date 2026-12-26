@@ -3,11 +3,52 @@ import type { AiDifficulty, LudoColor, LudoGameState } from '@/lib/playflow/ludo
 import type { ChessGameState, ChessSide, ChessTimeControlKey } from '@/lib/playflow/chessEngine'
 import type { XoGameState, XoMark } from '@/lib/playflow/tictactoeEngine'
 import type { TycoonGameState } from '@/lib/playflow/propertyTycoonEngine'
+import type { SnakesLaddersGameState } from '@/lib/playflow/snakesLaddersEngine'
+import type { BlackjackGameState } from '@/lib/playflow/blackjackEngine'
 
-export type PlayFlowGameType = 'ludo' | 'chess' | 'tictactoe' | 'property_tycoon'
+export type PlayFlowGameType =
+  | 'ludo'
+  | 'chess'
+  | 'tictactoe'
+  | 'property_tycoon'
+  | 'snakes_ladders'
+  | 'blackjack'
 export type GameRoomMode = 'solo' | 'friends' | 'quick_match'
 export type GameRoomPrivacy = 'private' | 'friends' | 'public'
 export type GameRoomStatus = 'waiting' | 'playing' | 'finished' | 'expired' | 'closed'
+export type RoomRole = 'HOST' | 'PLAYER' | 'SPECTATOR' | 'PENDING_PLAYER' | 'PENDING_SPECTATOR'
+
+export interface IGameRoomSettings {
+  minPlayers: number
+  allowFriendsToJoin: boolean
+  allowLateJoin: boolean
+  allowSeatChanges: boolean
+  lockPlayerJoins: boolean
+  spectatorsEnabled: boolean
+  maxSpectators: number
+  allowFriendsToSpectate: boolean
+  allowSpectatorRoomCode: boolean
+  allowSpectatorRequests: boolean
+  requireSpectatorApproval: boolean
+  allowRoleSwitching: boolean
+  muteSpectatorChat: boolean
+}
+
+export const DEFAULT_ROOM_SETTINGS: IGameRoomSettings = {
+  minPlayers: 2,
+  allowFriendsToJoin: true,
+  allowLateJoin: false,
+  allowSeatChanges: true,
+  lockPlayerJoins: false,
+  spectatorsEnabled: true,
+  maxSpectators: 20,
+  allowFriendsToSpectate: true,
+  allowSpectatorRoomCode: true,
+  allowSpectatorRequests: true,
+  requireSpectatorApproval: false,
+  allowRoleSwitching: true,
+  muteSpectatorChat: false,
+}
 
 export interface IGameRoomPlayer {
   membershipId: string
@@ -15,6 +56,7 @@ export interface IGameRoomPlayer {
   name: string
   publicId: string
   avatar: string | null
+  seatNumber?: number
   color: LudoColor
   chessSide?: ChessSide
   xoMark?: XoMark
@@ -24,6 +66,25 @@ export interface IGameRoomPlayer {
   connected: boolean
   joinedAt: Date
   lastSeenAt: Date
+}
+
+export interface IGameRoomSpectator {
+  membershipId: string
+  userId: string
+  name: string
+  publicId: string
+  avatar: string | null
+  connected: boolean
+  joinedAt: Date
+  lastSeenAt: Date
+}
+
+export interface IGameRoomEvent {
+  id: string
+  type: string
+  message: string
+  actorId: string
+  createdAt: Date
 }
 
 export interface IGameRoom extends Document {
@@ -38,7 +99,12 @@ export interface IGameRoom extends Document {
   matchNumber: number
   timeControl?: ChessTimeControlKey
   players: IGameRoomPlayer[]
-  gameState: LudoGameState | ChessGameState | XoGameState | TycoonGameState
+  spectators: IGameRoomSpectator[]
+  pendingSpectators: IGameRoomSpectator[]
+  promotionRequests: IGameRoomSpectator[]
+  settings: IGameRoomSettings
+  roomEvents?: IGameRoomEvent[]
+  gameState: LudoGameState | ChessGameState | XoGameState | TycoonGameState | SnakesLaddersGameState | BlackjackGameState
   stateVersion: number
   turnDeadlineAt: Date | null
   startedAt: Date | null
@@ -63,6 +129,7 @@ const GameRoomPlayerSchema = new Schema<IGameRoomPlayer>(
     name: { type: String, required: true, maxlength: 80 },
     publicId: { type: String, default: '' },
     avatar: { type: String, default: null },
+    seatNumber: { type: Number, min: 1, max: 8, default: undefined },
     color: { type: String, enum: ['red', 'blue', 'yellow', 'green'], required: true },
     chessSide: { type: String, enum: ['w', 'b'], default: undefined },
     xoMark: { type: String, enum: ['X', 'O'], default: undefined },
@@ -76,11 +143,28 @@ const GameRoomPlayerSchema = new Schema<IGameRoomPlayer>(
   { _id: false },
 )
 
+const GameRoomSpectatorSchema = new Schema<IGameRoomSpectator>(
+  {
+    membershipId: {
+      type: String,
+      default: () => new mongoose.Types.ObjectId().toString(),
+    },
+    userId: { type: String, required: true },
+    name: { type: String, required: true, maxlength: 80 },
+    publicId: { type: String, default: '' },
+    avatar: { type: String, default: null },
+    connected: { type: Boolean, default: true },
+    joinedAt: { type: Date, default: Date.now },
+    lastSeenAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+)
+
 const GameRoomSchema = new Schema<IGameRoom>(
   {
     gameType: {
       type: String,
-      enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon'],
+      enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'],
       default: 'ludo',
       index: true,
     },
@@ -119,6 +203,36 @@ const GameRoomSchema = new Schema<IGameRoom>(
       default: 'blitz_5',
     },
     players: { type: [GameRoomPlayerSchema], default: [] },
+    spectators: { type: [GameRoomSpectatorSchema], default: [] },
+    pendingSpectators: { type: [GameRoomSpectatorSchema], default: [] },
+    promotionRequests: { type: [GameRoomSpectatorSchema], default: [] },
+    settings: {
+      minPlayers: { type: Number, min: 2, max: 8, default: 2 },
+      allowFriendsToJoin: { type: Boolean, default: true },
+      allowLateJoin: { type: Boolean, default: false },
+      allowSeatChanges: { type: Boolean, default: true },
+      lockPlayerJoins: { type: Boolean, default: false },
+      spectatorsEnabled: { type: Boolean, default: true },
+      maxSpectators: { type: Number, min: 0, max: 100, default: 20 },
+      allowFriendsToSpectate: { type: Boolean, default: true },
+      allowSpectatorRoomCode: { type: Boolean, default: true },
+      allowSpectatorRequests: { type: Boolean, default: true },
+      requireSpectatorApproval: { type: Boolean, default: false },
+      allowRoleSwitching: { type: Boolean, default: true },
+      muteSpectatorChat: { type: Boolean, default: false },
+    },
+    roomEvents: {
+      type: [
+        {
+          id: { type: String, required: true },
+          type: { type: String, required: true },
+          message: { type: String, required: true },
+          actorId: { type: String, required: true },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     gameState: { type: Schema.Types.Mixed, required: true },
     stateVersion: { type: Number, default: 1, min: 1 },
     turnDeadlineAt: { type: Date, default: null },
@@ -147,8 +261,12 @@ const maxPlayersPath = existingGameRoomModel?.schema.path('maxPlayers') as { opt
 if (
   existingGameRoomModel &&
   (!statusPath?.enumValues?.includes('closed') ||
-    !gameTypePath?.enumValues?.includes('property_tycoon') ||
+    !gameTypePath?.enumValues?.includes('blackjack') ||
     (maxPlayersPath?.options?.max ?? 4) < 8 ||
+    !existingGameRoomModel.schema.path('spectators') ||
+    !existingGameRoomModel.schema.path('pendingSpectators') ||
+    !existingGameRoomModel.schema.path('promotionRequests') ||
+    !existingGameRoomModel.schema.path('settings') ||
     !existingGameRoomModel.schema.path('timeControl') ||
     !existingGameRoomModel.schema.path('players')?.schema?.path?.('xoMark'))
 ) {

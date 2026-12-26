@@ -154,11 +154,18 @@ function applyThemeToDom(theme: AppTheme): void {
   if (typeof document === 'undefined') return
   const resolved = resolveTheme(theme)
   document.documentElement.setAttribute('data-theme', resolved)
+  try {
+    document.cookie = `lf_theme=${resolved}; path=/; max-age=31536000; SameSite=Lax`
+  } catch { /* cookie write may be restricted */ }
 }
 
 function applyNightShiftToDom(active: boolean): void {
   if (typeof document === 'undefined') return
-  document.documentElement.setAttribute('data-night-shift', active ? 'true' : 'false')
+  const val = active ? 'true' : 'false'
+  document.documentElement.setAttribute('data-night-shift', val)
+  try {
+    document.cookie = `lf_night_shift=${val}; path=/; max-age=31536000; SameSite=Lax`
+  } catch { /* cookie write may be restricted */ }
 }
 
 // ── Provider component ────────────────────────────────────────────────────

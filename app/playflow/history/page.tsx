@@ -16,9 +16,10 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { PLAYFLOW_GAMES, type PlayFlowGameId } from '@/lib/playflow/games'
 
 type HistoryFilter = 'all' | 'wins' | 'losses' | 'draws' | 'solo' | 'multiplayer' | 'bullet' | 'blitz' | 'rapid'
-type GameTypeFilter = 'all' | 'ludo' | 'chess' | 'tictactoe' | 'property_tycoon'
+type GameTypeFilter = 'all' | PlayFlowGameId
 type SortOrder = 'newest' | 'oldest'
 
 interface MatchParticipant {
@@ -324,10 +325,11 @@ export default function PlayFlowHistoryPage() {
               className="rounded-xl border border-slate-200/80 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400"
             >
               <option value="all">All Games</option>
-              <option value="ludo">Ludo Party</option>
-              <option value="chess">Chess Arena</option>
-              <option value="tictactoe">X &amp; O</option>
-              <option value="property_tycoon">Property Tycoon</option>
+              {PLAYFLOW_GAMES.map((game) => (
+                <option key={game.id} value={game.id}>
+                  {game.label}
+                </option>
+              ))}
             </select>
             <Filter className="h-3.5 w-3.5 text-slate-400" />
             <select

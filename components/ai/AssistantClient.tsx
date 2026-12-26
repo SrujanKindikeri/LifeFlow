@@ -21,6 +21,7 @@ import {
   ExternalLink,
   FileText,
   Paperclip,
+  Camera,
   X,
 } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -189,6 +190,9 @@ export function AssistantClient() {
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [uploadProgressPct, setUploadProgressPct] = useState(0)
   const [dragActive, setDragActive] = useState(false)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [cameraError, setCameraError] = useState<string | null>(null)
+  const [capturedDataUrl, setCapturedDataUrl] = useState<string | null>(null)
 
   const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
@@ -196,6 +200,8 @@ export function AssistantClient() {
   const chatScrollEndRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
   const dragDepthRef = useRef(0)
   const tempMsgIdRef = useRef(0)
 
@@ -1319,16 +1325,52 @@ export function AssistantClient() {
                 }}
               />
               {!editingMessageId && (
-                <button
-                  type="button"
-                  disabled={asking || uploadingFiles}
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label="Attach files"
-                  title="Attach images, PDFs, documents, spreadsheets, or presentations"
-                  className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
-                >
-                  <Paperclip size={16} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={asking || uploadingFiles}
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="Attach files"
+                    title="Attach images, PDFs, documents, spreadsheets, or presentations"
+                    className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
+                  >
+                    <Paperclip size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={asking || uploadingFiles}
+                    onClick={() => {
+                      setCameraError(null)
+                      setCapturedDataUrl(null)
+                      setCameraOpen(true)
+                      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+                        void navigator.mediaDevices
+                          .getUserMedia({ video: { facingMode: 'environment' } })
+                          .then((stream) => {
+                            streamRef.current = stream
+                            if (videoRef.current) {
+                              videoRef.current.srcObject = stream
+                            }
+                          })
+                          .catch((err) => {
+                            const name = err instanceof Error ? err.name : ''
+                            setCameraError(
+                              name === 'NotAllowedError'
+                                ? 'Camera permission was denied. Please allow camera access in your browser/OS settings.'
+                                : 'Could not access camera. Ensure a camera is connected and permissions are granted.',
+                            )
+                          })
+                      } else {
+                        setCameraError('Camera capture is not supported in this browser or context.')
+                      }
+                    }}
+                    aria-label="Capture photo with camera"
+                    title="Take a photo with camera"
+                    className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
+                  >
+                    <Camera size={16} />
+                  </button>
+                </>
               )}
 
               <textarea
@@ -1336,6 +1378,17 @@ export function AssistantClient() {
                 rows={1}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
+                onPaste={(e) => {
+                  const items = Array.from(e.clipboardData?.items ?? [])
+                  const imageFiles = items
+                    .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+                    .map((it) => it.getAsFile())
+                    .filter((f): f is File => Boolean(f))
+                  if (imageFiles.length > 0 && !editingMessageId) {
+                    e.preventDefault()
+                    void handleUploadFiles(imageFiles)
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
@@ -1364,6 +1417,89 @@ export function AssistantClient() {
           </div>
         </div>
       </div>
+
+      {/* Explicit Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Camera size={16} className="text-blue-600" />
+                Camera Capture
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  streamRef.current?.getTracks().forEach((t) => t.stop())
+                  streamRef.current = null
+                  setCameraOpen(false)
+                  setCapturedDataUrl(null)
+                }}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Close camera"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {cameraError ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                {cameraError}
+              </div>
+            ) : capturedDataUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={capturedDataUrl} alt="Captured preview" className="w-full rounded-xl object-contain max-h-72 bg-slate-950" />
+            ) : (
+              <video ref={videoRef} autoPlay playsInline muted className="w-full rounded-xl max-h-72 bg-slate-950 object-cover" />
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2">
+              {!cameraError && !capturedDataUrl && (
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const video = videoRef.current
+                    if (!video || !video.videoWidth) return
+                    const canvas = document.createElement('canvas')
+                    canvas.width = video.videoWidth
+                    canvas.height = video.videoHeight
+                    const ctx = canvas.getContext('2d')
+                    if (!ctx) return
+                    ctx.drawImage(video, 0, 0)
+                    setCapturedDataUrl(canvas.toDataURL('image/png'))
+                  }}
+                >
+                  Capture Photo
+                </GlassButton>
+              )}
+              {capturedDataUrl && (
+                <>
+                  <GlassButton variant="secondary" size="sm" onClick={() => setCapturedDataUrl(null)}>
+                    Retake
+                  </GlassButton>
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    onClick={async () => {
+                      const res = await fetch(capturedDataUrl)
+                      const blob = await res.blob()
+                      const file = new File([blob], `camera-capture-${Date.now()}.png`, { type: 'image/png' })
+                      streamRef.current?.getTracks().forEach((t) => t.stop())
+                      streamRef.current = null
+                      setCameraOpen(false)
+                      setCapturedDataUrl(null)
+                      await handleUploadFiles([file])
+                    }}
+                  >
+                    Attach Photo
+                  </GlassButton>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -63,7 +63,7 @@ const GameMatchSchema = new Schema<IGameMatch>(
     roomId: { type: Schema.Types.ObjectId, ref: 'GameRoom', required: true },
     roomCode: { type: String, required: true },
     matchNumber: { type: Number, required: true, min: 1 },
-    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon'], default: 'ludo', index: true },
+    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'], default: 'ludo', index: true },
     mode: { type: String, enum: ['solo', 'friends', 'quick_match'], required: true },
     outcome: {
       type: String,

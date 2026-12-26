@@ -90,7 +90,11 @@ function serializeMatch(
             ? 'X & O'
             : m.gameType === 'property_tycoon'
               ? 'Property Tycoon'
-              : m.gameType,
+              : m.gameType === 'snakes_ladders'
+                ? 'Snakes & Ladders'
+                : m.gameType === 'blackjack'
+                  ? 'Blackjack'
+                  : m.gameType,
     mode: m.mode,
     outcome,
     terminationReason: m.terminationReason || null,

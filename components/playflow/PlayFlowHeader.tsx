@@ -6,13 +6,11 @@ import { usePathname } from 'next/navigation'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useEffect, useState } from 'react'
 import { PlayFlowSidebar } from './PlayFlowSidebar'
+import { PLAYFLOW_GAME_TITLES } from '@/lib/playflow/games'
 
 const PAGE_TITLES: Record<string, string> = {
   '/playflow/home': 'PlayFlow Home',
-  '/playflow/ludo': 'Ludo Party',
-  '/playflow/chess': 'Chess Arena',
-  '/playflow/xo': 'X & O',
-  '/playflow/tycoon': 'Property Tycoon',
+  ...PLAYFLOW_GAME_TITLES,
   '/playflow/rooms': 'Game Rooms',
   '/playflow/friends': 'PlayFlow Friends',
   '/playflow/leaderboard': 'Leaderboard',

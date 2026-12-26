@@ -45,7 +45,7 @@
  * since service workers cannot use process.env directly, we rely on the
  * build-time replacement via a placeholder comment:
  */
-const CACHE_VERSION  = 'v3'  // replaced by deployment pipeline
+const CACHE_VERSION  = 'v4'  // bumped to purge stale pre-fix caches
 const SHELL_CACHE    = `lifeflow-shell-${CACHE_VERSION}`
 const STATIC_CACHE   = `lifeflow-static-${CACHE_VERSION}`
 
@@ -116,7 +116,7 @@ self.addEventListener('activate', function (event) {
 function isImmutableStaticAsset(pathname) {
   if (pathname.startsWith('/_next/static/media/')) return true
   if (pathname.startsWith('/_next/static/')) {
-    return /[\/.-][0-9a-f]{8,}\.(js|css)$/i.test(pathname)
+    return /[\/.-][0-9a-z_-]{8,}\.(js|css)$/i.test(pathname) && !pathname.includes('._.')
   }
   return false
 }
@@ -130,16 +130,23 @@ self.addEventListener('fetch', function (event) {
   // Only handle same-origin GET requests
   if (req.method !== 'GET' || url.origin !== self.location.origin) return
 
-  // ── Never cache API routes ────────────────────────────────────────────────
-  if (url.pathname.startsWith('/api/')) return
+  // ── Never cache API routes or Next.js RSC / data flight payloads ───────────
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/_next/data/') ||
+    url.searchParams.has('_rsc') ||
+    req.headers.get('RSC') === '1'
+  ) {
+    return
+  }
 
   // ── Static assets (Next.js build output) — cache-first for immutable builds ──
   // Only cache-first /_next/static/* files that carry content hashes (production
-  // builds). Dev chunks (e.g. Turbopack *_._.js or webpack main-app.js) keep the
-  // same URL across edits, so bypassing cache in dev prevents hydration errors.
-  if (url.pathname.startsWith('/_next/static/')) {
-    if (!isImmutableStaticAsset(url.pathname)) return
-    event.respondWith(cacheFirst(req, STATIC_CACHE))
+  // builds). Never fall through to stale-while-revalidate for /_next/* assets.
+  if (url.pathname.startsWith('/_next/')) {
+    if (isImmutableStaticAsset(url.pathname)) {
+      event.respondWith(cacheFirst(req, STATIC_CACHE))
+    }
     return
   }
 

@@ -25,13 +25,20 @@ import {
   createInitialTycoonState,
   normalizeTycoonRules,
 } from '@/lib/playflow/propertyTycoonEngine'
+import { createInitialSnakesLaddersState } from '@/lib/playflow/snakesLaddersEngine'
+import {
+  createInitialBlackjackState,
+  normalizeBlackjackRules,
+} from '@/lib/playflow/blackjackEngine'
 import { emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
-import { serializeGameRoom } from '@/lib/playflow/matchService'
+import { normalizeRoomSettings, serializeGameRoom } from '@/lib/playflow/matchService'
 
 export const dynamic = 'force-dynamic'
 
 const createRoomSchema = z.object({
-  gameType: z.enum(['ludo', 'chess', 'tictactoe', 'property_tycoon']).default('ludo'),
+  gameType: z
+    .enum(['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'])
+    .default('ludo'),
   name: z.string().trim().min(1).max(100).optional(),
   mode: z.enum(['solo', 'friends', 'quick_match']).default('friends'),
   privacy: z.enum(['private', 'friends', 'public']).default('friends'),
@@ -51,6 +58,31 @@ const createRoomSchema = z.object({
       doubleOnGo: z.boolean().optional(),
       auctionsEnabled: z.boolean().optional(),
       turnTimerSeconds: z.number().int().optional(),
+    })
+    .optional(),
+  blackjackRules: z
+    .object({
+      startingBalance: z.number().int().optional(),
+      minBet: z.number().int().optional(),
+      maxBet: z.number().int().optional(),
+      deckCount: z.number().int().optional(),
+      dealerHitsSoft17: z.boolean().optional(),
+      blackjackPayout: z.enum(['3:2', '6:5']).optional(),
+    })
+    .optional(),
+  settings: z
+    .object({
+      minPlayers: z.number().int().min(2).max(8).optional(),
+      allowFriendsToJoin: z.boolean().optional(),
+      allowLateJoin: z.boolean().optional(),
+      spectatorsEnabled: z.boolean().optional(),
+      maxSpectators: z.number().int().min(0).max(100).optional(),
+      allowFriendsToSpectate: z.boolean().optional(),
+      allowSpectatorRoomCode: z.boolean().optional(),
+      allowSpectatorRequests: z.boolean().optional(),
+      requireSpectatorApproval: z.boolean().optional(),
+      allowRoleSwitching: z.boolean().optional(),
+      muteSpectatorChat: z.boolean().optional(),
     })
     .optional(),
 })
@@ -213,14 +245,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const isChess = parsed.data.gameType === 'chess'
     const isXo = parsed.data.gameType === 'tictactoe'
     const isTycoon = parsed.data.gameType === 'property_tycoon'
+    const isSnakes = parsed.data.gameType === 'snakes_ladders'
+    const isBlackjack = parsed.data.gameType === 'blackjack'
     const isSolo = parsed.data.mode === 'solo'
-    const maxCap = isTycoon ? 8 : 4
+    const maxCap = isTycoon ? 8 : isBlackjack ? 6 : 4
     const totalSeats =
       isChess || isXo
         ? 2
-        : isSolo
-          ? Math.min(maxCap, Math.max(2, 1 + parsed.data.aiCount))
-          : Math.min(maxCap, parsed.data.maxPlayers)
+        : isBlackjack && isSolo
+          ? 2
+          : isSolo
+            ? Math.min(maxCap, Math.max(2, 1 + parsed.data.aiCount))
+            : Math.min(maxCap, parsed.data.maxPlayers)
     const activeColors = getActiveColorsForCount(Math.min(4, totalSeats))
     const aiDifficulty: AiDifficulty = parsed.data.aiDifficulty
     const timeControl: ChessTimeControlKey = parsed.data.timeControl
@@ -255,7 +291,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         joinedAt: now,
         lastSeenAt: now,
       },
-      ...(isSolo
+      ...(isSolo && !isBlackjack
         ? Array.from({ length: totalSeats - 1 }, (_, idx) => {
             const color = activeColors[(idx + 1) % activeColors.length]
             return {
@@ -267,7 +303,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
                   ? `X & O Bot (${aiDifficulty})`
                   : isTycoon
                     ? `Tycoon Bot ${idx + 1} (${aiDifficulty})`
-                    : `Bot ${color.charAt(0).toUpperCase() + color.slice(1)} (${aiDifficulty})`,
+                    : isSnakes
+                      ? `Snakes Bot ${idx + 1} (${aiDifficulty})`
+                      : `Bot ${color.charAt(0).toUpperCase() + color.slice(1)} (${aiDifficulty})`,
               publicId: 'AI',
               avatar: null,
               color,
@@ -285,6 +323,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     ]
 
     const tycoonRules = normalizeTycoonRules(parsed.data.tycoonRules)
+    const blackjackRules = normalizeBlackjackRules(parsed.data.blackjackRules)
     const gameState = isChess
       ? createInitialChessState(timeControl, isSolo ? 'playing' : 'waiting', now.getTime())
       : isXo
@@ -295,7 +334,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
               tycoonRules,
               isSolo ? 'playing' : 'waiting',
             )
-          : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
+          : isSnakes
+            ? createInitialSnakesLaddersState(
+                players.map((p) => p.userId),
+                isSolo ? 'playing' : 'waiting',
+              )
+            : isBlackjack
+              ? createInitialBlackjackState(
+                  players.map((p) => p.userId),
+                  blackjackRules,
+                  isSolo ? 'betting' : 'waiting',
+                )
+              : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
     const room = await GameRoom.create({
       gameType: parsed.data.gameType,
       roomCode,
@@ -319,7 +369,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
                 : parsed.data.mode === 'quick_match'
                   ? 'Property Tycoon Quick Match'
                   : 'Property Tycoon Room'
-              : isSolo
+              : isSnakes
+                ? isSolo
+                  ? 'Snakes & Ladders Solo'
+                  : parsed.data.mode === 'quick_match'
+                    ? 'Snakes & Ladders Quick Match'
+                    : 'Snakes & Ladders Room'
+                : isBlackjack
+                  ? isSolo
+                    ? 'Blackjack Solo'
+                    : parsed.data.mode === 'quick_match'
+                      ? 'Blackjack Quick Match'
+                      : 'Blackjack Table'
+                  : isSolo
                 ? 'Ludo Solo Match'
                 : parsed.data.mode === 'quick_match'
                   ? 'Ludo Quick Match'
@@ -332,6 +394,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       matchNumber: 1,
       timeControl,
       players,
+      settings: normalizeRoomSettings(parsed.data.settings, totalSeats),
       gameState,
       stateVersion: 1,
       startedAt: isSolo ? now : null,

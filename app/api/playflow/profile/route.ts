@@ -162,11 +162,13 @@ export async function GET(): Promise<NextResponse> {
     const resolvedPublicId = await ensurePublicId(user)
     const userObjId = new mongoose.Types.ObjectId(auth.userId)
 
-    const [ludoStats, chessStats, xoStats, tycoonStats] = await Promise.all([
+    const [ludoStats, chessStats, xoStats, tycoonStats, snakesStats, bjStats] = await Promise.all([
       PlayerStats.findOne({ userId: userObjId, gameType: 'ludo' }).maxTimeMS(8_000).lean(),
       PlayerStats.findOne({ userId: userObjId, gameType: 'chess' }).maxTimeMS(8_000).lean(),
       PlayerStats.findOne({ userId: userObjId, gameType: 'tictactoe' }).maxTimeMS(8_000).lean(),
       PlayerStats.findOne({ userId: userObjId, gameType: 'property_tycoon' }).maxTimeMS(8_000).lean(),
+      PlayerStats.findOne({ userId: userObjId, gameType: 'snakes_ladders' }).maxTimeMS(8_000).lean(),
+      PlayerStats.findOne({ userId: userObjId, gameType: 'blackjack' }).maxTimeMS(8_000).lean(),
     ])
 
     const ludoTotal = ludoStats?.totalMatches ?? 0
@@ -187,9 +189,17 @@ export async function GET(): Promise<NextResponse> {
     const tycoonWins = tycoonStats?.wins ?? 0
     const tycoonLosses = tycoonStats?.losses ?? Math.max(0, tycoonTotal - tycoonWins)
 
-    const totalMatches = ludoTotal + chessTotal + xoTotal + tycoonTotal
-    const totalWins = ludoWins + chessWins + xoWins + tycoonWins
-    const totalLosses = ludoLosses + chessLosses + xoLosses + tycoonLosses
+    const snakesTotal = snakesStats?.totalMatches ?? 0
+    const snakesWins = snakesStats?.wins ?? 0
+    const snakesLosses = snakesStats?.losses ?? Math.max(0, snakesTotal - snakesWins)
+
+    const bjTotal = bjStats?.totalMatches ?? 0
+    const bjWins = bjStats?.wins ?? 0
+    const bjLosses = bjStats?.losses ?? Math.max(0, bjTotal - bjWins)
+
+    const totalMatches = ludoTotal + chessTotal + xoTotal + tycoonTotal + snakesTotal + bjTotal
+    const totalWins = ludoWins + chessWins + xoWins + tycoonWins + snakesWins + bjWins
+    const totalLosses = ludoLosses + chessLosses + xoLosses + tycoonLosses + snakesLosses + bjLosses
     const totalDraws = chessDraws + xoDraws
     const winPercentage = totalMatches > 0 ? Math.round((totalWins / totalMatches) * 100) : 0
 
@@ -199,6 +209,8 @@ export async function GET(): Promise<NextResponse> {
         ...(Array.isArray(chessStats?.achievements) ? chessStats.achievements : []),
         ...(Array.isArray(xoStats?.achievements) ? xoStats.achievements : []),
         ...(Array.isArray(tycoonStats?.achievements) ? tycoonStats.achievements : []),
+        ...(Array.isArray(snakesStats?.achievements) ? snakesStats.achievements : []),
+        ...(Array.isArray(bjStats?.achievements) ? bjStats.achievements : []),
       ]),
     )
 
@@ -264,6 +276,26 @@ export async function GET(): Promise<NextResponse> {
             hard: tycoonStats?.tycoonBreakdown?.hard ?? { games: 0, wins: 0, losses: 0 },
             multiplayer: tycoonStats?.tycoonBreakdown?.multiplayer ?? { games: 0, wins: 0, losses: 0 },
           },
+        },
+        snakes_ladders: {
+          totalMatches: snakesTotal,
+          wins: snakesWins,
+          losses: snakesLosses,
+          winPercentage: snakesTotal > 0 ? Math.round((snakesWins / snakesTotal) * 100) : 0,
+          currentStreak: snakesStats?.currentStreak ?? 0,
+          bestStreak: snakesStats?.bestStreak ?? 0,
+        },
+        blackjack: {
+          totalMatches: bjTotal,
+          wins: bjWins,
+          losses: bjLosses,
+          pushes: bjStats?.pushes ?? 0,
+          blackjacks: bjStats?.blackjacks ?? 0,
+          coinsWon: bjStats?.coinsWon ?? 0,
+          coinsLost: bjStats?.coinsLost ?? 0,
+          winPercentage: bjTotal > 0 ? Math.round((bjWins / bjTotal) * 100) : 0,
+          currentStreak: bjStats?.currentStreak ?? 0,
+          bestStreak: bjStats?.bestStreak ?? 0,
         },
       },
     })

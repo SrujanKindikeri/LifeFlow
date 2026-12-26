@@ -14,8 +14,8 @@ export function PlayFlowShell({ children }: { children: React.ReactNode }) {
       <div className="sidebar-offset flex-1 flex flex-col min-w-0 w-full">
         <PlayFlowHeader />
 
-        <main className="flex-1 flex flex-col min-h-0 w-full pb-10">
-          <div className="flex-1 w-full min-h-0 max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
+        <main className="flex-1 flex flex-col min-h-0 w-full pb-8">
+          <div className="flex-1 w-full min-h-0 px-3 sm:px-6 lg:px-8 py-4 sm:py-5">
             {children}
           </div>
           <LegalFooter className="mt-auto py-4 px-4 shrink-0" />

@@ -9,19 +9,9 @@ export interface AiProviderStatus {
   configurationMessage: string
 }
 
-const LIFEFLOW_DOMAIN_RE =
-  /\b(lifeflow|spend|spent|spending|expense|expenses|income|earn|earning|budget|budgets|money|save|saving|savings|balance|subscription|subscriptions|owe|owed|lend|borrow|bill|bills|split|task|tasks|todo|habit|habits|routine|routines|streak|note|notes|draft|drafts|project|projects|goal|goals|activity|activities|calendar|vault|document|documents|doc|docs|file|files|receipt|receipts|summary|summarize|overview|report|trend|trends|daily|weekly|monthly|today|week|month|category|categories|overdue|pinned|review|academic|university|semester|subject|subjects|attendance|assignment|assignments|exam|exams|gpa|cgpa|study|flashcard|flashcards|career|resume|placement|internship|certification)\b/i
-
-const GENERIC_OFFTOPIC_RE =
-  /\b(write a poem|compose a song|tell me a joke|capital of|who is the president|prime minister of|weather in|weather forecast|recipe for|cook|translate to|chess|horoscope|celebrity|movie plot|lyrics to|python script|javascript code|html code|sql query|trivia)\b/i
-
 export function isLifeFlowScopedQuestion(question: string): boolean {
   const clean = question.trim()
-  if (!clean) return false
-  if (GENERIC_OFFTOPIC_RE.test(clean) && !LIFEFLOW_DOMAIN_RE.test(clean)) {
-    return false
-  }
-  return LIFEFLOW_DOMAIN_RE.test(clean) || /\b(my|mine|i|me)\b/i.test(clean)
+  return clean.length > 0
 }
 
 export function formatGroundedSummaryMessage(ctx: PersonalAiContext): string {

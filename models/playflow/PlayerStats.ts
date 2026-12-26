@@ -11,6 +11,10 @@ export interface IPlayerStats extends Document {
   wins: number
   losses: number
   draws: number
+  pushes?: number
+  blackjacks?: number
+  coinsWon?: number
+  coinsLost?: number
   friendsGames: number
   currentStreak: number
   bestStreak: number
@@ -53,11 +57,15 @@ const PlayerStatsSchema = new Schema<IPlayerStats>(
     userName: { type: String, required: true, maxlength: 80 },
     publicId: { type: String, default: '' },
     avatar: { type: String, default: null },
-    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon'], default: 'ludo' },
+    gameType: { type: String, enum: ['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'], default: 'ludo' },
     totalMatches: { type: Number, default: 0, min: 0 },
     wins: { type: Number, default: 0, min: 0 },
     losses: { type: Number, default: 0, min: 0 },
     draws: { type: Number, default: 0, min: 0 },
+    pushes: { type: Number, default: 0, min: 0 },
+    blackjacks: { type: Number, default: 0, min: 0 },
+    coinsWon: { type: Number, default: 0, min: 0 },
+    coinsLost: { type: Number, default: 0, min: 0 },
     friendsGames: { type: Number, default: 0, min: 0 },
     currentStreak: { type: Number, default: 0, min: 0 },
     bestStreak: { type: Number, default: 0, min: 0 },
@@ -149,11 +157,13 @@ PlayerStatsSchema.index({ userId: 1, gameType: 1 }, { unique: true })
 PlayerStatsSchema.index({ gameType: 1, wins: -1, bestStreak: -1 })
 
 const existingPlayerStatsModel = mongoose.models.PlayerStats as Model<IPlayerStats> | undefined
+const playerStatsGameTypePath = existingPlayerStatsModel?.schema.path('gameType') as { enumValues?: string[] } | undefined
 if (
   existingPlayerStatsModel &&
   (!existingPlayerStatsModel.schema.path('ratings.blitz') ||
     !existingPlayerStatsModel.schema.path('xoBreakdown.easy.games') ||
-    !existingPlayerStatsModel.schema.path('tycoonBreakdown.easy.games'))
+    !existingPlayerStatsModel.schema.path('tycoonBreakdown.easy.games') ||
+    !playerStatsGameTypePath?.enumValues?.includes('blackjack'))
 ) {
   delete mongoose.models.PlayerStats
 }
