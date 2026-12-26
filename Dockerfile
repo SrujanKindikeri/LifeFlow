@@ -29,7 +29,7 @@ FROM node:22-alpine AS deps
 # libc6-compat — required by some native modules (bcryptjs, sharp, etc.)
 RUN apk add --no-cache libc6-compat
 
-WORKDIR /app
+WORKDIR /lifeflow
 
 # Copy only manifests first — maximises layer-cache hits
 COPY package.json package-lock.json* ./
@@ -42,10 +42,10 @@ FROM node:22-alpine AS builder
 
 RUN apk add --no-cache libc6-compat
 
-WORKDIR /app
+WORKDIR /lifeflow
 
 # Bring in dependencies from stage 1
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /lifeflow/node_modules ./node_modules
 
 # Copy application source (all files not excluded by .dockerignore)
 COPY . .
@@ -86,7 +86,7 @@ FROM node:22-alpine AS runner
 
 RUN apk add --no-cache libc6-compat curl
 
-WORKDIR /app
+WORKDIR /lifeflow
 
 # ── Runtime environment defaults ──────────────────────────────────────────────
 # These can all be overridden via `docker run -e ...` or compose environment.
@@ -106,9 +106,9 @@ RUN addgroup --system --gid 1001 nodejs && \
 # .next/standalone — minimal server.js + required node modules
 # .next/static      — hashed CSS/JS chunks (served by Next.js or a CDN)
 # public/           — static assets (favicon, robots.txt, etc.)
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static     ./.next/static
-COPY --from=builder --chown=nextjs:nodejs /app/public           ./public
+COPY --from=builder --chown=nextjs:nodejs /lifeflow/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /lifeflow/.next/static     ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /lifeflow/public           ./public
 
 # ── Switch to non-root user ────────────────────────────────────────────────────
 USER nextjs
