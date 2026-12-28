@@ -4,7 +4,7 @@
  * Server component: verifies admin session, passes identity to the client
  * component which owns all interactive state.
  */
-import { requireAdmin, handleAdminPageAuthError } from '@/lib/admin-auth'
+import { requirePermission, handleAdminPageAuthError } from '@/lib/admin-auth'
 import { AdminHeader } from '@/components/admin/AdminHeader'
 import { SupportClient } from './SupportClient'
 
@@ -15,7 +15,7 @@ export const metadata = {
 export default async function AdminSupportPage() {
   let admin
   try {
-    admin = await requireAdmin({ skipActivityUpdate: true })
+    admin = await requirePermission('support', 'view', { skipActivityUpdate: true })
   } catch (err) {
     handleAdminPageAuthError(err)
   }

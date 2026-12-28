@@ -9,6 +9,7 @@ import {
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
   UserCog, Settings, LogOut, Layers, Wallet, GraduationCap,
   UserCircle, Terminal, UserSearch, Briefcase, KeyRound, Download,
+  Film, Gamepad2,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -47,11 +48,13 @@ const NAV_GROUPS = [
     items: [
       { href: '/admin/academic-verification', icon: Shield,   label: 'Academic Verification', roles: ['super_admin', 'admin', 'academic_reviewer'] },
       { href: '/admin/placement',             icon: Briefcase, label: 'Placement Management', roles: ['super_admin', 'admin', 'placement_admin'] },
+      { href: '/admin/entertainment',         icon: Film,      label: 'Entertainment',        roles: ['super_admin', 'admin', 'entertainment_admin', 'moderator'] },
+      { href: '/admin/playflow',              icon: Gamepad2,  label: 'PlayFlow',             roles: ['super_admin', 'admin', 'playflow_admin', 'moderator'] },
       { href: '/admin/notifications', icon: Bell,           label: 'Notifications',        roles: ['super_admin', 'admin', 'support'] },
       { href: '/admin/releases',      icon: Download,       label: 'App Update Management', roles: ['super_admin', 'admin'] },
       { href: '/admin/sync',          icon: RefreshCw,    label: 'Data Sync',      roles: ['super_admin', 'admin'] },
       { href: '/admin/announcements', icon: Megaphone,    label: 'Announcements',  roles: ['super_admin', 'admin'] },
-      { href: '/admin/support',       icon: HeadphonesIcon, label: 'Support',      roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/support',       icon: HeadphonesIcon, label: 'Support & Reports', roles: ['super_admin', 'admin', 'support', 'moderator', 'entertainment_admin', 'playflow_admin'] },
     ],
   },
   {
@@ -69,27 +72,33 @@ const NAV_GROUPS = [
   {
     label: 'Account',
     items: [
-      { href: '/admin/profile', icon: UserCircle, label: 'My Profile', roles: ['super_admin', 'admin', 'placement_admin', 'support', 'auditor'] },
+      { href: '/admin/profile', icon: UserCircle, label: 'My Profile', roles: ['super_admin', 'admin', 'placement_admin', 'academic_reviewer', 'entertainment_admin', 'playflow_admin', 'moderator', 'support', 'auditor'] },
     ],
   },
 ]
 
 const ROLE_LABELS: Record<string, string> = {
-  super_admin:       'Super Admin',
-  admin:             'Admin',
-  placement_admin:   'Placement Admin',
-  academic_reviewer: 'Academic Reviewer',
-  support:           'Support',
-  auditor:           'Auditor',
+  super_admin:         'Super Admin',
+  admin:               'Admin',
+  placement_admin:     'Placement Admin',
+  academic_reviewer:   'Academic Reviewer',
+  entertainment_admin: 'Entertainment Admin',
+  playflow_admin:      'PlayFlow Admin',
+  moderator:           'Moderator',
+  support:             'Support Admin',
+  auditor:             'Auditor',
 }
 
 const ROLE_COLORS: Record<string, string> = {
-  super_admin:       '#dc2626',
-  admin:             '#2563eb',
-  placement_admin:   '#7c3aed',
-  academic_reviewer: '#0891b2',
-  support:           '#16a34a',
-  auditor:           '#d97706',
+  super_admin:         '#dc2626',
+  admin:               '#2563eb',
+  placement_admin:     '#7c3aed',
+  academic_reviewer:   '#0891b2',
+  entertainment_admin: '#db2777',
+  playflow_admin:      '#ea580c',
+  moderator:           '#4f46e5',
+  support:             '#16a34a',
+  auditor:             '#d97706',
 }
 
 export function AdminSidebar({

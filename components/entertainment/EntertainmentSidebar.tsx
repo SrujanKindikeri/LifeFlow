@@ -17,12 +17,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   X,
+  Flag,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
+import { ReportSupportModal } from '@/components/support/ReportSupportModal'
 
 const ENTERTAINMENT_NAV_GROUPS = [
   {
@@ -96,6 +98,10 @@ export function EntertainmentSidebar({
   const [tabletExpanded, setTabletExpanded] = useState(false)
   const [userAvatar, setUserAvatar] = useState<string | null>(null)
   const [userInitials, setUserInitials] = useState<string>('?')
+  const [supportOpen, setSupportOpen] = useState(false)
+
+  const roomMatch = pathname.match(/^\/entertainment\/rooms\/([^/]+)/)
+  const activeRoomId = roomMatch?.[1]
 
   useEffect(() => {
     void fetchAuthMeOnce().then(({ data }) => {
@@ -366,6 +372,32 @@ export function EntertainmentSidebar({
 
             <button
               type="button"
+              onClick={() => setSupportOpen(true)}
+              title="Support & Report"
+              className="w-full text-left"
+            >
+              <motion.div
+                whileHover={{ x: 2 }}
+                className={cn(
+                  'nav-hover flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors w-full',
+                  showLabels ? 'justify-start' : 'justify-center lg:justify-start',
+                )}
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Flag size={15} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+                <span
+                  className={cn(
+                    'overflow-hidden whitespace-nowrap',
+                    showLabels ? 'inline' : 'hidden lg:inline',
+                  )}
+                >
+                  Support & Report
+                </span>
+              </motion.div>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleSwitchToPersonal()}
               title="Switch to Personal"
               className="w-full text-left"
@@ -447,6 +479,15 @@ export function EntertainmentSidebar({
           </div>
         </div>
       </aside>
+      <ReportSupportModal
+        open={supportOpen}
+        onClose={() => setSupportOpen(false)}
+        module="entertainment"
+        targetType={activeRoomId ? 'room' : undefined}
+        targetId={activeRoomId}
+        targetLabel={activeRoomId ? `Watch Room ${activeRoomId}` : undefined}
+        contextMetadata={activeRoomId ? { roomId: activeRoomId, pathname } : { pathname }}
+      />
     </>
   )
 }

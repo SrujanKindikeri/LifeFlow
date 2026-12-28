@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   X,
+  Flag,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -25,6 +26,7 @@ import { useToast } from '@/components/ui/Toast'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { PLAYFLOW_SIDEBAR_GAMES } from '@/lib/playflow/games'
+import { ReportSupportModal } from '@/components/support/ReportSupportModal'
 
 const PLAYFLOW_NAV_GROUPS = [
   {
@@ -96,7 +98,12 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
   const [userInitials, setUserInitials] = useState('PF')
   const [tabletExpanded, setTabletExpanded] = useState(false)
   const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [supportOpen, setSupportOpen] = useState(false)
   const switcherRef = useRef<HTMLDivElement | null>(null)
+
+  const roomMatch = pathname.match(/^\/playflow\/rooms\/([^/]+)/)
+  const activeRoomId = roomMatch?.[1]
+  const activeGameSlug = pathname.match(/^\/playflow\/(chess|ludo|snakes|xo|tycoon|blackjack)/)?.[1]
 
   useEffect(() => {
     if (!switcherOpen) return
@@ -476,6 +483,32 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
               </button>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              title="Support & Report"
+              className="w-full text-left cursor-pointer"
+            >
+              <motion.div
+                whileHover={{ x: 2 }}
+                className={cn(
+                  'nav-hover flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors w-full',
+                  showLabels ? 'justify-start' : 'justify-center lg:justify-start',
+                )}
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Flag size={15} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+                <span
+                  className={cn(
+                    'overflow-hidden whitespace-nowrap',
+                    showLabels ? 'inline' : 'hidden lg:inline',
+                  )}
+                >
+                  Support & Report
+                </span>
+              </motion.div>
+            </button>
+
             <Link
               href="/playflow/profile"
               onClick={() => onNavigate?.()}
@@ -541,6 +574,19 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
           </div>
         </div>
       </aside>
+      <ReportSupportModal
+        open={supportOpen}
+        onClose={() => setSupportOpen(false)}
+        module="playflow"
+        targetType={activeRoomId ? 'room' : undefined}
+        targetId={activeRoomId}
+        targetLabel={activeRoomId ? `Game Room ${activeRoomId}` : activeGameSlug ? `Game: ${activeGameSlug}` : undefined}
+        contextMetadata={{
+          ...(activeRoomId ? { roomId: activeRoomId } : {}),
+          ...(activeGameSlug ? { gameSlug: activeGameSlug } : {}),
+          pathname,
+        }}
+      />
     </>
   )
 }

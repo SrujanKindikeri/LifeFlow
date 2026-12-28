@@ -12,6 +12,11 @@ import { checkTicketCreateLimit, getClientIp } from '@/lib/auth/rate-limit'
 import { sendNewTicketEmailToSupport }          from '@/lib/support/email'
 import SupportTicket                            from '@/models/SupportTicket'
 import Notification                             from '@/models/Notification'
+import SystemIssue                              from '@/models/SystemIssue'
+import {
+  ALL_SUPPORT_CATEGORIES,
+  HIGH_PRIORITY_REPORT_CATEGORIES,
+} from '@/lib/support/constants'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,16 +29,20 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const { searchParams } = req.nextUrl
     const status = searchParams.get('status') ?? ''
+    const moduleFilter = searchParams.get('module') ?? ''
     const page   = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10))
     const limit  = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '20', 10)))
     const skip   = (page - 1) * limit
 
     const filter: Record<string, unknown> = { userId }
     if (status && status !== 'all') filter.status = status
+    if (moduleFilter && ['general', 'entertainment', 'playflow'].includes(moduleFilter)) {
+      filter.module = moduleFilter
+    }
 
     const [tickets, total] = await Promise.all([
       SupportTicket.find(filter)
-        .select('subject category priority status assignedToName lastMessageAt userUnreadCount messageCount createdAt updatedAt')
+        .select('subject module category priority status targetType targetId targetLabel assignedToName lastMessageAt userUnreadCount messageCount createdAt updatedAt')
         .sort({ lastMessageAt: -1, createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -54,11 +63,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
 // ── POST — create ticket ──────────────────────────────────────────────────────
 
-const VALID_CATEGORIES = new Set([
-  'account_and_login', 'notifications', 'offline_sync',
-  'notes_tasks_habits_projects', 'expenses_and_subscriptions',
-  'payments_and_group_bills', 'bugs_and_technical', 'other',
-])
+const VALID_CATEGORIES = new Set(ALL_SUPPORT_CATEGORIES)
+const VALID_MODULES = new Set(['general', 'entertainment', 'playflow'])
+const VALID_TARGET_TYPES = new Set(['user', 'player', 'room', 'content', 'message', 'match', 'leaderboard'])
 const VALID_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent'])
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -86,9 +93,32 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const subject     = (typeof body.subject     === 'string' ? body.subject.trim()     : '')
+    const ticketModule = (typeof body.module     === 'string' && VALID_MODULES.has(body.module.trim()) ? body.module.trim() : 'general')
     const category    = (typeof body.category    === 'string' ? body.category.trim()    : '')
-    const priority    = (typeof body.priority    === 'string' ? body.priority.trim()    : 'normal')
+    const rawPriority = (typeof body.priority    === 'string' ? body.priority.trim()    : 'normal')
+    const priority    = HIGH_PRIORITY_REPORT_CATEGORIES.has(category) && rawPriority === 'normal' ? 'high' : rawPriority
     const description = (typeof body.description === 'string' ? body.description.trim() : '')
+    const targetType  = (typeof body.targetType  === 'string' && VALID_TARGET_TYPES.has(body.targetType.trim()) ? body.targetType.trim() : null)
+    const targetId    = (typeof body.targetId    === 'string' && body.targetId.trim() ? body.targetId.trim().slice(0, 120) : null)
+    const targetLabel = (typeof body.targetLabel === 'string' && body.targetLabel.trim() ? body.targetLabel.trim().slice(0, 200) : null)
+    const contextMetadata = (body.contextMetadata && typeof body.contextMetadata === 'object' && !Array.isArray(body.contextMetadata))
+      ? body.contextMetadata as Record<string, unknown>
+      : {}
+    const evidence = Array.isArray(body.evidence)
+      ? body.evidence
+          .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+          .slice(0, 5)
+          .map((e) => ({
+            id: String(e.id ?? '').slice(0, 80),
+            fileName: String(e.fileName ?? 'evidence').slice(0, 140),
+            mimeType: String(e.mimeType ?? 'application/octet-stream').slice(0, 80),
+            sizeBytes: Number(e.sizeBytes ?? 0),
+            storageKey: String(e.storageKey ?? '').slice(0, 260),
+            uploadedBy: userId,
+            uploadedAt: new Date(),
+          }))
+          .filter((e) => e.id && e.storageKey)
+      : []
 
     if (!subject || subject.length < 5 || subject.length > 120)
       return badRequest('Subject must be 5–120 characters')
@@ -108,9 +138,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       lifeFlowId,
       userName,
       subject,
+      module: ticketModule,
       category,
       priority,
       description,
+      targetType,
+      targetId,
+      targetLabel,
+      contextMetadata,
+      evidence,
       status: 'open' as const,
       statusHistory: [{
         from: null,
@@ -135,14 +171,34 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       { $set: { emailNotificationKey: `ticket-created:${ticketId}` } }
     )
 
-    // Create an in-app notification for the submitting user as confirmation
+    // Create an in-app notification for the submitting user as confirmation (idempotent)
     await (Notification.create as (doc: unknown) => Promise<unknown>)({
       userId,
       lifeFlowId,
       title: 'Support ticket submitted',
       message: `Your ticket "${subject}" has been received. We'll respond shortly.`,
       type: 'support',
-    })
+      idempotencyKey: `ticket-created-user:${ticketId}`,
+      deepLink: ticketModule === 'entertainment' ? '/entertainment/home' : ticketModule === 'playflow' ? '/playflow/home' : '/profile',
+    }).catch(() => undefined)
+
+    // Notify admins when a serious or high-priority report arrives (avoiding duplicates)
+    if (priority === 'urgent' || priority === 'high' || HIGH_PRIORITY_REPORT_CATEGORIES.has(category)) {
+      void (SystemIssue.updateOne as (filter: unknown, update: unknown, opts: unknown) => Promise<unknown>)(
+        { title: `Report Alert [${ticketModule.toUpperCase()}]: ${ticketId}` },
+        {
+          $setOnInsert: {
+            source: 'support_report',
+            severity: priority === 'urgent' ? 'critical' : 'high',
+            title: `Report Alert [${ticketModule.toUpperCase()}]: ${ticketId}`,
+            message: `${category} (${priority}) reported by ${lifeFlowId}: ${subject}`,
+            status: 'open',
+            metadata: { ticketId, module: ticketModule, category, priority, targetType, targetId },
+          },
+        },
+        { upsert: true },
+      ).catch(() => undefined)
+    }
 
     // Send email to support team (non-fatal — fire-and-forget after persist)
     const emailResult = await sendNewTicketEmailToSupport({
@@ -179,9 +235,13 @@ function serializeTicketSummary(t: Record<string, unknown>) {
   return {
     _id:             String(t._id),
     subject:         t.subject,
+    module:          t.module ?? 'general',
     category:        t.category,
     priority:        t.priority,
     status:          t.status,
+    targetType:      t.targetType ?? null,
+    targetId:        t.targetId ?? null,
+    targetLabel:     t.targetLabel ?? null,
     assignedToName:  t.assignedToName ?? null,
     lastMessageAt:   t.lastMessageAt ? new Date(t.lastMessageAt as Date).toISOString() : null,
     userUnreadCount: t.userUnreadCount ?? 0,
@@ -195,10 +255,16 @@ function serializeTicketFull(t: { _id: { toString(): string }; [k: string]: unkn
   return {
     _id:             t._id.toString(),
     subject:         t.subject,
+    module:          t.module ?? 'general',
     category:        t.category,
     priority:        t.priority,
     description:     t.description,
     status:          t.status,
+    targetType:      t.targetType ?? null,
+    targetId:        t.targetId ?? null,
+    targetLabel:     t.targetLabel ?? null,
+    contextMetadata: t.contextMetadata ?? {},
+    evidence:        Array.isArray(t.evidence) ? t.evidence : [],
     assignedTo:      t.assignedTo ?? null,
     assignedToName:  t.assignedToName ?? null,
     lastMessageAt:   t.lastMessageAt ? new Date(t.lastMessageAt as Date).toISOString() : null,

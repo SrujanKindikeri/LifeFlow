@@ -9,7 +9,7 @@
  * - Broadcasts via SSE to all active streams on the ticket.
  */
 import { NextRequest, NextResponse }                     from 'next/server'
-import { requireRole, handleAdminAuthError }             from '@/lib/admin-auth'
+import { requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { connectDB }                                     from '@/lib/db'
 import { apiSuccess, notFound, badRequest, apiError }    from '@/lib/api-response'
 import { checkMessageSendLimit, getClientIp }            from '@/lib/auth/rate-limit'
@@ -28,7 +28,7 @@ export async function POST(
 ): Promise<NextResponse> {
   try {
     // Support role or above can reply
-    const admin  = await requireRole('support')
+    const admin  = await requirePermission('support', 'edit')
     const { id } = await params
     const ip     = getClientIp(req)
 
@@ -43,6 +43,7 @@ export async function POST(
 
     const content     = typeof body.content     === 'string' ? body.content.trim()     : ''
     const clientMsgId = typeof body.clientMsgId === 'string' ? body.clientMsgId.trim() : null
+    const isInternal  = Boolean(body.isInternal)
 
     if (!content)           return badRequest('Message cannot be empty')
     if (content.length > 4000) return badRequest('Message exceeds 4000 characters')
@@ -72,9 +73,22 @@ export async function POST(
       senderName: admin.name,
       senderRole: 'admin',
       content,
+      isInternal,
       clientMsgId: clientMsgId ?? null,
     })
     const message = msgDoc.toObject() as unknown as Record<string, unknown>
+
+    if (isInternal) {
+      await writeAuditLog({
+        actor: admin,
+        action: 'ticket_internal_note_added',
+        module: 'support',
+        result: 'success',
+        target: { type: 'ticket', id },
+        metadata: { length: content.length },
+      })
+      return apiSuccess({ message: serializeMessage(message) }, 201)
+    }
 
     const prevStatus = ticket.status
     const newStatus  = 'waiting_for_user'
@@ -156,6 +170,7 @@ function serializeMessage(m: Record<string, unknown>) {
     senderName: m.senderName,
     senderRole: m.senderRole,
     content:    m.content,
+    isInternal: Boolean(m.isInternal),
     createdAt:  new Date(m.createdAt as Date).toISOString(),
   }
 }

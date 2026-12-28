@@ -100,6 +100,33 @@ export type AuditAction =
   | 'ticket_closed'
   | 'ticket_reopened'
   | 'ticket_status_changed'
+  | 'ticket_escalated'
+  | 'ticket_rejected'
+  | 'ticket_merged'
+  | 'ticket_internal_note_added'
+  | 'ticket_evidence_viewed'
+  // Entertainment management & moderation
+  | 'entertainment_content_created'
+  | 'entertainment_content_updated'
+  | 'entertainment_content_toggled'
+  | 'entertainment_content_deleted'
+  | 'entertainment_room_closed'
+  | 'entertainment_participant_removed'
+  | 'entertainment_chat_inspected'
+  | 'entertainment_message_removed'
+  // PlayFlow management & moderation
+  | 'playflow_game_updated'
+  | 'playflow_game_toggled'
+  | 'playflow_room_closed'
+  | 'playflow_player_removed'
+  | 'playflow_match_inspected'
+  | 'playflow_leaderboard_adjusted'
+  // User moderation
+  | 'moderation_warning_issued'
+  | 'moderation_user_suspended'
+  | 'moderation_user_restored'
+  | 'moderation_game_restricted'
+  | 'moderation_game_unrestricted'
   // Intelligence & monitoring
   | 'intelligence_profile_viewed'
   | 'intelligence_data_exported'
@@ -219,6 +246,33 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'ticket_closed',
         'ticket_reopened',
         'ticket_status_changed',
+        'ticket_escalated',
+        'ticket_rejected',
+        'ticket_merged',
+        'ticket_internal_note_added',
+        'ticket_evidence_viewed',
+        // Entertainment management & moderation
+        'entertainment_content_created',
+        'entertainment_content_updated',
+        'entertainment_content_toggled',
+        'entertainment_content_deleted',
+        'entertainment_room_closed',
+        'entertainment_participant_removed',
+        'entertainment_chat_inspected',
+        'entertainment_message_removed',
+        // PlayFlow management & moderation
+        'playflow_game_updated',
+        'playflow_game_toggled',
+        'playflow_room_closed',
+        'playflow_player_removed',
+        'playflow_match_inspected',
+        'playflow_leaderboard_adjusted',
+        // User moderation
+        'moderation_warning_issued',
+        'moderation_user_suspended',
+        'moderation_user_restored',
+        'moderation_game_restricted',
+        'moderation_game_unrestricted',
         // Intelligence & monitoring
         'intelligence_profile_viewed',
         'intelligence_data_exported',

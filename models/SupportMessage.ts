@@ -52,6 +52,9 @@ export interface ISupportMessage extends Document {
   /** Message text — validated and length-capped server-side */
   content: string
 
+  /** When true, this is a private admin internal note — NEVER exposed to ordinary users */
+  isInternal?: boolean
+
   /**
    * Client-supplied stable UUID for idempotency.
    * The route handler upserts on this field to prevent duplicates on retries.
@@ -84,6 +87,11 @@ const SupportMessageSchema = new Schema<ISupportMessage>(
     content: {
       type: String, required: true, trim: true,
       minlength: 1, maxlength: 4000,
+    },
+    isInternal: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     clientMsgId: {
       type: String,

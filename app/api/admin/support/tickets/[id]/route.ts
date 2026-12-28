@@ -4,15 +4,17 @@
  */
 import { NextRequest, NextResponse }                     from 'next/server'
 import mongoose                                          from 'mongoose'
-import { requireAdmin, requireRole, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import { requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { connectDB }                                     from '@/lib/db'
 import { apiSuccess, notFound, badRequest, apiError }    from '@/lib/api-response'
 import { broadcastToTicket }                             from '@/lib/support/presence'
 import { sendStatusChangeEmailToUser }                   from '@/lib/support/email'
+import { createNotificationForUser }                     from '@/lib/createNotification'
 import SupportTicket                                     from '@/models/SupportTicket'
 import SupportMessage                                    from '@/models/SupportMessage'
 import User                                              from '@/models/User'
 import type { TicketStatus }                             from '@/models/SupportTicket'
+import type { AuditAction }                              from '@/models/AuditLog'
 
 export const dynamic = 'force-dynamic'
 
@@ -23,7 +25,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
   try {
-    await requireAdmin()
+    await requirePermission('support', 'view', { skipActivityUpdate: true })
     const { id } = await params
     if (!mongoose.Types.ObjectId.isValid(id)) return notFound('Ticket not found')
     await connectDB()
@@ -71,10 +73,13 @@ export async function GET(
 // ── PATCH — assign / change status ─────────────────────────────────────────────
 
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
-  open:               ['waiting_for_admin', 'waiting_for_user', 'resolved', 'closed'],
-  waiting_for_admin:  ['waiting_for_user', 'resolved', 'closed'],
-  waiting_for_user:   ['waiting_for_admin', 'resolved', 'closed'],
-  resolved:           ['open', 'closed'],
+  open:               ['under_review', 'waiting_for_admin', 'waiting_for_user', 'escalated', 'resolved', 'rejected', 'closed'],
+  under_review:       ['waiting_for_admin', 'waiting_for_user', 'escalated', 'resolved', 'rejected', 'closed'],
+  waiting_for_admin:  ['under_review', 'waiting_for_user', 'escalated', 'resolved', 'rejected', 'closed'],
+  waiting_for_user:   ['under_review', 'waiting_for_admin', 'escalated', 'resolved', 'rejected', 'closed'],
+  escalated:          ['under_review', 'waiting_for_user', 'resolved', 'rejected', 'closed'],
+  resolved:           ['open', 'under_review', 'closed'],
+  rejected:           ['open', 'under_review', 'closed'],
   closed:             ['open'],
 }
 
@@ -83,7 +88,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
   try {
-    const admin  = await requireRole('support')
+    const admin  = await requirePermission('support', 'edit')
     const { id } = await params
     if (!mongoose.Types.ObjectId.isValid(id)) return notFound('Ticket not found')
 
@@ -97,8 +102,10 @@ export async function PATCH(
 
     const updates: Record<string, unknown>  = {}
     const pushUpdates: Record<string, unknown> = {}
-    let auditAction: 'ticket_assigned' | 'ticket_resolved' | 'ticket_closed' | 'ticket_reopened' | 'ticket_status_changed' = 'ticket_status_changed'
+    let auditAction: AuditAction = 'ticket_status_changed'
     let emailNeeded: TicketStatus | null = null
+    let notifTitle: string | null = null
+    let notifMessage: string | null = null
 
     // ── Assign ───────────────────────────────────────────────────────────────
     if ('assignedTo' in body) {
@@ -114,7 +121,7 @@ export async function PATCH(
         if (!assignee || !assignee.isActive) {
           return badRequest('Assigned admin not found or inactive')
         }
-        if (!['super_admin', 'admin', 'support'].includes(assignee.role)) {
+        if (!['super_admin', 'admin', 'support', 'moderator', 'entertainment_admin', 'playflow_admin'].includes(assignee.role)) {
           return badRequest('Assigned admin does not have support permissions')
         }
         updates.assignedTo     = assignee._id.toString()
@@ -125,15 +132,52 @@ export async function PATCH(
       auditAction = 'ticket_assigned'
     }
 
+    // ── Merge duplicate ticket ────────────────────────────────────────────────
+    if (typeof body.mergeIntoTicketId === 'string' && body.mergeIntoTicketId.trim()) {
+      const targetId = body.mergeIntoTicketId.trim()
+      if (!mongoose.Types.ObjectId.isValid(targetId) || targetId === id) {
+        return badRequest('Invalid mergeIntoTicketId')
+      }
+      const targetTicket = await SupportTicket.findById(targetId)
+      if (!targetTicket) return notFound('Target ticket for merge not found')
+
+      updates.mergedIntoTicketId = targetTicket._id
+      updates.status = 'closed'
+      updates.resolutionDetails = `Merged into ticket ${targetId}`
+      pushUpdates['statusHistory'] = {
+        from: ticket.status,
+        to: 'closed',
+        changedBy: admin.adminId,
+        changedByRole: 'admin',
+        reason: `Merged into ticket ${targetId}`,
+        timestamp: new Date(),
+      }
+      await SupportTicket.updateOne(
+        { _id: targetTicket._id },
+        { $addToSet: { duplicateTicketIds: ticket._id } },
+      )
+      auditAction = 'ticket_merged'
+      notifTitle = 'Support ticket merged'
+      notifMessage = `Your ticket "${ticket.subject}" was merged into an existing active case.`
+    }
+
+    // ── Resolution details / moderation action ────────────────────────────────
+    if (typeof body.resolutionDetails === 'string') {
+      updates.resolutionDetails = body.resolutionDetails.trim().slice(0, 2000) || null
+    }
+    if (typeof body.moderationActionTaken === 'string') {
+      updates.moderationActionTaken = body.moderationActionTaken.trim().slice(0, 500) || null
+    }
+
     // ── Status change ─────────────────────────────────────────────────────────
-    if ('status' in body && typeof body.status === 'string') {
+    if ('status' in body && typeof body.status === 'string' && !updates.mergedIntoTicketId) {
       const newStatus = body.status as TicketStatus
-      const allowed = VALID_TRANSITIONS[ticket.status]
+      const allowed = VALID_TRANSITIONS[ticket.status] ?? []
       if (!allowed.includes(newStatus)) {
         return apiError('VALIDATION_ERROR', `Cannot transition from ${ticket.status} to ${newStatus}`, 400)
       }
 
-      const reason = typeof body.reason === 'string' ? body.reason.trim() : undefined
+      const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : undefined
 
       updates.status = newStatus
       pushUpdates['statusHistory'] = {
@@ -145,9 +189,32 @@ export async function PATCH(
         timestamp:     new Date(),
       }
 
-      if (newStatus === 'resolved') { auditAction = 'ticket_resolved'; emailNeeded = 'resolved' }
-      if (newStatus === 'closed')   { auditAction = 'ticket_closed';   emailNeeded = 'closed'   }
-      if (newStatus === 'open')     { auditAction = 'ticket_reopened'; emailNeeded = 'open'      }
+      if (newStatus === 'escalated') {
+        updates.escalatedAt = new Date()
+        updates.escalatedBy = admin.adminId
+        updates.escalationReason = reason ?? 'Escalated by moderator/admin'
+        auditAction = 'ticket_escalated'
+        notifTitle = 'Support ticket escalated'
+        notifMessage = `Your ticket "${ticket.subject}" has been escalated for specialist review.`
+      } else if (newStatus === 'waiting_for_user') {
+        notifTitle = 'More information requested'
+        notifMessage = `An administrator requested additional details on "${ticket.subject}".`
+      } else if (newStatus === 'resolved') {
+        auditAction = 'ticket_resolved'
+        emailNeeded = 'resolved'
+        notifTitle = 'Support ticket resolved'
+        notifMessage = `Your ticket "${ticket.subject}" has been resolved.`
+      } else if (newStatus === 'rejected') {
+        auditAction = 'ticket_rejected'
+        notifTitle = 'Support ticket reviewed'
+        notifMessage = `Your ticket "${ticket.subject}" was closed/rejected: ${reason ?? 'No violation or insufficient evidence.'}`
+      } else if (newStatus === 'closed') {
+        auditAction = 'ticket_closed'
+        emailNeeded = 'closed'
+      } else if (newStatus === 'open') {
+        auditAction = 'ticket_reopened'
+        emailNeeded = 'open'
+      }
     }
 
     if (Object.keys(updates).length === 0 && Object.keys(pushUpdates).length === 0) {
@@ -172,6 +239,19 @@ export async function PATCH(
     // Broadcast status change via SSE
     if (updates.status) {
       broadcastToTicket(id, 'status', { status: updates.status })
+    }
+
+    // In-app notification for user on status transitions
+    if (notifTitle && notifMessage) {
+      void createNotificationForUser({
+        userId: ticket.userId.toString(),
+        title: notifTitle,
+        message: notifMessage,
+        type: 'support',
+        priority: updates.status === 'escalated' ? 'high' : 'normal',
+        relatedEntityId: id,
+        idempotencyKey: `ticket-status:${id}:${String(updates.status)}:${Date.now()}`,
+      })
     }
 
     // Send email notification to user (non-fatal, fire-and-forget after save)
@@ -207,10 +287,23 @@ function serializeTicketFull(t: Record<string, unknown>) {
     lifeFlowId:      t.lifeFlowId,
     userName:        t.userName,
     subject:         t.subject,
+    module:          t.module ?? 'general',
     category:        t.category,
     priority:        t.priority,
     description:     t.description,
     status:          t.status,
+    targetType:      t.targetType ?? null,
+    targetId:        t.targetId ?? null,
+    targetLabel:     t.targetLabel ?? null,
+    contextMetadata: t.contextMetadata ?? {},
+    evidence:        Array.isArray(t.evidence) ? t.evidence : [],
+    resolutionDetails: t.resolutionDetails ?? null,
+    moderationActionTaken: t.moderationActionTaken ?? null,
+    escalatedAt:     t.escalatedAt ? new Date(t.escalatedAt as Date).toISOString() : null,
+    escalatedBy:     t.escalatedBy ?? null,
+    escalationReason: t.escalationReason ?? null,
+    mergedIntoTicketId: t.mergedIntoTicketId ? String(t.mergedIntoTicketId) : null,
+    duplicateTicketIds: Array.isArray(t.duplicateTicketIds) ? t.duplicateTicketIds.map(String) : [],
     assignedTo:      t.assignedTo   ?? null,
     assignedToName:  t.assignedToName ?? null,
     statusHistory:   Array.isArray(t.statusHistory) ? t.statusHistory.map((h: Record<string, unknown>) => ({
@@ -236,6 +329,7 @@ function serializeMessage(m: Record<string, unknown>) {
     senderName: m.senderName,
     senderRole: m.senderRole,
     content:    m.content,
+    isInternal: Boolean(m.isInternal),
     createdAt:  new Date(m.createdAt as Date).toISOString(),
   }
 }

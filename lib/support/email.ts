@@ -72,9 +72,12 @@ const PRIORITY_LABELS: Record<string, string> = {
 
 const STATUS_LABELS: Record<TicketStatus, string> = {
   open:               'Open',
+  under_review:       'Under Review',
   waiting_for_admin:  'Waiting for Admin',
   waiting_for_user:   'Waiting for Your Reply',
+  escalated:          'Escalated',
   resolved:           'Resolved',
+  rejected:           'Rejected',
   closed:             'Closed',
 }
 

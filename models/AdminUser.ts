@@ -22,7 +22,17 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
 // placement_admin — placement portal management only (companies, drives, applications)
 // support         — read access to user data, can view tickets and audit logs
 // auditor         — read-only access to audit logs and system health
-export type AdminRole = 'super_admin' | 'admin' | 'placement_admin' | 'support' | 'auditor' | 'academic_reviewer' | (string & {})
+export type AdminRole =
+  | 'super_admin'
+  | 'admin'
+  | 'placement_admin'
+  | 'support'
+  | 'auditor'
+  | 'academic_reviewer'
+  | 'entertainment_admin'
+  | 'playflow_admin'
+  | 'moderator'
+  | (string & {})
 export type AdminAccountStatus = 'pending_activation' | 'active' | 'suspended' | 'revoked'
 
 export interface IAdminUser extends Document {

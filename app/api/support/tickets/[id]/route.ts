@@ -35,7 +35,10 @@ export async function GET(
     const limit  = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') ?? '50', 10)))
     const after  = searchParams.get('after') // cursor: last known message _id
 
-    const msgFilter: Record<string, unknown> = { ticketId: ticket._id }
+    const msgFilter: Record<string, unknown> = {
+      ticketId: ticket._id,
+      isInternal: { $ne: true },
+    }
     if (after) {
       // Reconnection: return messages AFTER the last seen message ID
       const mongoose = await import('mongoose')
@@ -72,10 +75,18 @@ function serializeTicketFull(t: Record<string, unknown>) {
   return {
     _id:             String(t._id),
     subject:         t.subject,
+    module:          t.module ?? 'general',
     category:        t.category,
     priority:        t.priority,
     description:     t.description,
     status:          t.status,
+    targetType:      t.targetType ?? null,
+    targetId:        t.targetId ?? null,
+    targetLabel:     t.targetLabel ?? null,
+    contextMetadata: t.contextMetadata ?? {},
+    evidence:        Array.isArray(t.evidence) ? t.evidence : [],
+    resolutionDetails: t.resolutionDetails ?? null,
+    moderationActionTaken: t.moderationActionTaken ?? null,
     assignedTo:      t.assignedTo ?? null,
     assignedToName:  t.assignedToName ?? null,
     statusHistory:   Array.isArray(t.statusHistory) ? t.statusHistory.map((h: Record<string, unknown>) => ({

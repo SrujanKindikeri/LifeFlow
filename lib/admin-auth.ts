@@ -372,12 +372,15 @@ export async function requirePermission(
 // ── Role hierarchy helpers ────────────────────────────────────────────────────
 
 const ROLE_LEVEL: Record<string, number> = {
-  auditor:           1,
-  support:           2,
-  academic_reviewer: 2,
-  placement_admin:   2,
-  admin:             3,
-  super_admin:       4,
+  auditor:             1,
+  support:             2,
+  academic_reviewer:   2,
+  placement_admin:     2,
+  entertainment_admin: 2,
+  playflow_admin:      2,
+  moderator:           2,
+  admin:               3,
+  super_admin:         4,
 }
 
 /**

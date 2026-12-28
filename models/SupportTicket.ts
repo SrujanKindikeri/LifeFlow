@@ -33,12 +33,26 @@ import mongoose, { Document, Model, Schema } from 'mongoose'
 
 export type TicketStatus =
   | 'open'
+  | 'under_review'
   | 'waiting_for_admin'
   | 'waiting_for_user'
+  | 'escalated'
   | 'resolved'
+  | 'rejected'
   | 'closed'
 
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
+
+export type TicketModule = 'general' | 'entertainment' | 'playflow'
+
+export type TicketTargetType =
+  | 'user'
+  | 'player'
+  | 'room'
+  | 'content'
+  | 'message'
+  | 'match'
+  | 'leaderboard'
 
 export type TicketCategory =
   | 'account_and_login'
@@ -48,7 +62,31 @@ export type TicketCategory =
   | 'expenses_and_subscriptions'
   | 'payments_and_group_bills'
   | 'bugs_and_technical'
+  | 'playback_issues'
+  | 'av_sync'
+  | 'watch_room_issues'
+  | 'inappropriate_content'
+  | 'abusive_behavior'
+  | 'account_issues'
+  | 'privacy_concerns'
+  | 'cheating_report'
+  | 'player_behavior'
+  | 'inappropriate_room_name'
+  | 'abusive_messages'
+  | 'match_issues'
+  | 'game_errors'
+  | 'leaderboard_dispute'
   | 'other'
+
+export interface ITicketEvidenceItem {
+  id: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  storageKey: string
+  uploadedBy: string
+  uploadedAt: Date
+}
 
 export interface IStatusHistoryEntry {
   from: TicketStatus | null
@@ -70,12 +108,26 @@ export interface ISupportTicket extends Document {
   userName: string
 
   subject: string
+  module: TicketModule
   category: TicketCategory
   priority: TicketPriority
   /** Initial description provided at ticket creation */
   description: string
 
   status: TicketStatus
+
+  targetType: TicketTargetType | null
+  targetId: string | null
+  targetLabel: string | null
+  contextMetadata: Record<string, unknown>
+  evidence: ITicketEvidenceItem[]
+  resolutionDetails: string | null
+  moderationActionTaken: string | null
+  escalatedAt: Date | null
+  escalatedBy: string | null
+  escalationReason: string | null
+  mergedIntoTicketId: mongoose.Types.ObjectId | null
+  duplicateTicketIds: mongoose.Types.ObjectId[]
 
   /**
    * MongoDB ObjectId string of the assigned AdminUser.
@@ -124,6 +176,19 @@ const StatusHistorySchema = new Schema<IStatusHistoryEntry>(
   { _id: false }
 )
 
+const EvidenceItemSchema = new Schema<ITicketEvidenceItem>(
+  {
+    id:         { type: String, required: true },
+    fileName:   { type: String, required: true, maxlength: 140 },
+    mimeType:   { type: String, required: true, maxlength: 80 },
+    sizeBytes:  { type: Number, required: true, min: 0 },
+    storageKey: { type: String, required: true, maxlength: 260 },
+    uploadedBy: { type: String, required: true },
+    uploadedAt: { type: Date, default: () => new Date() },
+  },
+  { _id: false },
+)
+
 const SupportTicketSchema = new Schema<ISupportTicket>(
   {
     userId:     { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -134,12 +199,23 @@ const SupportTicketSchema = new Schema<ISupportTicket>(
       type: String, required: true, trim: true,
       minlength: 5, maxlength: 120,
     },
+    module: {
+      type: String,
+      enum: ['general', 'entertainment', 'playflow'],
+      default: 'general',
+      index: true,
+    },
     category: {
       type: String,
       enum: [
         'account_and_login', 'notifications', 'offline_sync',
         'notes_tasks_habits_projects', 'expenses_and_subscriptions',
-        'payments_and_group_bills', 'bugs_and_technical', 'other',
+        'payments_and_group_bills', 'bugs_and_technical',
+        'playback_issues', 'av_sync', 'watch_room_issues',
+        'inappropriate_content', 'abusive_behavior', 'account_issues', 'privacy_concerns',
+        'cheating_report', 'player_behavior', 'inappropriate_room_name',
+        'abusive_messages', 'match_issues', 'game_errors', 'leaderboard_dispute',
+        'other',
       ],
       required: true,
       index: true,
@@ -157,10 +233,30 @@ const SupportTicketSchema = new Schema<ISupportTicket>(
 
     status: {
       type: String,
-      enum: ['open', 'waiting_for_admin', 'waiting_for_user', 'resolved', 'closed'],
+      enum: [
+        'open', 'under_review', 'waiting_for_admin', 'waiting_for_user',
+        'escalated', 'resolved', 'rejected', 'closed',
+      ],
       default: 'open',
       index: true,
     },
+
+    targetType: {
+      type: String,
+      enum: ['user', 'player', 'room', 'content', 'message', 'match', 'leaderboard', null],
+      default: null,
+    },
+    targetId: { type: String, default: null, maxlength: 120 },
+    targetLabel: { type: String, default: null, maxlength: 200 },
+    contextMetadata: { type: Schema.Types.Mixed, default: {} },
+    evidence: { type: [EvidenceItemSchema], default: [] },
+    resolutionDetails: { type: String, default: null, maxlength: 2000 },
+    moderationActionTaken: { type: String, default: null, maxlength: 500 },
+    escalatedAt: { type: Date, default: null },
+    escalatedBy: { type: String, default: null },
+    escalationReason: { type: String, default: null, maxlength: 500 },
+    mergedIntoTicketId: { type: Schema.Types.ObjectId, ref: 'SupportTicket', default: null },
+    duplicateTicketIds: { type: [Schema.Types.ObjectId], default: [] },
 
     assignedTo:     { type: String, default: null, index: true },
     assignedToName: { type: String, default: null },
@@ -193,6 +289,9 @@ SupportTicketSchema.index({ status: 1, createdAt: -1 })
 SupportTicketSchema.index({ priority: 1, status: 1, createdAt: -1 })
 // Assigned tickets per admin
 SupportTicketSchema.index({ assignedTo: 1, status: 1, lastMessageAt: -1 })
+// Module-scoped ticket queries
+SupportTicketSchema.index({ module: 1, status: 1, createdAt: -1 })
+SupportTicketSchema.index({ targetType: 1, targetId: 1 })
 // Email idempotency
 SupportTicketSchema.index({ emailNotificationKey: 1 }, { sparse: true })
 

@@ -29,11 +29,20 @@ import {
 } from '@/components/admin/AdminCard'
 import { formatRelativeTime } from '@/lib/utils'
 import { HEARTBEAT_INTERVAL_MS } from '@/lib/support/presence'
+import { SUPPORT_CATEGORY_LABELS } from '@/lib/support/constants'
 import type { AdminRole } from '@/models/AdminUser'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type TicketStatus = 'open' | 'waiting_for_admin' | 'waiting_for_user' | 'resolved' | 'closed'
+type TicketStatus =
+  | 'open'
+  | 'under_review'
+  | 'waiting_for_admin'
+  | 'waiting_for_user'
+  | 'escalated'
+  | 'resolved'
+  | 'rejected'
+  | 'closed'
 
 interface TicketRow {
   _id: string
@@ -41,10 +50,16 @@ interface TicketRow {
   lifeFlowId: string
   userName: string
   subject: string
+  module?: string
   category: string
   priority: string
   description: string
   status: TicketStatus
+  targetType?: string | null
+  targetId?: string | null
+  targetLabel?: string | null
+  evidence?: Array<{ id: string; fileName: string; mimeType: string; sizeBytes: number }>
+  resolutionDetails?: string | null
   assignedTo: string | null
   assignedToName: string | null
   lastMessageAt: string | null
@@ -62,6 +77,7 @@ interface Message {
   senderName: string
   senderRole: 'user' | 'admin' | 'system'
   content: string
+  isInternal?: boolean
   createdAt: string
 }
 
@@ -94,32 +110,29 @@ interface PresenceSnapshot {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const CATEGORY_LABELS: Record<string, string> = {
-  account_and_login:            'Account & Login',
-  notifications:                'Notifications',
-  offline_sync:                 'Offline Sync',
-  notes_tasks_habits_projects:  'Notes, Tasks & Projects',
-  expenses_and_subscriptions:   'Expenses & Subscriptions',
-  payments_and_group_bills:     'Payments & Group Bills',
-  bugs_and_technical:           'Bugs & Technical',
-  other:                        'Other',
-}
+const CATEGORY_LABELS: Record<string, string> = SUPPORT_CATEGORY_LABELS
 
 const STATUS_FILTER_OPTIONS: { value: string; label: string }[] = [
   { value: 'all',               label: 'All Tickets' },
-  { value: 'open',              label: 'Open' },
+  { value: 'open',              label: 'New / Open' },
+  { value: 'under_review',      label: 'Under Review' },
   { value: 'waiting_for_admin', label: 'Waiting for Admin' },
   { value: 'waiting_for_user',  label: 'Waiting for User' },
+  { value: 'escalated',         label: 'Escalated' },
   { value: 'resolved',          label: 'Resolved' },
+  { value: 'rejected',          label: 'Rejected' },
   { value: 'closed',            label: 'Closed' },
 ]
 
 function statusMeta(status: TicketStatus): { label: string; color: string; bg: string } {
   switch (status) {
-    case 'open':              return { label: 'Open',               color: 'var(--accent)',     bg: 'var(--accent-dim)'  }
+    case 'open':              return { label: 'New',                color: 'var(--accent)',     bg: 'var(--accent-dim)'  }
+    case 'under_review':      return { label: 'Under Review',       color: 'var(--info)',       bg: 'var(--info-dim)'    }
     case 'waiting_for_admin': return { label: 'Waiting: Admin',     color: 'var(--warning)',    bg: 'var(--warning-dim)' }
     case 'waiting_for_user':  return { label: 'Waiting: User',      color: 'var(--success)',    bg: 'var(--success-dim)' }
+    case 'escalated':         return { label: 'Escalated',          color: '#dc2626',           bg: 'var(--danger-dim)'  }
     case 'resolved':          return { label: 'Resolved',           color: 'var(--success)',    bg: 'var(--success-dim)' }
+    case 'rejected':          return { label: 'Rejected',           color: 'var(--danger-text)',bg: 'var(--danger-dim)'  }
     case 'closed':            return { label: 'Closed',             color: 'var(--text-muted)', bg: 'rgba(0,0,0,0.06)'  }
   }
 }
@@ -152,7 +165,9 @@ export function SupportClient({ adminRole, adminId, adminName }: {
   const [error, setError]           = useState<string | null>(null)
   const [q, setQ]                   = useState('')
   const [statusFilter, setStatusFilter] = useState('open')
+  const [moduleFilter, setModuleFilter] = useState('all')
   const [priorityFilter, setPriorityFilter] = useState('')
+  const [isInternalNote, setIsInternalNote] = useState(false)
   const [sort, setSort]             = useState('lastMessage')
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({})
   const limit = 25
@@ -187,12 +202,19 @@ export function SupportClient({ adminRole, adminId, adminName }: {
   const msgInputRef     = useRef<HTMLTextAreaElement>(null)
   const selectedIdRef   = useRef<string>('')
 
-  const canModify = adminRole === 'super_admin' || adminRole === 'admin' || adminRole === 'support'
+  const canModify = [
+    'super_admin',
+    'admin',
+    'support',
+    'moderator',
+    'entertainment_admin',
+    'playflow_admin',
+  ].includes(adminRole)
 
   // ── Load ticket list ────────────────────────────────────────────────────────
 
   const loadList = useCallback(async (opts: {
-    page: number; q: string; status: string; priority: string; sort: string
+    page: number; q: string; status: string; module: string; priority: string; sort: string
   }) => {
     setLoading(true); setError(null)
     try {
@@ -200,6 +222,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
         page:   String(opts.page),
         limit:  String(limit),
         status: opts.status,
+        module: opts.module,
         sort:   opts.sort,
       })
       if (opts.q.trim())   params.set('q', opts.q.trim())
@@ -219,17 +242,17 @@ export function SupportClient({ adminRole, adminId, adminName }: {
   }, [limit])
 
   useEffect(() => {
-    void loadList({ page, q, status: statusFilter, priority: priorityFilter, sort })
-  }, [page, q, statusFilter, priorityFilter, sort, loadList])
+    void loadList({ page, q, status: statusFilter, module: moduleFilter, priority: priorityFilter, sort })
+  }, [page, q, statusFilter, moduleFilter, priorityFilter, sort, loadList])
 
   function handleRefresh() {
-    void loadList({ page, q, status: statusFilter, priority: priorityFilter, sort })
+    void loadList({ page, q, status: statusFilter, module: moduleFilter, priority: priorityFilter, sort })
   }
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault()
     setPage(1)
-    void loadList({ page: 1, q, status: statusFilter, priority: priorityFilter, sort })
+    void loadList({ page: 1, q, status: statusFilter, module: moduleFilter, priority: priorityFilter, sort })
   }
 
   // ── Load admin list (for assignment) ────────────────────────────────────────
@@ -379,7 +402,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
     stopHeartbeat()
     setSseConnected(false)
     setSelected(null)
-    void loadList({ page, q, status: statusFilter, priority: priorityFilter, sort })
+    void loadList({ page, q, status: statusFilter, module: moduleFilter, priority: priorityFilter, sort })
   }
 
   // Cleanup on unmount
@@ -413,7 +436,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
       setSelected(prev => prev ? { ...prev, status: newStatus } : prev)
       setActionMsg(`Ticket ${newStatus.replace(/_/g, ' ')}`)
       // Refresh list
-      void loadList({ page, q, status: statusFilter, priority: priorityFilter, sort })
+      void loadList({ page, q, status: statusFilter, module: moduleFilter, priority: priorityFilter, sort })
     } catch (e) {
       setActionMsg(e instanceof Error ? e.message : 'Action failed')
     } finally {
@@ -473,7 +496,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
       const res = await fetch(`/api/admin/support/tickets/${selected._id}/messages`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ content, clientMsgId }),
+        body:    JSON.stringify({ content, clientMsgId, isInternal: isInternalNote }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -550,6 +573,17 @@ export function SupportClient({ adminRole, adminId, adminName }: {
                 />
               </div>
               <div className="flex gap-2">
+                <select
+                  value={moduleFilter}
+                  onChange={e => { setModuleFilter(e.target.value); setPage(1) }}
+                  className="px-2 py-2 text-[12px] rounded-xl outline-none"
+                  style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="all">All Modules</option>
+                  <option value="general">General</option>
+                  <option value="entertainment">Entertainment</option>
+                  <option value="playflow">PlayFlow</option>
+                </select>
                 <select
                   value={statusFilter}
                   onChange={e => { setStatusFilter(e.target.value); setPage(1) }}
@@ -702,6 +736,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
               sseConnected={sseConnected}
               sseError={sseError}
               msgInput={msgInput}
+              isInternalNote={isInternalNote}
               sending={sending}
               sendError={sendError}
               isClosed={isClosed}
@@ -713,6 +748,7 @@ export function SupportClient({ adminRole, adminId, adminName }: {
               msgInputRef={msgInputRef}
               onBack={closeDetail}
               onMsgChange={setMsgInput}
+              onToggleInternalNote={setIsInternalNote}
               onSend={sendMessage}
               onKeyDown={handleMsgKeyDown}
               onAssignChange={setAssignTo}
@@ -749,10 +785,10 @@ export function SupportClient({ adminRole, adminId, adminName }: {
 
 function TicketDetailPane({
   ticket, messages, ticketUser, statusHistory, detailLoading,
-  presence, sseConnected, sseError, msgInput, sending, sendError,
+  presence, sseConnected, sseError, msgInput, isInternalNote, sending, sendError,
   isClosed, canModify, actionLoading, admins, assignTo,
   messagesEndRef, msgInputRef,
-  onBack, onMsgChange, onSend, onKeyDown, onAssignChange, onAssign, onStatusChange, onReconnect,
+  onBack, onMsgChange, onToggleInternalNote, onSend, onKeyDown, onAssignChange, onAssign, onStatusChange, onReconnect,
 }: {
   ticket:         TicketRow
   messages:       Message[]
@@ -763,6 +799,7 @@ function TicketDetailPane({
   sseConnected:   boolean
   sseError:       boolean
   msgInput:       string
+  isInternalNote: boolean
   sending:        boolean
   sendError:      string | null
   isClosed:       boolean
@@ -774,6 +811,7 @@ function TicketDetailPane({
   msgInputRef:    React.RefObject<HTMLTextAreaElement | null>
   onBack:         () => void
   onMsgChange:    (v: string) => void
+  onToggleInternalNote: (v: boolean) => void
   onSend:         (e?: React.FormEvent) => void
   onKeyDown:      (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onAssignChange: (v: string) => void
@@ -830,6 +868,36 @@ function TicketDetailPane({
               {/* Action buttons */}
               {canModify && !isClosed && (
                 <div className="flex gap-1.5 flex-shrink-0 flex-wrap">
+                  {ticket.status === 'open' && (
+                    <ActionButton
+                      label="Under Review"
+                      color="var(--info)"
+                      bg="var(--info-dim)"
+                      loading={actionLoading}
+                      onClick={() => onStatusChange('under_review')}
+                      icon={<MessageCircle size={12} />}
+                    />
+                  )}
+                  {ticket.status !== 'waiting_for_user' && ticket.status !== 'resolved' && (
+                    <ActionButton
+                      label="Request Info"
+                      color="var(--warning)"
+                      bg="var(--warning-dim)"
+                      loading={actionLoading}
+                      onClick={() => onStatusChange('waiting_for_user')}
+                      icon={<MessageCircle size={12} />}
+                    />
+                  )}
+                  {ticket.status !== 'escalated' && ticket.status !== 'resolved' && (
+                    <ActionButton
+                      label="Escalate"
+                      color="#dc2626"
+                      bg="var(--danger-dim)"
+                      loading={actionLoading}
+                      onClick={() => onStatusChange('escalated')}
+                      icon={<XCircle size={12} />}
+                    />
+                  )}
                   {ticket.status !== 'resolved' && ticket.status !== 'closed' && (
                     <ActionButton
                       label="Resolve"
@@ -838,6 +906,16 @@ function TicketDetailPane({
                       loading={actionLoading}
                       onClick={() => onStatusChange('resolved')}
                       icon={<CheckCircle2 size={12} />}
+                    />
+                  )}
+                  {ticket.status !== 'rejected' && ticket.status !== 'resolved' && (
+                    <ActionButton
+                      label="Reject"
+                      color="var(--danger-text)"
+                      bg="var(--danger-dim)"
+                      loading={actionLoading}
+                      onClick={() => onStatusChange('rejected')}
+                      icon={<XCircle size={12} />}
                     />
                   )}
                   {ticket.status !== 'closed' && (
@@ -925,6 +1003,27 @@ function TicketDetailPane({
         <p className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
           {ticket.description}
         </p>
+        {(ticket.targetLabel || ticket.targetId) && (
+          <p className="text-[11.5px] mt-2" style={{ color: 'var(--text-secondary)' }}>
+            <strong>Target ({ticket.targetType ?? 'item'}):</strong> {ticket.targetLabel || ticket.targetId}
+          </p>
+        )}
+        {ticket.evidence && ticket.evidence.length > 0 && (
+          <div className="flex flex-wrap gap-2 mt-2">
+            {ticket.evidence.map(ev => (
+              <a
+                key={ev.id}
+                href={`/api/support/evidence/${encodeURIComponent(ev.id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-medium underline"
+                style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--accent-text)' }}
+              >
+                {ev.fileName}
+              </a>
+            ))}
+          </div>
+        )}
         <p className="text-[11px] mt-2" style={{ color: 'var(--text-faint)' }}>
           Submitted {new Date(ticket.createdAt).toLocaleString()}
           {' · '}{ticket.messageCount} message{ticket.messageCount !== 1 ? 's' : ''}
@@ -960,6 +1059,14 @@ function TicketDetailPane({
             {sendError && (
               <p className="text-[12px]" style={{ color: 'var(--danger)' }}>{sendError}</p>
             )}
+            <label className="inline-flex items-center gap-2 text-[11.5px] font-medium" style={{ color: isInternalNote ? 'var(--warning-text)' : 'var(--text-muted)' }}>
+              <input
+                type="checkbox"
+                checked={isInternalNote}
+                onChange={e => onToggleInternalNote(e.target.checked)}
+              />
+              Private Internal Note (visible only to admins/moderators, never to user)
+            </label>
             <div className="flex gap-2 items-end">
               <textarea
                 ref={msgInputRef}
@@ -1095,8 +1202,13 @@ function AdminMessageBubble({ msg }: { msg: Message }) {
   }
 
   return (
-    <div className={`flex flex-col gap-0.5 ${isAdmin ? 'items-end' : 'items-start'}`}>
-      <div
+        <div className={`flex flex-col gap-0.5 ${isAdmin ? 'items-end' : 'items-start'}`}>
+          {msg.isInternal && (
+            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full mb-0.5" style={{ background: 'var(--warning-dim)', color: 'var(--warning-text)' }}>
+              Internal Note (Hidden from User)
+            </span>
+          )}
+          <div
         className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${isAdmin ? 'rounded-br-sm' : 'rounded-bl-sm'} ${isOptimistic ? 'opacity-60' : ''}`}
         style={
           isAdmin

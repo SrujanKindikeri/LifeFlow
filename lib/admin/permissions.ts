@@ -23,6 +23,9 @@ export type AdminModuleId =
   | 'staff_management'
   | 'role_management'
   | 'audit_logs'
+  | 'entertainment'
+  | 'playflow'
+  | 'support'
 
 export interface AdminModuleDefinition {
   id: AdminModuleId
@@ -130,6 +133,27 @@ export const ADMIN_MODULES: AdminModuleDefinition[] = [
     routePrefix: '/admin/audit-logs',
     supportedActions: ['view', 'export'],
   },
+  {
+    id: 'entertainment',
+    label: 'LifeFlow Entertainment Management',
+    description: 'Manage entertainment catalog, watch rooms, chat moderation, and reported content',
+    routePrefix: '/admin/entertainment',
+    supportedActions: ['view', 'create', 'edit', 'delete', 'approve', 'reject', 'manage'],
+  },
+  {
+    id: 'playflow',
+    label: 'PlayFlow Management',
+    description: 'Manage games, rooms, players, cheating reports, matches, and leaderboards',
+    routePrefix: '/admin/playflow',
+    supportedActions: ['view', 'edit', 'delete', 'approve', 'reject', 'manage'],
+  },
+  {
+    id: 'support',
+    label: 'Support & Reporting Center',
+    description: 'Investigate support tickets, abuse/cheating reports, evidence, and moderation actions',
+    routePrefix: '/admin/support',
+    supportedActions: ['view', 'edit', 'approve', 'reject', 'manage'],
+  },
 ]
 
 export function permKey(module: AdminModuleId, action: PermissionAction): string {
@@ -198,12 +222,30 @@ export const DEFAULT_ROLES: DefaultRoleSeed[] = [
       'system_diagnostics:manage',
       'security:view',
       'audit_logs:view',
+      'entertainment:view',
+      'entertainment:create',
+      'entertainment:edit',
+      'entertainment:delete',
+      'entertainment:approve',
+      'entertainment:reject',
+      'entertainment:manage',
+      'playflow:view',
+      'playflow:edit',
+      'playflow:delete',
+      'playflow:approve',
+      'playflow:reject',
+      'playflow:manage',
+      'support:view',
+      'support:edit',
+      'support:approve',
+      'support:reject',
+      'support:manage',
     ],
   },
   {
     slug: 'support',
-    name: 'Support',
-    description: 'User support, ticket resolution, and read-only user diagnostics.',
+    name: 'Support Admin',
+    description: 'User support, ticket resolution, evidence review, and read-only user diagnostics.',
     isSystem: true,
     permissions: [
       'dashboard:view',
@@ -211,6 +253,66 @@ export const DEFAULT_ROLES: DefaultRoleSeed[] = [
       'notifications:view',
       'system_diagnostics:view',
       'system_diagnostics:edit',
+      'support:view',
+      'support:edit',
+      'support:approve',
+      'support:reject',
+      'support:manage',
+    ],
+  },
+  {
+    slug: 'entertainment_admin',
+    name: 'Entertainment Admin',
+    description: 'Dedicated administrator for LifeFlow Entertainment catalog, watch rooms, and chat moderation.',
+    isSystem: true,
+    permissions: [
+      'dashboard:view',
+      'users:view',
+      'entertainment:view',
+      'entertainment:create',
+      'entertainment:edit',
+      'entertainment:delete',
+      'entertainment:approve',
+      'entertainment:reject',
+      'entertainment:manage',
+      'support:view',
+      'support:edit',
+    ],
+  },
+  {
+    slug: 'playflow_admin',
+    name: 'PlayFlow Admin',
+    description: 'Dedicated administrator for PlayFlow games, rooms, players, cheating reports, and leaderboards.',
+    isSystem: true,
+    permissions: [
+      'dashboard:view',
+      'users:view',
+      'playflow:view',
+      'playflow:edit',
+      'playflow:delete',
+      'playflow:approve',
+      'playflow:reject',
+      'playflow:manage',
+      'support:view',
+      'support:edit',
+    ],
+  },
+  {
+    slug: 'moderator',
+    name: 'Moderator',
+    description: 'Handles assigned moderation, chat/room reports, cheating investigations, and support tickets.',
+    isSystem: true,
+    permissions: [
+      'dashboard:view',
+      'users:view',
+      'entertainment:view',
+      'entertainment:edit',
+      'playflow:view',
+      'playflow:edit',
+      'support:view',
+      'support:edit',
+      'support:approve',
+      'support:reject',
     ],
   },
   {

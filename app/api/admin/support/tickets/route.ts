@@ -10,24 +10,31 @@
  *   sort     — lastMessage | created | priority (default: lastMessage)
  */
 import { NextRequest, NextResponse }          from 'next/server'
-import { requireAdmin, handleAdminAuthError } from '@/lib/admin-auth'
+import { requirePermission, handleAdminAuthError } from '@/lib/admin-auth'
 import { connectDB }                          from '@/lib/db'
 import { apiSuccess }                         from '@/lib/api-response'
 import SupportTicket                          from '@/models/SupportTicket'
 
 export const dynamic = 'force-dynamic'
 
-const VALID_STATUSES  = new Set(['open','waiting_for_admin','waiting_for_user','resolved','closed'])
+const VALID_STATUSES  = new Set([
+  'open', 'under_review', 'waiting_for_admin', 'waiting_for_user',
+  'escalated', 'resolved', 'rejected', 'closed',
+])
+const VALID_MODULES   = new Set(['general', 'entertainment', 'playflow'])
 const VALID_SORTS     = new Set(['lastMessage','created','priority'])
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireAdmin()
+    await requirePermission('support', 'view', { skipActivityUpdate: true })
     await connectDB()
 
     const { searchParams } = req.nextUrl
     const status   = searchParams.get('status') ?? 'all'
+    const mod      = searchParams.get('module') ?? 'all'
+    const category = searchParams.get('category') ?? ''
     const priority = searchParams.get('priority') ?? ''
+    const assignedTo = searchParams.get('assignedTo') ?? ''
     const q        = searchParams.get('q')?.trim() ?? ''
     const page     = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10))
     const limit    = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') ?? '25', 10)))
@@ -36,12 +43,19 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const filter: Record<string, unknown> = {}
     if (status !== 'all' && VALID_STATUSES.has(status)) filter.status = status
+    if (mod !== 'all' && VALID_MODULES.has(mod)) filter.module = mod
+    if (category) filter.category = category
+    if (assignedTo === 'unassigned') filter.assignedTo = null
+    else if (assignedTo) filter.assignedTo = assignedTo
     if (priority && ['low','normal','high','urgent'].includes(priority)) filter.priority = priority
     if (q) {
       const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       filter.$or = [
-        { subject:  { $regex: esc, $options: 'i' } },
-        { userName: { $regex: esc, $options: 'i' } },
+        { subject:     { $regex: esc, $options: 'i' } },
+        { userName:    { $regex: esc, $options: 'i' } },
+        { lifeFlowId:  { $regex: esc, $options: 'i' } },
+        { targetLabel: { $regex: esc, $options: 'i' } },
+        { targetId:    { $regex: esc, $options: 'i' } },
       ]
     }
 
@@ -84,10 +98,17 @@ function serializeTicket(t: Record<string, unknown>) {
     lifeFlowId:      t.lifeFlowId,
     userName:        t.userName,
     subject:         t.subject,
+    module:          t.module ?? 'general',
     category:        t.category,
     priority:        t.priority,
     description:     t.description,
     status:          t.status,
+    targetType:      t.targetType ?? null,
+    targetId:        t.targetId ?? null,
+    targetLabel:     t.targetLabel ?? null,
+    evidenceCount:   Array.isArray(t.evidence) ? t.evidence.length : 0,
+    escalatedAt:     t.escalatedAt ? new Date(t.escalatedAt as Date).toISOString() : null,
+    resolutionDetails: t.resolutionDetails ?? null,
     assignedTo:      t.assignedTo ?? null,
     assignedToName:  t.assignedToName ?? null,
     lastMessageAt:   t.lastMessageAt ? new Date(t.lastMessageAt as Date).toISOString() : null,

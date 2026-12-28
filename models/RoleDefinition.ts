@@ -66,8 +66,8 @@ const RoleDefinition: Model<IRoleDefinition> =
 
 export async function ensureDefaultRolesSeeded(): Promise<void> {
   await Promise.all(
-    DEFAULT_ROLES.map((r) =>
-      RoleDefinition.updateOne(
+    DEFAULT_ROLES.map(async (r) => {
+      const res = await RoleDefinition.updateOne(
         { slug: r.slug },
         {
           $setOnInsert: {
@@ -80,8 +80,24 @@ export async function ensureDefaultRolesSeeded(): Promise<void> {
           },
         },
         { upsert: true },
-      ),
-    ),
+      )
+      // For existing built-in system roles (e.g. admin, support), ensure newly added
+      // module permissions (support, entertainment, playflow) are merged in safely.
+      if (res.matchedCount > 0 && r.isSystem && !r.permissions.includes('*')) {
+        const newModulePerms = r.permissions.filter(
+          (p) =>
+            p.startsWith('support:') ||
+            p.startsWith('entertainment:') ||
+            p.startsWith('playflow:'),
+        )
+        if (newModulePerms.length > 0) {
+          await RoleDefinition.updateOne(
+            { slug: r.slug, isSystem: true },
+            { $addToSet: { permissions: { $each: newModulePerms } } },
+          )
+        }
+      }
+    }),
   )
 }
 

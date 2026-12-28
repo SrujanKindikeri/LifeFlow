@@ -7,6 +7,8 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
 import GameRoom from '@/models/playflow/GameRoom'
+import GameConfig from '@/models/playflow/GameConfig'
+import ModerationRecord from '@/models/ModerationRecord'
 import GameInvitation from '@/models/playflow/GameInvitation'
 import EntertainmentFriend from '@/models/entertainment/EntertainmentFriend'
 import {
@@ -150,6 +152,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     await connectDB()
+
+    // Enforce admin game configuration & player game restrictions
+    const [gameConfig, activeRestriction] = await Promise.all([
+      GameConfig.findOne({ gameType: parsed.data.gameType }).lean(),
+      ModerationRecord.findOne({
+        userId: new mongoose.Types.ObjectId(auth.userId),
+        module: 'playflow',
+        actionType: 'game_restriction',
+        gameType: parsed.data.gameType,
+        isActive: true,
+        $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+      }).lean(),
+    ])
+    if (gameConfig && !gameConfig.enabled) {
+      return NextResponse.json(
+        { error: `${gameConfig.label} is currently disabled by an administrator.` },
+        { status: 403 },
+      )
+    }
+    if (gameConfig && parsed.data.mode === 'quick_match' && !gameConfig.allowQuickMatch) {
+      return NextResponse.json(
+        { error: `Quick Match is currently disabled for ${gameConfig.label}.` },
+        { status: 403 },
+      )
+    }
+    if (gameConfig && parsed.data.maxPlayers > gameConfig.maxPlayers) {
+      parsed.data.maxPlayers = gameConfig.maxPlayers
+    }
+    if (activeRestriction) {
+      return NextResponse.json(
+        { error: `Your access to ${parsed.data.gameType} is restricted: ${activeRestriction.reason}` },
+        { status: 403 },
+      )
+    }
+
     const user = await User.findById(auth.userId)
       .select('name publicId avatar entertainmentProfile')
       .lean()
