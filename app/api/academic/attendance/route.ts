@@ -74,7 +74,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 })
     }
 
-    const { subjectId, semesterId, date, sessionLabel, status, note } = parsed.data
+    const {
+      subjectId,
+      semesterId,
+      date,
+      sessionLabel,
+      status,
+      dutyLeaveStatus,
+      dutyLeaveReason,
+      dutyLeaveDocumentUrl,
+      dutyLeaveDocumentName,
+      note,
+    } = parsed.data
     if (!isValidObjectId(subjectId) || !isValidObjectId(semesterId)) {
       return NextResponse.json({ error: 'Invalid subjectId or semesterId' }, { status: 400 })
     }
@@ -124,6 +135,10 @@ export async function POST(req: NextRequest) {
       date,
       sessionLabel: label,
       status,
+      dutyLeaveStatus: status === 'duty_leave' ? (dutyLeaveStatus ?? 'pending') : null,
+      dutyLeaveReason: status === 'duty_leave' ? dutyLeaveReason : undefined,
+      dutyLeaveDocumentUrl: status === 'duty_leave' ? dutyLeaveDocumentUrl : undefined,
+      dutyLeaveDocumentName: status === 'duty_leave' ? dutyLeaveDocumentName : undefined,
       note,
     })
 
@@ -157,13 +172,22 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Attendance record not found' }, { status: 404 })
     }
     const prevStatus = existing.status
+    const prevDlStatus = existing.dutyLeaveStatus
     Object.assign(existing, parsed.data)
+    if (existing.status === 'duty_leave' && !existing.dutyLeaveStatus) {
+      existing.dutyLeaveStatus = 'pending'
+    } else if (existing.status !== 'duty_leave') {
+      existing.dutyLeaveStatus = null
+    }
     existing.serverRevision = (existing.serverRevision ?? 0) + 1
-    if (parsed.data.status && parsed.data.status !== prevStatus) {
+    if (
+      (parsed.data.status && parsed.data.status !== prevStatus) ||
+      (parsed.data.dutyLeaveStatus && parsed.data.dutyLeaveStatus !== prevDlStatus)
+    ) {
       existing.auditHistory.push({
         previousStatus: prevStatus,
-        newStatus: parsed.data.status,
-        note: parsed.data.note || 'Corrected by student',
+        newStatus: existing.status,
+        note: parsed.data.note || (parsed.data.dutyLeaveStatus ? `DL ${parsed.data.dutyLeaveStatus}` : 'Corrected by student'),
         changedAt: new Date(),
       })
     }

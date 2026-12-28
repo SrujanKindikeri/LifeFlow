@@ -4,6 +4,7 @@ export type DailyAttendanceStatus =
   | 'excused'
   | 'cancelled'
   | 'holiday'
+  | 'duty_leave'
   | 'pending'
 
 export interface DailyAttendanceSummaryCounts {
@@ -11,6 +12,7 @@ export interface DailyAttendanceSummaryCounts {
   presentCount: number
   absentCount: number
   excusedCount: number
+  dutyLeaveCount: number
   cancelledCount: number
   holidayCount: number
   pendingCount: number
@@ -24,6 +26,7 @@ export function computeDailyAttendanceSummary(
   let presentCount = 0
   let absentCount = 0
   let excusedCount = 0
+  let dutyLeaveCount = 0
   let cancelledCount = 0
   let holidayCount = 0
   let pendingCount = 0
@@ -38,6 +41,9 @@ export function computeDailyAttendanceSummary(
         break
       case 'excused':
         excusedCount++
+        break
+      case 'duty_leave':
+        dutyLeaveCount++
         break
       case 'cancelled':
         cancelledCount++
@@ -60,6 +66,7 @@ export function computeDailyAttendanceSummary(
     presentCount,
     absentCount,
     excusedCount,
+    dutyLeaveCount,
     cancelledCount,
     holidayCount,
     pendingCount,

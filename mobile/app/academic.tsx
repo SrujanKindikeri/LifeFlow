@@ -108,10 +108,18 @@ export default function AcademicScreen() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [subjectHistoryRecords, setSubjectHistoryRecords] = useState<Array<Record<string, any>>>([])
   const [subjectHistoryLoading, setSubjectHistoryLoading] = useState<boolean>(false)
-  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'>('all')
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<
+    'all' | 'present' | 'duty_leave' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+  >('all')
   const [historyMonthFilter, setHistoryMonthFilter] = useState<string>('all')
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [selectedHistoryRecord, setSelectedHistoryRecord] = useState<Record<string, any> | null>(null)
+  const [dlModalOpen, setDlModalOpen] = useState(false)
+  const [dlDate, setDlDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [dlReason, setDlReason] = useState('')
+  const [dlApprovalStatus, setDlApprovalStatus] = useState<'pending' | 'approved' | 'rejected'>('pending')
+  const [dlDocName, setDlDocName] = useState('')
+  const [dlSaving, setDlSaving] = useState(false)
 
   // Quick Add modal
   const [quickModal, setQuickModal] = useState(false)
@@ -617,15 +625,28 @@ export default function AcademicScreen() {
         <>
           {selectedSubjectId && selectedSubjectObj ? (
             <View style={{ marginBottom: 14 }}>
-              <TouchableOpacity
-                onPress={() => setSelectedSubjectId(null)}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 }}
-              >
-                <Ionicons name="arrow-back" size={18} color={palette.accent} />
-                <Text style={{ fontSize: 13.5, fontWeight: '700', color: palette.accent }}>
-                  Back to Attendance
-                </Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <TouchableOpacity
+                  onPress={() => setSelectedSubjectId(null)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                >
+                  <Ionicons name="arrow-back" size={18} color={palette.accent} />
+                  <Text style={{ fontSize: 13.5, fontWeight: '700', color: palette.accent }}>
+                    Back to Attendance
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setDlModalOpen(true)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 999,
+                    backgroundColor: '#4F46E5',
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#FFF' }}>+ Record DL</Text>
+                </TouchableOpacity>
+              </View>
 
               <GlassCard style={{ marginBottom: 10 }}>
                 <Text style={[styles.cardTitle, { color: palette.text }]}>
@@ -638,7 +659,7 @@ export default function AcademicScreen() {
                 ) : null}
                 {selectedSubjectSummary ? (
                   <Text style={[styles.cardSub, { color: selectedSubjectSummary.belowTarget ? '#ef4444' : '#16A34A', marginTop: 4 }]}>
-                    Attendance: {String(selectedSubjectSummary.percentage)}% ({String(selectedSubjectSummary.attendedCount)}/{String(selectedSubjectSummary.totalCountedClasses)}) · Target {String(selectedSubjectSummary.targetPercentage ?? 75)}%
+                    Attendance: {String(selectedSubjectSummary.percentage)}% (Credited {String(selectedSubjectSummary.creditedCount ?? selectedSubjectSummary.attendedCount)}/{String(selectedSubjectSummary.totalCountedClasses)}) · Target {String(selectedSubjectSummary.targetPercentage ?? 75)}%
                     {!selectedSubjectSummary.belowTarget && Number(selectedSubjectSummary.totalCountedClasses) > 0
                       ? ` · Can skip ${String(selectedSubjectSummary.canSkipSafelyCount ?? 0)} more`
                       : ''}
@@ -646,7 +667,7 @@ export default function AcademicScreen() {
                 ) : null}
                 {selectedSubjectSummary ? (
                   <Text style={[styles.cardSub, { color: palette.textMuted, marginTop: 4 }]}>
-                    Present: {subjectHistoryRecords.filter((r) => r.status === 'present').length} · Absent: {String(selectedSubjectSummary.absentCount ?? 0)} · Excused: {String(selectedSubjectSummary.excusedCount ?? 0)} · Cancelled: {String(selectedSubjectSummary.cancelledCount ?? 0)}
+                    Conducted: {String(selectedSubjectSummary.totalCountedClasses ?? 0)} · Physical: {String(selectedSubjectSummary.physicallyAttendedCount ?? selectedSubjectSummary.attendedCount ?? 0)} · DL: {String(selectedSubjectSummary.dutyLeaveCount ?? 0)} ({String(selectedSubjectSummary.dutyLeaveApprovedCount ?? 0)} approved) · Absent: {String(selectedSubjectSummary.absentCount ?? 0)} · Credited: {String(selectedSubjectSummary.creditedCount ?? selectedSubjectSummary.attendedCount ?? 0)}
                   </Text>
                 ) : null}
               </GlassCard>
@@ -681,8 +702,10 @@ export default function AcademicScreen() {
 
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
                 <View style={{ flexDirection: 'row', gap: 6 }}>
-                  {(['all', 'present', 'absent', 'excused', 'cancelled', 'holiday'] as const).map((st) => {
+                  {(['all', 'present', 'duty_leave', 'absent', 'excused', 'cancelled', 'holiday'] as const).map((st) => {
                     const active = historyStatusFilter === st
+                    const label =
+                      st === 'duty_leave' ? 'DL' : st.charAt(0).toUpperCase() + st.slice(1)
                     return (
                       <TouchableOpacity
                         key={st}
@@ -697,7 +720,7 @@ export default function AcademicScreen() {
                         }}
                       >
                         <Text style={{ fontSize: 11.5, fontWeight: '600', color: active ? '#FFF' : palette.text }}>
-                          {st.charAt(0).toUpperCase() + st.slice(1)}
+                          {label}
                         </Text>
                       </TouchableOpacity>
                     )
@@ -714,6 +737,7 @@ export default function AcademicScreen() {
                   const st = String(rec.status ?? 'pending')
                   const colorMap: Record<string, string> = {
                     present: '#16A34A',
+                    duty_leave: '#4F46E5',
                     absent: '#DC2626',
                     excused: '#2563EB',
                     cancelled: '#64748B',
@@ -721,6 +745,10 @@ export default function AcademicScreen() {
                     pending: '#D97706',
                   }
                   const col = colorMap[st] ?? '#D97706'
+                  const badgeLabel =
+                    st === 'duty_leave'
+                      ? `DL · ${String(rec.dutyLeaveStatus ?? 'pending').charAt(0).toUpperCase() + String(rec.dutyLeaveStatus ?? 'pending').slice(1)}`
+                      : st.charAt(0).toUpperCase() + st.slice(1)
                   return (
                     <TouchableOpacity
                       key={String(rec._id ?? idx)}
@@ -732,7 +760,7 @@ export default function AcademicScreen() {
                           <Text style={[styles.cardTitle, { color: palette.text }]}>{String(rec.date ?? '')}</Text>
                           <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: `${col}22` }}>
                             <Text style={{ fontSize: 11, fontWeight: '700', color: col }}>
-                              {st.charAt(0).toUpperCase() + st.slice(1)}
+                              {badgeLabel}
                             </Text>
                           </View>
                         </View>
@@ -772,12 +800,164 @@ export default function AcademicScreen() {
                         <Text style={[styles.cardSub, { color: palette.textMuted }]}>
                           Room: {String(selectedHistoryRecord.roomNumber ?? '—')}
                         </Text>
-                        <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 12 }]}>
+                        <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 8 }]}>
                           Status: {String(selectedHistoryRecord.status ?? 'pending')}
                         </Text>
+                        {selectedHistoryRecord.status === 'duty_leave' ? (
+                          <View style={{ marginBottom: 12, gap: 6 }}>
+                            <Text style={[styles.cardSub, { color: '#4F46E5', fontWeight: '700' }]}>
+                              DL Approval: {String(selectedHistoryRecord.dutyLeaveStatus ?? 'pending').toUpperCase()}
+                            </Text>
+                            {selectedHistoryRecord.dutyLeaveReason ? (
+                              <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                                Reason: {String(selectedHistoryRecord.dutyLeaveReason)}
+                              </Text>
+                            ) : null}
+                            {selectedHistoryRecord.dutyLeaveDocumentName ? (
+                              <Text style={[styles.cardSub, { color: palette.textMuted }]}>
+                                Document: {String(selectedHistoryRecord.dutyLeaveDocumentName)}
+                              </Text>
+                            ) : null}
+                            <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
+                              {(['pending', 'approved', 'rejected'] as const).map((nextDl) => {
+                                const active = (selectedHistoryRecord.dutyLeaveStatus ?? 'pending') === nextDl
+                                return (
+                                  <TouchableOpacity
+                                    key={nextDl}
+                                    disabled={active || busyActionId === String(selectedHistoryRecord._id)}
+                                    onPress={async () => {
+                                      const recId = String(selectedHistoryRecord._id)
+                                      setBusyActionId(recId)
+                                      try {
+                                        await academicApi.updateAttendance(recId, { dutyLeaveStatus: nextDl })
+                                        setSelectedHistoryRecord({ ...selectedHistoryRecord, dutyLeaveStatus: nextDl })
+                                        await openSubjectHistory(
+                                          String(selectedSubjectObj._id),
+                                          selectedSubjectObj.semesterId ? String(selectedSubjectObj.semesterId) : undefined,
+                                        )
+                                        await loadAll()
+                                      } catch (err) {
+                                        showToast(err instanceof Error ? err.message : 'Unable to update DL status', 'warning')
+                                      } finally {
+                                        setBusyActionId(null)
+                                      }
+                                    }}
+                                    style={{
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 6,
+                                      borderRadius: 8,
+                                      backgroundColor: active ? '#4F46E5' : palette.surface,
+                                      borderWidth: 1,
+                                      borderColor: active ? '#4F46E5' : palette.border,
+                                    }}
+                                  >
+                                    <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFF' : palette.text }}>
+                                      {nextDl.charAt(0).toUpperCase() + nextDl.slice(1)}
+                                    </Text>
+                                  </TouchableOpacity>
+                                )
+                              })}
+                            </View>
+                          </View>
+                        ) : null}
                       </>
                     ) : null}
                     <Button title="Close" onPress={() => setSelectedHistoryRecord(null)} />
+                  </GlassCard>
+                </View>
+              </Modal>
+
+              <Modal
+                visible={dlModalOpen}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setDlModalOpen(false)}
+              >
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}>
+                  <GlassCard>
+                    <Text style={[styles.cardTitle, { color: palette.text, marginBottom: 10 }]}>
+                      Record Duty Leave (DL) · {String(selectedSubjectObj.code ?? '')}
+                    </Text>
+                    <Field label="Date (YYYY-MM-DD)" value={dlDate} onChangeText={setDlDate} placeholder="2026-12-28" />
+                    <Field
+                      label="Reason for Duty Leave"
+                      value={dlReason}
+                      onChangeText={setDlReason}
+                      placeholder="Technical event / NSS / official duty"
+                    />
+                    <Text style={[styles.cardSub, { color: palette.textMuted, marginBottom: 6 }]}>Approval Status</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                      {(['pending', 'approved', 'rejected'] as const).map((st) => {
+                        const active = dlApprovalStatus === st
+                        return (
+                          <TouchableOpacity
+                            key={st}
+                            onPress={() => setDlApprovalStatus(st)}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              backgroundColor: active ? '#4F46E5' : palette.surface,
+                              borderWidth: 1,
+                              borderColor: active ? '#4F46E5' : palette.border,
+                            }}
+                          >
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: active ? '#FFF' : palette.text }}>
+                              {st.charAt(0).toUpperCase() + st.slice(1)}
+                            </Text>
+                          </TouchableOpacity>
+                        )
+                      })}
+                    </View>
+                    <Field
+                      label="Supporting Document (optional)"
+                      value={dlDocName}
+                      onChangeText={setDlDocName}
+                      placeholder="Duty_Leave_Letter.pdf"
+                    />
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Button title="Cancel" variant="secondary" onPress={() => setDlModalOpen(false)} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Button
+                          title={dlSaving ? 'Saving...' : 'Save DL'}
+                          disabled={dlSaving}
+                          onPress={async () => {
+                            if (!dlReason.trim()) {
+                              showToast('Please enter a reason for Duty Leave', 'warning')
+                              return
+                            }
+                            setDlSaving(true)
+                            try {
+                              await academicApi.recordAttendance({
+                                subjectId: String(selectedSubjectObj._id),
+                                semesterId: String(selectedSubjectObj.semesterId ?? ''),
+                                date: dlDate.trim(),
+                                sessionLabel: 'Session 1',
+                                status: 'duty_leave',
+                                dutyLeaveStatus: dlApprovalStatus,
+                                dutyLeaveReason: dlReason.trim(),
+                                dutyLeaveDocumentName: dlDocName.trim() || undefined,
+                              })
+                              setDlModalOpen(false)
+                              setDlReason('')
+                              setDlDocName('')
+                              await openSubjectHistory(
+                                String(selectedSubjectObj._id),
+                                selectedSubjectObj.semesterId ? String(selectedSubjectObj.semesterId) : undefined,
+                              )
+                              await loadAll()
+                              showToast('Duty Leave recorded', 'success')
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Unable to record Duty Leave', 'warning')
+                            } finally {
+                              setDlSaving(false)
+                            }
+                          }}
+                        />
+                      </View>
+                    </View>
                   </GlassCard>
                 </View>
               </Modal>
@@ -801,7 +981,8 @@ export default function AcademicScreen() {
                       <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
                     </View>
                     <Text style={[styles.cardSub, { color: a.belowTarget ? '#ef4444' : palette.textMuted }]}>
-                      Attended {String(a.attendedCount)}/{String(a.totalCountedClasses)}
+                      Credited {String(a.creditedCount ?? a.attendedCount)}/{String(a.totalCountedClasses)}
+                      {Number(a.dutyLeaveCount ?? 0) > 0 ? ` · DL ${String(a.dutyLeaveCount)} (${String(a.dutyLeaveApprovedCount ?? 0)} approved)` : ''}
                       {a.impossibilityReason
                         ? ` · ${String(a.impossibilityReason)}`
                         : a.belowTarget

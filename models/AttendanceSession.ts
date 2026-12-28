@@ -31,7 +31,11 @@ export interface IAttendanceSession extends Document {
   roomNumber?: string
   facultyName?: string
   source: AttendanceRecordSource
-  status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+  status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave'
+  dutyLeaveStatus?: 'pending' | 'approved' | 'rejected' | null
+  dutyLeaveReason?: string
+  dutyLeaveDocumentUrl?: string
+  dutyLeaveDocumentName?: string
   confirmedAt?: Date | null
   emailNotificationId?: string | null
   note?: string
@@ -70,9 +74,17 @@ const AttendanceSessionSchema = new Schema<IAttendanceSession>(
     },
     status: {
       type: String,
-      enum: ['present', 'absent', 'excused', 'cancelled', 'holiday'],
+      enum: ['present', 'absent', 'excused', 'cancelled', 'holiday', 'duty_leave'],
       default: 'present',
     },
+    dutyLeaveStatus: {
+      type: String,
+      enum: ['pending', 'approved', 'rejected', null],
+      default: null,
+    },
+    dutyLeaveReason: { type: String, trim: true, maxlength: 300 },
+    dutyLeaveDocumentUrl: { type: String, trim: true, maxlength: 500 },
+    dutyLeaveDocumentName: { type: String, trim: true, maxlength: 160 },
     confirmedAt: { type: Date, default: null },
     emailNotificationId: { type: String, trim: true, maxlength: 160, default: null },
     note: { type: String, trim: true, maxlength: 300 },

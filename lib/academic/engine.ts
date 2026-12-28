@@ -8,7 +8,15 @@
 
 // ─── 1. Attendance Calculator ─────────────────────────────────────────────────
 
-export type AttendanceStatus = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+export type AttendanceStatus =
+  | 'present'
+  | 'absent'
+  | 'excused'
+  | 'cancelled'
+  | 'holiday'
+  | 'duty_leave'
+
+export type DutyLeaveApprovalStatus = 'pending' | 'approved' | 'rejected'
 
 export interface AttendancePolicy {
   targetPercentage: number // e.g. 75
@@ -22,6 +30,10 @@ export interface AttendanceRecordLike {
   date: string // YYYY-MM-DD
   sessionLabel?: string
   status: AttendanceStatus
+  dutyLeaveStatus?: DutyLeaveApprovalStatus | null
+  dutyLeaveReason?: string
+  dutyLeaveDocumentUrl?: string
+  dutyLeaveDocumentName?: string
   source?: 'manual' | 'timetable_prompt' | 'official_import' | 'email' | 'gmail_email_action' | 'gmail_daily_attendance_page'
   startTime?: string
   endTime?: string
@@ -32,6 +44,12 @@ export interface AttendanceRecordLike {
 export interface AttendanceSummary {
   subjectId: string
   attendedCount: number
+  physicallyAttendedCount: number
+  creditedCount: number
+  dutyLeaveCount: number
+  dutyLeaveApprovedCount: number
+  dutyLeavePendingCount: number
+  dutyLeaveRejectedCount: number
   absentCount: number
   excusedCount: number
   cancelledCount: number
@@ -59,6 +77,9 @@ export function calculateAttendanceSummary(
   let excused = 0
   let cancelled = 0
   let holiday = 0
+  let dutyLeaveApproved = 0
+  let dutyLeavePending = 0
+  let dutyLeaveRejected = 0
 
   for (const r of records) {
     if (r.subjectId !== subjectId) continue
@@ -78,16 +99,32 @@ export function calculateAttendanceSummary(
       case 'holiday':
         holiday++
         break
+      case 'duty_leave':
+        if (r.dutyLeaveStatus === 'approved') {
+          dutyLeaveApproved++
+        } else if (r.dutyLeaveStatus === 'rejected') {
+          dutyLeaveRejected++
+        } else {
+          dutyLeavePending++
+        }
+        break
     }
   }
 
+  const dutyLeaveTotal = dutyLeaveApproved + dutyLeavePending + dutyLeaveRejected
+  const uncreditedDutyLeave = dutyLeavePending + dutyLeaveRejected
   const bonusCount = Math.max(0, Number(policy.bonusCount) || 0)
   const previousBonus = Math.max(0, Number(policy.previousBonus) || 0)
   const totalBonus = bonusCount + previousBonus
-  const attended = (policy.countExcusedAsPresent ? present + excused : present) + totalBonus
-  const totalDelivered = present + absent + excused
-  const totalCounted = (policy.countExcusedAsPresent ? present + excused : present) + absent + totalBonus
-  const percentage = totalCounted > 0 ? Math.min(100, Math.round((attended / totalCounted) * 10000) / 100) : 100
+  const credited = present + dutyLeaveApproved + (policy.countExcusedAsPresent ? excused : 0) + totalBonus
+  const totalDelivered = present + absent + excused + dutyLeaveTotal
+  const totalCounted =
+    present +
+    dutyLeaveTotal +
+    (policy.countExcusedAsPresent ? excused : 0) +
+    absent +
+    totalBonus
+  const percentage = totalCounted > 0 ? Math.min(100, Math.round((credited / totalCounted) * 10000) / 100) : 100
   const belowTarget = totalCounted > 0 && percentage < target
 
   let classesNeededToReachTarget: number | null = 0
@@ -95,29 +132,33 @@ export function calculateAttendanceSummary(
   let canSkipSafelyCount = 0
 
   if (totalCounted > 0 && percentage < target) {
-    if (target >= 100 && absent > 0) {
+    if (target >= 100 && (absent > 0 || uncreditedDutyLeave > 0)) {
       classesNeededToReachTarget = null
       impossibilityReason =
-        `Target ${target}% is mathematically impossible because ${absent} absence(s) are already recorded (100% requires 0 absences).`
-    } else if (target >= 100 && absent === 0) {
+        `Target ${target}% is mathematically impossible because ${absent + uncreditedDutyLeave} uncredited class(es) are already recorded (100% requires 0 absences).`
+    } else if (target >= 100 && absent === 0 && uncreditedDutyLeave === 0) {
       classesNeededToReachTarget = 0
     } else {
-      // Solve (attended + x) / (totalCounted + x) >= target / 100
-      // 100*attended + 100*x >= target*totalCounted + target*x
-      // x * (100 - target) >= target*totalCounted - 100*attended
-      const numerator = target * totalCounted - 100 * attended
+      // Solve (credited + x) / (totalCounted + x) >= target / 100
+      const numerator = target * totalCounted - 100 * credited
       const denominator = 100 - target
       classesNeededToReachTarget = denominator > 0 ? Math.max(0, Math.ceil(numerator / denominator)) : null
     }
   } else if (totalCounted > 0 && percentage >= target) {
     // How many consecutive classes can be skipped while staying >= target:
-    // attended / (totalCounted + s) >= target / 100 => s <= (100*attended - target*totalCounted) / target
-    canSkipSafelyCount = Math.max(0, Math.floor((100 * attended - target * totalCounted) / target))
+    // credited / (totalCounted + s) >= target / 100 => s <= (100*credited - target*totalCounted) / target
+    canSkipSafelyCount = Math.max(0, Math.floor((100 * credited - target * totalCounted) / target))
   }
 
   return {
     subjectId,
     attendedCount: present,
+    physicallyAttendedCount: present,
+    creditedCount: credited,
+    dutyLeaveCount: dutyLeaveTotal,
+    dutyLeaveApprovedCount: dutyLeaveApproved,
+    dutyLeavePendingCount: dutyLeavePending,
+    dutyLeaveRejectedCount: dutyLeaveRejected,
     absentCount: absent,
     excusedCount: excused,
     cancelledCount: cancelled,

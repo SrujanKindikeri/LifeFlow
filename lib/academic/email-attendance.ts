@@ -18,6 +18,7 @@ export type AttendanceConfirmationStatus =
   | 'excused'
   | 'cancelled'
   | 'holiday'
+  | 'duty_leave'
 
 function normalizeAttendanceStatus(
   raw: string | null | undefined,
@@ -27,7 +28,8 @@ function normalizeAttendanceStatus(
     raw === 'absent' ||
     raw === 'excused' ||
     raw === 'cancelled' ||
-    raw === 'holiday'
+    raw === 'holiday' ||
+    raw === 'duty_leave'
   ) {
     return raw
   }

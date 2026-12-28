@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic'
 
 const markSchema = z.object({
   timetableEntryId: z.string().min(12).max(64),
-  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday']),
+  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday', 'duty_leave']),
   token: z.string().min(32).max(256).optional(),
 })
 

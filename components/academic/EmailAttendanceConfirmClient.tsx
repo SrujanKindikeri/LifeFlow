@@ -5,10 +5,11 @@ import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { CheckCircle2, Clock, AlertTriangle, XCircle, Calendar } from 'lucide-react'
 
-type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave'
 
 const STATUS_OPTIONS: Array<{ value: AttendanceStatusValue; label: string }> = [
   { value: 'present', label: 'Present' },
+  { value: 'duty_leave', label: 'Duty Leave (DL)' },
   { value: 'absent', label: 'Absent' },
   { value: 'excused', label: 'Excused' },
   { value: 'cancelled', label: 'Cancelled' },
@@ -69,6 +70,12 @@ function StatusPill({ status }: { status: DailyClassRow['status'] }) {
       return (
         <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">
           Excused
+        </span>
+      )
+    case 'duty_leave':
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-gradient-to-r from-blue-500/15 to-purple-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+          Duty Leave (DL)
         </span>
       )
     case 'cancelled':

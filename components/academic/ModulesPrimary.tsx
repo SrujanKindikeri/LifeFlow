@@ -8,7 +8,7 @@ import { Modal } from '@/components/ui/Modal'
 import { EmptyState } from '@/components/ui/Loading'
 import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
-import { calculateAttendanceSummary, type AttendanceRecordLike, type AttendanceStatus } from '@/lib/academic/engine'
+import { calculateAttendanceSummary, type AttendanceRecordLike, type AttendanceStatus, type DutyLeaveApprovalStatus } from '@/lib/academic/engine'
 import { WeeklyTimetableGrid } from './WeeklyTimetableGrid'
 import { SubjectAttendanceDetails, type AttendanceHistoryRecord } from './SubjectAttendanceDetails'
 import { ExamPrepModule } from './ExamPrepModule'
@@ -589,11 +589,20 @@ export function AttendanceModule({
   onMarkOfflineFallback?: (payload: { subjectId: string; semesterId: string; date: string; sessionLabel: string; status: AttendanceStatus }) => Promise<void>
   onRefresh: () => Promise<void>
 }) {
-  const { error: toastError } = useToast()
+  const { success: toastSuccess, error: toastError } = useToast()
   const [customTarget, setCustomTarget] = useState(String(targetPercent))
   const [simAttend, setSimAttend] = useState('0')
   const [simMiss, setSimMiss] = useState('0')
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null)
+  const [dlModalOpen, setDlModalOpen] = useState(false)
+  const [dlSaving, setDlSaving] = useState(false)
+  const [dlSubjectId, setDlSubjectId] = useState(() => subjects[0]?._id ?? '')
+  const [dlDate, setDlDate] = useState(today)
+  const [dlSessionLabel, setDlSessionLabel] = useState('Session 1')
+  const [dlReason, setDlReason] = useState('')
+  const [dlApprovalStatus, setDlApprovalStatus] = useState<DutyLeaveApprovalStatus>('pending')
+  const [dlDocName, setDlDocName] = useState('')
+  const [dlDocUrl, setDlDocUrl] = useState('')
 
   useEffect(() => {
     function onPopState() {
@@ -656,13 +665,74 @@ export function AttendanceModule({
     }
   }
 
+  async function saveDutyLeave() {
+    const targetSub = subjects.find((s) => s._id === (dlSubjectId || subjects[0]?._id))
+    if (!targetSub) {
+      toastError('Please select a subject.')
+      return
+    }
+    if (!dlDate) {
+      toastError('Please select a date.')
+      return
+    }
+    if (!dlReason.trim()) {
+      toastError('Please enter the reason for duty leave.')
+      return
+    }
+    setDlSaving(true)
+    try {
+      const res = await fetch('/api/academic/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subjectId: targetSub._id,
+          semesterId: targetSub.semesterId,
+          date: dlDate,
+          sessionLabel: dlSessionLabel.trim() || 'Session 1',
+          status: 'duty_leave',
+          dutyLeaveStatus: dlApprovalStatus,
+          dutyLeaveReason: dlReason.trim(),
+          dutyLeaveDocumentName: dlDocName.trim() || undefined,
+          dutyLeaveDocumentUrl: dlDocUrl.trim() || undefined,
+        }),
+      })
+      const json = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        toastError(json.error || 'Failed to record Duty Leave')
+        return
+      }
+      toastSuccess('Duty Leave recorded')
+      setDlModalOpen(false)
+      setDlReason('')
+      setDlDocName('')
+      setDlDocUrl('')
+      await onRefresh()
+    } catch {
+      toastError('Failed to record Duty Leave')
+    } finally {
+      setDlSaving(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
           Attendance Tracker
         </h2>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {subjects.length > 0 && (
+            <GlassButton
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                if (!dlSubjectId && subjects[0]) setDlSubjectId(subjects[0]._id)
+                setDlModalOpen(true)
+              }}
+            >
+              <Plus size={13} /> Record Duty Leave (DL)
+            </GlassButton>
+          )}
           <span style={{ color: 'var(--text-muted)' }}>Target %:</span>
           <input
             type="number"
@@ -687,7 +757,7 @@ export function AttendanceModule({
             targetPercentage: subTarget,
             countExcusedAsPresent,
           })
-          const estAttended = sum.attendedCount + simPlusAttend
+          const estAttended = sum.creditedCount + simPlusAttend
           const estTotal = sum.totalCountedClasses + simPlusAttend + simPlusMiss
           const estPct = estTotal > 0 ? Math.round((estAttended / estTotal) * 10000) / 100 : 100
           return (
@@ -717,7 +787,8 @@ export function AttendanceModule({
                 </div>
               </div>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Recorded: Attended {sum.attendedCount} / {sum.totalCountedClasses} · Missed {sum.absentCount} · Target {subTarget}%
+                Credited {sum.creditedCount} / {sum.totalCountedClasses} · Present {sum.physicallyAttendedCount}
+                {sum.dutyLeaveCount > 0 ? ` · DL ${sum.dutyLeaveCount} (${sum.dutyLeaveApprovedCount} approved)` : ''} · Missed {sum.absentCount} · Target {subTarget}%
                 {sum.cancelledCount > 0 ? ` · Cancelled ${sum.cancelledCount}` : ''}
                 {sum.holidayCount > 0 ? ` · Holiday ${sum.holidayCount}` : ''}
               </p>
@@ -767,7 +838,7 @@ export function AttendanceModule({
             Last 7 days: <b>{recentPresent}</b> attended · <b>{recentAbsent}</b> missed
           </p>
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Percentage = Attended ÷ (Attended + Absent) × 100. Cancelled classes &amp; holidays are excluded from the denominator.
+            Percentage = (Present + Approved DL) ÷ Total Conducted Classes × 100. Pending/rejected DL, cancelled classes &amp; holidays do not increase attendance credit.
             {countExcusedAsPresent ? ' Excused absences count as present per your institution policy.' : ' Excused absences are excluded from the denominator.'}
           </p>
         </div>
@@ -801,7 +872,13 @@ export function AttendanceModule({
                     <span className="px-1.5 py-0.5 rounded bg-black/[0.05] text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       {sourceLabel}
                     </span>
-                    <span className="capitalize font-medium">{r.status}</span>
+                    {r.status === 'duty_leave' ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-gradient-to-r from-blue-500/15 to-purple-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
+                        DL · {r.dutyLeaveStatus === 'approved' ? 'Approved' : r.dutyLeaveStatus === 'rejected' ? 'Rejected' : 'Pending'}
+                      </span>
+                    ) : (
+                      <span className="capitalize font-medium">{r.status}</span>
+                    )}
                     <button type="button" onClick={() => void deleteRecord(r._id)} className="text-red-500 hover:opacity-75">
                       <Trash2 size={12} />
                     </button>
@@ -812,6 +889,69 @@ export function AttendanceModule({
           </div>
         </div>
       )}
+
+      <Modal
+        isOpen={dlModalOpen}
+        onClose={() => setDlModalOpen(false)}
+        title="Record Duty Leave (DL)"
+        size="sm"
+      >
+        <div className="flex flex-col gap-3">
+          <GlassSelect
+            label="Subject"
+            value={dlSubjectId || subjects[0]?._id || ''}
+            onChange={(v) => setDlSubjectId(v)}
+            options={subjects.map((s) => ({ value: s._id, label: `${s.code} · ${s.name}` }))}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <GlassInput label="Date" type="date" value={dlDate} onChange={(e) => setDlDate(e.target.value)} />
+            <GlassInput
+              label="Session Label"
+              value={dlSessionLabel}
+              onChange={(e) => setDlSessionLabel(e.target.value)}
+              placeholder="Session 1"
+            />
+          </div>
+          <GlassInput
+            label="Reason for Duty Leave"
+            value={dlReason}
+            onChange={(e) => setDlReason(e.target.value)}
+            placeholder="e.g., Technical symposium, NCC/NSS, official university event"
+          />
+          <GlassSelect
+            label="Approval Status"
+            value={dlApprovalStatus}
+            onChange={(v) => setDlApprovalStatus(v as DutyLeaveApprovalStatus)}
+            options={[
+              { value: 'pending', label: 'Pending (no credit yet)' },
+              { value: 'approved', label: 'Approved (credits attendance)' },
+              { value: 'rejected', label: 'Rejected (no credit)' },
+            ]}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <GlassInput
+              label="Supporting Document Name (optional)"
+              value={dlDocName}
+              onChange={(e) => setDlDocName(e.target.value)}
+              placeholder="Duty_Leave_Approval.pdf"
+            />
+            <GlassInput
+              label="Document Link / Reference (optional)"
+              value={dlDocUrl}
+              onChange={(e) => setDlDocUrl(e.target.value)}
+              placeholder="https://..."
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <GlassButton variant="secondary" onClick={() => setDlModalOpen(false)}>
+              Cancel
+            </GlassButton>
+            <GlassButton variant="primary" loading={dlSaving} onClick={() => void saveDutyLeave()}>
+              Save Duty Leave
+            </GlassButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

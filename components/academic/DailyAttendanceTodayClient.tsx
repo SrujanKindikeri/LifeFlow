@@ -19,7 +19,7 @@ import {
   formatRemainingCountdown,
 } from '@/lib/academic/daily-attendance-summary'
 
-type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+type AttendanceStatusValue = 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave'
 
 const ATTENDANCE_STATUS_OPTIONS: Array<{
   value: AttendanceStatusValue
@@ -33,6 +33,13 @@ const ATTENDANCE_STATUS_OPTIONS: Array<{
     activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
     idleClass:
       'bg-emerald-50/70 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/50 dark:hover:bg-emerald-950/50',
+  },
+  {
+    value: 'duty_leave',
+    label: 'Duty Leave (DL)',
+    activeClass: 'bg-gradient-to-r from-blue-600 to-purple-600 text-white border-indigo-600 shadow-sm',
+    idleClass:
+      'bg-indigo-50/80 text-indigo-700 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-300 dark:border-indigo-800/50 dark:hover:bg-indigo-950/50',
   },
   {
     value: 'absent',
@@ -124,6 +131,12 @@ function StatusBadge({ status }: { status: DailySubjectClass['status'] }) {
       return (
         <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300">
           <FileCheck2 size={13} /> Excused
+        </span>
+      )
+    case 'duty_leave':
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-gradient-to-r from-blue-500/15 to-purple-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+          <FileCheck2 size={13} /> Duty Leave (DL)
         </span>
       )
     case 'cancelled':

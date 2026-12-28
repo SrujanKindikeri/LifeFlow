@@ -66,7 +66,11 @@ export const attendanceRecordSchema = z.object({
   semesterId: z.string().min(1, 'semesterId is required'),
   date: ymdSchema,
   sessionLabel: z.string().min(1).max(60).optional().default('Session 1'),
-  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday']),
+  status: z.enum(['present', 'absent', 'excused', 'cancelled', 'holiday', 'duty_leave']),
+  dutyLeaveStatus: z.enum(['pending', 'approved', 'rejected']).optional().nullable(),
+  dutyLeaveReason: z.string().trim().max(300).optional(),
+  dutyLeaveDocumentUrl: z.string().trim().max(500).optional(),
+  dutyLeaveDocumentName: z.string().trim().max(160).optional(),
   note: z.string().max(300).optional(),
 })
 

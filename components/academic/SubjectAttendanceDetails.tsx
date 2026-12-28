@@ -1,15 +1,18 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Calendar, ChevronLeft, ChevronRight, Clock, Filter, MapPin, User as UserIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Calendar, ChevronLeft, ChevronRight, Clock, FileCheck2, Filter, MapPin, Plus, User as UserIcon } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
+import { GlassInput, GlassSelect } from '@/components/ui/GlassInput'
 import { Modal } from '@/components/ui/Modal'
 import { EmptyState } from '@/components/ui/Loading'
+import { useToast } from '@/components/ui/Toast'
 import { cn } from '@/lib/utils'
 import {
   calculateAttendanceSummary,
   type AttendanceRecordLike,
   type AttendanceStatus,
+  type DutyLeaveApprovalStatus,
 } from '@/lib/academic/engine'
 import type { AcademicSubjectItem } from './types'
 
@@ -17,18 +20,26 @@ export interface AttendanceHistoryRecord extends AttendanceRecordLike {
   _id: string
   semesterId?: string
   note?: string
+  dutyLeaveStatus?: DutyLeaveApprovalStatus | null
+  dutyLeaveReason?: string
+  dutyLeaveDocumentUrl?: string
+  dutyLeaveDocumentName?: string
   confirmedAt?: string | null
   createdAt?: string | null
   roomNumber?: string
   facultyName?: string
 }
 
-type HistoryFilterStatus = 'all' | 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+type HistoryFilterStatus = 'all' | 'present' | 'duty_leave' | 'absent' | 'excused' | 'cancelled' | 'holiday'
 
 const STATUS_BADGE_STYLES: Record<AttendanceStatus | 'pending', { label: string; className: string }> = {
   present: {
     label: 'Present',
     className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+  },
+  duty_leave: {
+    label: 'Duty Leave (DL)',
+    className: 'bg-gradient-to-r from-blue-500/15 to-purple-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
   },
   absent: {
     label: 'Absent',
@@ -50,6 +61,16 @@ const STATUS_BADGE_STYLES: Record<AttendanceStatus | 'pending', { label: string;
     label: 'Pending',
     className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
   },
+}
+
+function getAttendanceBadge(rec: { status: AttendanceStatus | 'pending'; dutyLeaveStatus?: DutyLeaveApprovalStatus | null }) {
+  const base = STATUS_BADGE_STYLES[rec.status] ?? STATUS_BADGE_STYLES.pending
+  if (rec.status !== 'duty_leave') return base
+  const dlState = rec.dutyLeaveStatus === 'approved' ? 'Approved' : rec.dutyLeaveStatus === 'rejected' ? 'Rejected' : 'Pending'
+  return {
+    label: `DL · ${dlState}`,
+    className: base.className,
+  }
 }
 
 function formatDayName(dateYmd: string): string {
@@ -103,6 +124,7 @@ export function SubjectAttendanceDetails({
   countExcusedAsPresent: boolean
   onBack: () => void
 }) {
+  const { success, error: toastError } = useToast()
   const [serverRecords, setServerRecords] = useState<AttendanceHistoryRecord[] | null>(null)
   const [pendingCount, setPendingCount] = useState<number>(0)
   const [loading, setLoading] = useState<boolean>(true)
@@ -113,54 +135,134 @@ export function SubjectAttendanceDetails({
   const [fromDate, setFromDate] = useState<string>('')
   const [toDate, setToDate] = useState<string>('')
   const [selectedRecord, setSelectedRecord] = useState<AttendanceHistoryRecord | null>(null)
+  const [updatingDlId, setUpdatingDlId] = useState<string | null>(null)
 
-  useEffect(() => {
-    let active = true
+  const [dlModalOpen, setDlModalOpen] = useState(false)
+  const [dlSaving, setDlSaving] = useState(false)
+  const [dlDate, setDlDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [dlSessionLabel, setDlSessionLabel] = useState('Session 1')
+  const [dlReason, setDlReason] = useState('')
+  const [dlApprovalStatus, setDlApprovalStatus] = useState<DutyLeaveApprovalStatus>('pending')
+  const [dlDocName, setDlDocName] = useState('')
+  const [dlDocUrl, setDlDocUrl] = useState('')
+
+  const refreshRecords = useCallback(async () => {
     setLoading(true)
     setFetchError(null)
 
     const qs = new URLSearchParams({ subjectId: subject._id })
     if (subject.semesterId) qs.set('semesterId', subject.semesterId)
 
-    Promise.all([
-      fetch(`/api/academic/attendance?${qs.toString()}`, { cache: 'no-store' })
-        .then(async (res) => {
+    try {
+      const [attData, promptsData] = await Promise.all([
+        fetch(`/api/academic/attendance?${qs.toString()}`, { cache: 'no-store' }).then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           return (await res.json()) as { records?: AttendanceHistoryRecord[] }
         }),
-      fetch('/api/academic/attendance/prompts', { cache: 'no-store' })
-        .then(async (res) => {
-          if (!res.ok) return null
-          return (await res.json()) as {
-            todaysClasses?: Array<{ subjectId?: string; status?: string | null }>
-          }
-        })
-        .catch(() => null),
-    ])
-      .then(([attData, promptsData]) => {
-        if (!active) return
-        if (Array.isArray(attData.records)) {
-          setServerRecords(attData.records)
-        }
-        if (Array.isArray(promptsData?.todaysClasses)) {
-          const pending = promptsData.todaysClasses.filter(
-            (c) => c.subjectId === subject._id && !c.status,
-          ).length
-          setPendingCount(pending)
-        }
-      })
-      .catch(() => {
-        if (!active) return
-        setFetchError('Showing cached attendance records (live refresh unavailable).')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-
-    return () => {
-      active = false
+        fetch('/api/academic/attendance/prompts', { cache: 'no-store' })
+          .then(async (res) => {
+            if (!res.ok) return null
+            return (await res.json()) as {
+              todaysClasses?: Array<{ subjectId?: string; status?: string | null }>
+            }
+          })
+          .catch(() => null),
+      ])
+      if (Array.isArray(attData.records)) {
+        setServerRecords(attData.records)
+      }
+      if (Array.isArray(promptsData?.todaysClasses)) {
+        const pending = promptsData.todaysClasses.filter(
+          (c) => c.subjectId === subject._id && !c.status,
+        ).length
+        setPendingCount(pending)
+      }
+    } catch {
+      setFetchError('Showing cached attendance records (live refresh unavailable).')
+    } finally {
+      setLoading(false)
     }
   }, [subject._id, subject.semesterId])
+
+  useEffect(() => {
+    void refreshRecords()
+  }, [refreshRecords])
+
+  async function handleSaveDutyLeave() {
+    if (!subject.semesterId) {
+      toastError('Subject semester is missing.')
+      return
+    }
+    if (!dlDate) {
+      toastError('Please select a date.')
+      return
+    }
+    if (!dlReason.trim()) {
+      toastError('Please enter the reason for duty leave.')
+      return
+    }
+    setDlSaving(true)
+    try {
+      const res = await fetch('/api/academic/attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subjectId: subject._id,
+          semesterId: subject.semesterId,
+          date: dlDate,
+          sessionLabel: dlSessionLabel.trim() || 'Session 1',
+          status: 'duty_leave',
+          dutyLeaveStatus: dlApprovalStatus,
+          dutyLeaveReason: dlReason.trim(),
+          dutyLeaveDocumentName: dlDocName.trim() || undefined,
+          dutyLeaveDocumentUrl: dlDocUrl.trim() || undefined,
+        }),
+      })
+      const json = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) {
+        toastError(json.error || 'Failed to record Duty Leave')
+        return
+      }
+      success('Duty Leave recorded')
+      setDlModalOpen(false)
+      setDlReason('')
+      setDlDocName('')
+      setDlDocUrl('')
+      await refreshRecords()
+    } catch {
+      toastError('Failed to record Duty Leave')
+    } finally {
+      setDlSaving(false)
+    }
+  }
+
+  async function handleUpdateDutyLeaveStatus(recordId: string, nextStatus: DutyLeaveApprovalStatus) {
+    setUpdatingDlId(recordId)
+    try {
+      const res = await fetch('/api/academic/attendance', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: recordId,
+          data: { dutyLeaveStatus: nextStatus },
+        }),
+      })
+      const json = (await res.json().catch(() => ({}))) as { error?: string; record?: AttendanceHistoryRecord }
+      if (!res.ok) {
+        toastError(json.error || 'Failed to update Duty Leave status')
+        return
+      }
+      if (json.record) {
+        setSelectedRecord(json.record)
+      }
+      success(`Duty Leave marked ${nextStatus}`)
+      await refreshRecords()
+    } catch {
+      toastError('Failed to update Duty Leave status')
+    } finally {
+      setUpdatingDlId(null)
+    }
+  }
 
   const subjectRecords = useMemo(() => {
     const base = serverRecords ?? initialRecords
@@ -189,14 +291,6 @@ export function SubjectAttendanceDetails({
     () => subjectRecords.filter((r) => r.status === 'present').length,
     [subjectRecords],
   )
-
-  const totalScheduled =
-    rawPresentCount +
-    summary.absentCount +
-    summary.excusedCount +
-    summary.cancelledCount +
-    summary.holidayCount +
-    pendingCount
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>()
@@ -234,6 +328,7 @@ export function SubjectAttendanceDetails({
   const filterTabs: Array<{ id: HistoryFilterStatus; label: string }> = [
     { id: 'all', label: 'All' },
     { id: 'present', label: 'Present' },
+    { id: 'duty_leave', label: 'Duty Leave (DL)' },
     { id: 'absent', label: 'Absent' },
     { id: 'excused', label: 'Excused' },
     { id: 'cancelled', label: 'Cancelled' },
@@ -241,24 +336,33 @@ export function SubjectAttendanceDetails({
   ]
 
   // Proportions for simple trend bar
-  const barTotal = Math.max(1, rawPresentCount + summary.absentCount + summary.excusedCount + summary.cancelledCount)
+  const barTotal = Math.max(
+    1,
+    rawPresentCount + summary.dutyLeaveCount + summary.absentCount + summary.excusedCount + summary.cancelledCount,
+  )
   const presentPct = (rawPresentCount / barTotal) * 100
+  const dlPct = (summary.dutyLeaveCount / barTotal) * 100
   const excusedPct = (summary.excusedCount / barTotal) * 100
   const absentPct = (summary.absentCount / barTotal) * 100
   const cancelledPct = (summary.cancelledCount / barTotal) * 100
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Back button */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Back & Record DL buttons */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <GlassButton variant="secondary" size="sm" onClick={onBack}>
           <ArrowLeft size={14} /> Back to Attendance
         </GlassButton>
-        {loading && (
-          <span className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
-            Syncing records…
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {loading && (
+            <span className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
+              Syncing records…
+            </span>
+          )}
+          <GlassButton variant="primary" size="sm" onClick={() => setDlModalOpen(true)}>
+            <Plus size={14} /> Record Duty Leave (DL)
+          </GlassButton>
+        </div>
       </div>
 
       {fetchError && (
@@ -328,7 +432,7 @@ export function SubjectAttendanceDetails({
               {summary.totalCountedClasses > 0 ? `${summary.percentage}%` : '—'}
             </p>
             <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {summary.attendedCount} / {summary.totalCountedClasses} counted
+              {summary.creditedCount} / {summary.totalCountedClasses} credited
             </p>
           </div>
         </div>
@@ -339,6 +443,13 @@ export function SubjectAttendanceDetails({
             <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-black/5 dark:bg-white/10">
               {presentPct > 0 && (
                 <div style={{ width: `${presentPct}%` }} className="bg-emerald-500 h-full" title={`Present: ${rawPresentCount}`} />
+              )}
+              {dlPct > 0 && (
+                <div
+                  style={{ width: `${dlPct}%` }}
+                  className="bg-gradient-to-r from-blue-500 to-purple-500 h-full"
+                  title={`Duty Leave (DL): ${summary.dutyLeaveCount} (${summary.dutyLeaveApprovedCount} approved)`}
+                />
               )}
               {excusedPct > 0 && (
                 <div style={{ width: `${excusedPct}%` }} className="bg-blue-500 h-full" title={`Excused: ${summary.excusedCount}`} />
@@ -351,7 +462,7 @@ export function SubjectAttendanceDetails({
               )}
             </div>
             <p className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
-              Total scheduled: <b>{totalScheduled}</b> · Cancelled &amp; holidays are excluded from the percentage denominator.
+              Formula: Attendance % = (Present + Approved DL) / Total Conducted Classes × 100. Cancelled &amp; holidays are excluded; pending/rejected DL gives no credit.
               {countExcusedAsPresent ? ' Excused absences count as present per policy.' : ''}
             </p>
             {summary.totalCountedClasses > 0 && (
@@ -430,18 +541,40 @@ export function SubjectAttendanceDetails({
       )}
 
       {/* Attendance Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <div className="glass rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-            Present
+          <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            Conducted
           </p>
           <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
-            {rawPresentCount}
+            {summary.totalCountedClasses}
           </p>
         </div>
         <div className="glass rounded-2xl p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+            Physically Attended
+          </p>
+          <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
+            {summary.physicallyAttendedCount}
+          </p>
+        </div>
+        <div className="glass rounded-2xl p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+            Duty Leave (DL)
+          </p>
+          <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
+            {summary.dutyLeaveCount}
+          </p>
+          {summary.dutyLeaveCount > 0 && (
+            <p className="text-[10px] mt-0.5" style={{ color: 'var(--text-faint)' }}>
+              {summary.dutyLeaveApprovedCount} approved · {summary.dutyLeavePendingCount} pending
+              {summary.dutyLeaveRejectedCount > 0 ? ` · ${summary.dutyLeaveRejectedCount} rejected` : ''}
+            </p>
+          )}
+        </div>
+        <div className="glass rounded-2xl p-3.5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-600 dark:text-rose-400">
-            Absent
+            Absences
           </p>
           <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
             {summary.absentCount}
@@ -449,26 +582,18 @@ export function SubjectAttendanceDetails({
         </div>
         <div className="glass rounded-2xl p-3.5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-            Excused
+            Credited
           </p>
           <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
-            {summary.excusedCount}
+            {summary.creditedCount}
           </p>
         </div>
         <div className="glass rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            Cancelled
-          </p>
-          <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
-            {summary.cancelledCount}
-          </p>
-        </div>
-        <div className="glass rounded-2xl p-3.5 col-span-2 sm:col-span-1">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
-            {pendingCount > 0 ? 'Pending' : 'Scheduled'}
+            {pendingCount > 0 ? 'Pending Today' : 'Attendance %'}
           </p>
           <p className="text-xl font-bold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
-            {pendingCount > 0 ? pendingCount : totalScheduled}
+            {pendingCount > 0 ? pendingCount : summary.totalCountedClasses > 0 ? `${summary.percentage}%` : '—'}
           </p>
         </div>
       </div>
@@ -573,7 +698,7 @@ export function SubjectAttendanceDetails({
                 </thead>
                 <tbody>
                   {filteredHistory.map((rec) => {
-                    const badge = STATUS_BADGE_STYLES[rec.status] ?? STATUS_BADGE_STYLES.pending
+                    const badge = getAttendanceBadge(rec)
                     return (
                       <tr
                         key={rec._id}
@@ -613,7 +738,7 @@ export function SubjectAttendanceDetails({
           {/* Mobile Responsive Cards */}
           <div className="md:hidden flex flex-col gap-2.5">
             {filteredHistory.map((rec) => {
-              const badge = STATUS_BADGE_STYLES[rec.status] ?? STATUS_BADGE_STYLES.pending
+              const badge = getAttendanceBadge(rec)
               return (
                 <button
                   key={rec._id}
@@ -668,10 +793,10 @@ export function SubjectAttendanceDetails({
               <span
                 className={cn(
                   'inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border',
-                  (STATUS_BADGE_STYLES[selectedRecord.status] ?? STATUS_BADGE_STYLES.pending).className,
+                  getAttendanceBadge(selectedRecord).className,
                 )}
               >
-                {(STATUS_BADGE_STYLES[selectedRecord.status] ?? STATUS_BADGE_STYLES.pending).label}
+                {getAttendanceBadge(selectedRecord).label}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2.5 glass-subtle rounded-xl p-3">
@@ -712,6 +837,61 @@ export function SubjectAttendanceDetails({
                 </p>
               </div>
             </div>
+            {selectedRecord.status === 'duty_leave' && (
+              <div className="glass-subtle rounded-xl p-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] uppercase font-semibold flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                    <FileCheck2 size={12} /> Duty Leave (DL)
+                  </span>
+                  <span className="text-[11px] font-semibold capitalize" style={{ color: 'var(--text-primary)' }}>
+                    {selectedRecord.dutyLeaveStatus || 'pending'}
+                  </span>
+                </div>
+                {selectedRecord.dutyLeaveReason && (
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Reason: {selectedRecord.dutyLeaveReason}
+                  </p>
+                )}
+                {(selectedRecord.dutyLeaveDocumentName || selectedRecord.dutyLeaveDocumentUrl) && (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Supporting Document:{' '}
+                    {selectedRecord.dutyLeaveDocumentUrl ? (
+                      <a
+                        href={selectedRecord.dutyLeaveDocumentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline text-indigo-600 dark:text-indigo-400"
+                      >
+                        {selectedRecord.dutyLeaveDocumentName || selectedRecord.dutyLeaveDocumentUrl}
+                      </a>
+                    ) : (
+                      selectedRecord.dutyLeaveDocumentName
+                    )}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {(['pending', 'approved', 'rejected'] as const).map((st) => {
+                    const active = (selectedRecord.dutyLeaveStatus ?? 'pending') === st
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={updatingDlId === selectedRecord._id || active}
+                        onClick={() => void handleUpdateDutyLeaveStatus(selectedRecord._id, st)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-lg text-[11px] font-semibold border capitalize transition-colors disabled:opacity-60',
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'glass-subtle hover:bg-black/5',
+                        )}
+                      >
+                        {st}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             {selectedRecord.note && (
               <p className="text-xs px-1" style={{ color: 'var(--text-muted)' }}>
                 Note: {selectedRecord.note}
@@ -719,6 +899,67 @@ export function SubjectAttendanceDetails({
             )}
           </div>
         )}
+      </Modal>
+
+      {/* Record Duty Leave (DL) Modal */}
+      <Modal
+        isOpen={dlModalOpen}
+        onClose={() => setDlModalOpen(false)}
+        title={`Record Duty Leave (DL) · ${subject.code}`}
+        size="sm"
+      >
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <GlassInput label="Date" type="date" value={dlDate} onChange={(e) => setDlDate(e.target.value)} />
+            <GlassInput
+              label="Session Label"
+              value={dlSessionLabel}
+              onChange={(e) => setDlSessionLabel(e.target.value)}
+              placeholder="Session 1"
+            />
+          </div>
+          <GlassInput
+            label="Reason for Duty Leave"
+            value={dlReason}
+            onChange={(e) => setDlReason(e.target.value)}
+            placeholder="e.g., Inter-university hackathon, NSS camp, medical/official duty"
+          />
+          <GlassSelect
+            label="Approval Status"
+            value={dlApprovalStatus}
+            onChange={(v) => setDlApprovalStatus(v as DutyLeaveApprovalStatus)}
+            options={[
+              { value: 'pending', label: 'Pending (no credit yet)' },
+              { value: 'approved', label: 'Approved (credits attendance)' },
+              { value: 'rejected', label: 'Rejected (no credit)' },
+            ]}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <GlassInput
+              label="Supporting Document Name (optional)"
+              value={dlDocName}
+              onChange={(e) => setDlDocName(e.target.value)}
+              placeholder="e.g., Duty_Leave_Letter.pdf"
+            />
+            <GlassInput
+              label="Document Link / Reference (optional)"
+              value={dlDocUrl}
+              onChange={(e) => setDlDocUrl(e.target.value)}
+              placeholder="https://..."
+            />
+          </div>
+          <p className="text-[11px]" style={{ color: 'var(--text-faint)' }}>
+            Only Approved DL counts toward attendance credit. Existing Absent records are never converted automatically.
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <GlassButton variant="secondary" onClick={() => setDlModalOpen(false)}>
+              Cancel
+            </GlassButton>
+            <GlassButton variant="primary" loading={dlSaving} onClick={() => void handleSaveDutyLeave()}>
+              Save Duty Leave
+            </GlassButton>
+          </div>
+        </div>
       </Modal>
     </div>
   )

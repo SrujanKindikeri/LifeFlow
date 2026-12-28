@@ -564,11 +564,56 @@ export class DesktopLocalBridge {
         return
       }
       if (pathname === '/api/academic/attendance' && method === 'GET') {
-        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => ({
-          records: this.store.listEntities(session.userId, 'attendanceRecord'),
-          summaries: [],
-          policy: { targetPercentage: 75, countExcusedAsPresent: false },
-        }))
+        await this.proxyWithOfflineFallback(req, res, session, pathname + url.search, () => {
+          const records = this.store.listEntities(session.userId, 'attendanceRecord') as Array<Record<string, unknown>>
+          const bySubject = new Map<string, { present: number; dlApproved: number; dlPending: number; dlRejected: number; absent: number; excused: number; cancelled: number; holiday: number }>()
+          for (const rec of records) {
+            const sid = String(rec.subjectId ?? '')
+            if (!sid) continue
+            const cur = bySubject.get(sid) ?? { present: 0, dlApproved: 0, dlPending: 0, dlRejected: 0, absent: 0, excused: 0, cancelled: 0, holiday: 0 }
+            const st = String(rec.status ?? '')
+            if (st === 'present') cur.present += 1
+            else if (st === 'absent') cur.absent += 1
+            else if (st === 'excused') cur.excused += 1
+            else if (st === 'cancelled') cur.cancelled += 1
+            else if (st === 'holiday') cur.holiday += 1
+            else if (st === 'duty_leave') {
+              if (rec.dutyLeaveStatus === 'approved') cur.dlApproved += 1
+              else if (rec.dutyLeaveStatus === 'rejected') cur.dlRejected += 1
+              else cur.dlPending += 1
+            }
+            bySubject.set(sid, cur)
+          }
+          const summaries = Array.from(bySubject.entries()).map(([subjectId, c]) => {
+            const dlTotal = c.dlApproved + c.dlPending + c.dlRejected
+            const credited = c.present + c.dlApproved
+            const totalCountedClasses = c.present + dlTotal + c.absent
+            const percentage = totalCountedClasses > 0 ? Math.min(100, Math.round((credited / totalCountedClasses) * 10000) / 100) : 100
+            return {
+              subjectId,
+              attendedCount: c.present,
+              physicallyAttendedCount: c.present,
+              creditedCount: credited,
+              dutyLeaveCount: dlTotal,
+              dutyLeaveApprovedCount: c.dlApproved,
+              dutyLeavePendingCount: c.dlPending,
+              dutyLeaveRejectedCount: c.dlRejected,
+              absentCount: c.absent,
+              excusedCount: c.excused,
+              cancelledCount: c.cancelled,
+              holidayCount: c.holiday,
+              totalCountedClasses,
+              percentage,
+              targetPercentage: 75,
+              belowTarget: totalCountedClasses > 0 && percentage < 75,
+            }
+          })
+          return {
+            records,
+            summaries,
+            policy: { targetPercentage: 75, countExcusedAsPresent: false },
+          }
+        })
         return
       }
       if (pathname === '/api/academic/study' && method === 'GET') {

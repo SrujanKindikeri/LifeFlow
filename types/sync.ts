@@ -300,7 +300,11 @@ export interface LocalAttendanceRecord extends LocalEntityMeta {
   semesterId: string
   date: string
   sessionLabel: string
-  status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday'
+  status: 'present' | 'absent' | 'excused' | 'cancelled' | 'holiday' | 'duty_leave'
+  dutyLeaveStatus?: 'pending' | 'approved' | 'rejected' | null
+  dutyLeaveReason?: string
+  dutyLeaveDocumentUrl?: string
+  dutyLeaveDocumentName?: string
   note?: string
   createdAt: string
   updatedAt: string

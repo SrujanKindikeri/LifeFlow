@@ -1296,6 +1296,12 @@ export const academicApi = {
   recordAttendance(data: Record<string, unknown>) {
     return apiRequest<Record<string, unknown>>('/api/academic/attendance', { method: 'POST', body: data })
   },
+  updateAttendance(id: string, data: Record<string, unknown>) {
+    return apiRequest<Record<string, unknown>>('/api/academic/attendance', {
+      method: 'PATCH',
+      body: { id, data },
+    })
+  },
   listAssignments(semesterId?: string) {
     const qs = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ''
     return apiRequest<Record<string, unknown>>(`/api/academic/assignments${qs}`, { method: 'GET' })
