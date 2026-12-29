@@ -30,6 +30,7 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import { AutoRestartBanner } from '@/components/playflow/AutoRestartBanner'
 import {
   RoomParticipantsPanel,
   type RoomSettingsPayload,
@@ -77,6 +78,10 @@ export interface SnakesLaddersRoomData {
   endedBy?: string | null
   terminationReason?: string | null
   pausedByHostDisconnect?: boolean
+  roundId?: string | null
+  autoRestartAt?: string | null
+  autoRestartCancelled?: boolean
+  serverNow?: number | null
 }
 
 interface FriendOption {
@@ -682,17 +687,23 @@ export function SnakesLaddersRoomView({
                 {!endedByHost && (
                   <p className="text-xs text-slate-600">Reached square 100 in {gs.moveCount} rolls.</p>
                 )}
-                {!isSpectator && (isHost || room.mode === 'solo') && (
-                  <GlassButton
-                    variant="primary"
-                    size="sm"
-                    disabled={actionBusy}
-                    onClick={() => void handlePatch('rematch')}
-                    icon={<RotateCcw size={14} />}
-                  >
-                    Play Rematch (New Board)
-                  </GlassButton>
-                )}
+                <AutoRestartBanner
+                  autoRestartAt={room.autoRestartAt}
+                  serverNow={room.serverNow}
+                  autoRestartCancelled={room.autoRestartCancelled}
+                  pausedByHostDisconnect={room.pausedByHostDisconnect}
+                  terminationReason={room.terminationReason}
+                  isSpectator={isSpectator}
+                  busy={actionBusy}
+                  startLabel="Start Now (New Board)"
+                  onStartNow={() => void handlePatch('rematch')}
+                  onSyncNow={() => {
+                    void fetch(`/api/playflow/rooms/${room._id}`, { cache: 'no-store' })
+                      .then((r) => r.json())
+                      .then((d) => { if (d?.room) setRoom(d.room) })
+                      .catch(() => {})
+                  }}
+                />
               </GlassCard>
             )}
 

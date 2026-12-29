@@ -36,6 +36,7 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import { AutoRestartBanner } from '@/components/playflow/AutoRestartBanner'
 import {
   RoomParticipantsPanel,
   type RoomSettingsPayload,
@@ -83,6 +84,10 @@ export interface TycoonRoomData {
   stateVersion: number
   turnDeadlineAt: string | null
   terminationReason?: string | null
+  roundId?: string | null
+  autoRestartAt?: string | null
+  autoRestartCancelled?: boolean
+  serverNow?: number | null
 }
 
 interface FriendItem {
@@ -1028,19 +1033,24 @@ export function PropertyTycoonRoomView({
 
                 {/* Winner Rematch CTA */}
                 {room.status === 'finished' ? (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Trophy className="h-5 w-5 text-amber-500" />
-                    {!isSpectator && (isHost || room.mode === 'solo') && (
-                      <GlassButton
-                        variant="primary"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void sendRoomPatch({ action: 'rematch' })}
-                      >
-                        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                        Play Rematch
-                      </GlassButton>
-                    )}
+                  <div className="space-y-2 w-full max-w-xs mx-auto">
+                    <Trophy className="h-5 w-5 text-amber-500 mx-auto" />
+                    <AutoRestartBanner
+                      autoRestartAt={room.autoRestartAt}
+                      serverNow={room.serverNow}
+                      autoRestartCancelled={room.autoRestartCancelled}
+                      terminationReason={room.terminationReason}
+                      isSpectator={isSpectator}
+                      busy={busy}
+                      startLabel="Start Now"
+                      onStartNow={() => void sendRoomPatch({ action: 'rematch' })}
+                      onSyncNow={() => {
+                        void fetch(`/api/playflow/rooms/${room._id}`, { cache: 'no-store' })
+                          .then((r) => r.json())
+                          .then((d) => { if (d?.room) setRoom(d.room) })
+                          .catch(() => {})
+                      }}
+                    />
                   </div>
                 ) : (
                   <div className="text-[10px] font-medium text-slate-400">

@@ -28,6 +28,8 @@ import {
 import { clearPlayFlowRoomEvents, emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
 import {
   canAccessGameRoom,
+  cancelScheduledAutoRestart,
+  executeNextRoundTransition,
   isGameRoomHost,
   normalizeRoomSettings,
   recordAbortedMatch,
@@ -129,14 +131,44 @@ export async function GET(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
-    const role = resolveRoomRole(room, auth.userId)
-    const isPlayer = (room.players ?? []).some((p) => p.userId === auth.userId)
+    // Lazy server-side auto-restart catch-up if countdown has elapsed
+    let activeRoom = room
+    if (
+      room.status === 'finished' &&
+      room.autoRestartAt &&
+      !room.autoRestartCancelled &&
+      !room.terminationReason &&
+      !room.pausedByHostDisconnect &&
+      new Date(room.autoRestartAt).getTime() <= Date.now()
+    ) {
+      const transitioned = await executeNextRoundTransition({
+        roomId,
+        expectedMatchNumber: room.matchNumber,
+        isAuto: true,
+      })
+      if (transitioned.room) {
+        const role = resolveRoomRole(room, auth.userId)
+        const isSpectator = role === 'SPECTATOR'
+        const isPendingSpectator = role === 'PENDING_SPECTATOR'
+        return NextResponse.json({
+          room: isPendingSpectator ? { ...transitioned.room, gameState: null } : transitioned.room,
+          isHost: isGameRoomHost(room, auth.userId),
+          isSpectator,
+          isPendingSpectator,
+          role,
+        })
+      }
+      const refreshed = await GameRoom.findById(roomId).lean()
+      if (refreshed) activeRoom = refreshed
+    }
+
+    const role = resolveRoomRole(activeRoom, auth.userId)
     const isSpectator = role === 'SPECTATOR'
     const isPendingSpectator = role === 'PENDING_SPECTATOR'
-    const serialized = serializeGameRoom(room)
+    const serialized = serializeGameRoom(activeRoom)
     return NextResponse.json({
       room: isPendingSpectator ? { ...serialized, gameState: null } : serialized,
-      isHost: isGameRoomHost(room, auth.userId),
+      isHost: isGameRoomHost(activeRoom, auth.userId),
       isSpectator,
       isPendingSpectator,
       role,
@@ -758,12 +790,15 @@ export async function PATCH(
       const hostPlayer = room.players.find((p) => p.userId === auth.userId)
       const hostName = hostPlayer?.name || auth.name || 'Host'
 
+      cancelScheduledAutoRestart(roomId)
       room.status = 'finished'
       room.completedAt = now
       room.endedBy = auth.userId
       room.endedAt = now
       room.terminationReason = 'ended_by_host'
       room.pausedByHostDisconnect = false
+      room.autoRestartAt = null
+      room.autoRestartCancelled = true
       room.turnDeadlineAt = null
       room.stateVersion += 1
       room.gameState =
@@ -820,12 +855,15 @@ export async function PATCH(
       const hostName = hostPlayer?.name || auth.name || 'Host'
       const wasPlaying = room.status === 'playing'
 
+      cancelScheduledAutoRestart(roomId)
       const setFields: Record<string, unknown> = {
         status: 'closed',
         endedBy: auth.userId,
         endedAt: now,
         terminationReason: 'closed_by_host',
         pausedByHostDisconnect: false,
+        autoRestartAt: null,
+        autoRestartCancelled: true,
         turnDeadlineAt: null,
         expiresAt: now,
       }
@@ -1054,80 +1092,23 @@ export async function PATCH(
     }
 
     if (parsed.data.action === 'rematch') {
-      if (!isGameRoomHost(room, auth.userId) && room.mode !== 'solo') {
-        return NextResponse.json({ error: 'Only the room host can start a rematch.' }, { status: 403 })
+      const isActivePlayer = room.players.some((p) => p.userId === auth.userId && !p.isAi)
+      if (!isGameRoomHost(room, auth.userId) && room.mode !== 'solo' && !isActivePlayer) {
+        return NextResponse.json({ error: 'Only active players in the room can start the next round.' }, { status: 403 })
       }
       if (room.status === 'closed' || room.status === 'expired') {
         return NextResponse.json({ error: 'Cannot rematch in a closed room.' }, { status: 409 })
       }
-      const activeColors = room.players.map((p) => p.color)
-      if (room.gameType === 'chess') {
-        room.players.forEach((p) => {
-          p.chessSide = p.chessSide === 'w' ? 'b' : 'w'
-        })
-      }
-      if (room.gameType === 'tictactoe') {
-        room.players.forEach((p) => {
-          p.xoMark = p.xoMark === 'X' ? 'O' : 'X'
-        })
-      }
-      const prevXoScores =
-        room.gameType === 'tictactoe' ? (room.gameState as XoGameState)?.scores : undefined
-      const prevTycoonRules =
-        room.gameType === 'property_tycoon'
-          ? (room.gameState as TycoonGameState)?.rules
-          : undefined
-      const prevBjRules =
-        room.gameType === 'blackjack'
-          ? (room.gameState as BlackjackGameState)?.rules
-          : undefined
-      room.status = 'playing'
-      room.matchNumber = (room.matchNumber || 1) + 1
-      room.startedAt = now
-      room.completedAt = null
-      room.recordedMatchId = null
-      room.endedBy = null
-      room.endedAt = null
-      room.terminationReason = null
-      room.pausedByHostDisconnect = false
-      room.turnDeadlineAt =
-        room.gameType === 'chess' || room.gameType === 'tictactoe'
-          ? null
-          : room.gameType === 'property_tycoon'
-            ? prevTycoonRules && prevTycoonRules.turnTimerSeconds > 0
-              ? new Date(now.getTime() + prevTycoonRules.turnTimerSeconds * 1000)
-              : null
-            : new Date(now.getTime() + 30_000)
-      room.stateVersion += 1
-      room.gameState =
-        room.gameType === 'chess'
-          ? createInitialChessState(room.timeControl || 'blitz_5', 'playing', now.getTime())
-          : room.gameType === 'tictactoe'
-            ? createInitialXoState('playing', prevXoScores)
-            : room.gameType === 'property_tycoon'
-              ? createInitialTycoonState(
-                  room.players.map((p) => p.userId),
-                  prevTycoonRules,
-                  'playing',
-                )
-              : room.gameType === 'snakes_ladders'
-                ? createInitialSnakesLaddersState(
-                    room.players.map((p) => p.userId),
-                    'playing',
-                  )
-                : room.gameType === 'blackjack'
-                  ? createInitialBlackjackState(
-                      room.players.map((p) => p.userId),
-                      prevBjRules,
-                      'betting',
-                    )
-                  : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
-      room.markModified('gameState')
-      await room.save()
 
-      const serialized = serializeGameRoom(room)
-      emitPlayFlowEvent(roomId, 'rematch', { room: serialized })
-      return NextResponse.json({ room: serialized })
+      const result = await executeNextRoundTransition({
+        roomId,
+        isAuto: false,
+        actorId: auth.userId,
+      })
+      if (!result.room) {
+        return NextResponse.json({ error: result.error ?? 'Unable to start next round.' }, { status: result.statusCode ?? 409 })
+      }
+      return NextResponse.json({ room: result.room, alreadyStarted: result.alreadyStarted })
     }
 
     return NextResponse.json({ error: 'Unsupported action' }, { status: 400 })

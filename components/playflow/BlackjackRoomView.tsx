@@ -31,6 +31,7 @@ import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import { AutoRestartBanner } from '@/components/playflow/AutoRestartBanner'
 import {
   RoomParticipantsPanel,
   type RoomSettingsPayload,
@@ -81,6 +82,10 @@ export interface BlackjackRoomData {
   stateVersion: number
   startedAt: string | null
   terminationReason?: string | null
+  roundId?: string | null
+  autoRestartAt?: string | null
+  autoRestartCancelled?: boolean
+  serverNow?: number | null
 }
 
 const SUIT_SYMBOL: Record<PlayingCard['suit'], string> = {
@@ -1051,17 +1056,22 @@ export function BlackjackRoomView({
                 <p className="text-base font-extrabold">
                   {winnerPlayer ? `${winnerPlayer.name} Finishes On Top!` : 'Blackjack Session Complete'}
                 </p>
-                {!isSpectator && (isHost || room.mode === 'solo') && (
-                  <GlassButton
-                    variant="primary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handlePatch('rematch')}
-                    icon={<RotateCcw size={14} />}
-                  >
-                    Play Rematch
-                  </GlassButton>
-                )}
+                <AutoRestartBanner
+                  autoRestartAt={room.autoRestartAt}
+                  serverNow={room.serverNow}
+                  autoRestartCancelled={room.autoRestartCancelled}
+                  terminationReason={room.terminationReason}
+                  isSpectator={isSpectator}
+                  busy={busy}
+                  startLabel="Start Now"
+                  onStartNow={() => void handlePatch('rematch')}
+                  onSyncNow={() => {
+                    void fetch(`/api/playflow/rooms/${room._id}`, { cache: 'no-store' })
+                      .then((r) => r.json())
+                      .then((d) => { if (d?.room) setRoom(d.room) })
+                      .catch(() => {})
+                  }}
+                />
               </div>
             )}
           </div>

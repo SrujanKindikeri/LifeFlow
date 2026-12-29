@@ -59,7 +59,7 @@ import {
   type BlackjackGameState,
 } from '@/lib/playflow/blackjackEngine'
 import { emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
-import { recordCompletedMatch, serializeGameRoom } from '@/lib/playflow/matchService'
+import { finalizeCompletedRound, serializeGameRoom } from '@/lib/playflow/matchService'
 
 export const dynamic = 'force-dynamic'
 
@@ -237,7 +237,7 @@ export async function POST(
         await room.save()
 
         if (result.nextState.phase === 'finished') {
-          await recordCompletedMatch(room)
+          await finalizeCompletedRound(room)
         }
 
         const serialized = serializeGameRoom(room)
@@ -272,7 +272,7 @@ export async function POST(
         await room.save()
 
         if (result.nextState.phase === 'finished') {
-          await recordCompletedMatch(room)
+          await finalizeCompletedRound(room)
         }
 
         const serialized = serializeGameRoom(room)
@@ -299,7 +299,7 @@ export async function POST(
         room.stateVersion += 1
         room.markModified('gameState')
         await room.save()
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
         const serialized = serializeGameRoom(room)
         emitPlayFlowEvent(roomId, 'match-finished', { room: serialized })
         return NextResponse.json({ room: serialized })
@@ -337,7 +337,7 @@ export async function POST(
         room.stateVersion += 1
         room.markModified('gameState')
         await room.save()
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
         const serialized = serializeGameRoom(room)
         emitPlayFlowEvent(roomId, 'match-finished', { room: serialized })
         return NextResponse.json({ room: serialized })
@@ -378,7 +378,7 @@ export async function POST(
         room.stateVersion += 1
         room.markModified('gameState')
         await room.save()
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
         const serialized = serializeGameRoom(room)
         emitPlayFlowEvent(roomId, 'match-finished', { room: serialized })
         return NextResponse.json({ room: serialized })
@@ -452,7 +452,7 @@ export async function POST(
       await room.save()
 
       if (nextState.phase === 'finished') {
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
       }
 
       const serialized = serializeGameRoom(room)
@@ -501,7 +501,7 @@ export async function POST(
       await room.save()
 
       if (result.nextState.phase === 'finished') {
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
       }
 
       const serialized = serializeGameRoom(room)
@@ -647,7 +647,7 @@ export async function POST(
       await room.save()
 
       if (nextState.phase === 'finished') {
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
       }
 
       const serialized = serializeGameRoom(room)
@@ -687,7 +687,7 @@ export async function POST(
         await room.save()
 
         if (result.nextState.phase === 'finished') {
-          await recordCompletedMatch(room)
+          await finalizeCompletedRound(room)
         }
 
         const serialized = serializeGameRoom(room)
@@ -723,7 +723,7 @@ export async function POST(
         await room.save()
 
         if (result.nextState.phase === 'finished') {
-          await recordCompletedMatch(room)
+          await finalizeCompletedRound(room)
         }
 
         const serialized = serializeGameRoom(room)
@@ -806,7 +806,7 @@ export async function POST(
       await room.save()
 
       if (outcome.nextState.phase === 'finished') {
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
       }
 
       const serialized = serializeGameRoom(room)
@@ -869,7 +869,7 @@ export async function POST(
       await room.save()
 
       if (room.gameState.phase === 'finished') {
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
       }
 
       const serialized = serializeGameRoom(room)
@@ -938,7 +938,7 @@ export async function POST(
         room.stateVersion += 1
         room.markModified('gameState')
         await room.save()
-        await recordCompletedMatch(room)
+        await finalizeCompletedRound(room)
         const serialized = serializeGameRoom(room)
         emitPlayFlowEvent(roomId, 'match-finished', { room: serialized })
         return NextResponse.json({ room: serialized })

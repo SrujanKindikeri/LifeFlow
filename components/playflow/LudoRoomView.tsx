@@ -27,6 +27,7 @@ import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { LudoBoard } from '@/components/playflow/LudoBoard'
 import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import { AutoRestartBanner } from '@/components/playflow/AutoRestartBanner'
 import {
   RoomParticipantsPanel,
   type RoomSettingsPayload,
@@ -78,6 +79,10 @@ export interface LudoRoomData {
   endedAt?: string | null
   terminationReason?: string | null
   pausedByHostDisconnect?: boolean
+  roundId?: string | null
+  autoRestartAt?: string | null
+  autoRestartCancelled?: boolean
+  serverNow?: number | null
 }
 
 interface FriendOption {
@@ -814,16 +819,22 @@ export function LudoRoomView({
                   </>
                 )}
                 <div className="flex flex-col gap-2">
-                  {(isHost || room.mode === 'solo') && (
-                    <GlassButton
-                      variant="primary"
-                      fullWidth
-                      onClick={() => void handlePatch('rematch')}
-                      icon={<RotateCcw size={14} />}
-                    >
-                      Play Rematch
-                    </GlassButton>
-                  )}
+                  <AutoRestartBanner
+                    autoRestartAt={room.autoRestartAt}
+                    serverNow={room.serverNow}
+                    autoRestartCancelled={room.autoRestartCancelled}
+                    pausedByHostDisconnect={room.pausedByHostDisconnect}
+                    terminationReason={room.terminationReason}
+                    isSpectator={isSpectator}
+                    startLabel="Start Now"
+                    onStartNow={() => void handlePatch('rematch')}
+                    onSyncNow={() => {
+                      void fetch(`/api/playflow/rooms/${roomId}`, { cache: 'no-store' })
+                        .then((r) => r.json())
+                        .then((d) => { if (d?.room) setRoom(d.room) })
+                        .catch(() => {})
+                    }}
+                  />
                   <GlassButton
                     variant="secondary"
                     fullWidth

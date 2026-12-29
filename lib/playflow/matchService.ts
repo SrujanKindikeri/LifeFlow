@@ -1,9 +1,10 @@
-﻿import mongoose from 'mongoose'
+﻿import crypto from 'node:crypto'
+import mongoose from 'mongoose'
 import GameMatch from '@/models/playflow/GameMatch'
 import PlayerStats from '@/models/playflow/PlayerStats'
 import GameInvitation from '@/models/playflow/GameInvitation'
 import EntertainmentFriend from '@/models/entertainment/EntertainmentFriend'
-import {
+import GameRoom, {
   DEFAULT_ROOM_SETTINGS,
   type IGameRoom,
   type IGameRoomPlayer,
@@ -11,18 +12,32 @@ import {
   type IGameRoomSpectator,
   type RoomRole,
 } from '@/models/playflow/GameRoom'
-import type { LudoColor, LudoGameState } from '@/lib/playflow/ludoEngine'
+import { emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
+import {
+  createInitialLudoState,
+  DEFAULT_LUDO_RULES,
+  type LudoColor,
+  type LudoGameState,
+} from '@/lib/playflow/ludoEngine'
 import {
   computeEloUpdate,
+  createInitialChessState,
   getTimeControlConfig,
   type ChessGameState,
   type ChessRatingCategory,
 } from '@/lib/playflow/chessEngine'
-import type { XoGameState } from '@/lib/playflow/tictactoeEngine'
-import type { TycoonGameState } from '@/lib/playflow/propertyTycoonEngine'
-import type { SnakesLaddersGameState } from '@/lib/playflow/snakesLaddersEngine'
+import { createInitialXoState, type XoGameState } from '@/lib/playflow/tictactoeEngine'
+import {
+  createInitialTycoonState,
+  type TycoonGameState,
+} from '@/lib/playflow/propertyTycoonEngine'
+import {
+  createInitialSnakesLaddersState,
+  type SnakesLaddersGameState,
+} from '@/lib/playflow/snakesLaddersEngine'
 import { normalizePlayerSeats } from '@/lib/playflow/roomSeatRules'
 import {
+  createInitialBlackjackState,
   sanitizeBlackjackStateForClient,
   type BlackjackGameState,
 } from '@/lib/playflow/blackjackEngine'
@@ -178,6 +193,10 @@ export function serializeGameRoom(room: IGameRoom | Record<string, unknown>) {
     promotionRequests,
     settings,
     roomEvents: Array.isArray(r.roomEvents) ? r.roomEvents : [],
+    roundId: r.roundId ?? null,
+    autoRestartAt: r.autoRestartAt ? new Date(r.autoRestartAt).toISOString() : null,
+    autoRestartCancelled: Boolean(r.autoRestartCancelled),
+    serverNow: Date.now(),
     gameState,
   }
 }
@@ -1132,4 +1151,212 @@ async function recordCompletedBlackjackMatch(room: IGameRoom): Promise<string | 
     }
     throw err
   }
+}
+
+export const AUTO_RESTART_DELAY_MS = 5000
+
+const scheduledAutoRestarts = new Map<string, ReturnType<typeof setTimeout>>()
+
+export function cancelScheduledAutoRestart(roomId: string): void {
+  const prefix = `${roomId}:`
+  for (const [key, timer] of scheduledAutoRestarts.entries()) {
+    if (key.startsWith(prefix)) {
+      clearTimeout(timer)
+      scheduledAutoRestarts.delete(key)
+    }
+  }
+}
+
+export function scheduleServerAutoRestart(
+  roomId: string,
+  matchNumber: number,
+  autoRestartAt: Date,
+): void {
+  cancelScheduledAutoRestart(roomId)
+  const key = `${roomId}:${matchNumber}`
+  const delayMs = Math.max(0, autoRestartAt.getTime() - Date.now() + 100)
+  const timer = setTimeout(() => {
+    scheduledAutoRestarts.delete(key)
+    void executeNextRoundTransition({
+      roomId,
+      expectedMatchNumber: matchNumber,
+      isAuto: true,
+    }).catch(() => undefined)
+  }, delayMs)
+  timer.unref?.()
+  scheduledAutoRestarts.set(key, timer)
+}
+
+/**
+ * Confirms match results are persisted via recordCompletedMatch(room),
+ * then arms the 5-second server-authoritative auto-restart countdown
+ * unless the match was ended/cancelled by host or room is paused/closed.
+ */
+export async function finalizeCompletedRound(room: IGameRoom): Promise<string | null> {
+  const matchId = await recordCompletedMatch(room)
+  if (
+    room.status === 'finished' &&
+    !room.terminationReason &&
+    !room.pausedByHostDisconnect &&
+    !room.autoRestartCancelled
+  ) {
+    const restartAt = new Date(Date.now() + AUTO_RESTART_DELAY_MS)
+    room.autoRestartAt = restartAt
+    await GameRoom.updateOne(
+      { _id: room._id, status: 'finished', matchNumber: room.matchNumber || 1 },
+      { $set: { autoRestartAt: restartAt } },
+    )
+    scheduleServerAutoRestart(String(room._id), room.matchNumber || 1, restartAt)
+  }
+  return matchId
+}
+
+/**
+ * Atomically transitions a finished room to the next round (`status: 'playing'`).
+ * Guarantees only one transition succeeds per completed round across all clients
+ * and server timers.
+ */
+export async function executeNextRoundTransition(params: {
+  roomId: string
+  expectedMatchNumber?: number
+  isAuto?: boolean
+  actorId?: string
+}): Promise<{
+  started: boolean
+  alreadyStarted: boolean
+  room: ReturnType<typeof serializeGameRoom> | null
+  error?: string
+  statusCode?: number
+}> {
+  const { roomId, expectedMatchNumber, isAuto = false } = params
+  if (!mongoose.Types.ObjectId.isValid(roomId)) {
+    return { started: false, alreadyStarted: false, room: null, error: 'Invalid roomId', statusCode: 400 }
+  }
+
+  const now = new Date()
+  const claimFilter: Record<string, unknown> = {
+    _id: new mongoose.Types.ObjectId(roomId),
+    pausedByHostDisconnect: { $ne: true },
+  }
+  if (isAuto || typeof expectedMatchNumber === 'number') {
+    claimFilter.status = 'finished'
+  } else {
+    // Allow finished rooms, or host-initiated mid-game reset if not just auto/manual-started (< 2s)
+    claimFilter.$or = [
+      { status: 'finished' },
+      { status: 'playing', roundId: null },
+      { status: 'playing', startedAt: { $lte: new Date(now.getTime() - 2000) } },
+    ]
+  }
+  if (typeof expectedMatchNumber === 'number') {
+    claimFilter.matchNumber = expectedMatchNumber
+  }
+  if (isAuto) {
+    claimFilter.autoRestartCancelled = { $ne: true }
+    claimFilter.terminationReason = null
+    claimFilter.autoRestartAt = { $ne: null, $lte: new Date(now.getTime() + 300) }
+  }
+
+  // Claim the single-winner transition lock atomically
+  const claimed = await GameRoom.findOneAndUpdate(
+    claimFilter,
+    {
+      $set: {
+        status: 'playing',
+        autoRestartAt: null,
+        autoRestartCancelled: false,
+      },
+    },
+    { new: true },
+  )
+
+  if (!claimed) {
+    const current = await GameRoom.findById(roomId).lean()
+    if (!current) {
+      return { started: false, alreadyStarted: false, room: null, error: 'Game room not found', statusCode: 404 }
+    }
+    if (current.status === 'closed' || current.status === 'expired') {
+      return { started: false, alreadyStarted: false, room: serializeGameRoom(current), error: 'Cannot restart a closed room.', statusCode: 409 }
+    }
+    if (current.status === 'playing') {
+      return { started: false, alreadyStarted: true, room: serializeGameRoom(current) }
+    }
+    return { started: false, alreadyStarted: false, room: serializeGameRoom(current) }
+  }
+
+  cancelScheduledAutoRestart(roomId)
+
+  const activeColors = claimed.players.map((p) => p.color)
+  if (claimed.gameType === 'chess') {
+    claimed.players.forEach((p) => {
+      p.chessSide = p.chessSide === 'w' ? 'b' : 'w'
+    })
+  }
+  if (claimed.gameType === 'tictactoe') {
+    claimed.players.forEach((p) => {
+      p.xoMark = p.xoMark === 'X' ? 'O' : 'X'
+    })
+  }
+
+  const prevXoScores =
+    claimed.gameType === 'tictactoe' ? (claimed.gameState as XoGameState)?.scores : undefined
+  const prevTycoonRules =
+    claimed.gameType === 'property_tycoon'
+      ? (claimed.gameState as TycoonGameState)?.rules
+      : undefined
+  const prevBjRules =
+    claimed.gameType === 'blackjack'
+      ? (claimed.gameState as BlackjackGameState)?.rules
+      : undefined
+
+  claimed.matchNumber = (claimed.matchNumber || 1) + 1
+  claimed.roundId = crypto.randomUUID()
+  claimed.startedAt = now
+  claimed.completedAt = null
+  claimed.recordedMatchId = null
+  claimed.endedBy = null
+  claimed.endedAt = null
+  claimed.terminationReason = null
+  claimed.pausedByHostDisconnect = false
+  claimed.autoRestartAt = null
+  claimed.autoRestartCancelled = false
+  claimed.turnDeadlineAt =
+    claimed.gameType === 'chess' || claimed.gameType === 'tictactoe'
+      ? null
+      : claimed.gameType === 'property_tycoon'
+        ? prevTycoonRules && prevTycoonRules.turnTimerSeconds > 0
+          ? new Date(now.getTime() + prevTycoonRules.turnTimerSeconds * 1000)
+          : null
+        : new Date(now.getTime() + 30_000)
+  claimed.stateVersion += 1
+  claimed.gameState =
+    claimed.gameType === 'chess'
+      ? createInitialChessState(claimed.timeControl || 'blitz_5', 'playing', now.getTime())
+      : claimed.gameType === 'tictactoe'
+        ? createInitialXoState('playing', prevXoScores)
+        : claimed.gameType === 'property_tycoon'
+          ? createInitialTycoonState(
+              claimed.players.map((p) => p.userId),
+              prevTycoonRules,
+              'playing',
+            )
+          : claimed.gameType === 'snakes_ladders'
+            ? createInitialSnakesLaddersState(
+                claimed.players.map((p) => p.userId),
+                'playing',
+              )
+            : claimed.gameType === 'blackjack'
+              ? createInitialBlackjackState(
+                  claimed.players.map((p) => p.userId),
+                  prevBjRules,
+                  'betting',
+                )
+              : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
+
+  claimed.markModified('gameState')
+  await claimed.save()
+
+  const serialized = serializeGameRoom(claimed)
+  emitPlayFlowEvent(roomId, 'rematch', { room: serialized, autoRestarted: isAuto })
+  return { started: true, alreadyStarted: false, room: serialized }
 }

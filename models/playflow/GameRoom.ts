@@ -110,6 +110,9 @@ export interface IGameRoom extends Document {
   startedAt: Date | null
   completedAt: Date | null
   recordedMatchId: string | null
+  roundId?: string | null
+  autoRestartAt?: Date | null
+  autoRestartCancelled?: boolean
   endedBy: string | null
   endedAt: Date | null
   terminationReason: string | null
@@ -239,6 +242,9 @@ const GameRoomSchema = new Schema<IGameRoom>(
     startedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
     recordedMatchId: { type: String, default: null },
+    roundId: { type: String, default: null },
+    autoRestartAt: { type: Date, default: null },
+    autoRestartCancelled: { type: Boolean, default: false },
     endedBy: { type: String, default: null },
     endedAt: { type: Date, default: null },
     terminationReason: { type: String, default: null },
@@ -268,6 +274,7 @@ if (
     !existingGameRoomModel.schema.path('promotionRequests') ||
     !existingGameRoomModel.schema.path('settings') ||
     !existingGameRoomModel.schema.path('timeControl') ||
+    !existingGameRoomModel.schema.path('autoRestartAt') ||
     !existingGameRoomModel.schema.path('players')?.schema?.path?.('xoMark'))
 ) {
   delete mongoose.models.GameRoom

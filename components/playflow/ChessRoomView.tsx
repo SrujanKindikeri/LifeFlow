@@ -31,6 +31,7 @@ import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { ChessBoard } from '@/components/playflow/ChessBoard'
 import { SpectatorBanner, SpectatorCountBadge } from '@/components/playflow/SpectatorBanner'
+import { AutoRestartBanner } from '@/components/playflow/AutoRestartBanner'
 import {
   RoomParticipantsPanel,
   type RoomSettingsPayload,
@@ -81,6 +82,10 @@ export interface ChessRoomData {
   endedBy?: string | null
   terminationReason?: string | null
   pausedByHostDisconnect?: boolean
+  roundId?: string | null
+  autoRestartAt?: string | null
+  autoRestartCancelled?: boolean
+  serverNow?: number | null
 }
 
 interface FriendOption {
@@ -777,11 +782,22 @@ export function ChessRoomView({
                   </>
                 )}
                 <div className="flex flex-col gap-2">
-                  {(isHost || room.mode === 'solo') && (
-                    <GlassButton variant="primary" fullWidth onClick={() => void handlePatch('rematch')} icon={<RotateCcw size={14} />}>
-                      Play Rematch (Swap Sides)
-                    </GlassButton>
-                  )}
+                  <AutoRestartBanner
+                    autoRestartAt={room.autoRestartAt}
+                    serverNow={room.serverNow}
+                    autoRestartCancelled={room.autoRestartCancelled}
+                    pausedByHostDisconnect={room.pausedByHostDisconnect}
+                    terminationReason={room.terminationReason}
+                    isSpectator={isSpectator}
+                    startLabel="Start Now (Swap Sides)"
+                    onStartNow={() => void handlePatch('rematch')}
+                    onSyncNow={() => {
+                      void fetch(`/api/playflow/rooms/${room._id}`, { cache: 'no-store' })
+                        .then((r) => r.json())
+                        .then((d) => { if (d?.room) setRoom(d.room) })
+                        .catch(() => {})
+                    }}
+                  />
                   <GlassButton variant="secondary" fullWidth onClick={() => router.push('/playflow/chess')}>
                     Return to Chess Arena
                   </GlassButton>
