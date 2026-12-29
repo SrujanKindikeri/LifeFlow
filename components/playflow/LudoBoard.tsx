@@ -31,6 +31,7 @@ interface LudoBoardProps {
   myColor: LudoColor | null
   selectableTokens: number[]
   onSelectToken: (tokenIndex: number) => void
+  sizePx?: number | null
 }
 
 export function LudoBoard({
@@ -38,6 +39,7 @@ export function LudoBoard({
   myColor,
   selectableTokens,
   onSelectToken,
+  sizePx,
 }: LudoBoardProps) {
   // Group tokens by rounded board coordinate so stacked tokens offset cleanly
   const coordGroups = new Map<string, Array<{ color: LudoColor; idx: number; progress: number; row: number; col: number }>>()
@@ -54,7 +56,10 @@ export function LudoBoard({
   }
 
   return (
-    <div className="w-full max-w-[560px] mx-auto select-none">
+    <div
+      className={sizePx ? 'mx-auto select-none flex-shrink-0' : 'w-full max-w-[560px] mx-auto select-none'}
+      style={sizePx ? { width: `${sizePx}px`, height: `${sizePx}px` } : undefined}
+    >
       <div className="relative aspect-square w-full rounded-2xl overflow-hidden bg-white border-2 border-slate-300 shadow-xl">
         {/* 4 Corner Yards */}
         {(
@@ -123,8 +128,7 @@ export function LudoBoard({
             >
               {isSafe && (
                 <Star
-                  size={12}
-                  className={startColor ? 'text-white fill-white/80' : 'text-slate-400 fill-slate-200'}
+                  className={`w-[54%] h-[54%] ${startColor ? 'text-white fill-white/80' : 'text-slate-400 fill-slate-200'}`}
                 />
               )}
             </div>

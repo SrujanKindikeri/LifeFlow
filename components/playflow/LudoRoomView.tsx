@@ -125,8 +125,10 @@ export function LudoRoomView({
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set())
   const [elapsedSec, setElapsedSec] = useState(0)
   const [turnSecLeft, setTurnSecLeft] = useState(30)
+  const [fullscreenBoardSize, setFullscreenBoardSize] = useState<number | null>(null)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const boardStageRef = useRef<HTMLDivElement | null>(null)
   const lastVersionRef = useRef(initialRoom.stateVersion ?? 0)
   const roomId = room._id
 
@@ -286,6 +288,34 @@ export function LudoRoomView({
     document.addEventListener('fullscreenchange', onFsChange)
     return () => document.removeEventListener('fullscreenchange', onFsChange)
   }, [])
+
+  // Dynamically size the 1:1 Ludo board to fill the exact available fullscreen stage
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFullscreenBoardSize(null)
+      return
+    }
+
+    const computeSize = () => {
+      const el = boardStageRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const next = Math.max(260, Math.floor(Math.min(rect.width, rect.height) - 8))
+      setFullscreenBoardSize((prev) => (prev === next ? prev : next))
+    }
+
+    computeSize()
+    const raf = requestAnimationFrame(computeSize)
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(computeSize) : null
+    if (ro && boardStageRef.current) ro.observe(boardStageRef.current)
+    window.addEventListener('resize', computeSize)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro?.disconnect()
+      window.removeEventListener('resize', computeSize)
+    }
+  }, [isFullscreen, room.status])
 
   async function toggleFullscreen() {
     const el = containerRef.current
@@ -449,10 +479,14 @@ export function LudoRoomView({
   return (
     <div
       ref={containerRef}
-      className={`space-y-4 ${isFullscreen ? 'bg-slate-50 p-4 sm:p-6 overflow-y-auto h-screen' : ''}`}
+      className={
+        isFullscreen
+          ? 'flex flex-col bg-slate-50 p-2.5 sm:p-4 gap-3 h-screen w-screen overflow-y-auto lg:overflow-hidden'
+          : 'space-y-4'
+      }
     >
       {/* Room Header Bar */}
-      <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+      <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg font-bold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -676,17 +710,37 @@ export function LudoRoomView({
 
       {/* Main Board + Controls Grid */}
       {room.status !== 'closed' && room.status !== 'expired' && (
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
-          <div className="xl:col-span-2">
+        <div
+          className={
+            isFullscreen
+              ? 'flex-1 min-h-0 flex flex-col lg:flex-row items-center lg:items-stretch gap-3 sm:gap-4'
+              : 'grid grid-cols-1 xl:grid-cols-3 gap-4 items-start'
+          }
+        >
+          <div
+            ref={boardStageRef}
+            className={
+              isFullscreen
+                ? 'flex-1 min-w-0 min-h-[280px] lg:min-h-0 w-full flex items-center justify-center'
+                : 'xl:col-span-2'
+            }
+          >
             <LudoBoard
               gameState={room.gameState}
               myColor={myPlayer?.color ?? null}
               selectableTokens={selectableTokens}
               onSelectToken={(idx) => void handleSelectToken(idx)}
+              sizePx={isFullscreen ? fullscreenBoardSize : null}
             />
           </div>
 
-          <div className="space-y-4">
+          <div
+            className={
+              isFullscreen
+                ? 'w-full lg:w-[340px] xl:w-[380px] 2xl:w-[420px] flex-shrink-0 flex flex-col gap-3 lg:h-full lg:overflow-y-auto pr-0.5'
+                : 'space-y-4'
+            }
+          >
             <GlassCard level="elevated" className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -846,11 +900,46 @@ export function LudoRoomView({
               </GlassCard>
             )}
 
-            <GlassCard level="regular" padding="sm" className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            {isFullscreen && (
+              <GlassCard level="regular" padding="sm" className="space-y-2 flex-shrink-0">
+                <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  Players ({room.players.length}/{room.maxPlayers})
+                </h3>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {room.players.map((p) => {
+                    const isTurn = room.status === 'playing' && turnColor === p.color
+                    return (
+                      <div
+                        key={p.userId}
+                        className="glass-subtle rounded-xl px-2.5 py-1.5 flex items-center gap-2 min-w-0"
+                        style={isTurn ? { border: `1.5px solid ${COLOR_BADGE[p.color]}` } : undefined}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                          style={{ backgroundColor: COLOR_BADGE[p.color] }}
+                        />
+                        <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {p.name}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </GlassCard>
+            )}
+
+            <GlassCard
+              level="regular"
+              padding="sm"
+              className={`space-y-2 ${isFullscreen ? 'lg:flex-1 lg:min-h-0 flex flex-col' : ''}`}
+            >
+              <h3 className="text-xs font-bold uppercase tracking-wider flex-shrink-0" style={{ color: 'var(--text-muted)' }}>
                 Activity Log
               </h3>
-              <div className="max-h-48 overflow-y-auto space-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <div
+                className={`${isFullscreen ? 'flex-1 min-h-[100px]' : 'max-h-48'} overflow-y-auto space-y-1 text-[11px]`}
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {eventLog.map((line, idx) => (
                   <p key={`${idx}-${line.slice(0, 16)}`} className="glass-subtle rounded-lg px-2.5 py-1.5">
                     {line}
