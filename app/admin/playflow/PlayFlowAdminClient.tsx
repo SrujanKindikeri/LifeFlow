@@ -6,6 +6,9 @@ import {
   CheckCircle2, Search, RefreshCw, Eye, XCircle, ShieldAlert, Ban, RotateCcw,
 } from 'lucide-react'
 import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
+} from 'recharts'
+import {
   AdminCard, StatCard, SectionHeader, EmptyState, ErrorState,
   LoadingSpinner, Pagination,
 } from '@/components/admin/AdminCard'
@@ -18,6 +21,7 @@ interface PlayFlowOverview {
   metrics: {
     totalRegisteredPlayers: number
     activePlayers: number
+    totalGames: number
     activeGameRooms: number
     matchesInProgress: number
     completedMatches: number
@@ -34,6 +38,20 @@ interface PlayFlowOverview {
     lifeFlowId: string
     targetLabel: string | null
     createdAt: string
+  }>
+  recentMatches?: Array<{
+    _id: string
+    roomCode: string
+    gameType: string
+    mode: string
+    outcome: string
+    winnerName: string
+    durationSeconds: number
+    completedAt: string
+  }>
+  gameUsage?: Array<{
+    gameType: string
+    matches: number
   }>
 }
 
@@ -114,6 +132,8 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
 
   const [overview, setOverview] = useState<PlayFlowOverview | null>(null)
   const [games, setGames] = useState<GameConfigItem[]>([])
+  const [gameSearch, setGameSearch] = useState('')
+  const [gameFilter, setGameFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
   const [rooms, setRooms] = useState<GameRoomItem[]>([])
   const [roomStatus, setRoomStatus] = useState('all')
   const [roomPage, setRoomPage] = useState(1)
@@ -137,7 +157,7 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch('/api/admin/playflow/overview')
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load PlayFlow overview')
-      setOverview(json.data)
+      setOverview(json)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -152,7 +172,7 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch('/api/admin/playflow/games')
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load games')
-      setGames(json.data?.games ?? [])
+      setGames(json?.games ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -168,8 +188,8 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch(`/api/admin/playflow/rooms?${qs}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load rooms')
-      setRooms(json.data?.rooms ?? [])
-      setRoomPages(json.data?.pages ?? 1)
+      setRooms(json?.rooms ?? [])
+      setRoomPages(json?.pages ?? 1)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -186,7 +206,7 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch(`/api/admin/playflow/players?${qs}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load players')
-      setPlayers(json.data?.players ?? [])
+      setPlayers(json?.players ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -201,8 +221,8 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch('/api/admin/playflow/matches')
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load matches')
-      setMatches(json.data?.matches ?? [])
-      setLeaderboard(json.data?.leaderboard ?? [])
+      setMatches(json?.matches ?? [])
+      setLeaderboard(json?.leaderboard ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -334,7 +354,7 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       const res = await fetch(`/api/admin/playflow/players?userId=${encodeURIComponent(player._id)}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load player history')
-      setSelectedPlayerHistory({ name: player.name, records: json.data?.moderationHistory ?? [] })
+      setSelectedPlayerHistory({ name: player.name, records: json?.moderationHistory ?? [] })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load history')
     }
@@ -406,7 +426,24 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
         </button>
       </div>
 
-      {error && <ErrorState message={error} />}
+      {error && (
+        <div className="space-y-2">
+          <ErrorState message={error} />
+          <button
+            onClick={() => {
+              if (tab === 'overview') void fetchOverview()
+              if (tab === 'games') void fetchGames()
+              if (tab === 'rooms') void fetchRooms()
+              if (tab === 'players') void fetchPlayers()
+              if (tab === 'matches') void fetchMatches()
+            }}
+            className="px-3 py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer"
+            style={{ background: 'var(--accent-dim)', color: 'var(--accent-text)' }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {feedback && (
         <div
           className="rounded-xl px-4 py-2.5 text-[12.5px] font-medium"
@@ -421,14 +458,55 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       {/* OVERVIEW */}
       {!loading && tab === 'overview' && overview && (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
             <StatCard label="Registered Players" value={overview.metrics.totalRegisteredPlayers} icon={<Users size={16} />} />
             <StatCard label="Active Players" value={overview.metrics.activePlayers} color="success" icon={<Users size={16} />} />
+            <StatCard label="Total Games" value={overview.metrics.totalGames ?? 6} icon={<Gamepad2 size={16} />} />
             <StatCard label="Active Rooms" value={overview.metrics.activeGameRooms} color="info" icon={<Gamepad2 size={16} />} />
             <StatCard label="Matches Live" value={overview.metrics.matchesInProgress} color="info" icon={<Swords size={16} />} />
             <StatCard label="Completed Matches" value={overview.metrics.completedMatches} icon={<CheckCircle2 size={16} />} />
             <StatCard label="Cheating Reports" value={overview.metrics.openCheatingReports} color="danger" icon={<AlertTriangle size={16} />} />
             <StatCard label="Pending Complaints" value={overview.metrics.pendingComplaints} color="warning" icon={<ShieldAlert size={16} />} />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <AdminCard>
+              <SectionHeader title="Game Usage Distribution" subtitle="Total completed matches per PlayFlow game" />
+              {!overview.gameUsage || overview.gameUsage.every((g) => g.matches === 0) ? (
+                <EmptyState message="No match usage data recorded yet." />
+              ) : (
+                <div className="h-52 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={overview.gameUsage}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                      <XAxis dataKey="gameType" tick={{ fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Bar dataKey="matches" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </AdminCard>
+
+            <AdminCard>
+              <SectionHeader title="Recent Matches" subtitle="Latest completed PlayFlow matches" />
+              {!overview.recentMatches || overview.recentMatches.length === 0 ? (
+                <EmptyState message="No matches completed yet." />
+              ) : (
+                <div className="space-y-2">
+                  {overview.recentMatches.map((m) => (
+                    <div key={m._id} className="p-2.5 rounded-xl flex items-center justify-between text-[12px]" style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}>
+                      <div>
+                        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>{m.gameType.toUpperCase()} · Room {m.roomCode}</p>
+                        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Winner: {m.winnerName} · {m.durationSeconds}s</p>
+                      </div>
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{formatRelativeTime(m.completedAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </AdminCard>
           </div>
 
           <AdminCard>
@@ -471,8 +549,46 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
       {!loading && tab === 'games' && (
         <AdminCard>
           <SectionHeader title="PlayFlow Game Management" subtitle="Enable/disable games, configure player & timer limits, and monitor usage" />
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            {(['all', 'enabled', 'disabled'] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setGameFilter(f)}
+                className="px-3 py-1.5 rounded-xl text-[12px] font-medium capitalize cursor-pointer"
+                style={{
+                  background: gameFilter === f ? 'var(--accent-dim)' : 'var(--glass-subtle-bg)',
+                  color: gameFilter === f ? 'var(--accent-text)' : 'var(--text-secondary)',
+                }}
+              >
+                {f}
+              </button>
+            ))}
+            <div className="relative flex-1 max-w-xs">
+              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <input
+                value={gameSearch}
+                onChange={(e) => setGameSearch(e.target.value)}
+                placeholder="Filter games..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl text-[12.5px]"
+                style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+              />
+            </div>
+          </div>
+          {games.filter((g) => {
+            const matchFilter = gameFilter === 'all' || (gameFilter === 'enabled' ? g.enabled : !g.enabled)
+            const q = gameSearch.trim().toLowerCase()
+            const matchQuery = !q || g.label.toLowerCase().includes(q) || g.gameType.toLowerCase().includes(q)
+            return matchFilter && matchQuery
+          }).length === 0 ? (
+            <EmptyState message="No games match your filter." />
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {games.map((g) => (
+            {games.filter((g) => {
+              const matchFilter = gameFilter === 'all' || (gameFilter === 'enabled' ? g.enabled : !g.enabled)
+              const q = gameSearch.trim().toLowerCase()
+              const matchQuery = !q || g.label.toLowerCase().includes(q) || g.gameType.toLowerCase().includes(q)
+              return matchFilter && matchQuery
+            }).map((g) => (
               <div key={g._id} className="p-4 rounded-2xl space-y-3" style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -523,6 +639,7 @@ export function PlayFlowAdminClient({ adminRole: _adminRole }: { adminRole: Admi
               </div>
             ))}
           </div>
+          )}
         </AdminCard>
       )}
 

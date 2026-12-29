@@ -97,7 +97,7 @@ export function ReportSupportModal({
       const res = await fetch(`/api/support/tickets?module=${encodeURIComponent(module)}&limit=20`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load tickets')
-      setTickets(json.data?.tickets ?? [])
+      setTickets(json?.tickets ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load tickets')
     } finally {
@@ -122,7 +122,7 @@ export function ReportSupportModal({
       const res = await fetch('/api/support/evidence', { method: 'POST', body: formData })
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Evidence upload failed')
-      setEvidence((prev) => [...prev, json.data.evidence])
+      setEvidence((prev) => [...prev, json.evidence])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed')
     } finally {
@@ -172,8 +172,8 @@ export function ReportSupportModal({
       const res = await fetch(`/api/support/tickets/${encodeURIComponent(ticketId)}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to open ticket')
-      setSelectedTicket(json.data.ticket)
-      setMessages(json.data.messages ?? [])
+      setSelectedTicket(json.ticket)
+      setMessages(json.messages ?? [])
       setView('detail')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open ticket')
@@ -196,7 +196,7 @@ export function ReportSupportModal({
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to send reply')
-      setMessages((prev) => [...prev, json.data.message])
+      setMessages((prev) => [...prev, json.message])
       setReplyText('')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send reply')

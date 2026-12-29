@@ -6,6 +6,9 @@ import {
   Search, RefreshCw, Plus, Eye, Trash2, XCircle, Star, ShieldAlert,
 } from 'lucide-react'
 import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
+} from 'recharts'
+import {
   AdminCard, StatCard, SectionHeader, EmptyState, ErrorState,
   LoadingSpinner, Pagination,
 } from '@/components/admin/AdminCard'
@@ -18,6 +21,7 @@ interface EntertainmentOverview {
   metrics: {
     totalEntertainmentUsers: number
     activeUsers: number
+    totalContentItems: number
     activeWatchRooms: number
     totalWatchRooms: number
     activeListeningRooms: number
@@ -36,6 +40,29 @@ interface EntertainmentOverview {
     targetType: string | null
     targetLabel: string | null
     createdAt: string
+  }>
+  recentRooms?: Array<{
+    _id: string
+    roomCode: string
+    name: string
+    movieTitle: string
+    privacy: string
+    isActive: boolean
+    participantCount: number
+    createdAt: string
+  }>
+  recentModeration?: Array<{
+    _id: string
+    actionType: string
+    userName: string
+    lifeFlowId: string
+    reason: string
+    actorName: string
+    createdAt: string
+  }>
+  activityTrend?: Array<{
+    date: string
+    rooms: number
   }>
 }
 
@@ -150,7 +177,7 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       const res = await fetch('/api/admin/entertainment/overview')
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load entertainment overview')
-      setOverview(json.data)
+      setOverview(json)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -167,7 +194,7 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       const res = await fetch(`/api/admin/entertainment/content?${qs}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load content')
-      setContent(json.data?.items ?? [])
+      setContent(json?.items ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -188,8 +215,8 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       const res = await fetch(`/api/admin/entertainment/rooms?${qs}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load watch rooms')
-      setRooms(json.data?.rooms ?? [])
-      setRoomPages(json.data?.pages ?? 1)
+      setRooms(json?.rooms ?? [])
+      setRoomPages(json?.pages ?? 1)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -204,8 +231,8 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       const res = await fetch('/api/admin/entertainment/chat')
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Failed to load chat moderation')
-      setChatTickets(json.data?.reportedTickets ?? [])
-      setModHistory(json.data?.moderationHistory ?? [])
+      setChatTickets(json?.reportedTickets ?? [])
+      setModHistory(json?.moderationHistory ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     } finally {
@@ -314,8 +341,8 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       const res = await fetch(`/api/admin/entertainment/chat?ticketId=${encodeURIComponent(ticket._id)}`)
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? 'Unable to inspect chat')
-      setInspectedRoomName(json.data?.room?.name ?? ticket.targetLabel ?? 'Reported Room')
-      setInspectedMessages(json.data?.messages ?? [])
+      setInspectedRoomName(json?.room?.name ?? ticket.targetLabel ?? 'Reported Room')
+      setInspectedMessages(json?.messages ?? [])
       setActiveTicketId(ticket._id)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to inspect chat')
@@ -413,7 +440,23 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
         </button>
       </div>
 
-      {error && <ErrorState message={error} />}
+      {error && (
+        <div className="space-y-2">
+          <ErrorState message={error} />
+          <button
+            onClick={() => {
+              if (tab === 'overview') void fetchOverview()
+              if (tab === 'content') void fetchContent()
+              if (tab === 'rooms') void fetchRooms()
+              if (tab === 'chat') void fetchChatModeration()
+            }}
+            className="px-3 py-1.5 rounded-xl text-[12px] font-semibold cursor-pointer"
+            style={{ background: 'var(--accent-dim)', color: 'var(--accent-text)' }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {feedback && (
         <div
           className="rounded-xl px-4 py-2.5 text-[12.5px] font-medium"
@@ -428,14 +471,71 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
       {/* OVERVIEW */}
       {!loading && tab === 'overview' && overview && (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
             <StatCard label="Entertainment Users" value={overview.metrics.totalEntertainmentUsers} icon={<Users size={16} />} />
             <StatCard label="Active Now" value={overview.metrics.activeUsers} color="success" icon={<Users size={16} />} />
+            <StatCard label="Content Items" value={overview.metrics.totalContentItems ?? 0} icon={<Film size={16} />} />
             <StatCard label="Active Watch Rooms" value={overview.metrics.activeWatchRooms} color="info" icon={<Tv size={16} />} />
             <StatCard label="Completed Sessions" value={overview.metrics.completedWatchSessions} icon={<CheckCircle2 size={16} />} />
             <StatCard label="Open Reports" value={overview.metrics.openReports} color="warning" icon={<AlertTriangle size={16} />} />
             <StatCard label="Pending Tickets" value={overview.metrics.pendingTickets} color="danger" icon={<HeadphonesIcon size={16} />} />
           </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <AdminCard>
+              <SectionHeader title="Watch Room Activity (Last 7 Days)" subtitle="Daily newly created watch rooms" />
+              {!overview.activityTrend || overview.activityTrend.length === 0 ? (
+                <EmptyState message="No watch room activity in the last 7 days." />
+              ) : (
+                <div className="h-52 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={overview.activityTrend}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                      <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Bar dataKey="rooms" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </AdminCard>
+
+            <AdminCard>
+              <SectionHeader title="Recently Created Watch Rooms" subtitle="Latest rooms opened across Entertainment" />
+              {!overview.recentRooms || overview.recentRooms.length === 0 ? (
+                <EmptyState message="No watch rooms created yet." />
+              ) : (
+                <div className="space-y-2">
+                  {overview.recentRooms.map((r) => (
+                    <div key={r._id} className="p-2.5 rounded-xl flex items-center justify-between text-[12px]" style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}>
+                      <div className="min-w-0">
+                        <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>{r.name} ({r.roomCode})</p>
+                        <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>{r.movieTitle} · {r.participantCount} participants</p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold" style={{ background: r.isActive ? 'var(--success-dim)' : 'var(--glass-subtle-bg)', color: r.isActive ? 'var(--success-text)' : 'var(--text-muted)' }}>
+                        {r.isActive ? 'Active' : 'Ended'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </AdminCard>
+          </div>
+
+          {overview.recentModeration && overview.recentModeration.length > 0 && (
+            <AdminCard>
+              <SectionHeader title="Recent Moderation Activity" subtitle="Latest chat, room, and user moderation actions" />
+              <div className="space-y-1.5">
+                {overview.recentModeration.map((m) => (
+                  <div key={m._id} className="flex items-center justify-between text-[12px] py-1.5" style={{ borderBottom: '1px solid var(--border)' }}>
+                    <span><strong>{m.actionType}</strong> — {m.userName} ({m.lifeFlowId}): {m.reason}</span>
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{m.actorName} · {formatRelativeTime(m.createdAt)}</span>
+                  </div>
+                ))}
+              </div>
+            </AdminCard>
+          )}
 
           <AdminCard>
             <SectionHeader title="Recent Entertainment Reports & Tickets" subtitle="Latest user-submitted reports across movies, watch rooms, and chat" />
