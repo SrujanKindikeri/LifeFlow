@@ -337,13 +337,20 @@ export function PlayFlowCommProvider({ children }: { children: React.ReactNode }
     es.addEventListener('comm-updated', (ev: MessageEvent) => {
       try {
         const payload = JSON.parse(ev.data)
-        if (payload?.commRoom) setCommRoom(payload.commRoom)
+        if (payload?.commRoom) {
+          setCommRoom(payload.commRoom)
+          if (payload.commRoom.isActive === false) {
+            if (joinedRef.current) void leaveComm()
+            setActiveRoomState(null)
+          }
+        }
       } catch {
         // ignore
       }
     })
     es.addEventListener('room-closed', () => {
       if (joinedRef.current) void leaveComm()
+      setActiveRoomState(null)
     })
 
     return () => {

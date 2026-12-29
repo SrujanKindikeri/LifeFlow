@@ -13,6 +13,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Trash2,
   Users,
   Video,
   VideoOff,
@@ -35,6 +36,7 @@ interface CommRoomItem {
   maxVideoParticipants: number
   hasVoice: boolean
   hasVideo: boolean
+  canDelete?: boolean
   participants: Array<{
     userId: string
     name: string
@@ -102,6 +104,8 @@ export default function PlayFlowVoiceVideoPage() {
   const [newRoomName, setNewRoomName] = useState('')
   const [newPrivacy, setNewPrivacy] = useState<'friends' | 'public' | 'private'>('friends')
   const [joinCode, setJoinCode] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<CommRoomItem | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
 
   useEffect(() => {
     void fetchAuthMeOnce().then(({ data }) => {
@@ -214,6 +218,34 @@ export default function PlayFlowVoiceVideoPage() {
       void loadDashboard()
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleConfirmDeleteRoom = async () => {
+    if (!deleteTarget || deleteBusy) return
+    setDeleteBusy(true)
+    const targetId = deleteTarget.roomId
+    try {
+      const res = await fetch('/api/playflow/comm', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: targetId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        error(data.error || 'Could not delete communication room.')
+        return
+      }
+      if (activeRoom?.roomId === targetId) {
+        if (joined) await leaveComm()
+        setActiveRoom(null)
+      }
+      setRooms((prev) => prev.filter((item) => item.roomId !== targetId))
+      setDeleteTarget(null)
+      success('Communication room deleted.')
+      void loadDashboard()
+    } finally {
+      setDeleteBusy(false)
     }
   }
 
@@ -542,6 +574,18 @@ export default function PlayFlowVoiceVideoPage() {
                       >
                         Join Video
                       </GlassButton>
+                      {(r.canDelete || (myUserId && r.hostId === myUserId)) && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${r.name}`}
+                          title="Delete Room"
+                          disabled={busy || deleteBusy}
+                          onClick={() => setDeleteTarget(r)}
+                          className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-500/10 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -609,6 +653,43 @@ export default function PlayFlowVoiceVideoPage() {
           )}
         </GlassCard>
       </div>
+
+      {/* Delete Room Confirmation Dialog */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <GlassCard level="floating" catchlight className="w-full max-w-sm space-y-4">
+            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+              Delete Room?
+            </h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              Are you sure you want to permanently delete this communication room?
+            </p>
+            <div className="flex justify-end gap-2">
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </GlassButton>
+              <GlassButton
+                variant="danger"
+                size="sm"
+                loading={deleteBusy}
+                disabled={deleteBusy}
+                onClick={() => void handleConfirmDeleteRoom()}
+              >
+                Delete Room
+              </GlassButton>
+            </div>
+          </GlassCard>
+        </div>
+      )}
     </div>
   )
 }

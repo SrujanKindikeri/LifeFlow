@@ -14,9 +14,11 @@ import { createInitialLudoState, DEFAULT_LUDO_RULES, getActiveColorsForCount } f
 import { canAccessGameRoom, normalizeRoomSettings } from '@/lib/playflow/matchService'
 import {
   COMM_PARTICIPANT_STALE_MS,
+  deleteCommRoomSafely,
   ensureAndSyncCommRoom,
   isAndroidApkRequest,
 } from '@/lib/playflow/comm'
+import { requirePermission, writeAuditLog } from '@/lib/admin-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -49,6 +51,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const auth = await requireAuth({ skipActivityUpdate: true })
     await connectDB()
+
+    let isPlayFlowAdmin = false
+    try {
+      await requirePermission('playflow', 'edit', { skipActivityUpdate: true })
+      isPlayFlowAdmin = true
+    } catch {
+      isPlayFlowAdmin = false
+    }
 
     const userObjId = new mongoose.Types.ObjectId(auth.userId)
     const friendships = await EntertainmentFriend.find({
@@ -84,6 +94,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       maxVideoParticipants: number
       hasVoice: boolean
       hasVideo: boolean
+      canDelete: boolean
       participants: Array<{
         userId: string
         name: string
@@ -141,6 +152,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         maxVideoParticipants: c.maxVideoParticipants,
         hasVoice,
         hasVideo,
+        canDelete: String(gr.hostId) === auth.userId || isPlayFlowAdmin,
         participants: activeParticipants.map((p) => ({
           userId: p.userId,
           name: p.name,
@@ -237,7 +249,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const code = parsed.data.roomCode.toUpperCase()
       const room = await GameRoom.findOne({ roomCode: code, status: { $in: ['waiting', 'playing', 'finished'] } })
       if (!room) {
-        return NextResponse.json({ error: 'Communication room not found.' }, { status: 404 })
+        return NextResponse.json({ error: 'Communication room not found or has been deleted.' }, { status: 404 })
+      }
+      const existingComm = await PlayFlowCommRoom.findOne({ roomId: room._id }).select('isActive').lean()
+      if (existingComm && existingComm.isActive === false) {
+        return NextResponse.json({ error: 'Communication room has been deleted.' }, { status: 404 })
       }
       const allowed = await canAccessGameRoom(room, auth.userId)
       if (!allowed) {
@@ -338,6 +354,85 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
       { status: 201 },
     )
+  } catch (err) {
+    return handleApiAuthError(err)
+  }
+}
+
+export async function DELETE(req: NextRequest): Promise<NextResponse> {
+  try {
+    if (isAndroidApkRequest(req.headers)) {
+      return NextResponse.json(
+        { error: 'Voice & Video rooms are available on Web and Windows Desktop only.' },
+        { status: 403 },
+      )
+    }
+
+    let userId: string | null = null
+    try {
+      const auth = await requireAuth({ skipActivityUpdate: true })
+      userId = auth.userId
+    } catch {
+      userId = null
+    }
+
+    let adminActor: Awaited<ReturnType<typeof requirePermission>> | null = null
+    try {
+      adminActor = await requirePermission('playflow', 'edit', { skipActivityUpdate: true })
+    } catch {
+      adminActor = null
+    }
+
+    if (!userId && !adminActor) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const body = await req.json().catch(() => null)
+    const rawRoomId = (body?.roomId ?? req.nextUrl.searchParams.get('roomId') ?? '').toString().trim()
+    if (!mongoose.Types.ObjectId.isValid(rawRoomId)) {
+      return NextResponse.json({ error: 'Invalid roomId' }, { status: 400 })
+    }
+
+    await connectDB()
+    const room = await GameRoom.findById(rawRoomId).select('hostId status name roomCode').lean()
+    if (!room) {
+      return NextResponse.json({ ok: true, alreadyDeleted: true })
+    }
+
+    const isHost = Boolean(userId && String(room.hostId) === userId)
+    if (!isHost && !adminActor) {
+      return NextResponse.json(
+        { error: 'Only the room host or an authorized administrator can delete this room.' },
+        { status: 403 },
+      )
+    }
+
+    if (room.status === 'closed' || room.status === 'expired') {
+      return NextResponse.json({ ok: true, alreadyDeleted: true })
+    }
+
+    const result = await deleteCommRoomSafely({
+      roomId: rawRoomId,
+      actorId: adminActor ? adminActor.adminId : (userId as string),
+      reason: adminActor && !isHost ? 'deleted_by_admin' : 'deleted_by_host',
+    })
+
+    if (adminActor && !isHost) {
+      await writeAuditLog({
+        actor: adminActor,
+        action: 'playflow_room_closed',
+        module: 'playflow',
+        target: { type: 'GameRoom', id: rawRoomId },
+        result: 'success',
+        metadata: { roomCode: room.roomCode, roomName: room.name },
+      })
+    }
+
+    return NextResponse.json({
+      ok: true,
+      deleted: result.deleted,
+      alreadyDeleted: result.alreadyDeleted,
+    })
   } catch (err) {
     return handleApiAuthError(err)
   }

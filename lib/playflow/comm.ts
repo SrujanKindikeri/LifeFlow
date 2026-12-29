@@ -1,7 +1,9 @@
 import mongoose from 'mongoose'
 import PlayFlowCommRoom, { type IPlayFlowCommRoom } from '@/models/playflow/PlayFlowCommRoom'
-import type { IGameRoom } from '@/models/playflow/GameRoom'
+import PlayFlowCommSignal from '@/models/playflow/PlayFlowCommSignal'
+import GameRoom, { type IGameRoom } from '@/models/playflow/GameRoom'
 import { detectFeatureClientPlatform } from '@/lib/features/server'
+import { emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
 
 export const COMM_PARTICIPANT_STALE_MS = 45_000
 
@@ -103,4 +105,65 @@ export async function closeCommRoom(
     { roomId: roomObjId },
     { $set: { isActive: false, closedReason: reason, participants: [] } },
   ).catch(() => undefined)
+}
+
+export async function deleteCommRoomSafely(params: {
+  roomId: string | mongoose.Types.ObjectId
+  actorId: string
+  reason?: string
+}): Promise<{ deleted: boolean; alreadyDeleted: boolean }> {
+  const roomObjId =
+    typeof params.roomId === 'string'
+      ? new mongoose.Types.ObjectId(params.roomId)
+      : params.roomId
+  const roomIdStr = String(roomObjId)
+  const now = new Date()
+  const reason = params.reason || 'deleted_by_host'
+
+  const claimed = await GameRoom.findOneAndUpdate(
+    { _id: roomObjId, status: { $ne: 'closed' } },
+    {
+      $set: {
+        status: 'closed',
+        endedBy: params.actorId,
+        endedAt: now,
+        terminationReason: reason,
+        pausedByHostDisconnect: false,
+        autoRestartAt: null,
+        autoRestartCancelled: true,
+        turnDeadlineAt: null,
+        expiresAt: now,
+      },
+      $inc: { stateVersion: 1 },
+    },
+    { returnDocument: 'after' },
+  ).lean()
+
+  await Promise.all([
+    PlayFlowCommRoom.updateOne(
+      { roomId: roomObjId },
+      { $set: { isActive: false, closedReason: 'Room deleted', participants: [] } },
+    ).catch(() => undefined),
+    PlayFlowCommSignal.deleteMany({ roomId: roomObjId }).catch(() => undefined),
+  ])
+
+  emitPlayFlowEvent(roomIdStr, 'comm-updated', {
+    commRoom: {
+      roomId: roomIdStr,
+      gameType: claimed?.gameType ?? 'ludo',
+      maxVideoParticipants: claimed?.maxPlayers ?? 4,
+      isActive: false,
+      closedReason: 'Room deleted',
+      participants: [],
+    },
+  })
+  emitPlayFlowEvent(roomIdStr, 'room-closed', {
+    roomId: roomIdStr,
+    reason,
+  })
+
+  return {
+    deleted: Boolean(claimed),
+    alreadyDeleted: !claimed,
+  }
 }

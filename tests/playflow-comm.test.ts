@@ -3,8 +3,10 @@ import { MongoMemoryServer } from 'mongodb-memory-server'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import GameRoom from '@/models/playflow/GameRoom'
 import PlayFlowCommRoom from '@/models/playflow/PlayFlowCommRoom'
+import PlayFlowCommSignal from '@/models/playflow/PlayFlowCommSignal'
 import {
   closeCommRoom,
+  deleteCommRoomSafely,
   ensureAndSyncCommRoom,
   getPlayFlowVideoLimit,
   isAndroidApkRequest,
@@ -26,6 +28,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await GameRoom.deleteMany({})
   await PlayFlowCommRoom.deleteMany({})
+  await PlayFlowCommSignal.deleteMany({})
 })
 
 describe('PlayFlow Floating Voice & Video Communication Rooms', () => {
@@ -130,5 +133,84 @@ describe('PlayFlow Floating Voice & Video Communication Rooms', () => {
     const afterClose = await ensureAndSyncCommRoom(room)
     expect(afterClose.isActive).toBe(false)
     expect(afterClose.participants.length).toBe(0)
+  })
+
+  it('permanently deletes a comm room, clears signaling & participants, and handles duplicate deletes', async () => {
+    const hostId = new mongoose.Types.ObjectId()
+    const room = await GameRoom.create({
+      gameType: 'ludo',
+      roomCode: 'DEL123',
+      name: 'Voice Lounge',
+      mode: 'friends',
+      privacy: 'friends',
+      hostId,
+      maxPlayers: 4,
+      status: 'waiting',
+      players: [
+        {
+          membershipId: 'm1',
+          userId: String(hostId),
+          name: 'Host',
+          color: 'red',
+          isAi: false,
+          ready: true,
+          connected: true,
+        },
+      ],
+      gameState: { gameType: 'ludo', phase: 'roll' },
+    })
+
+    const comm = await ensureAndSyncCommRoom(room)
+    comm.participants.push({
+      userId: String(hostId),
+      name: 'Host',
+      avatar: null,
+      mode: 'video',
+      audioEnabled: true,
+      videoEnabled: true,
+      joinedAt: new Date(),
+      lastSeenAt: new Date(),
+    })
+    await comm.save()
+
+    await PlayFlowCommSignal.create({
+      roomId: room._id,
+      fromUserId: String(hostId),
+      toUserId: 'u2',
+      type: 'offer',
+      payload: { sdp: 'fake' },
+    })
+
+    const first = await deleteCommRoomSafely({
+      roomId: room._id,
+      actorId: String(hostId),
+      reason: 'deleted_by_host',
+    })
+    expect(first.deleted).toBe(true)
+    expect(first.alreadyDeleted).toBe(false)
+
+    const updatedRoom = await GameRoom.findById(room._id).lean()
+    const updatedComm = await PlayFlowCommRoom.findOne({ roomId: room._id }).lean()
+    const remainingSignals = await PlayFlowCommSignal.countDocuments({ roomId: room._id })
+    const activeByCode = await GameRoom.findOne({
+      roomCode: 'DEL123',
+      status: { $in: ['waiting', 'playing', 'finished'] },
+    }).lean()
+
+    expect(updatedRoom?.status).toBe('closed')
+    expect(updatedRoom?.terminationReason).toBe('deleted_by_host')
+    expect(updatedComm?.isActive).toBe(false)
+    expect(updatedComm?.participants.length).toBe(0)
+    expect(remainingSignals).toBe(0)
+    expect(activeByCode).toBeNull()
+
+    // Duplicate delete is idempotent and safe
+    const second = await deleteCommRoomSafely({
+      roomId: room._id,
+      actorId: String(hostId),
+      reason: 'deleted_by_host',
+    })
+    expect(second.deleted).toBe(false)
+    expect(second.alreadyDeleted).toBe(true)
   })
 })
