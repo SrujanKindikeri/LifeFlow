@@ -49,34 +49,38 @@ export function getIdleTimeoutMs(rememberMe = false): number {
  * @param now              - current time in ms (injectable for tests; defaults to Date.now())
  * @returns true if the session has exceeded the absolute lifetime
  */
+/**
+ * Normalize a session timestamp (seconds or milliseconds) into a valid
+ * positive Unix millisecond timestamp, or `undefined` if missing/corrupted.
+ */
+export function normalizeSessionTimestampMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return undefined
+  }
+  // Guard against Unix-seconds timestamps (< 1e12, i.e., before year 2001 in ms)
+  return value < 1_000_000_000_000 ? Math.round(value * 1000) : value
+}
+
 export function isAbsolutelyExpired(
   loginAt:            number | undefined,
   absoluteTimeoutMs:  number,
   now = Date.now(),
 ): boolean {
   if (absoluteTimeoutMs <= 0) return false
-  if (!loginAt) return false
-  return (now - loginAt) > absoluteTimeoutMs
+  const normalized = normalizeSessionTimestampMs(loginAt)
+  if (!normalized) return false
+  return (now - normalized) > absoluteTimeoutMs
 }
 
-/**
- * Check whether the session data represents an inactivity-expired session.
- *
- * Pure function extracted from requireAuth() for the same testability reason.
- *
- * @param lastActiveAt  - session.lastActiveAt (ms timestamp or undefined)
- * @param idleTimeoutMs - result of getIdleTimeoutMs()
- * @param now           - current time in ms (injectable for tests; defaults to Date.now())
- * @returns true if the session has been idle longer than the allowed window
- */
 export function isIdleExpired(
   lastActiveAt:   number | undefined,
   idleTimeoutMs:  number,
   now = Date.now(),
 ): boolean {
   if (idleTimeoutMs <= 0) return false
-  if (!lastActiveAt) return false
-  return (now - lastActiveAt) > idleTimeoutMs
+  const normalized = normalizeSessionTimestampMs(lastActiveAt)
+  if (!normalized) return false
+  return (now - normalized) > idleTimeoutMs
 }
 
 
@@ -612,7 +616,9 @@ export async function saveSessionWithPolicy(
 ): Promise<void> {
   const remember = Boolean(session.rememberMe)
   const opts = getSessionOptions(requestHeaders, { rememberMe: remember })
-  session.updateConfig(opts)
+  if (typeof session.updateConfig === 'function') {
+    session.updateConfig(opts)
+  }
   await session.save()
 }
 
@@ -649,13 +655,18 @@ export function setPendingTwoFactorSession(
  */
 export async function updateSessionActivity(
   session: IronSession<SessionData>,
-  options?: { force?: boolean },
+  options?: { force?: boolean; requestHeaders?: Pick<Headers, 'get'> },
 ): Promise<boolean> {
   if (!session.isLoggedIn || !session.userId) return false
 
   const now = Date.now()
-  const lastActive = session.lastActiveAt ?? 0
-  const thresholdMs = getActivityUpdateThresholdMs()
+  const lastActive = normalizeSessionTimestampMs(session.lastActiveAt) ?? 0
+  if (lastActive > now) {
+    // Never overwrite a newer timestamp in case of minor clock skew
+    return false
+  }
+  const idleTimeoutMs = getIdleTimeoutMs(Boolean(session.rememberMe))
+  const thresholdMs = getActivityUpdateThresholdMs(idleTimeoutMs)
 
   if (options?.force || now - lastActive >= thresholdMs) {
     session.lastActiveAt = now
@@ -670,7 +681,21 @@ export async function updateSessionActivity(
         // Non-fatal
       }
     }
-    await session.save()
+    if (session.isBearer) {
+      await session.save()
+    } else {
+      let reqHeaders = options?.requestHeaders
+      if (!reqHeaders) {
+        try {
+          if (typeof headers === 'function') {
+            reqHeaders = await headers()
+          }
+        } catch {
+          reqHeaders = undefined
+        }
+      }
+      await saveSessionWithPolicy(session, reqHeaders)
+    }
     return true
   }
 
@@ -758,7 +783,7 @@ async function requireAuthImpl(
   const idleTimeoutMs = getIdleTimeoutMs(rememberMe)
 
   if (idleTimeoutMs > 0) {
-    const lastActive = session.lastActiveAt
+    const lastActive = normalizeSessionTimestampMs(session.lastActiveAt)
 
     if (!lastActive) {
       // lastActiveAt absent means this is an old session issued before the
@@ -797,7 +822,7 @@ async function requireAuthImpl(
   const absoluteTimeoutMs = getAbsoluteTimeoutMs(rememberMe)
 
   if (absoluteTimeoutMs > 0) {
-    const loginAt = session.loginAt
+    const loginAt = normalizeSessionTimestampMs(session.loginAt)
 
     if (loginAt && Date.now() - loginAt > absoluteTimeoutMs) {
       const ageHours = ((Date.now() - loginAt) / (60 * 60 * 1000)).toFixed(2)

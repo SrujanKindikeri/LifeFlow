@@ -232,6 +232,14 @@ export function InactivityMonitor() {
       if (typeof data.idleTimeoutMs === 'number') {
         idleTimeoutRef.current = data.idleTimeoutMs
       }
+      if (
+        typeof data.idleTimeoutMs === 'number' &&
+        data.idleTimeoutMs > 0 &&
+        typeof data.msUntilIdleExpiry === 'number'
+      ) {
+        const serverIdleAgeMs = Math.max(0, data.idleTimeoutMs - data.msUntilIdleExpiry)
+        lastServerPingAtRef.current = Date.now() - serverIdleAgeMs
+      }
 
       if (data.msUntilAbsoluteExpiry != null) {
         const newDeadline = Date.now() + data.msUntilAbsoluteExpiry

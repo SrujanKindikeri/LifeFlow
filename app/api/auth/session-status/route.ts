@@ -7,6 +7,7 @@ import {
   isIdleExpired,
   isAbsolutelyExpired,
   isMobileClientRequest,
+  normalizeSessionTimestampMs,
   sealSessionData,
   updateSessionActivity,
   type SessionData,
@@ -51,15 +52,17 @@ function buildSessionStatusPayload(
   }
 
   let msUntilIdleExpiry: number | null = null
+  const normalizedLastActive = normalizeSessionTimestampMs(session.lastActiveAt)
   if (idleTimeout > 0) {
-    msUntilIdleExpiry = session.lastActiveAt
-      ? Math.max(0, idleTimeout - (now - session.lastActiveAt))
+    msUntilIdleExpiry = normalizedLastActive
+      ? Math.max(0, idleTimeout - (now - normalizedLastActive))
       : idleTimeout
   }
 
   let msUntilAbsoluteExpiry: number | null = null
-  if (absoluteTimeout > 0 && session.loginAt) {
-    msUntilAbsoluteExpiry = Math.max(0, absoluteTimeout - (now - session.loginAt))
+  const normalizedLoginAt = normalizeSessionTimestampMs(session.loginAt)
+  if (absoluteTimeout > 0 && normalizedLoginAt) {
+    msUntilAbsoluteExpiry = Math.max(0, absoluteTimeout - (now - normalizedLoginAt))
   }
 
   let msUntilExpiry: number | null = null
@@ -121,7 +124,7 @@ export async function POST(req: NextRequest) {
 
   let updated = false
   if (userActive) {
-    updated = await updateSessionActivity(session)
+    updated = await updateSessionActivity(session, { requestHeaders: req.headers })
   }
 
   const payload = buildSessionStatusPayload(session)

@@ -58,9 +58,12 @@ import {
   getSessionOptions,
   getIdleTimeoutMs,
   getAbsoluteTimeoutMs,
+  isIdleExpired,
+  isAbsolutelyExpired,
   resolvePublicOrigin,
   shouldUseSecureCookie,
   unsealSessionToken,
+  updateSessionActivity,
 } from '@/lib/session'
 import { applyCorsHeaders, isAllowedCorsOrigin } from '@/lib/cors'
 import type { AdminSessionData } from '@/lib/admin-auth'
@@ -449,13 +452,13 @@ export async function proxy(req: NextRequest) {
     const rememberMe = Boolean(session.rememberMe)
 
     const idleTimeoutMs = getIdleTimeoutMs(rememberMe)
-    if (idleTimeoutMs > 0 && session.lastActiveAt && now - session.lastActiveAt > idleTimeoutMs) {
+    if (isIdleExpired(session.lastActiveAt, idleTimeoutMs, now)) {
       isSessionTimedOut = true
       timeoutReason = 'inactivity_expired'
     }
 
     const absoluteTimeoutMs = getAbsoluteTimeoutMs(rememberMe)
-    if (!isSessionTimedOut && absoluteTimeoutMs > 0 && session.loginAt && now - session.loginAt > absoluteTimeoutMs) {
+    if (!isSessionTimedOut && isAbsolutelyExpired(session.loginAt, absoluteTimeoutMs, now)) {
       isSessionTimedOut = true
       timeoutReason = 'absolute_expired'
     }
@@ -530,6 +533,16 @@ export async function proxy(req: NextRequest) {
       // Logged in but email not verified → send to verification page ONCE.
       // /verify-email is NOT in the matcher so this redirect always terminates.
       return NextResponse.redirect(new URL('/verify-email', publicOrigin))
+    }
+
+    // Genuine user page navigation (exclude Next.js background Link prefetches)
+    // refreshes lastActiveAt (throttled) so active navigation across PlayFlow,
+    // Entertainment, Personal, and Experience keeps the session alive.
+    const isPrefetch =
+      Boolean(req.headers.get('next-router-prefetch')) ||
+      req.headers.get('purpose') === 'prefetch'
+    if (!isPrefetch) {
+      await updateSessionActivity(session, { requestHeaders: req.headers }).catch(() => false)
     }
   }
 
