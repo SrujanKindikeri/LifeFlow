@@ -46,3 +46,10 @@ README.md
 AGENTS.md
 CLAUDE.md
 docs/
+
+# Non-web platforms, worktrees, and local scratch files
+.worktrees
+desktop
+dist-desktop
+mobile
+scratch

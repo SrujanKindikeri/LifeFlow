@@ -67,6 +67,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runner
+      args:
+        NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=4096}
     ports:
       # Bind strictly to loopback so external traffic goes through NGINX on 80/433
       - "127.0.0.1:3000:3000"

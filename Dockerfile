@@ -58,6 +58,8 @@ COPY . .
 # here and must NOT be passed as build args — they are runtime-only.
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
+ARG NODE_OPTIONS=--max-old-space-size=4096
+ENV NODE_OPTIONS=${NODE_OPTIONS}
 
 # Build Next.js with standalone output (configured in next.config.ts)
 # .next/standalone is a self-contained minimal server — no node_modules copy needed.
