@@ -23,6 +23,7 @@ export interface PlayFlowBroadcastEvent {
     | 'match-ended-by-host'
     | 'room-closed'
     | 'rematch'
+    | 'comm-updated'
   payload: unknown
   serverTime: number
 }

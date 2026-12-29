@@ -45,6 +45,7 @@ export interface XoRoomPlayer {
   color: string
   xoMark?: XoMark
   isAi: boolean
+  aiDifficulty?: string
   ready: boolean
   connected: boolean
 }
@@ -109,7 +110,15 @@ export function XoRoomView({
   const [invitedIds, setInvitedIds] = useState<Set<string>>(new Set())
 
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const headerRef = useRef<HTMLDivElement | null>(null)
+  const boardSlotRef = useRef<HTMLDivElement | null>(null)
   const lastVersionRef = useRef(initialRoom.stateVersion ?? 1)
+  const [boardSize, setBoardSize] = useState<number>(480)
+  const [activityLog, setActivityLog] = useState<Array<{ id: string; text: string }>>(() =>
+    initialRoom.gameState?.lastEvent
+      ? [{ id: `${initialRoom.stateVersion}-init`, text: initialRoom.gameState.lastEvent }]
+      : [],
+  )
 
   const applyIncoming = useCallback((incoming: XoRoomData) => {
     if (!incoming || incoming._id !== initialRoom._id) return
@@ -119,6 +128,12 @@ export function XoRoomView({
         return prev
       }
       lastVersionRef.current = incoming.stateVersion
+      if (incoming.gameState?.lastEvent && incoming.gameState.lastEvent !== prev.gameState?.lastEvent) {
+        setActivityLog((logs) => [
+          { id: `${incoming.stateVersion}-${incoming.gameState.moveCount}`, text: incoming.gameState.lastEvent },
+          ...logs,
+        ].slice(0, 10))
+      }
       return incoming
     })
   }, [initialRoom._id])
@@ -237,6 +252,31 @@ export function XoRoomView({
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
 
+  // Dynamically compute square board dimensions from actual available viewport & slot
+  useEffect(() => {
+    const recalc = () => {
+      const slot = boardSlotRef.current
+      if (!slot) return
+      const rect = slot.getBoundingClientRect()
+      const headerH = headerRef.current?.getBoundingClientRect().height ?? 68
+      const verticalPadding = isFullscreen ? 40 : 120
+      const maxH = Math.max(260, window.innerHeight - headerH - verticalPadding)
+      const maxW = Math.max(260, rect.width - 24)
+      const next = Math.floor(Math.min(maxW, maxH, 760))
+      setBoardSize(next)
+    }
+    recalc()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null
+    if (ro && boardSlotRef.current) ro.observe(boardSlotRef.current)
+    window.addEventListener('resize', recalc)
+    document.addEventListener('fullscreenchange', recalc)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', recalc)
+      document.removeEventListener('fullscreenchange', recalc)
+    }
+  }, [isFullscreen, room.status])
+
   async function toggleFullscreen() {
     if (!containerRef.current) return
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
@@ -336,6 +376,7 @@ export function XoRoomView({
   }
 
   const myPlayer = room.players.find((p) => p.userId === myUserId) ?? null
+  const aiPlayer = room.players.find((p) => p.isAi) ?? null
   const isSpectator = !myPlayer
   const isHost = !isSpectator && room.hostId === myUserId
   const myMark: XoMark | null = myPlayer ? (myPlayer.xoMark ?? (myPlayer.color === 'red' ? 'X' : 'O')) : null
@@ -345,14 +386,16 @@ export function XoRoomView({
   const endedByHost = room.status === 'finished' && room.terminationReason === 'ended_by_host'
   const winningSet = new Set(room.gameState.winningLine ?? [])
   const scores = room.gameState.scores ?? { X: 0, O: 0, draws: 0 }
+  const isMyTurn = room.status === 'playing' && room.gameState.phase === 'playing' && myMark === room.gameState.turn
 
   return (
     <div
       ref={containerRef}
-      className={`space-y-4 ${isFullscreen ? 'bg-slate-50 p-4 sm:p-6 overflow-y-auto h-screen' : ''}`}
+      className={`flex flex-col ${isFullscreen ? 'app-bg h-screen overflow-hidden p-3 sm:p-4 gap-3' : 'gap-3'}`}
     >
-      {/* Header */}
-      <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+      {/* Compact Header */}
+      <div ref={headerRef}>
+        <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-2 py-2 px-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Grid3X3 size={18} className="text-blue-600 shrink-0" />
@@ -415,6 +458,7 @@ export function XoRoomView({
           )}
         </div>
       </GlassCard>
+      </div>
 
       {isSpectator && room.status !== 'closed' && room.status !== 'expired' && (
         <SpectatorBanner
@@ -537,45 +581,26 @@ export function XoRoomView({
         </GlassCard>
       )}
 
-      {/* Main Board & Scoreboard */}
+      {/* Main Two-Column Board & Game Panel */}
       {room.status !== 'closed' && room.status !== 'expired' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-          <div className="lg:col-span-2 space-y-4">
-            {/* Scoreboard */}
-            <div className="grid grid-cols-3 gap-3">
+        <div
+          className={`grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(290px,33%)] gap-4 items-stretch ${
+            isFullscreen ? 'flex-1 min-h-0' : 'min-h-[calc(100vh-195px)]'
+          }`}
+        >
+          {/* Left: Enlarged Centered Square Board */}
+          <div ref={boardSlotRef} className="flex flex-col min-w-0 min-h-0">
+            <GlassCard
+              level="elevated"
+              className="flex-1 flex items-center justify-center p-3 sm:p-5 min-h-[320px]"
+            >
               <div
-                className={`rounded-2xl border p-3 text-center transition ${
-                  room.status === 'playing' && room.gameState.turn === 'X'
-                    ? 'border-blue-400 bg-blue-50/90 shadow-sm'
-                    : 'border-white/70 bg-white/80'
-                }`}
+                style={{
+                  width: `min(100%, ${boardSize}px)`,
+                  height: `min(100%, ${boardSize}px)`,
+                }}
+                className="aspect-square grid grid-cols-3 grid-rows-3 gap-2.5 sm:gap-4"
               >
-                <p className="text-[11px] font-bold uppercase text-blue-600">
-                  Player X • {playerX?.name || 'Waiting'}
-                </p>
-                <p className="mt-0.5 text-2xl font-black text-slate-900">{scores.X}</p>
-              </div>
-              <div className="rounded-2xl border border-white/70 bg-white/80 p-3 text-center">
-                <p className="text-[11px] font-bold uppercase text-slate-500">Draws</p>
-                <p className="mt-0.5 text-2xl font-black text-slate-700">{scores.draws}</p>
-              </div>
-              <div
-                className={`rounded-2xl border p-3 text-center transition ${
-                  room.status === 'playing' && room.gameState.turn === 'O'
-                    ? 'border-rose-400 bg-rose-50/90 shadow-sm'
-                    : 'border-white/70 bg-white/80'
-                }`}
-              >
-                <p className="text-[11px] font-bold uppercase text-rose-600">
-                  Player O • {playerO?.name || 'Waiting'}
-                </p>
-                <p className="mt-0.5 text-2xl font-black text-slate-900">{scores.O}</p>
-              </div>
-            </div>
-
-            {/* Centered 3x3 Board */}
-            <GlassCard level="elevated" className="p-6 sm:p-8">
-              <div className="mx-auto grid max-w-[360px] grid-cols-3 gap-3">
                 {room.gameState.board.map((cell, idx) => {
                   const isWinningCell = winningSet.has(idx)
                   const canPlay =
@@ -594,14 +619,15 @@ export function XoRoomView({
                       disabled={!canPlay}
                       aria-label={`Cell ${idx + 1}${cell ? ` ${cell}` : ' empty'}`}
                       onClick={() => void handleCellClick(idx)}
-                      animate={isWinningCell ? { scale: [1, 1.06, 1] } : {}}
+                      animate={isWinningCell ? { scale: [1, 1.04, 1] } : {}}
                       transition={isWinningCell ? { repeat: Infinity, duration: 1.4 } : undefined}
-                      className={`aspect-square rounded-2xl border-2 flex items-center justify-center text-5xl font-black transition ${
+                      style={{ fontSize: `clamp(2.5rem, ${Math.round(boardSize * 0.16)}px, 6.75rem)` }}
+                      className={`w-full h-full rounded-2xl sm:rounded-3xl border-2 flex items-center justify-center font-black leading-none transition-all ${
                         isWinningCell
-                          ? 'border-emerald-400 bg-emerald-50 shadow-lg'
+                          ? 'border-emerald-400 bg-emerald-50/90 shadow-lg'
                           : canPlay
-                            ? 'border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/40 cursor-pointer shadow-xs'
-                            : 'border-slate-200/80 bg-white/75'
+                            ? 'border-slate-200/90 bg-white/90 hover:border-blue-400 hover:bg-blue-50/60 hover:shadow-md active:scale-[0.97] cursor-pointer shadow-xs'
+                            : 'border-slate-200/75 bg-white/75'
                       }`}
                     >
                       {cell === 'X' && (
@@ -629,41 +655,122 @@ export function XoRoomView({
             </GlassCard>
           </div>
 
-          {/* Right Status & Result Column */}
-          <div className="space-y-4">
-            <GlassCard level="elevated" className="space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Game Status
-              </p>
+          {/* Right: Players, Scoreboard, Status, Activity & Controls */}
+          <div className={`flex flex-col gap-3 min-w-0 ${isFullscreen ? 'overflow-y-auto pr-0.5' : ''}`}>
+            {/* Scoreboard */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <div
+                className={`rounded-2xl border p-3 text-center transition ${
+                  room.status === 'playing' && room.gameState.turn === 'X'
+                    ? 'border-blue-400 bg-blue-50/90 shadow-sm ring-2 ring-blue-300/40'
+                    : 'border-white/70 bg-white/80'
+                }`}
+              >
+                <p className="text-[11px] font-bold uppercase text-blue-600 truncate">
+                  X • {playerX?.name || 'Waiting'}
+                </p>
+                <p className="mt-0.5 text-2xl font-black text-slate-900">{scores.X}</p>
+              </div>
+              <div className="rounded-2xl border border-white/70 bg-white/80 p-3 text-center">
+                <p className="text-[11px] font-bold uppercase text-slate-500">Draws</p>
+                <p className="mt-0.5 text-2xl font-black text-slate-700">{scores.draws}</p>
+              </div>
+              <div
+                className={`rounded-2xl border p-3 text-center transition ${
+                  room.status === 'playing' && room.gameState.turn === 'O'
+                    ? 'border-rose-400 bg-rose-50/90 shadow-sm ring-2 ring-rose-300/40'
+                    : 'border-white/70 bg-white/80'
+                }`}
+              >
+                <p className="text-[11px] font-bold uppercase text-rose-600 truncate">
+                  O • {playerO?.name || 'Waiting'}
+                </p>
+                <p className="mt-0.5 text-2xl font-black text-slate-900">{scores.O}</p>
+              </div>
+            </div>
+
+            {/* Turn & Player Info */}
+            <GlassCard level="elevated" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  Game Status
+                </p>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                  Move {room.gameState.moveCount}/9
+                </span>
+              </div>
               <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                 {room.gameState.lastEvent}
               </p>
-              {aiThinking && (
-                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600">
-                  <Loader2 size={13} className="animate-spin" />
-                  AI is thinking…
+              {room.status === 'playing' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100/80 px-3 py-2 text-xs">
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    {aiThinking ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-blue-600">
+                        <Loader2 size={13} className="animate-spin" />
+                        AI is thinking…
+                      </span>
+                    ) : isMyTurn ? (
+                      <strong className="text-blue-700">Your turn — place {myMark}</strong>
+                    ) : (
+                      <span>Waiting for {room.gameState.turn === 'X' ? playerX?.name || 'Player X' : playerO?.name || 'Player O'}</span>
+                    )}
+                  </span>
+                  {myMark && (
+                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                      You: {myMark}
+                    </span>
+                  )}
                 </div>
               )}
-              {room.status === 'playing' && myMark && (
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  You are playing as <strong>Player {myMark}</strong>.
-                </p>
+              {aiPlayer && (
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/70">
+                  <span style={{ color: 'var(--text-secondary)' }}>AI Opponent</span>
+                  <span className="font-semibold capitalize" style={{ color: 'var(--text-primary)' }}>
+                    {aiPlayer.aiDifficulty || 'Medium'} Difficulty
+                  </span>
+                </div>
               )}
+            </GlassCard>
+
+            {/* Match Activity */}
+            <GlassCard level="elevated" className="flex-1 flex flex-col min-h-[140px] space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                Match Activity
+              </p>
+              <div className="flex-1 space-y-1.5 overflow-y-auto max-h-48 pr-1">
+                {activityLog.length === 0 ? (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    No moves yet.
+                  </p>
+                ) : (
+                  activityLog.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl px-2.5 py-1.5 text-xs ${
+                        idx === 0 ? 'bg-blue-50/80 font-medium text-slate-900' : 'bg-white/60 text-slate-600'
+                      }`}
+                    >
+                      {entry.text}
+                    </div>
+                  ))
+                )}
+              </div>
             </GlassCard>
 
             {room.status === 'finished' && (
               <GlassCard level="elevated" className="space-y-3 text-center">
                 {endedByHost ? (
                   <>
-                    <OctagonX size={32} className="mx-auto text-rose-500" />
-                    <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <OctagonX size={30} className="mx-auto text-rose-500" />
+                    <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                       Match Ended by Host
                     </h3>
                   </>
                 ) : (
                   <>
-                    <Trophy size={32} className="mx-auto text-amber-500" />
-                    <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                    <Trophy size={30} className="mx-auto text-amber-500" />
+                    <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                       {room.gameState.isDraw
                         ? 'Draw Game!'
                         : `${

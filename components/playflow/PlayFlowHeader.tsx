@@ -12,6 +12,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/playflow/home': 'PlayFlow Home',
   ...PLAYFLOW_GAME_TITLES,
   '/playflow/rooms': 'Game Rooms',
+  '/playflow/voice-video': 'Voice & Video',
   '/playflow/friends': 'PlayFlow Friends',
   '/playflow/leaderboard': 'Leaderboard',
   '/playflow/history': 'Match History',

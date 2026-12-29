@@ -26,6 +26,7 @@ import {
   type BlackjackGameState,
 } from '@/lib/playflow/blackjackEngine'
 import { clearPlayFlowRoomEvents, emitPlayFlowEvent } from '@/lib/playflow/gameEvents'
+import { closeCommRoom, removeCommParticipant } from '@/lib/playflow/comm'
 import {
   canAccessGameRoom,
   cancelScheduledAutoRestart,
@@ -745,6 +746,7 @@ export async function PATCH(
           emitPlayFlowEvent(roomId, 'state', { room: serializeGameRoom(updated) })
         }
       }
+      await removeCommParticipant(room._id, auth.userId)
       return NextResponse.json({ ok: true })
     }
 
@@ -776,6 +778,7 @@ export async function PATCH(
           emitPlayFlowEvent(roomId, 'state', { room: serializeGameRoom(updated) })
         }
       }
+      await removeCommParticipant(room._id, auth.userId)
       return NextResponse.json({ ok: true })
     }
 
@@ -883,6 +886,7 @@ export async function PATCH(
         { $set: setFields, $inc: { stateVersion: 1 } },
         { returnDocument: 'after' },
       )
+      await closeCommRoom(room._id, `Room closed by host (${hostName})`)
 
       if (!updatedRoom) {
         const latest = await GameRoom.findById(room._id).lean()
@@ -950,6 +954,7 @@ export async function PATCH(
         { returnDocument: 'after' },
       ).lean()
       const serialized = serializeGameRoom(updated ?? room)
+      await removeCommParticipant(room._id, targetUserId)
       emitPlayFlowEvent(roomId, 'player-kicked', { room: serialized, targetUserId })
       return NextResponse.json({ ok: true, room: serialized })
     }
@@ -1045,44 +1050,44 @@ export async function PATCH(
       room.stateVersion += 1
       room.gameState =
         room.gameType === 'chess'
-          ? createInitialChessState(room.timeControl || 'blitz_5', 'playing', now.getTime())
-          : room.gameType === 'tictactoe'
-            ? createInitialXoState('playing')
-            : room.gameType === 'property_tycoon'
-              ? createInitialTycoonState(
-                  room.players.map((p) => p.userId),
-                  tycoonRules,
-                  'playing',
-                )
-              : room.gameType === 'snakes_ladders'
-                ? (() => {
-                    const prev = room.gameState as SnakesLaddersGameState | undefined
-                    const order = room.players.map((p) => p.userId)
-                    if (prev?.board?.seed) {
-                      const positions: Record<string, number> = {}
-                      for (const id of order) positions[id] = 0
-                      return {
-                        ...prev,
-                        phase: 'playing' as const,
-                        playerOrder: order,
-                        turnIndex: 0,
-                        positions,
-                        diceValue: null,
-                        moveCount: 0,
-                        winnerId: null,
-                        rankings: [],
-                        lastEvent: null,
+            ? createInitialChessState(room.timeControl || 'blitz_5', 'playing', now.getTime())
+            : room.gameType === 'tictactoe'
+              ? createInitialXoState('playing')
+              : room.gameType === 'property_tycoon'
+                ? createInitialTycoonState(
+                    room.players.map((p) => p.userId),
+                    tycoonRules,
+                    'playing',
+                  )
+                : room.gameType === 'snakes_ladders'
+                  ? (() => {
+                      const prev = room.gameState as SnakesLaddersGameState | undefined
+                      const order = room.players.map((p) => p.userId)
+                      if (prev?.board?.seed) {
+                        const positions: Record<string, number> = {}
+                        for (const id of order) positions[id] = 0
+                        return {
+                          ...prev,
+                          phase: 'playing' as const,
+                          playerOrder: order,
+                          turnIndex: 0,
+                          positions,
+                          diceValue: null,
+                          moveCount: 0,
+                          winnerId: null,
+                          rankings: [],
+                          lastEvent: null,
+                        }
                       }
-                    }
-                    return createInitialSnakesLaddersState(order, 'playing')
-                  })()
-                : room.gameType === 'blackjack'
-                  ? createInitialBlackjackState(
-                      room.players.map((p) => p.userId),
-                      bjRules,
-                      'betting',
-                    )
-                  : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
+                      return createInitialSnakesLaddersState(order, 'playing')
+                    })()
+                  : room.gameType === 'blackjack'
+                    ? createInitialBlackjackState(
+                        room.players.map((p) => p.userId),
+                        bjRules,
+                        'betting',
+                      )
+                    : createInitialLudoState(activeColors, DEFAULT_LUDO_RULES)
       room.markModified('gameState')
       await room.save()
 

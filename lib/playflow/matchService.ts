@@ -1258,11 +1258,14 @@ export async function executeNextRoundTransition(params: {
   }
 
   // Claim the single-winner transition lock atomically
+  const newRoundId = crypto.randomUUID()
   const claimed = await GameRoom.findOneAndUpdate(
     claimFilter,
     {
       $set: {
         status: 'playing',
+        roundId: newRoundId,
+        startedAt: now,
         autoRestartAt: null,
         autoRestartCancelled: false,
       },
@@ -1329,6 +1332,7 @@ export async function executeNextRoundTransition(params: {
           : null
         : new Date(now.getTime() + 30_000)
   claimed.stateVersion += 1
+
   claimed.gameState =
     claimed.gameType === 'chess'
       ? createInitialChessState(claimed.timeControl || 'blitz_5', 'playing', now.getTime())
@@ -1360,3 +1364,4 @@ export async function executeNextRoundTransition(params: {
   emitPlayFlowEvent(roomId, 'rematch', { room: serialized, autoRestarted: isAuto })
   return { started: true, alreadyStarted: false, room: serialized }
 }
+

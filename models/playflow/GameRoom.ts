@@ -132,7 +132,7 @@ const GameRoomPlayerSchema = new Schema<IGameRoomPlayer>(
     name: { type: String, required: true, maxlength: 80 },
     publicId: { type: String, default: '' },
     avatar: { type: String, default: null },
-    seatNumber: { type: Number, min: 1, max: 8, default: undefined },
+    seatNumber: { type: Number, min: 1, max: 15, default: undefined },
     color: { type: String, enum: ['red', 'blue', 'yellow', 'green'], required: true },
     chessSide: { type: String, enum: ['w', 'b'], default: undefined },
     xoMark: { type: String, enum: ['X', 'O'], default: undefined },
@@ -192,7 +192,7 @@ const GameRoomSchema = new Schema<IGameRoom>(
       default: 'friends',
     },
     hostId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    maxPlayers: { type: Number, min: 2, max: 8, default: 4 },
+    maxPlayers: { type: Number, min: 2, max: 15, default: 4 },
     status: {
       type: String,
       enum: ['waiting', 'playing', 'finished', 'expired', 'closed'],
@@ -210,7 +210,7 @@ const GameRoomSchema = new Schema<IGameRoom>(
     pendingSpectators: { type: [GameRoomSpectatorSchema], default: [] },
     promotionRequests: { type: [GameRoomSpectatorSchema], default: [] },
     settings: {
-      minPlayers: { type: Number, min: 2, max: 8, default: 2 },
+      minPlayers: { type: Number, min: 2, max: 15, default: 2 },
       allowFriendsToJoin: { type: Boolean, default: true },
       allowLateJoin: { type: Boolean, default: false },
       allowSeatChanges: { type: Boolean, default: true },

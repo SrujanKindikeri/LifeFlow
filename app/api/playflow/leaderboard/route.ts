@@ -35,7 +35,13 @@ export async function GET(request: NextRequest) {
     const scope = searchParams.get('scope') === 'friends' ? 'friends' : 'global'
     const period = searchParams.get('period') === 'weekly' ? 'weekly' : 'all'
     const rawGameType = searchParams.get('gameType')
-    const gameType: 'ludo' | 'chess' | 'tictactoe' | 'property_tycoon' | 'snakes_ladders' | 'blackjack' =
+    const gameType:
+      | 'ludo'
+      | 'chess'
+      | 'tictactoe'
+      | 'property_tycoon'
+      | 'snakes_ladders'
+      | 'blackjack' =
       rawGameType === 'chess' ||
       rawGameType === 'tictactoe' ||
       rawGameType === 'property_tycoon' ||
@@ -68,7 +74,13 @@ export async function GET(request: NextRequest) {
 
     if (period === 'all') {
       const query: Record<string, unknown> & {
-        gameType: 'ludo' | 'chess' | 'tictactoe' | 'property_tycoon' | 'snakes_ladders' | 'blackjack'
+        gameType:
+          | 'ludo'
+          | 'chess'
+          | 'tictactoe'
+          | 'property_tycoon'
+          | 'snakes_ladders'
+          | 'blackjack'
       } = {
         gameType,
         totalMatches: { $gt: 0 },

@@ -17,6 +17,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   X,
   Flag,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import { useToast } from '@/components/ui/Toast'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { PLAYFLOW_SIDEBAR_GAMES } from '@/lib/playflow/games'
+import { isPlayFlowCommSupportedClient } from '@/lib/playflow/commClient'
 import { ReportSupportModal } from '@/components/support/ReportSupportModal'
 
 const PLAYFLOW_NAV_GROUPS = [
@@ -40,6 +42,7 @@ const PLAYFLOW_NAV_GROUPS = [
   {
     label: 'Social & Stats',
     items: [
+      { href: '/playflow/voice-video', label: 'Voice & Video', icon: Radio },
       { href: '/playflow/friends', label: 'Friends', icon: Users },
       { href: '/playflow/leaderboard', label: 'Leaderboard', icon: Trophy },
       { href: '/playflow/history', label: 'Match History', icon: History },
@@ -99,7 +102,12 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
   const [tabletExpanded, setTabletExpanded] = useState(false)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
+  const [commSupported, setCommSupported] = useState(false)
   const switcherRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setCommSupported(isPlayFlowCommSupportedClient())
+  }, [])
 
   const roomMatch = pathname.match(/^\/playflow\/rooms\/([^/]+)/)
   const activeRoomId = roomMatch?.[1]
@@ -306,7 +314,9 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
                   {group.label}
                 </p>
                 <div className="flex flex-col gap-0.5">
-                  {group.items.map((item) => {
+                  {group.items
+                    .filter((item) => commSupported || item.href !== '/playflow/voice-video')
+                    .map((item) => {
                     const Icon = item.icon
                     const isActive =
                       pathname === item.href ||

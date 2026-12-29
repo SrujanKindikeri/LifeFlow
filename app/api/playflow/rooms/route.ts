@@ -44,7 +44,7 @@ const createRoomSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   mode: z.enum(['solo', 'friends', 'quick_match']).default('friends'),
   privacy: z.enum(['private', 'friends', 'public']).default('friends'),
-  maxPlayers: z.number().int().min(2).max(8).default(4),
+  maxPlayers: z.number().int().min(2).max(15).default(4),
   aiCount: z.number().int().min(1).max(7).default(3),
   aiDifficulty: z.enum(['easy', 'medium', 'hard']).default('medium'),
   timeControl: z
@@ -74,7 +74,7 @@ const createRoomSchema = z.object({
     .optional(),
   settings: z
     .object({
-      minPlayers: z.number().int().min(2).max(8).optional(),
+      minPlayers: z.number().int().min(2).max(15).optional(),
       allowFriendsToJoin: z.boolean().optional(),
       allowLateJoin: z.boolean().optional(),
       spectatorsEnabled: z.boolean().optional(),

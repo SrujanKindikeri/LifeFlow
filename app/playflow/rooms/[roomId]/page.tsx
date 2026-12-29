@@ -12,6 +12,8 @@ import { XoRoomView, type XoRoomData } from '@/components/playflow/XoRoomView'
 import { PropertyTycoonRoomView, type TycoonRoomData } from '@/components/playflow/PropertyTycoonRoomView'
 import { SnakesLaddersRoomView, type SnakesLaddersRoomData } from '@/components/playflow/SnakesLaddersRoomView'
 import { BlackjackRoomView, type BlackjackRoomData } from '@/components/playflow/BlackjackRoomView'
+import { usePlayFlowComm } from '@/components/playflow/PlayFlowCommProvider'
+import { PlayFlowCommEntryBar } from '@/components/playflow/PlayFlowCommEntryBar'
 import { isValidLudoGameState } from '@/lib/playflow/ludoEngine'
 import { isValidXoGameState } from '@/lib/playflow/tictactoeEngine'
 import { isValidSnakesLaddersState } from '@/lib/playflow/snakesLaddersEngine'
@@ -26,6 +28,7 @@ export default function PlayFlowRoomDispatcherPage() {
   const wantsSpectate = searchParams?.get('spectate') === '1'
   const router = useRouter()
   const { error } = useToast()
+  const { setActiveRoom } = usePlayFlowComm()
 
   const [myUserId, setMyUserId] = useState('')
   const [room, setRoom] = useState<PlayFlowRoomPayload | null>(null)
@@ -33,6 +36,18 @@ export default function PlayFlowRoomDispatcherPage() {
   const [loading, setLoading] = useState(true)
   const [joiningBusy, setJoiningBusy] = useState(false)
   const [roomError, setRoomError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!room || !myUserId) return
+    const status = (room as { status?: string }).status
+    setActiveRoom({
+      roomId: room._id,
+      roomName: (room as { name?: string }).name || 'PlayFlow Room',
+      gameType: room.gameType || 'ludo',
+      myUserId,
+      isClosed: status === 'closed' || status === 'expired',
+    })
+  }, [room, myUserId, setActiveRoom])
 
   useEffect(() => {
     void fetchAuthMeOnce().then(({ data }) => {
@@ -267,7 +282,8 @@ export default function PlayFlowRoomDispatcherPage() {
     )
   }
 
-  if (room.gameType === 'chess') {
+  const renderGameView = () => {
+    if (room.gameType === 'chess') {
     if (!room.gameState || typeof room.gameState.fen !== 'string') {
       return (
         <GlassCard level="elevated" className="p-8 text-center space-y-3">
@@ -391,5 +407,13 @@ export default function PlayFlowRoomDispatcherPage() {
         Return to PlayFlow Home
       </GlassButton>
     </GlassCard>
+  )
+  }
+
+  return (
+    <>
+      <PlayFlowCommEntryBar />
+      {renderGameView()}
+    </>
   )
 }

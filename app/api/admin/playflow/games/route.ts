@@ -12,8 +12,8 @@ export const dynamic = 'force-dynamic'
 const updateGameSchema = z.object({
   gameType: z.enum(['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack']),
   enabled: z.boolean().optional(),
-  minPlayers: z.number().int().min(1).max(8).optional(),
-  maxPlayers: z.number().int().min(1).max(8).optional(),
+  minPlayers: z.number().int().min(1).max(15).optional(),
+  maxPlayers: z.number().int().min(1).max(15).optional(),
   defaultTurnTimerSeconds: z.number().int().min(10).max(600).optional(),
   allowSpectators: z.boolean().optional(),
   allowQuickMatch: z.boolean().optional(),
@@ -27,7 +27,11 @@ export async function GET(_req: NextRequest): Promise<NextResponse> {
     await ensureGameConfigsSeeded()
 
     const [configs, roomAgg, matchAgg] = await Promise.all([
-      GameConfig.find().sort({ label: 1 }).lean(),
+      GameConfig.find({
+        gameType: { $in: ['ludo', 'chess', 'tictactoe', 'property_tycoon', 'snakes_ladders', 'blackjack'] },
+      })
+        .sort({ label: 1 })
+        .lean(),
       GameRoom.aggregate([
         {
           $group: {

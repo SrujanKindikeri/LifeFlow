@@ -28,8 +28,8 @@ const GameConfigSchema = new Schema<IGameConfig>(
     },
     label: { type: String, required: true, trim: true, maxlength: 100 },
     enabled: { type: Boolean, default: true, index: true },
-    minPlayers: { type: Number, default: 2, min: 1, max: 8 },
-    maxPlayers: { type: Number, default: 4, min: 1, max: 8 },
+    minPlayers: { type: Number, default: 2, min: 1, max: 15 },
+    maxPlayers: { type: Number, default: 4, min: 1, max: 15 },
     defaultTurnTimerSeconds: { type: Number, default: 60, min: 10, max: 600 },
     allowSpectators: { type: Boolean, default: true },
     allowQuickMatch: { type: Boolean, default: true },
@@ -55,6 +55,15 @@ const DEFAULT_MAX_PLAYERS: Record<PlayFlowGameType, number> = {
   blackjack: 6,
 }
 
+const DEFAULT_MIN_PLAYERS: Record<PlayFlowGameType, number> = {
+  chess: 2,
+  tictactoe: 2,
+  ludo: 2,
+  snakes_ladders: 2,
+  property_tycoon: 2,
+  blackjack: 1,
+}
+
 export async function ensureGameConfigsSeeded(): Promise<void> {
   await Promise.all(
     PLAYFLOW_GAMES.map((g) =>
@@ -65,7 +74,7 @@ export async function ensureGameConfigsSeeded(): Promise<void> {
             gameType: g.id,
             label: g.label,
             enabled: true,
-            minPlayers: 2,
+            minPlayers: DEFAULT_MIN_PLAYERS[g.id as PlayFlowGameType] ?? 2,
             maxPlayers: DEFAULT_MAX_PLAYERS[g.id as PlayFlowGameType] ?? 4,
             defaultTurnTimerSeconds: 60,
             allowSpectators: g.supportedModes.includes('spectator'),
