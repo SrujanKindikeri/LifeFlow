@@ -172,6 +172,7 @@ export type AuditAction =
   | 'verification_approved'
   | 'verification_rejected'
   | 'verification_changes_requested'
+  | 'admin_email_preference_invitation_sent'
 
 export type AuditResult = 'success' | 'failure' | 'denied'
 
@@ -318,6 +319,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
         'verification_approved',
         'verification_rejected',
         'verification_changes_requested',
+        'admin_email_preference_invitation_sent',
       ],
       required: true,
       index: true,

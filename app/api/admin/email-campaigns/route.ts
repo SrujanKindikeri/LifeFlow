@@ -28,6 +28,7 @@ import {
   scheduleEmailCampaign,
   sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
+import { sendEmailPreferenceInvitations } from '@/lib/notifications/emailPreferenceService'
 
 export const dynamic = 'force-dynamic'
 
@@ -129,6 +130,12 @@ const actionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('resume'),
     campaignId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal('send_preference_invitations'),
+    confirmed: z.literal(true),
+    userIds: z.array(z.string().min(1)).min(1).max(100),
+    customMessage: z.string().trim().max(500).optional(),
   }),
   z.object({
     action: z.literal('retry_failed'),
@@ -466,6 +473,42 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         ok: true,
         campaign: { ...campaign.toObject(), _id: String(campaign._id) },
       })
+    }
+
+    if (parsed.data.action === 'send_preference_invitations') {
+      const rl = checkRateLimit({
+        key: `email-pref-invite:${admin.adminId}`,
+        limit: 10,
+        windowMs: 60_000,
+      })
+      if (!rl.allowed) {
+        return NextResponse.json(
+          { error: 'Too many invitation requests. Please wait a minute and try again.' },
+          { status: 429 },
+        )
+      }
+
+      const inviteResult = await sendEmailPreferenceInvitations({
+        userIds: parsed.data.userIds,
+        customMessage: parsed.data.customMessage,
+      })
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'admin_email_preference_invitation_sent',
+        module: 'notifications',
+        target: { type: 'UserBatch', id: `${inviteResult.requested}_users` },
+        result: inviteResult.failed > 0 && inviteResult.sent === 0 ? 'failure' : 'success',
+        metadata: {
+          requested: inviteResult.requested,
+          sent: inviteResult.sent,
+          skipped: inviteResult.skipped,
+          failed: inviteResult.failed,
+          userIds: parsed.data.userIds,
+        },
+      })
+
+      return NextResponse.json({ ok: true, ...inviteResult })
     }
 
     if (parsed.data.action === 'launch') {

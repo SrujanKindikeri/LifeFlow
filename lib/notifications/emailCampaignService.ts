@@ -234,7 +234,7 @@ export async function getEligibleCampaignUsers(filterEmails?: string[]) {
   const query: Record<string, unknown> = {
     accountStatus: 'active',
     emailVerified: true,
-    'emailNotifications.enabled': { $ne: false },
+    'emailNotifications.enabled': true,
   }
 
   if (Array.isArray(filterEmails) && filterEmails.length > 0) {
@@ -274,6 +274,9 @@ export interface CampaignDirectoryUser {
   accountStatus: string
   emailVerified: boolean
   emailNotificationsEnabled: boolean
+  emailConsentStatus: 'not_set' | 'granted' | 'revoked'
+  emailConsentAt: string | null
+  emailPreferenceUpdatedAt: string | null
   createdAt: string | null
   eligible: boolean
   exclusionReason: string | null
@@ -294,7 +297,7 @@ export function evaluateCampaignUserEligibility(
   if (status === 'suspended') return { eligible: false, exclusionReason: 'Suspended account' }
   if (!isValidEmailAddress(email)) return { eligible: false, exclusionReason: 'Invalid email' }
   if (!u.emailVerified) return { eligible: false, exclusionReason: 'Email not verified' }
-  if (campaignCategory !== 'service_announcement' && u.emailNotifications?.enabled === false) {
+  if (campaignCategory !== 'service_announcement' && u.emailNotifications?.enabled !== true) {
     return { eligible: false, exclusionReason: 'Email notifications OFF' }
   }
   return { eligible: true, exclusionReason: null }
@@ -317,12 +320,16 @@ export async function getAllCampaignDirectoryUsers(params?: {
   totalRegisteredUsers: number
   eligibleCount: number
   excludedCount: number
+  notificationsOnCount: number
+  notificationsOffCount: number
+  verifiedCount: number
+  unverifiedCount: number
   page: number
   limit: number
   totalPages: number
 }> {
   const page = Math.max(1, params?.page ?? 1)
-  const limit = Math.max(1, Math.min(100, params?.limit ?? 25))
+  const limit = Math.max(1, Math.min(100, params?.limit ?? 50))
   const category: EmailCampaignCategory = params?.campaignCategory ?? 'promotional'
 
   const query: Record<string, unknown> = {}
@@ -331,8 +338,8 @@ export async function getAllCampaignDirectoryUsers(params?: {
   }
   if (params?.emailVerified === 'verified') query.emailVerified = true
   if (params?.emailVerified === 'unverified') query.emailVerified = false
-  if (params?.emailNotifications === 'on') query['emailNotifications.enabled'] = { $ne: false }
-  if (params?.emailNotifications === 'off') query['emailNotifications.enabled'] = false
+  if (params?.emailNotifications === 'on') query['emailNotifications.enabled'] = true
+  if (params?.emailNotifications === 'off') query['emailNotifications.enabled'] = { $ne: true }
 
   if (params?.registeredFrom || params?.registeredTo) {
     const createdAt: Record<string, Date> = {}
@@ -360,7 +367,9 @@ export async function getAllCampaignDirectoryUsers(params?: {
     User.countDocuments({}),
     User.find(query)
       .sort({ createdAt: -1 })
-      .select('_id name email accountStatus emailVerified emailNotifications createdAt')
+      .select(
+        '_id name email accountStatus emailVerified emailNotifications emailConsentStatus emailConsentAt emailPreferenceUpdatedAt createdAt'
+      )
       .lean<
         Array<{
           _id: mongoose.Types.ObjectId
@@ -369,6 +378,9 @@ export async function getAllCampaignDirectoryUsers(params?: {
           accountStatus?: string
           emailVerified?: boolean
           emailNotifications?: { enabled?: boolean }
+          emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
+          emailConsentAt?: Date | null
+          emailPreferenceUpdatedAt?: Date | null
           createdAt?: Date
         }>
       >(),
@@ -376,13 +388,19 @@ export async function getAllCampaignDirectoryUsers(params?: {
 
   const mapped: CampaignDirectoryUser[] = docs.map((u) => {
     const evalRes = evaluateCampaignUserEligibility(u, category)
+    const notifEnabled = u.emailNotifications?.enabled === true
     return {
       userId: String(u._id),
       name: (u.name ?? '').trim() || 'LifeFlow Member',
       email: (u.email ?? '').trim().toLowerCase(),
       accountStatus: u.accountStatus ?? 'active',
       emailVerified: Boolean(u.emailVerified),
-      emailNotificationsEnabled: u.emailNotifications?.enabled !== false,
+      emailNotificationsEnabled: notifEnabled,
+      emailConsentStatus: u.emailConsentStatus ?? (notifEnabled ? 'granted' : 'not_set'),
+      emailConsentAt: u.emailConsentAt ? new Date(u.emailConsentAt).toISOString() : null,
+      emailPreferenceUpdatedAt: u.emailPreferenceUpdatedAt
+        ? new Date(u.emailPreferenceUpdatedAt).toISOString()
+        : null,
       createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : null,
       eligible: evalRes.eligible,
       exclusionReason: evalRes.exclusionReason,
@@ -391,6 +409,10 @@ export async function getAllCampaignDirectoryUsers(params?: {
 
   const eligibleCount = mapped.filter((u) => u.eligible).length
   const excludedCount = mapped.length - eligibleCount
+  const notificationsOnCount = mapped.filter((u) => u.emailNotificationsEnabled).length
+  const notificationsOffCount = mapped.length - notificationsOnCount
+  const verifiedCount = mapped.filter((u) => u.emailVerified).length
+  const unverifiedCount = mapped.length - verifiedCount
 
   const filteredByEligibility =
     params?.eligibility === 'eligible'
@@ -410,6 +432,10 @@ export async function getAllCampaignDirectoryUsers(params?: {
     totalRegisteredUsers: allCount,
     eligibleCount,
     excludedCount,
+    notificationsOnCount,
+    notificationsOffCount,
+    verifiedCount,
+    unverifiedCount,
     page: safePage,
     limit,
     totalPages,
@@ -548,7 +574,7 @@ export async function getFilteredCampaignUsers(
     emailVerified: true,
   }
   if (selection?.campaignCategory !== 'service_announcement') {
-    query['emailNotifications.enabled'] = { $ne: false }
+    query['emailNotifications.enabled'] = true
   }
 
   const accountStatus = selection?.accountStatus?.trim() || 'active'

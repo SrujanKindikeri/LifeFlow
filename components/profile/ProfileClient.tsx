@@ -356,10 +356,13 @@ export function ProfileClient({
     return () => window.clearInterval(timer)
   }, [pushCooldownSeconds])
 
-  // ── Test notification state ───────────────────────────────────────────────
-  const [testingEmail,    setTestingEmail]    = useState(false)
-  const [testEmailError,  setTestEmailError]  = useState<string | null>(null)
-  const [loadError,       setLoadError]       = useState<{ message: string; status: number } | null>(null)
+  // ── Test notification & email consent state ─────────────────────────────
+  const [testingEmail,       setTestingEmail]       = useState(false)
+  const [testEmailError,     setTestEmailError]     = useState<string | null>(null)
+  const [emailConsentOpen,   setEmailConsentOpen]   = useState(false)
+  const [emailConsentChecked, setEmailConsentChecked] = useState(false)
+  const [emailConsentSaving, setEmailConsentSaving] = useState(false)
+  const [loadError,          setLoadError]          = useState<{ message: string; status: number } | null>(null)
   const fetchInFlightRef = useRef(false)
 
   const fetchUser = useCallback(async (force = false) => {
@@ -993,6 +996,37 @@ export function ProfileClient({
       setDeleteError('Network error. Please try again.')
     } finally {
       setDeleting(false)
+    }
+  }
+
+  async function updateEmailConsentPreference(nextEnabled: boolean, explicitConsent: boolean) {
+    setEmailConsentSaving(true)
+    try {
+      const res = await fetch('/api/notifications/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          explicitConsent,
+          source: 'profile_settings',
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data?.error ?? 'Failed to update email preference')
+      }
+      const updated = {
+        ...(user?.emailNotifications ?? defaultEmailNotifs),
+        enabled: nextEnabled,
+      }
+      setUser((u) => (u ? { ...u, emailNotifications: updated } : u))
+      setEmailConsentOpen(false)
+      setEmailConsentChecked(false)
+      success(nextEnabled ? 'Email notifications enabled' : 'Email notifications disabled')
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Failed to update email preference')
+    } finally {
+      setEmailConsentSaving(false)
     }
   }
 
@@ -1667,14 +1701,95 @@ export function ProfileClient({
                   </p>
                 </div>
                 <Toggle
-                  checked={user.emailNotifications?.enabled ?? true}
+                  checked={user.emailNotifications?.enabled ?? false}
                   onChange={(v) => {
-                    const updated = { ...(user.emailNotifications ?? defaultEmailNotifs), enabled: v }
-                    setUser((u) => (u ? { ...u, emailNotifications: updated } : u))
-                    saveNotifPrefs({ emailNotifications: updated })
+                    if (v && !(user.emailNotifications?.enabled ?? false)) {
+                      setEmailConsentChecked(false)
+                      setEmailConsentOpen(true)
+                      return
+                    }
+                    void updateEmailConsentPreference(false, false)
                   }}
                 />
               </div>
+
+              {!(user.emailNotifications?.enabled ?? false) && (
+                <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {emailConsentOpen ? (
+                    <div className="rounded-xl p-3 space-y-2.5" style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border-subtle)' }}>
+                      <label className="flex items-start gap-2 text-[11px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                        <input
+                          type="checkbox"
+                          checked={emailConsentChecked}
+                          onChange={(e) => setEmailConsentChecked(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          I explicitly consent to receive LifeFlow email notifications, reminders, and updates at{' '}
+                          <strong className="font-mono">{user.email}</strong>. I can disable this at any time.
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <GlassButton
+                          variant="primary"
+                          size="sm"
+                          loading={emailConsentSaving}
+                          disabled={emailConsentSaving || !emailConsentChecked}
+                          onClick={() => void updateEmailConsentPreference(true, true)}
+                        >
+                          Confirm &amp; Enable Email Notifications
+                        </GlassButton>
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          disabled={emailConsentSaving}
+                          onClick={() => {
+                            setEmailConsentOpen(false)
+                            setEmailConsentChecked(false)
+                          }}
+                        >
+                          Cancel
+                        </GlassButton>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <GlassButton
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          setEmailConsentChecked(false)
+                          setEmailConsentOpen(true)
+                        }}
+                      >
+                        <Mail size={12} /> Enable Email Notifications
+                      </GlassButton>
+                      <Link
+                        href="/app/settings/email-preferences"
+                        className="text-[11px] font-medium hover:underline"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        Manage Email Preferences &amp; History →
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(user.emailNotifications?.enabled ?? false) && (
+                <div className="pt-2 border-t flex items-center justify-between gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Email notifications are active.
+                  </span>
+                  <Link
+                    href="/app/settings/email-preferences"
+                    className="text-[11px] font-medium hover:underline"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Manage Email Preferences &amp; History →
+                  </Link>
+                </div>
+              )}
 
               {!(user.notificationsTested ?? false) && (
                 <div className="pt-2 border-t flex flex-col gap-2" style={{ borderColor: 'var(--border-subtle)' }}>

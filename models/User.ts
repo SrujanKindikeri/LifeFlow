@@ -103,6 +103,10 @@ export interface IUser extends Document {
     /** Email for the monthly summary on the 1st of each month. */
     monthlySummary?: boolean
   }
+  emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
+  emailConsentAt?: Date | null
+  emailConsentVersion?: string | null
+  emailPreferenceUpdatedAt?: Date | null
 
   // ── Notification activation ───────────────────────────────────────────────
   /**
@@ -440,6 +444,23 @@ const UserSchema = new Schema<IUser>(
       dailySummary:   { type: Boolean, default: true  },
       weeklySummary:  { type: Boolean, default: true  },
       monthlySummary: { type: Boolean, default: true  },
+    },
+    emailConsentStatus: {
+      type: String,
+      enum: ['not_set', 'granted', 'revoked'],
+      default: 'not_set',
+    },
+    emailConsentAt: {
+      type: Date,
+      default: null,
+    },
+    emailConsentVersion: {
+      type: String,
+      default: null,
+    },
+    emailPreferenceUpdatedAt: {
+      type: Date,
+      default: null,
     },
 
     // ── Notification activation ──────────────────────────────────────────────

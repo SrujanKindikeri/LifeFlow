@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { connectDB } from '@/lib/db'
 import User from '@/models/User'
+import EmailPreferenceLog from '@/models/EmailPreferenceLog'
 import {
   verifyUnsubscribeToken,
   type UnsubscribeCategory,
@@ -29,16 +30,45 @@ const CATEGORY_LABELS: Record<UnsubscribeCategory, string> = {
 
 async function applyUnsubscribe(userId: string, category: UnsubscribeCategory): Promise<boolean> {
   await connectDB()
-  const updateFields: Record<string, boolean> =
+  const existing = await User.findById(userId)
+    .select('_id email emailNotifications.enabled')
+    .lean<{ _id: unknown; email?: string; emailNotifications?: { enabled?: boolean } } | null>()
+  if (!existing) return false
+
+  const now = new Date()
+  const updateFields: Record<string, unknown> =
     category === 'all'
-      ? { 'emailNotifications.enabled': false }
-      : { [`emailNotifications.${category}`]: false }
+      ? {
+          'emailNotifications.enabled': false,
+          emailConsentStatus: 'revoked',
+          emailConsentAt: now,
+          emailPreferenceUpdatedAt: now,
+        }
+      : {
+          [`emailNotifications.${category}`]: false,
+          emailPreferenceUpdatedAt: now,
+        }
 
   const updated = await User.findByIdAndUpdate(
     userId,
     { $set: updateFields },
     { new: true }
   ).select('_id').lean()
+
+  if (updated && category === 'all') {
+    await EmailPreferenceLog.create({
+      userId,
+      userEmail: (existing.email ?? '').trim().toLowerCase(),
+      previousEnabled: existing.emailNotifications?.enabled === true,
+      newEnabled: false,
+      consentStatus: 'revoked',
+      explicitConsent: false,
+      consentVersion: 'v1',
+      consentText: null,
+      source: 'unsubscribe_link',
+      actorUserId: userId,
+    })
+  }
 
   return Boolean(updated)
 }

@@ -60,6 +60,9 @@ interface SelectableUser {
   accountStatus: string
   emailVerified: boolean
   emailNotificationsEnabled: boolean
+  emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
+  emailConsentAt?: string | null
+  emailPreferenceUpdatedAt?: string | null
   createdAt: string | null
   eligible: boolean
   exclusionReason: string | null
@@ -157,15 +160,19 @@ export function EmailCampaignsClient() {
   const [recipientVerifiedFilter, setRecipientVerifiedFilter] = useState('all')
   const [recipientNotifFilter, setRecipientNotifFilter] = useState('all')
   const [recipientEligibilityFilter, setRecipientEligibilityFilter] = useState('all')
-  const [registeredFrom, setRegisteredFrom] = useState('')
-  const [registeredTo, setRegisteredTo] = useState('')
   const [dirPage, setDirPage] = useState(1)
   const [dirTotalPages, setDirTotalPages] = useState(1)
   const [dirCounts, setDirCounts] = useState({
     totalRegisteredUsers: 0,
     eligibleCount: 0,
     excludedCount: 0,
+    notificationsOnCount: 0,
+    notificationsOffCount: 0,
+    verifiedCount: 0,
+    unverifiedCount: 0,
   })
+  const [inviteConfirmUsers, setInviteConfirmUsers] = useState<SelectableUser[] | null>(null)
+  const [inviteCustomMessage, setInviteCustomMessage] = useState('')
   const [matchingUsers, setMatchingUsers] = useState<SelectableUser[]>([])
   const [matchingTotal, setMatchingTotal] = useState<number | null>(null)
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([])
@@ -253,11 +260,9 @@ export function EmailCampaignsClient() {
         eligibility: recipientEligibilityFilter,
         campaignCategory: draftCategory,
         page: String(dirPage),
-        limit: '25',
+        limit: '50',
       })
       if (recipientSearch.trim()) qs.set('search', recipientSearch.trim())
-      if (registeredFrom) qs.set('registeredFrom', registeredFrom)
-      if (registeredTo) qs.set('registeredTo', registeredTo)
       const res = await fetch(`/api/admin/email-campaigns?${qs.toString()}`, { cache: 'no-store' })
       if (!res.ok) return
       const json = await res.json()
@@ -268,6 +273,10 @@ export function EmailCampaignsClient() {
         totalRegisteredUsers: json.totalRegisteredUsers ?? 0,
         eligibleCount: json.eligibleCount ?? 0,
         excludedCount: json.excludedCount ?? 0,
+        notificationsOnCount: json.notificationsOnCount ?? 0,
+        notificationsOffCount: json.notificationsOffCount ?? 0,
+        verifiedCount: json.verifiedCount ?? 0,
+        unverifiedCount: json.unverifiedCount ?? 0,
       })
     } catch {
       // Non-fatal
@@ -280,9 +289,36 @@ export function EmailCampaignsClient() {
     draftCategory,
     dirPage,
     recipientSearch,
-    registeredFrom,
-    registeredTo,
   ])
+
+  const handleSendInvitations = async () => {
+    if (!inviteConfirmUsers || inviteConfirmUsers.length === 0) return
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'send_preference_invitations',
+          confirmed: true,
+          userIds: inviteConfirmUsers.map((u) => u.userId),
+          customMessage: inviteCustomMessage.trim() || undefined,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to send invitations')
+      success(
+        `Opt-in invitations sent: ${json.sent ?? 0} sent, ${json.skipped ?? 0} skipped, ${json.failed ?? 0} failed.`,
+      )
+      setInviteConfirmUsers(null)
+      setInviteCustomMessage('')
+      await Promise.all([loadData(), loadMatchingUsers()])
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'Failed to send invitations')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (showDirectory || recipientMode !== 'all') {
@@ -313,8 +349,6 @@ export function EmailCampaignsClient() {
     mode: recipientMode,
     ...(recipientMode === 'selected' ? { selectedUserIds } : {}),
     accountStatus: recipientAccountStatus,
-    ...(registeredFrom ? { registeredFrom } : {}),
-    ...(registeredTo ? { registeredTo } : {}),
     ...(recipientSearch.trim() ? { search: recipientSearch.trim() } : {}),
   })
 
@@ -1144,6 +1178,62 @@ export function EmailCampaignsClient() {
                   </select>
                 </div>
 
+                {/* Email Preference & Eligibility Summary */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap gap-2">
+                    <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)' }}>
+                      Total: <strong>{dirCounts.totalRegisteredUsers}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--success-text)' }}>
+                      Notifs ON: <strong>{dirCounts.notificationsOnCount}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--danger-text)' }}>
+                      Notifs OFF: <strong>{dirCounts.notificationsOffCount}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--success-text)' }}>
+                      Eligible: <strong>{dirCounts.eligibleCount}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--warning-text)' }}>
+                      Excluded: <strong>{dirCounts.excludedCount}</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <GlassButton
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void Promise.all([loadData(), loadMatchingUsers()])}
+                    >
+                      Refresh Eligibility
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      size="xs"
+                      disabled={
+                        busy ||
+                        matchingUsers.filter(
+                          (u) =>
+                            u.accountStatus === 'active' &&
+                            u.emailVerified &&
+                            !u.emailNotificationsEnabled,
+                        ).length === 0
+                      }
+                      onClick={() =>
+                        setInviteConfirmUsers(
+                          matchingUsers.filter(
+                            (u) =>
+                              u.accountStatus === 'active' &&
+                              u.emailVerified &&
+                              !u.emailNotificationsEnabled,
+                          ),
+                        )
+                      }
+                    >
+                      Invite Visible Opted-Out
+                    </GlassButton>
+                  </div>
+                </div>
+
                 <div className="overflow-x-auto rounded-xl" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)' }}>
                   <table className="w-full text-left text-[11px]">
                     <thead>
@@ -1154,19 +1244,25 @@ export function EmailCampaignsClient() {
                         <th className="py-1.5 px-2">Account</th>
                         <th className="py-1.5 px-2">Verification</th>
                         <th className="py-1.5 px-2">Email Pref</th>
+                        <th className="py-1.5 px-2">Consent</th>
                         <th className="py-1.5 px-2">Eligibility</th>
+                        <th className="py-1.5 px-2 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {matchingUsers.length === 0 ? (
                         <tr>
-                          <td colSpan={recipientMode === 'selected' ? 7 : 6} className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                          <td colSpan={recipientMode === 'selected' ? 9 : 8} className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
                             No registered users match the current filters.
                           </td>
                         </tr>
                       ) : (
                         matchingUsers.map((u) => {
                           const checked = selectedUserIds.includes(u.userId)
+                          const canInvite =
+                            u.accountStatus === 'active' &&
+                            u.emailVerified &&
+                            !u.emailNotificationsEnabled
                           return (
                             <tr key={u.userId} style={{ borderBottom: '1px solid var(--border)' }}>
                               {recipientMode === 'selected' && (
@@ -1198,11 +1294,28 @@ export function EmailCampaignsClient() {
                                   {u.emailNotificationsEnabled ? 'ON' : 'OFF'}
                                 </span>
                               </td>
+                              <td className="py-1.5 px-2" style={{ color: 'var(--text-muted)' }}>
+                                {u.emailConsentStatus ?? (u.emailNotificationsEnabled ? 'granted' : 'not_set')}
+                              </td>
                               <td className="py-1.5 px-2">
                                 {u.eligible ? (
                                   <span style={{ color: 'var(--success-text)' }}>Eligible</span>
                                 ) : (
                                   <span style={{ color: 'var(--danger-text)' }}>{u.exclusionReason}</span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 text-right">
+                                {canInvite ? (
+                                  <GlassButton
+                                    variant="secondary"
+                                    size="xs"
+                                    disabled={busy}
+                                    onClick={() => setInviteConfirmUsers([u])}
+                                  >
+                                    Invite
+                                  </GlassButton>
+                                ) : (
+                                  <span style={{ color: 'var(--text-muted)' }}>—</span>
                                 )}
                               </td>
                             </tr>
@@ -1590,6 +1703,59 @@ export function EmailCampaignsClient() {
                 onClick={() => void handleLaunchCampaign()}
               >
                 Send to All Users
+              </GlassButton>
+            </div>
+          </AdminCard>
+        </div>
+      )}
+
+      {/* Opt-In Invitation Confirmation Dialog */}
+      {inviteConfirmUsers && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <AdminCard className="w-full max-w-md space-y-4">
+            <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+              Send Email Notification Opt-In Invitation?
+            </h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              This sends an email asking {inviteConfirmUsers.length} user(s) to visit their Email Preference settings and explicitly enable notifications. User preferences are never changed automatically.
+            </p>
+            <label className="space-y-1 block">
+              <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                Optional Note
+              </span>
+              <textarea
+                rows={3}
+                value={inviteCustomMessage}
+                onChange={(e) => setInviteCustomMessage(e.target.value)}
+                placeholder="Optional note explaining what updates they will receive if they opt in..."
+                className="w-full rounded-xl px-3 py-2 text-xs"
+                style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setInviteConfirmUsers(null)
+                  setInviteCustomMessage('')
+                }}
+              >
+                Cancel
+              </GlassButton>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                loading={busy}
+                disabled={busy}
+                onClick={() => void handleSendInvitations()}
+              >
+                Send Invitation ({inviteConfirmUsers.length})
               </GlassButton>
             </div>
           </AdminCard>
