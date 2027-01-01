@@ -94,15 +94,6 @@ export default function EntertainmentHomePage() {
   const [loading, setLoading] = useState(true)
   const [creatingRoomFor, setCreatingRoomFor] = useState<string | null>(null)
 
-  useEffect(() => {
-    void fetchAuthMeOnce().then(({ data }) => {
-      if (data?.user?.name) {
-        setUserName(data.user.name.split(' ')[0] || 'there')
-      }
-    })
-    void loadHome()
-  }, [])
-
   async function loadHome() {
     setLoading(true)
     try {
@@ -144,6 +135,15 @@ export default function EntertainmentHomePage() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    void fetchAuthMeOnce().then(({ data }) => {
+      if (data?.user?.name) {
+        setUserName(data.user.name.split(' ')[0] || 'there')
+      }
+    })
+    void loadHome()
+  }, [])
 
   const watchlistIds = new Set(watchlist.map((w) => w.movieId))
   const hero = featured[0] ?? catalog[0]

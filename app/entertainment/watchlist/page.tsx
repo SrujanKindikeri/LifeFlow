@@ -31,10 +31,6 @@ export default function EntertainmentWatchlistPage() {
   >('all')
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    void loadWatchlist()
-  }, [])
-
   async function loadWatchlist() {
     setLoading(true)
     try {
@@ -47,6 +43,10 @@ export default function EntertainmentWatchlistPage() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    void loadWatchlist()
+  }, [])
 
   async function updateItem(movieId: string, patch: Partial<WatchlistItem>) {
     const res = await fetch(`/api/entertainment/watchlist/${encodeURIComponent(movieId)}`, {

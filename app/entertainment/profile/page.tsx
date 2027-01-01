@@ -180,10 +180,6 @@ export default function EntertainmentProfilePage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [changingPassword, setChangingPassword] = useState(false)
 
-  useEffect(() => {
-    void loadProfileData()
-  }, [])
-
   async function handleCopyLifeFlowId(e: React.MouseEvent<HTMLButtonElement>) {
     e.preventDefault()
     e.stopPropagation()
@@ -258,6 +254,10 @@ export default function EntertainmentProfilePage() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    void loadProfileData()
+  }, [])
 
   async function handleSaveSettings(includeAccountFields = false) {
     if (saving) return

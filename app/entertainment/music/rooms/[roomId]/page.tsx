@@ -387,7 +387,7 @@ export default function ListenTogetherRoomPage() {
         payload: { requestedAt: Date.now() },
       }),
     }).catch(() => {})
-  }, [isHost, room?.hostId, roomId])
+  }, [isHost, room, roomId])
 
   // Signal polling for WebRTC audio
   useEffect(() => {

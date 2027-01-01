@@ -5,7 +5,7 @@ import { isLifeFlowScopedQuestion } from '@/lib/ai/provider'
 import { sanitizeUntrustedDocumentText } from '@/lib/ai/ai-client'
 import { enforceAiDlpPolicy, evaluateAiInputDlp } from '@/lib/ai/dlp'
 
-let currentAdmin: { adminId: string; name: string; role: string } | null = {
+const currentAdmin: { adminId: string; name: string; role: string } | null = {
   adminId: 'admin-1',
   name: 'Security Admin',
   role: 'super_admin',

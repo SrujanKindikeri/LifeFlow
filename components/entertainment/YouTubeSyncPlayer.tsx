@@ -175,12 +175,14 @@ export function YouTubeSyncPlayer({
   const [displayTime, setDisplayTime] = useState(0)
   const [duration, setDuration] = useState(0)
 
-  latestVideoIdRef.current = videoId
-  latestPlaybackRef.current = playback
-  canControlRef.current = canControl
-  onLocalControlRef.current = onLocalControl
-  onHealthChangeRef.current = onHealthChange
-  onProgressTickRef.current = onProgressTick
+  useEffect(() => {
+    latestVideoIdRef.current = videoId
+    latestPlaybackRef.current = playback
+    canControlRef.current = canControl
+    onLocalControlRef.current = onLocalControl
+    onHealthChangeRef.current = onHealthChange
+    onProgressTickRef.current = onProgressTick
+  }, [videoId, playback, canControl, onLocalControl, onHealthChange, onProgressTick])
 
   function updateHealth(next: YouTubePlayerHealth, errMsg: string | null = null) {
     setHealth(next)

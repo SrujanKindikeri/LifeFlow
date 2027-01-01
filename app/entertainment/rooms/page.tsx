@@ -46,10 +46,6 @@ export default function EntertainmentRoomsPage() {
   const [joinCode, setJoinCode] = useState('')
   const [joining, setJoining] = useState(false)
 
-  useEffect(() => {
-    void loadAll()
-  }, [])
-
   async function loadAll() {
     setLoading(true)
     try {
@@ -69,6 +65,10 @@ export default function EntertainmentRoomsPage() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    void loadAll()
+  }, [])
 
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault()

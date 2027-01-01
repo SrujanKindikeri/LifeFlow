@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Play, RotateCcw } from 'lucide-react'
 import { GlassButton } from '@/components/ui/GlassButton'
@@ -37,15 +37,17 @@ export function AutoRestartBanner({
       !terminationReason,
   )
 
-  const serverOffsetMs = useMemo(() => {
-    if (typeof serverNow !== 'number' || !Number.isFinite(serverNow)) return 0
-    return serverNow - Date.now()
+  const [serverOffsetMs, setServerOffsetMs] = useState(0)
+
+  useEffect(() => {
+    if (typeof serverNow !== 'number' || !Number.isFinite(serverNow)) {
+      setServerOffsetMs(0)
+      return
+    }
+    setServerOffsetMs(serverNow - Date.now())
   }, [serverNow])
 
-  const [remainingMs, setRemainingMs] = useState<number>(() => {
-    if (!canAutoRestart || !autoRestartAt) return 0
-    return Math.max(0, new Date(autoRestartAt).getTime() - (Date.now() + serverOffsetMs))
-  })
+  const [remainingMs, setRemainingMs] = useState<number>(0)
   const [manualClicked, setManualClicked] = useState(false)
   const syncedKeyRef = useRef<string | null>(null)
 

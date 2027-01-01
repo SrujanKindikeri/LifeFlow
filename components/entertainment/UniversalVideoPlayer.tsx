@@ -93,10 +93,12 @@ export function UniversalVideoPlayer({
   const [displayTime, setDisplayTime] = useState(0)
   const [duration, setDuration] = useState(0)
 
-  latestPlaybackRef.current = playback
-  canControlRef.current = canControl
-  onLocalControlRef.current = onLocalControl
-  onHealthChangeRef.current = onHealthChange
+  useEffect(() => {
+    latestPlaybackRef.current = playback
+    canControlRef.current = canControl
+    onLocalControlRef.current = onLocalControl
+    onHealthChangeRef.current = onHealthChange
+  }, [playback, canControl, onLocalControl, onHealthChange])
 
   function updateHealth(
     next: 'loading' | 'ready' | 'playing' | 'paused' | 'buffering' | 'error',
