@@ -5,19 +5,58 @@ import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { checkRateLimit } from '@/lib/auth/rate-limit'
 import { getClientIpTrusted } from '@/lib/ip'
-import { sendSingleMoneyRecordEmail } from '@/lib/moneyEmailReport'
+import {
+  getMoneyRecordEmailPreviewAndHistory,
+  sendSingleMoneyRecordEmail,
+} from '@/lib/moneyEmailReport'
 
 export const dynamic = 'force-dynamic'
 
-const bodySchema = z
-  .object({
-    recipientEmail: z.string().trim().email().max(200).optional(),
-    subject: z.string().trim().max(200).optional(),
-    message: z.string().trim().max(4000).optional(),
-    includeNotes: z.boolean().optional(),
-    idempotencyKey: z.string().trim().max(128).optional(),
-  })
-  .optional()
+const bodySchema = z.object({
+  confirmed: z.literal(true, {
+    message: 'Explicit confirmation is required before sending the email.',
+  }),
+  subject: z.string().trim().max(200).optional(),
+  message: z.string().trim().max(4000).optional(),
+  includeNotes: z.boolean().optional(),
+  idempotencyKey: z.string().trim().max(128).optional(),
+})
+
+export async function GET(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+): Promise<NextResponse> {
+  try {
+    const auth = await requireAuth({ skipActivityUpdate: true })
+    const { id } = await params
+    await connectDB()
+
+    const previewRes = await getMoneyRecordEmailPreviewAndHistory({
+      userId: auth.userId,
+      recordId: id,
+    })
+
+    if (!previewRes.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: previewRes.error,
+          history: previewRes.history,
+        },
+        { status: previewRes.status },
+      )
+    }
+
+    return NextResponse.json({
+      ok: true,
+      recipient: previewRes.recipient,
+      preview: previewRes.preview,
+      history: previewRes.history,
+    })
+  } catch (err) {
+    return handleApiAuthError(err)
+  }
+}
 
 export async function POST(
   req: NextRequest,
@@ -60,11 +99,10 @@ export async function POST(
     const res = await sendSingleMoneyRecordEmail({
       userId: auth.userId,
       recordId: id,
-      recipientEmail: parsed.data?.recipientEmail,
-      subject: parsed.data?.subject,
-      message: parsed.data?.message,
-      includeNotes: parsed.data?.includeNotes,
-      idempotencyKey: parsed.data?.idempotencyKey,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
+      includeNotes: parsed.data.includeNotes,
+      idempotencyKey: parsed.data.idempotencyKey,
     })
 
     return NextResponse.json(
@@ -72,6 +110,8 @@ export async function POST(
         sent: res.sent,
         deduplicated: res.deduplicated ?? false,
         messageId: res.messageId ?? null,
+        recipientMaskedEmail: res.recipientMaskedEmail ?? null,
+        recipientName: res.recipientName ?? null,
         error: res.error,
         errorCategory: res.errorCategory,
       },
