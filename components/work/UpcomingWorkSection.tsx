@@ -448,8 +448,8 @@ export function UpcomingWorkSection() {
 
       {/* Page-Flow Upcoming Content (no outer scroll trap, generous bottom padding) */}
       <div className="space-y-5 pb-24 overflow-x-hidden">
-        {/* 5 Live Summary Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {/* 2 Live Summary Cards: Total Upcoming Duties & Duties Today */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="rounded-2xl border border-blue-200/80 bg-white/80 p-3.5 shadow-sm backdrop-blur-xl dark:border-blue-900/50 dark:bg-slate-900/75">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
               Total Upcoming Duties
@@ -471,44 +471,6 @@ export function UpcomingWorkSection() {
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {summary.next7DaysDutiesCount} in next 7 days
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-emerald-200/80 bg-white/80 p-3.5 shadow-sm backdrop-blur-xl dark:border-emerald-900/50 dark:bg-slate-900/75">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-              Total Expected Payments
-            </p>
-            <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-              {summary.pendingEarningsCount}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {summary.receivedEarningsCount} received
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-emerald-200/80 bg-white/80 p-3.5 shadow-sm backdrop-blur-xl dark:border-emerald-900/50 dark:bg-slate-900/75">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-              Total Expected Amount
-            </p>
-            <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-              {formatMoney(summary.totalExpectedMinor, currency)}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              {summary.nextExpectedPayment
-                ? `Next: ${summary.nextExpectedPayment.expectedDate}`
-                : 'No pending payments'}
-            </p>
-          </div>
-
-          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-orange-200/80 bg-white/80 p-3.5 shadow-sm backdrop-blur-xl dark:border-orange-900/50 dark:bg-slate-900/75">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-orange-600 dark:text-orange-400">
-              Overdue Payments
-            </p>
-            <p className="mt-1 text-2xl font-bold text-orange-600 dark:text-orange-400">
-              {summary.overdueCount}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {formatMoney(summary.overdueAmountMinor, currency)} overdue
             </p>
           </div>
         </div>

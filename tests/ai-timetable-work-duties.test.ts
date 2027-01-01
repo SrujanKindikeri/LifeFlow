@@ -104,17 +104,21 @@ describe('LifeFlow AI Timetable -> Work & Earnings Upcoming Duties', () => {
     expect(aiRes.status).toBe(200)
     const aiJson = await aiRes.json()
     expect(aiJson.workUpcomingUpdated).toBe(true)
-    expect(aiJson.answer).toContain('2 January 2027')
+    expect(aiJson.answer).toContain('Proctor Duty')
+    expect(aiJson.answer).toContain('02 January 2027')
+    expect(aiJson.answer).toContain('Saturday')
     expect(aiJson.answer).toContain('2:00 PM – 4:00 PM')
     expect(aiJson.answer).toContain('8-307')
 
-    // Verify actual DB document & /api/work/upcoming refresh
+    // Verify actual DB document & /api/work/upcoming refresh (no room in title, no duplicated description)
     const dutiesInDb = await WorkUpcomingDuty.find({ userId: currentAuthUser!.userId }).lean()
     expect(dutiesInDb).toHaveLength(1)
+    expect(dutiesInDb[0].title).toBe('Proctor Duty')
     expect(dutiesInDb[0].scheduledDate).toBe('2027-01-02')
     expect(dutiesInDb[0].startTime).toBe('14:00')
     expect(dutiesInDb[0].endTime).toBe('16:00')
     expect(dutiesInDb[0].location).toBe('8-307')
+    expect(dutiesInDb[0].description).toBe('')
 
     const workRes = await workUpcomingGet(
       new NextRequest('http://localhost/api/work/upcoming'),
@@ -122,8 +126,10 @@ describe('LifeFlow AI Timetable -> Work & Earnings Upcoming Duties', () => {
     expect(workRes.status).toBe(200)
     const workJson = await workRes.json()
     expect(workJson.upcomingDuties).toHaveLength(1)
+    expect(workJson.upcomingDuties[0].title).toBe('Proctor Duty')
     expect(workJson.upcomingDuties[0].scheduledDate).toBe('2027-01-02')
     expect(workJson.upcomingDuties[0].location).toBe('8-307')
+    expect(workJson.upcomingDuties[0].description).toBe('')
 
     // Duplicate submission must NOT create a second duty
     const dupRes = await assistantPost(

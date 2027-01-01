@@ -6,6 +6,7 @@ import User from '@/models/User'
 import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
 import WorkShift from '@/models/WorkShift'
+import WorkJobProfile from '@/models/WorkJobProfile'
 import {
   buildCalendarMonthCells,
   filterAndSortUpcomingItems,
@@ -54,6 +55,7 @@ beforeEach(async () => {
     WorkExpectedEarning.deleteMany({}),
     WorkUpcomingDuty.deleteMany({}),
     WorkShift.deleteMany({}),
+    WorkJobProfile.deleteMany({}),
   ])
 
   const user = await User.create({
@@ -340,7 +342,7 @@ describe('Work & Earnings Upcoming Dashboard (DB Totals, Sorting, Calendar & Mul
     expect(log1.workDate).toBe('2027-01-02')
     expect(log1.startTime).toBe('14:00')
     expect(log1.endTime).toBe('16:00')
-    expect(log1.location).toBe('Room 8-300')
+    expect(log1.location).toBe('8-300')
 
     // Verify Upcoming summary counts updated (38 -> 36 active, 2 completed) & original duty preserved
     const afterRes = await workUpcomingGet(new NextRequest('http://localhost/api/work/upcoming'))
@@ -358,5 +360,62 @@ describe('Work & Earnings Upcoming Dashboard (DB Totals, Sorting, Calendar & Mul
       showPast: false,
     })
     expect(activeAfter).toHaveLength(36)
+  })
+
+  it('preserves existing job/pay rate on Done without creating a new job, and normalizes legacy duplicated duty records', async () => {
+    const uid = currentAuthUser!.userId
+    const lfid = currentAuthUser!.lifeFlowId
+
+    const existingJob = await WorkJobProfile.create({
+      userId: uid,
+      lifeFlowId: lfid,
+      companyName: 'University',
+      jobTitle: 'Invigilator',
+      paymentType: 'hourly',
+      baseHourlyRateMinor: 50_000, // ₹500/hr
+      baseDailyRateMinor: 0,
+      currency: 'INR',
+      isActive: true,
+    })
+
+    // Legacy duty with duplicated room in title & boilerplate in description
+    const legacyDuty = await WorkUpcomingDuty.create({
+      userId: uid,
+      lifeFlowId: lfid,
+      title: 'Scheduled Duty (8-307)',
+      description: 'Day: Saturday • Room: 8-307',
+      scheduledDate: '2027-01-02',
+      startTime: '14:00',
+      endTime: '16:00',
+      location: '8-307',
+      status: 'pending',
+    })
+
+    const getRes = await workUpcomingGet(new NextRequest('http://localhost/api/work/upcoming'))
+    const getJson = await getRes.json()
+    expect(getJson.upcomingDuties[0].title).toBe('Proctor Duty')
+    expect(getJson.upcomingDuties[0].location).toBe('8-307')
+    expect(getJson.upcomingDuties[0].description).toBe('')
+
+    const doneRes = await workUpcomingPatch(
+      new NextRequest('http://localhost/api/work/upcoming', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemType: 'upcoming_duty',
+          id: String(legacyDuty._id),
+          status: 'completed',
+        }),
+      }),
+    )
+    expect(doneRes.status).toBe(200)
+    const doneJson = await doneRes.json()
+    expect(doneJson.dailyLog.dutyTitle).toBe('Proctor Duty')
+    expect(doneJson.dailyLog.location).toBe('8-307')
+    expect(doneJson.dailyLog.notes).toBe('')
+    expect(doneJson.dailyLog.jobProfileId).toBe(String(existingJob._id))
+    expect(doneJson.dailyLog.appliedRateMinor).toBe(50_000)
+    expect(doneJson.dailyLog.finalEarningsMinor).toBe(100_000) // 2 hrs * ₹500
+    expect(await WorkJobProfile.countDocuments({ userId: uid })).toBe(1)
   })
 })

@@ -35,7 +35,7 @@ export function formatYmdWithWeekday(ymd: string): { dateLabel: string; weekday:
   const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
   const dateLabel = dt.toLocaleDateString('en-IN', {
     day: '2-digit',
-    month: 'short',
+    month: 'long',
     year: 'numeric',
     timeZone: 'UTC',
   })

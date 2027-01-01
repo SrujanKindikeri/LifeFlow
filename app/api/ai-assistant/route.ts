@@ -901,16 +901,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           saved.created.length > 0
             ? [
                 'Saved this **Upcoming Duty** to **Work & Earnings**:',
-                `- **Date:** ${d.displayDate} (\`${d.scheduledDate}\`)${d.dayOfWeek ? ` (${d.dayOfWeek})` : ''}`,
+                `- **Title:** ${d.title}`,
+                `- **Date:** ${d.displayDate}`,
+                ...(d.dayOfWeek ? [`- **Day:** ${d.dayOfWeek}`] : []),
                 `- **Time:** ${d.displayTime}`,
-                `- **Location:** ${d.location || 'Not specified'}`,
-                `- **Type:** Upcoming duty`,
+                `- **Room:** ${d.location || 'Not specified'}`,
               ].join('\n')
             : [
                 'This **Upcoming Duty** is already scheduled in **Work & Earnings** (duplicate prevented):',
-                `- **Date:** ${d.displayDate} (\`${d.scheduledDate}\`)`,
+                `- **Title:** ${d.title}`,
+                `- **Date:** ${d.displayDate}`,
+                ...(d.dayOfWeek ? [`- **Day:** ${d.dayOfWeek}`] : []),
                 `- **Time:** ${d.displayTime}`,
-                `- **Location:** ${d.location || 'Not specified'}`,
+                `- **Room:** ${d.location || 'Not specified'}`,
               ].join('\n')
 
         result = {

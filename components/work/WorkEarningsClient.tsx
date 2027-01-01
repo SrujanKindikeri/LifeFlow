@@ -1385,7 +1385,7 @@ export function WorkEarningsClient() {
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-slate-900 dark:text-white">
                             {l.dutyTitle
-                              ? `${l.dutyTitle}${l.location ? ` (${l.location})` : ''}`
+                              ? l.dutyTitle
                               : job
                                 ? `${job.companyName} · ${job.jobTitle}`
                                 : 'Work Entry'}
@@ -1393,9 +1393,15 @@ export function WorkEarningsClient() {
                           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             {l.workDate}
                           </span>
+                          {l.location && (
+                            <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                              Room {l.location}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          {l.quantity} {l.paymentType === 'daily' ? 'days' : 'hrs'} ×{' '}
+                          {l.startTime}–{l.endTime} · {l.quantity}{' '}
+                          {l.paymentType === 'daily' ? 'days' : 'hrs'} ×{' '}
                           {formatRupees(l.appliedRateMinor)}/{unitLabel}
                           {l.notes ? ` · ${l.notes}` : ''}
                         </p>

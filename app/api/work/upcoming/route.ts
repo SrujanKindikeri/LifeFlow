@@ -4,7 +4,11 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { handleWorkApiError } from '@/lib/work/api-error'
-import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/timetable-duty-parser'
+import {
+  addDaysToYmd,
+  getTodayDateInTimezone,
+  normalizeLegacyDutyFields,
+} from '@/lib/work/timetable-duty-parser'
 import User from '@/models/User'
 import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
@@ -121,11 +125,21 @@ export async function GET(req: NextRequest) {
       amount: e.amountMinor / 100,
     }))
 
-    const serializedDuties = duties.map((d) => ({
-      ...d,
-      _id: String(d._id),
-      userId: String(d.userId),
-    }))
+    const serializedDuties = duties.map((d) => {
+      const normalized = normalizeLegacyDutyFields({
+        title: d.title,
+        location: d.location,
+        description: d.description,
+      })
+      return {
+        ...d,
+        title: normalized.title,
+        location: normalized.location,
+        description: normalized.description,
+        _id: String(d._id),
+        userId: String(d.userId),
+      }
+    })
 
     const activeEarnings = serializedEarnings.filter((e) => e.status !== 'received')
     const overdueEarnings = activeEarnings.filter((e) => e.status === 'overdue' || e.expectedDate < todayYmd)
@@ -222,12 +236,18 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const normalizedNew = normalizeLegacyDutyFields({
+      title: d.title,
+      location: d.location,
+      description: d.description,
+    })
+
     const existing = await WorkUpcomingDuty.findOne({
       userId: auth.userId,
       scheduledDate: d.scheduledDate,
       startTime: d.startTime,
       endTime: d.endTime ?? '',
-      location: d.location ?? '',
+      location: normalizedNew.location,
       status: { $ne: 'cancelled' },
     }).lean()
 
@@ -250,12 +270,12 @@ export async function POST(req: NextRequest) {
     const created = await WorkUpcomingDuty.create({
       userId: auth.userId,
       lifeFlowId,
-      title: d.title,
-      description: d.description ?? '',
+      title: normalizedNew.title,
+      description: normalizedNew.description,
       scheduledDate: d.scheduledDate,
       startTime: d.startTime,
       endTime: d.endTime ?? '',
-      location: d.location ?? '',
+      location: normalizedNew.location,
       priority: d.priority ?? 'medium',
       status: 'pending',
       recurrence: d.recurrence ?? 'none',
@@ -346,6 +366,14 @@ export async function PATCH(req: NextRequest) {
     if (d.customReminderMinutesBefore !== undefined) {
       existing.customReminderMinutesBefore = d.customReminderMinutesBefore
     }
+    const normalizedDuty = normalizeLegacyDutyFields({
+      title: existing.title,
+      location: existing.location,
+      description: existing.description,
+    })
+    existing.title = normalizedDuty.title
+    existing.location = normalizedDuty.location
+    existing.description = normalizedDuty.description
     if (d.status !== undefined) {
       existing.status = d.status
       existing.completedAt = d.status === 'completed' ? (existing.completedAt ?? new Date()) : null
@@ -363,23 +391,27 @@ export async function PATCH(req: NextRequest) {
         endTime = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
       }
       const duration = computeShiftDuration({ startTime, endTime, breakMinutes: 0 })
-      const activeJob = await WorkJobProfile.findOne({ userId: auth.userId, isActive: true })
-        .sort({ updatedAt: -1 })
-        .lean()
-      const appliedRateMinor =
-        activeJob?.paymentType === 'hourly' ? activeJob.baseHourlyRateMinor : 0
+      const activeJob =
+        (await WorkJobProfile.findOne({ userId: auth.userId, isActive: true })
+          .sort({ updatedAt: -1 })
+          .lean()) ??
+        (await WorkJobProfile.findOne({ userId: auth.userId })
+          .sort({ updatedAt: -1 })
+          .lean())
+      const jobPaymentType = activeJob?.paymentType === 'daily' ? 'daily' : 'hourly'
+      const appliedRateMinor = activeJob
+        ? jobPaymentType === 'daily'
+          ? activeJob.baseDailyRateMinor
+          : activeJob.baseHourlyRateMinor
+        : 0
+      const quantity = jobPaymentType === 'daily' ? 1 : duration.netHours
       const calcEarningsMinor =
         appliedRateMinor > 0
           ? calculateDailyLogEarningsMinor({
               rateMinor: appliedRateMinor,
-              quantity: duration.netHours,
+              quantity,
             })
           : 0
-      const noteParts = [
-        `Duty: ${existing.title}`,
-        existing.location ? `Room: ${existing.location}` : null,
-        existing.description ? existing.description : null,
-      ].filter(Boolean)
 
       const shiftDoc = await WorkShift.findOneAndUpdate(
         {
@@ -392,23 +424,23 @@ export async function PATCH(req: NextRequest) {
             lifeFlowId: existing.lifeFlowId,
             jobProfileId: activeJob ? activeJob._id : null,
             sourceUpcomingDutyId: existing._id,
-            dutyTitle: existing.title,
-            location: existing.location || '',
+            dutyTitle: normalizedDuty.title,
+            location: normalizedDuty.location,
             completedAt: existing.completedAt ?? new Date(),
             workDate: existing.scheduledDate,
-            paymentType: 'hourly',
+            paymentType: jobPaymentType,
             startTime,
             endTime,
             isOvernight: duration.isOvernight,
             breakMinutes: 0,
             netMinutes: duration.netMinutes,
             netHours: duration.netHours,
-            quantity: duration.netHours,
+            quantity,
             appliedRateMinor,
             calculatedEarningsMinor: calcEarningsMinor,
             finalEarningsMinor: calcEarningsMinor,
             currency: activeJob?.currency || 'INR',
-            notes: noteParts.join(' • ').slice(0, 400),
+            notes: normalizedDuty.description,
           },
         },
         { upsert: true, returnDocument: 'after' },

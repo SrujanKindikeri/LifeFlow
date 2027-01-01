@@ -101,7 +101,44 @@ export function formatDisplayDate(ymd: string): string {
   const year = Number(m[1])
   const monthIdx = Number(m[2]) - 1
   const day = Number(m[3])
-  return `${day} ${MONTH_NAMES[monthIdx] ?? m[2]} ${year}`
+  return `${pad2(day)} ${MONTH_NAMES[monthIdx] ?? m[2]} ${year}`
+}
+
+export function normalizeLegacyDutyFields(params: {
+  title: string
+  location?: string
+  description?: string
+}): { title: string; location: string; description: string } {
+  let title = (params.title || '').trim()
+  let location = (params.location || '').trim().replace(/^room\s+/i, '').trim()
+  let description = (params.description || '').trim()
+
+  // Extract trailing "(Room X)" or "(X)" if location is empty or matches
+  const suffixMatch = /\s*\((?:Room\s+)?([^)]+)\)\s*$/i.exec(title)
+  if (suffixMatch) {
+    const inside = suffixMatch[1].trim()
+    if (!location) {
+      location = inside
+      title = title.slice(0, suffixMatch.index).trim()
+    } else if (inside.toLowerCase() === location.toLowerCase()) {
+      title = title.slice(0, suffixMatch.index).trim()
+    }
+  }
+
+  if (/^scheduled duty$/i.test(title) && location) {
+    title = 'Proctor Duty'
+  }
+
+  if (
+    description &&
+    /^(?:Day:\s*[^•]+)?(?:\s*•\s*)?(?:Room:\s*[^•]+)?(?:\s*•\s*)?(?:Duty:\s*[^•]+)?$/i.test(
+      description,
+    )
+  ) {
+    description = ''
+  }
+
+  return { title: title || 'Proctor Duty', location, description }
 }
 
 export function formatDisplayTime12(hhmm: string): string {
@@ -375,8 +412,20 @@ export function parseTimetableDuties(
     const parsedDate = parseCalendarDate(dateCell, todayYmd)
     const parsedTime = parseTimeRange(timeCell)
     const cleanRoom = roomCell.replace(/^room\s+/i, '').trim()
-    const cleanTitle =
-      titleCell.trim() || (cleanRoom ? `Scheduled Duty (${cleanRoom})` : 'Scheduled Duty')
+
+    let cleanTitle = titleCell.trim()
+    if (cleanRoom) {
+      const escapedRoom = cleanRoom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      cleanTitle = cleanTitle
+        .replace(new RegExp(`\\s*\\((?:Room\\s+)?${escapedRoom}\\)\\s*$`, 'i'), '')
+        .trim()
+    }
+    if (!cleanTitle) {
+      const isProctorOrExam = /\b(proctor|exam|examination|invigilat|room)\b/i.test(input) || Boolean(cleanRoom)
+      cleanTitle = isProctorOrExam ? 'Proctor Duty' : 'Work Duty'
+    } else if (/^(?:proctor|proctoring|invigilation)(?:\s+duty)?$/i.test(cleanTitle)) {
+      cleanTitle = 'Proctor Duty'
+    }
 
     if (!parsedDate) {
       return {
@@ -396,22 +445,23 @@ export function parseTimetableDuties(
       }
     }
 
-    const descParts = [
-      dayCell ? `Day: ${dayCell}` : null,
-      cleanRoom ? `Room: ${cleanRoom}` : null,
-      titleCell.trim() ? `Duty: ${titleCell.trim()}` : null,
-    ].filter(Boolean)
+    const weekdayLabel =
+      dayCell.trim() ||
+      new Date(`${parsedDate.ymd}T00:00:00Z`).toLocaleDateString('en-US', {
+        weekday: 'long',
+        timeZone: 'UTC',
+      })
 
     duties.push({
       scheduledDate: parsedDate.ymd,
       displayDate: parsedDate.displayDate,
-      dayOfWeek: dayCell,
+      dayOfWeek: weekdayLabel,
       startTime: parsedTime.startTime,
       endTime: parsedTime.endTime,
       displayTime: parsedTime.displayTime,
       location: cleanRoom,
       title: cleanTitle,
-      description: descParts.join(' • '),
+      description: '',
     })
   }
 
