@@ -50,12 +50,17 @@ const NAV_GROUPS = [
       { href: '/admin/placement',             icon: Briefcase, label: 'Placement Management', roles: ['super_admin', 'admin', 'placement_admin'] },
       { href: '/admin/entertainment',         icon: Film,      label: 'Entertainment',        roles: ['super_admin', 'admin', 'entertainment_admin', 'moderator'] },
       { href: '/admin/playflow',              icon: Gamepad2,  label: 'PlayFlow',             roles: ['super_admin', 'admin', 'playflow_admin', 'moderator'] },
-      { href: '/admin/notifications', icon: Bell,           label: 'Notifications',        roles: ['super_admin', 'admin', 'support'] },
-      { href: '/admin/email-campaigns', icon: Mail,         label: 'Email Campaigns',      roles: ['super_admin', 'admin'] },
       { href: '/admin/releases',      icon: Download,       label: 'App Update Management', roles: ['super_admin', 'admin'] },
       { href: '/admin/sync',          icon: RefreshCw,    label: 'Data Sync',      roles: ['super_admin', 'admin'] },
-      { href: '/admin/announcements', icon: Megaphone,    label: 'Announcements',  roles: ['super_admin', 'admin'] },
       { href: '/admin/support',       icon: HeadphonesIcon, label: 'Support & Reports', roles: ['super_admin', 'admin', 'support', 'moderator', 'entertainment_admin', 'playflow_admin'] },
+    ],
+  },
+  {
+    label: 'Communications',
+    items: [
+      { href: '/admin/email-campaigns', icon: Mail,      label: 'Email Campaigns', roles: ['super_admin', 'admin'] },
+      { href: '/admin/notifications',   icon: Bell,      label: 'Notifications',   roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/announcements',   icon: Megaphone, label: 'Announcements',   roles: ['super_admin', 'admin'] },
     ],
   },
   {

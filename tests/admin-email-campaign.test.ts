@@ -13,6 +13,7 @@ import {
   processEmailCampaignBatch,
   renderNewYear2027Email,
   retryFailedCampaignRecipients,
+  saveDraftCampaign,
   sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
@@ -284,5 +285,59 @@ describe('Admin New Year 2027 Email Campaign', () => {
     })
     expect(batch.sent).toBe(2)
     expect(sendMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('creates, edits, and launches a draft campaign with custom personalized content', async () => {
+    await seedTestUsers()
+    const sendMock = vi.fn().mockResolvedValue({
+      ok: true,
+      messageId: '<draft-msg@lifeflow>',
+      provider: 'smtp',
+    })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    const draft = await saveDraftCampaign({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+      name: 'Spring Update',
+      description: 'Initial draft',
+      subject: 'Hello {{user_name}}',
+      bodyTemplate: 'Hi {{user_name}}, welcome!',
+    })
+    expect(draft.status).toBe('draft')
+
+    const updatedDraft = await saveDraftCampaign({
+      campaignId: String(draft._id),
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+      name: 'Spring Update v2',
+      description: 'Edited draft',
+      subject: 'Updated hello {{user_name}}',
+      bodyTemplate: 'Dear {{user_name}}, updated message!',
+    })
+    expect(updatedDraft.name).toBe('Spring Update v2')
+    expect(updatedDraft.status).toBe('draft')
+
+    const launched = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+      campaignId: String(updatedDraft._id),
+    })
+    expect(launched.alreadyLaunched).toBe(false)
+    expect(launched.newlyQueued).toBe(2)
+
+    const batch = await processEmailCampaignBatch({
+      campaignId: String(updatedDraft._id),
+      batchSize: 10,
+    })
+    expect(batch.sent).toBe(2)
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subject: expect.stringMatching(/^Updated hello /),
+        text: expect.stringMatching(/^Dear .+ updated message!$/),
+      }),
+    )
   })
 })

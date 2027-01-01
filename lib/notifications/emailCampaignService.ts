@@ -44,12 +44,36 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
-export function renderNewYear2027Email(params: {
+export function renderCampaignEmail(params: {
   userName: string
+  subject?: string
+  bodyTemplate?: string
+  title?: string
   unsubscribeUrl?: string
 }): { subject: string; text: string; html: string } {
   const safeDisplayName = params.userName.trim() || 'LifeFlow Member'
-  const text = NEW_YEAR_2027_TEMPLATE.replace(/\{\{user_name\}\}/g, safeDisplayName)
+  const subjectTemplate = (params.subject ?? '').trim() || NEW_YEAR_2027_SUBJECT
+  const rawBody = (params.bodyTemplate ?? '').trim() || NEW_YEAR_2027_TEMPLATE
+
+  const subject = subjectTemplate.replace(/\{\{user_name\}\}/g, safeDisplayName)
+  const text = rawBody.replace(/\{\{user_name\}\}/g, safeDisplayName)
+  const heading = (params.title ?? '').trim() || subject.replace(/^\[TEST\]\s*/i, '')
+
+  const paragraphsHtml = rawBody
+    .split(/\r?\n\s*\r?\n/)
+    .map((block) => {
+      const lines = block
+        .split(/\r?\n/)
+        .map((line) =>
+          escapeHtml(line).replace(
+            /\{\{user_name\}\}/g,
+            `<strong>${escapeHtml(safeDisplayName)}</strong>`,
+          ),
+        )
+        .join('<br />')
+      return `<p style="margin:0 0 16px;">${lines}</p>`
+    })
+    .join('\n      ')
 
   const unsubscribeFooter = params.unsubscribeUrl
     ? `<p style="margin:24px 0 0;font-size:12px;color:#64748b;">Don't want to receive LifeFlow community emails? <a href="${escapeHtml(params.unsubscribeUrl)}" style="color:#2563eb;text-decoration:underline;">Unsubscribe</a></p>`
@@ -60,30 +84,36 @@ export function renderNewYear2027Email(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(NEW_YEAR_2027_SUBJECT)}</title>
+  <title>${escapeHtml(subject)}</title>
 </head>
 <body style="margin:0;padding:32px 16px;background:#f4f7fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
   <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
     <div style="background:linear-gradient(135deg,#2563eb,#4f46e5);padding:28px 32px;color:#ffffff;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">LifeFlow</p>
-      <h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:800;">Happy New Year 2027! 🎉</h1>
+      <h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:800;">${escapeHtml(heading)}</h1>
     </div>
     <div style="padding:28px 32px;font-size:15px;line-height:1.7;color:#1e293b;">
-      <p style="margin:0 0 16px;">Dear <strong>${escapeHtml(safeDisplayName)}</strong>,</p>
-      <p style="margin:0 0 16px;">Happy New Year 2027! 🎉</p>
-      <p style="margin:0 0 16px;">A new year brings new opportunities, fresh beginnings, and countless possibilities.</p>
-      <p style="margin:0 0 16px;">Thank you for being part of LifeFlow. We genuinely appreciate having you with us.</p>
-      <p style="margin:0 0 16px;">May this year bring you happiness, good health, personal growth, success, and meaningful moments.</p>
-      <p style="margin:0 0 16px;">Keep growing, keep achieving, and make 2027 a year worth remembering.</p>
-      <p style="margin:0 0 20px;">Wishing you and your loved ones a fantastic New Year!</p>
-      <p style="margin:0;">Warm regards,<br /><strong>Team LifeFlow</strong><br /><span style="color:#475569;font-size:13px;">Your Life, Better Flow.</span></p>
+      ${paragraphsHtml}
       ${unsubscribeFooter}
     </div>
   </div>
 </body>
 </html>`
 
-  return { subject: NEW_YEAR_2027_SUBJECT, text, html }
+  return { subject, text, html }
+}
+
+export function renderNewYear2027Email(params: {
+  userName: string
+  unsubscribeUrl?: string
+}): { subject: string; text: string; html: string } {
+  return renderCampaignEmail({
+    userName: params.userName,
+    subject: NEW_YEAR_2027_SUBJECT,
+    bodyTemplate: NEW_YEAR_2027_TEMPLATE,
+    title: 'Happy New Year 2027! 🎉',
+    unsubscribeUrl: params.unsubscribeUrl,
+  })
 }
 
 export async function getEligibleCampaignUsers(filterEmails?: string[]) {
@@ -187,10 +217,71 @@ export async function refreshCampaignCounts(
   )
 }
 
+export async function saveDraftCampaign(params: {
+  campaignId?: string
+  adminId: string
+  adminName: string
+  name: string
+  description?: string
+  subject: string
+  bodyTemplate: string
+}): Promise<IEmailCampaign> {
+  const name = params.name.trim()
+  const subject = params.subject.trim()
+  const bodyTemplate = params.bodyTemplate.trim()
+  const description = (params.description ?? '').trim()
+
+  if (params.campaignId && mongoose.Types.ObjectId.isValid(params.campaignId)) {
+    const existing = await EmailCampaign.findById(params.campaignId)
+    if (!existing) {
+      throw new Error('Campaign not found.')
+    }
+    if (existing.status !== 'draft') {
+      throw new Error('Only draft campaigns can be edited.')
+    }
+    existing.name = name
+    existing.description = description
+    existing.subject = subject
+    existing.bodyTemplate = bodyTemplate
+    await existing.save()
+    return existing
+  }
+
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'campaign'
+
+  return EmailCampaign.create({
+    campaignKey: `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    description,
+    subject,
+    bodyTemplate,
+    status: 'draft',
+    isTestRun: false,
+    createdByAdminId: params.adminId,
+    createdByName: params.adminName,
+    totalRecipients: 0,
+    pendingCount: 0,
+    sentCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+    startedAt: null,
+    completedAt: null,
+  })
+}
+
 export async function launchEmailCampaign(params: {
   adminId: string
   adminName: string
+  campaignId?: string
   campaignKey?: string
+  name?: string
+  description?: string
+  subject?: string
+  bodyTemplate?: string
   testEmails?: string[]
 }): Promise<{
   campaign: IEmailCampaign
@@ -198,11 +289,22 @@ export async function launchEmailCampaign(params: {
   newlyQueued: number
 }> {
   const isTestRun = Array.isArray(params.testEmails) && params.testEmails.length > 0
+
+  let existing: IEmailCampaign | null = null
+  if (params.campaignId && mongoose.Types.ObjectId.isValid(params.campaignId) && !isTestRun) {
+    existing = await EmailCampaign.findById(params.campaignId)
+  }
+
   const campaignKey = isTestRun
     ? `${params.campaignKey || NEW_YEAR_2027_CAMPAIGN_KEY}-test-${Date.now()}`
-    : params.campaignKey || NEW_YEAR_2027_CAMPAIGN_KEY
+    : existing?.campaignKey || params.campaignKey || NEW_YEAR_2027_CAMPAIGN_KEY
 
-  const existing = await EmailCampaign.findOne({ campaignKey })
+  if (!existing && !isTestRun) {
+    existing = await EmailCampaign.findOne({ campaignKey })
+  }
+
+  const wasDraft = existing?.status === 'draft'
+
   if (existing && !isTestRun) {
     // Idempotency: do not duplicate campaign or re-send to already-sent users
     if (existing.status === 'queued' || existing.status === 'sending' || existing.status === 'completed') {
@@ -213,14 +315,30 @@ export async function launchEmailCampaign(params: {
   const eligible = await getEligibleCampaignUsers(isTestRun ? params.testEmails : undefined)
   const now = new Date()
 
+  const resolvedName = (params.name ?? existing?.name ?? NEW_YEAR_2027_NAME).trim()
+  const resolvedDescription = (params.description ?? existing?.description ?? NEW_YEAR_2027_DESCRIPTION).trim()
+  const resolvedSubject = (params.subject ?? existing?.subject ?? NEW_YEAR_2027_SUBJECT).trim()
+  const resolvedBody = (params.bodyTemplate ?? existing?.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE).trim()
+
+  if (existing && existing.status === 'draft') {
+    existing.name = resolvedName
+    existing.description = resolvedDescription
+    existing.subject = resolvedSubject
+    existing.bodyTemplate = resolvedBody
+    existing.status = eligible.length > 0 ? 'queued' : 'completed'
+    existing.startedAt = now
+    existing.completedAt = eligible.length === 0 ? now : null
+    await existing.save()
+  }
+
   const campaign =
     existing ??
     (await EmailCampaign.create({
       campaignKey,
-      name: isTestRun ? `${NEW_YEAR_2027_NAME} (Test Group)` : NEW_YEAR_2027_NAME,
-      description: NEW_YEAR_2027_DESCRIPTION,
-      subject: NEW_YEAR_2027_SUBJECT,
-      bodyTemplate: NEW_YEAR_2027_TEMPLATE,
+      name: isTestRun ? `${resolvedName} (Test Group)` : resolvedName,
+      description: resolvedDescription,
+      subject: resolvedSubject,
+      bodyTemplate: resolvedBody,
       status: eligible.length > 0 ? 'queued' : 'completed',
       isTestRun,
       createdByAdminId: params.adminId,
@@ -259,7 +377,7 @@ export async function launchEmailCampaign(params: {
   const refreshed = (await refreshCampaignCounts(campaign._id)) ?? campaign
   return {
     campaign: refreshed,
-    alreadyLaunched: Boolean(existing),
+    alreadyLaunched: Boolean(existing && !wasDraft),
     newlyQueued,
   }
 }
@@ -268,6 +386,9 @@ export async function sendAdminTestEmail(params: {
   adminId: string
   adminName: string
   adminEmail: string
+  name?: string
+  subject?: string
+  bodyTemplate?: string
   testEmails?: string[]
 }): Promise<{
   campaign: IEmailCampaign
@@ -293,13 +414,17 @@ export async function sendAdminTestEmail(params: {
     userDocs.map((u) => [(u.email ?? '').trim().toLowerCase(), u]),
   )
 
+  const resolvedName = (params.name ?? NEW_YEAR_2027_NAME).trim()
+  const resolvedSubject = (params.subject ?? NEW_YEAR_2027_SUBJECT).trim()
+  const resolvedBody = (params.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE).trim()
+
   const now = new Date()
   const campaign = await EmailCampaign.create({
     campaignKey: `${NEW_YEAR_2027_CAMPAIGN_KEY}-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: `${NEW_YEAR_2027_NAME} (Test Email)`,
+    name: `${resolvedName} (Test Email)`,
     description: NEW_YEAR_2027_DESCRIPTION,
-    subject: `[TEST] ${NEW_YEAR_2027_SUBJECT}`,
-    bodyTemplate: NEW_YEAR_2027_TEMPLATE,
+    subject: `[TEST] ${resolvedSubject}`,
+    bodyTemplate: resolvedBody,
     status: 'queued',
     isTestRun: true,
     createdByAdminId: params.adminId,
@@ -370,7 +495,7 @@ export async function retryFailedCampaignRecipients(campaignId: string): Promise
 async function processSingleCampaignRecipient(
   recipient: IEmailCampaignRecipient,
   notifier: Awaited<ReturnType<typeof getNotificationService>>,
-  isTestRun: boolean,
+  meta: { isTestRun: boolean; subject: string; bodyTemplate: string },
 ): Promise<'sent' | 'failed' | 'skipped' | 'retrying'> {
   if (!isValidEmailAddress(recipient.email)) {
     await EmailCampaignRecipient.updateOne(
@@ -382,7 +507,7 @@ async function processSingleCampaignRecipient(
 
   let unsubscribeUrl: string | undefined
   let headers: Record<string, string> | undefined
-  if (!isTestRun) {
+  if (!meta.isTestRun) {
     try {
       unsubscribeUrl = buildUnsubscribeUrl(String(recipient.userId), 'all', getAppUrl())
       headers = {
@@ -396,12 +521,17 @@ async function processSingleCampaignRecipient(
     headers = { 'X-LifeFlow-Test-Run': 'true' }
   }
 
-  const rendered = renderNewYear2027Email({
+  const rendered = renderCampaignEmail({
     userName: recipient.name,
+    subject: meta.subject,
+    bodyTemplate: meta.bodyTemplate,
     unsubscribeUrl,
   })
 
-  const subject = isTestRun ? `[TEST] ${rendered.subject}` : rendered.subject
+  const subject =
+    meta.isTestRun && !rendered.subject.startsWith('[TEST]')
+      ? `[TEST] ${rendered.subject}`
+      : rendered.subject
 
   const result = await notifier.send({
     to: recipient.email,
@@ -541,13 +671,22 @@ export async function processEmailCampaignBatch(params?: {
   const touchedCampaignIds = new Set<string>(
     staleRecipients.map((r) => String(r.campaignId)),
   )
-  const testRunCache = new Map<string, boolean>()
+  const campaignMetaCache = new Map<
+    string,
+    { isTestRun: boolean; subject: string; bodyTemplate: string }
+  >()
 
-  async function isCampaignTestRun(campaignId: string): Promise<boolean> {
-    if (testRunCache.has(campaignId)) return testRunCache.get(campaignId)!
-    const doc = await EmailCampaign.findById(campaignId).select('isTestRun').lean<{ isTestRun?: boolean } | null>()
-    const val = Boolean(doc?.isTestRun)
-    testRunCache.set(campaignId, val)
+  async function getCampaignMeta(campaignId: string) {
+    if (campaignMetaCache.has(campaignId)) return campaignMetaCache.get(campaignId)!
+    const doc = await EmailCampaign.findById(campaignId)
+      .select('isTestRun subject bodyTemplate')
+      .lean<{ isTestRun?: boolean; subject?: string; bodyTemplate?: string } | null>()
+    const val = {
+      isTestRun: Boolean(doc?.isTestRun),
+      subject: doc?.subject ?? NEW_YEAR_2027_SUBJECT,
+      bodyTemplate: doc?.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE,
+    }
+    campaignMetaCache.set(campaignId, val)
     return val
   }
 
@@ -570,8 +709,8 @@ export async function processEmailCampaignBatch(params?: {
       claimed.map(async (recipient) => {
         const cid = String(recipient.campaignId)
         touchedCampaignIds.add(cid)
-        const testRun = await isCampaignTestRun(cid)
-        return processSingleCampaignRecipient(recipient, notifier, testRun)
+        const meta = await getCampaignMeta(cid)
+        return processSingleCampaignRecipient(recipient, notifier, meta)
       }),
     )
 

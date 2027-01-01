@@ -16,7 +16,7 @@ export default async function AdminEmailCampaignsPage() {
         title="Email Campaigns"
         adminName={admin!.name}
         adminRole={admin!.role}
-        breadcrumb={[{ label: 'Operations' }, { label: 'Email Campaigns' }]}
+        breadcrumb={[{ label: 'Communications' }, { label: 'Email Campaigns' }]}
       />
       <main className="flex-1 p-4 lg:p-6">
         <EmailCampaignsClient />

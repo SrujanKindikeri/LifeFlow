@@ -7,8 +7,11 @@ import {
   FlaskConical,
   Loader2,
   Mail,
+  Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Send,
   Users,
   XCircle,
@@ -74,6 +77,16 @@ export function EmailCampaignsClient() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [selectedCampaignId, setSelectedCampaignId] = useState('')
   const [page, setPage] = useState(1)
+  const [isEditing, setIsEditing] = useState(false)
+  const [draftId, setDraftId] = useState<string | null>(null)
+  const [draftName, setDraftName] = useState('Happy New Year 2027')
+  const [draftDescription, setDraftDescription] = useState(
+    'Personalized New Year 2027 wishes sent to all eligible, verified LifeFlow users.',
+  )
+  const [draftSubject, setDraftSubject] = useState(
+    'Happy New Year 2027! 🎉 Wishing You a Wonderful Year Ahead',
+  )
+  const [draftBody, setDraftBody] = useState('')
 
   const [template, setTemplate] = useState({
     name: 'Happy New Year 2027',
@@ -101,7 +114,10 @@ export function EmailCampaignsClient() {
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to load email campaigns')
       if (typeof json.adminEmail === 'string') setAdminEmail(json.adminEmail)
-      if (json.template) setTemplate(json.template)
+      if (json.template) {
+        setTemplate(json.template)
+        setDraftBody((prev) => prev || json.template.bodyTemplate || '')
+      }
       if (json.audience) setAudience(json.audience)
       if (Array.isArray(json.campaigns)) setCampaigns(json.campaigns)
       setActiveCampaign(json.activeCampaign ?? null)
@@ -132,13 +148,62 @@ export function EmailCampaignsClient() {
     return () => clearInterval(timer)
   }, [activeCampaign, loadData])
 
-  const handleLaunchCampaign = async () => {
+  const handleSaveDraft = async () => {
     setBusy(true)
     try {
       const res = await fetch('/api/admin/email-campaigns', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'launch', confirmed: true }),
+        body: JSON.stringify({
+          action: 'save_draft',
+          ...(draftId ? { campaignId: draftId } : {}),
+          name: draftName,
+          description: draftDescription,
+          subject: draftSubject,
+          bodyTemplate: draftBody || template.bodyTemplate,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to save draft')
+      if (json.campaign?._id) {
+        setDraftId(json.campaign._id)
+        setSelectedCampaignId(json.campaign._id)
+      }
+      setIsEditing(false)
+      success('Campaign draft saved.')
+      await loadData()
+    } catch (e) {
+      error(e instanceof Error ? e.message : 'Failed to save draft')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleLaunchCampaign = async () => {
+    setBusy(true)
+    try {
+      const isCustom =
+        draftId !== null ||
+        draftName.trim() !== template.name.trim() ||
+        draftSubject.trim() !== template.subject.trim() ||
+        (draftBody.trim() && draftBody.trim() !== template.bodyTemplate.trim())
+
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'launch',
+          confirmed: true,
+          ...(draftId ? { campaignId: draftId } : {}),
+          ...(isCustom
+            ? {
+                name: draftName.trim() || template.name,
+                description: draftDescription.trim(),
+                subject: draftSubject.trim() || template.subject,
+                bodyTemplate: draftBody.trim() || template.bodyTemplate,
+              }
+            : {}),
+        }),
       })
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to launch campaign')
@@ -147,7 +212,7 @@ export function EmailCampaignsClient() {
       success(
         json.alreadyLaunched
           ? 'Campaign is already queued or completed (duplicate launch prevented).'
-          : `Queued Happy New Year 2027 wishes for ${json.campaign?.totalRecipients ?? 0} users.`,
+          : `Queued ${json.campaign?.name ?? template.name} for ${json.campaign?.totalRecipients ?? 0} users.`,
       )
       await loadData()
     } catch (e) {
@@ -177,6 +242,9 @@ export function EmailCampaignsClient() {
         body: JSON.stringify({
           action: 'send_test',
           ...(emails.length > 0 ? { testEmails: emails } : {}),
+          name: draftName.trim() || template.name,
+          subject: draftSubject.trim() || template.subject,
+          bodyTemplate: draftBody.trim() || template.bodyTemplate,
         }),
       })
       const json = await res.json()
@@ -269,8 +337,8 @@ export function EmailCampaignsClient() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
         <AdminCard className="lg:col-span-2 space-y-4">
           <SectionHeader
-            title={template.name}
-            subtitle={template.description}
+            title={draftName || template.name}
+            subtitle={draftDescription || template.description}
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <GlassButton
@@ -280,6 +348,32 @@ export function EmailCampaignsClient() {
                   icon={<RefreshCw size={13} />}
                 >
                   Refresh
+                </GlassButton>
+                <GlassButton
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    if (!draftBody && template.bodyTemplate) setDraftBody(template.bodyTemplate)
+                    setIsEditing((v) => !v)
+                  }}
+                  icon={<Pencil size={13} />}
+                >
+                  {isEditing ? 'Preview' : 'Edit'}
+                </GlassButton>
+                <GlassButton
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    setDraftId(null)
+                    setDraftName('')
+                    setDraftDescription('')
+                    setDraftSubject('')
+                    setDraftBody('Dear {{user_name}},\n\n\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.')
+                    setIsEditing(true)
+                  }}
+                  icon={<Plus size={13} />}
+                >
+                  New Campaign
                 </GlassButton>
                 <GlassButton
                   variant="secondary"
@@ -303,25 +397,111 @@ export function EmailCampaignsClient() {
             }
           />
 
-          <div
-            className="rounded-2xl p-4 space-y-3"
-            style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2" style={{ borderBottom: '1px solid var(--border)' }}>
-              <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Personalized Email Preview
-              </span>
-              <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Subject: {template.subject}
-              </span>
-            </div>
-            <pre
-              className="whitespace-pre-wrap font-sans text-xs leading-relaxed"
-              style={{ color: 'var(--text-secondary)' }}
+          {isEditing ? (
+            <div
+              className="rounded-2xl p-4 space-y-3"
+              style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
             >
-              {template.bodyTemplate || 'Loading template...'}
-            </pre>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Campaign Name
+                  </span>
+                  <input
+                    type="text"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder="Happy New Year 2027"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Email Subject
+                  </span>
+                  <input
+                    type="text"
+                    value={draftSubject}
+                    onChange={(e) => setDraftSubject(e.target.value)}
+                    placeholder="Happy New Year 2027! 🎉 Wishing You a Wonderful Year Ahead"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+              </div>
+              <label className="space-y-1 block">
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Description
+                </span>
+                <input
+                  type="text"
+                  value={draftDescription}
+                  onChange={(e) => setDraftDescription(e.target.value)}
+                  placeholder="Short description for campaign history"
+                  className="w-full rounded-xl px-3 py-2 text-xs"
+                  style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  Email Body Template (supports {'{{user_name}}'})
+                </span>
+                <textarea
+                  rows={10}
+                  value={draftBody || template.bodyTemplate}
+                  onChange={(e) => setDraftBody(e.target.value)}
+                  className="w-full rounded-xl px-3 py-2 text-xs font-sans leading-relaxed"
+                  style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                />
+              </label>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <GlassButton
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    setDraftId(null)
+                    setDraftName(template.name)
+                    setDraftDescription(template.description)
+                    setDraftSubject(template.subject)
+                    setDraftBody(template.bodyTemplate)
+                    setIsEditing(false)
+                  }}
+                >
+                  Reset to New Year 2027
+                </GlassButton>
+                <GlassButton
+                  variant="primary"
+                  size="xs"
+                  disabled={busy || !draftName.trim() || !draftSubject.trim() || !(draftBody || template.bodyTemplate).trim()}
+                  onClick={() => void handleSaveDraft()}
+                  icon={<Save size={13} />}
+                >
+                  Save Draft
+                </GlassButton>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="rounded-2xl p-4 space-y-3"
+              style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2" style={{ borderBottom: '1px solid var(--border)' }}>
+                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  Personalized Email Preview
+                </span>
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Subject: {draftSubject || template.subject}
+                </span>
+              </div>
+              <pre
+                className="whitespace-pre-wrap font-sans text-xs leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {draftBody || template.bodyTemplate || 'Loading template...'}
+              </pre>
+            </div>
+          )}
 
           {/* Test Email Form */}
           <form

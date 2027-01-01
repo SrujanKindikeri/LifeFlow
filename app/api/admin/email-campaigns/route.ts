@@ -16,6 +16,7 @@ import {
   NEW_YEAR_2027_TEMPLATE,
   processEmailCampaignBatch,
   retryFailedCampaignRecipients,
+  saveDraftCampaign,
   sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
@@ -23,12 +24,28 @@ export const dynamic = 'force-dynamic'
 
 const actionSchema = z.discriminatedUnion('action', [
   z.object({
+    action: z.literal('save_draft'),
+    campaignId: z.string().optional(),
+    name: z.string().trim().min(2).max(120),
+    description: z.string().trim().max(400).optional(),
+    subject: z.string().trim().min(2).max(200),
+    bodyTemplate: z.string().trim().min(5).max(8000),
+  }),
+  z.object({
     action: z.literal('launch'),
     confirmed: z.literal(true),
+    campaignId: z.string().optional(),
+    name: z.string().trim().min(2).max(120).optional(),
+    description: z.string().trim().max(400).optional(),
+    subject: z.string().trim().min(2).max(200).optional(),
+    bodyTemplate: z.string().trim().min(5).max(8000).optional(),
   }),
   z.object({
     action: z.literal('send_test'),
     testEmails: z.array(z.string().trim().email()).max(20).optional(),
+    name: z.string().trim().min(2).max(120).optional(),
+    subject: z.string().trim().min(2).max(200).optional(),
+    bodyTemplate: z.string().trim().min(5).max(8000).optional(),
   }),
   z.object({
     action: z.literal('retry_failed'),
@@ -138,6 +155,36 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
 
+    if (parsed.data.action === 'save_draft') {
+      const campaign = await saveDraftCampaign({
+        campaignId: parsed.data.campaignId,
+        adminId: admin.adminId,
+        adminName: admin.name,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        subject: parsed.data.subject,
+        bodyTemplate: parsed.data.bodyTemplate,
+      })
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'announcement_published',
+        module: 'notifications',
+        target: { type: 'EmailCampaign', id: String(campaign._id) },
+        result: 'success',
+        metadata: {
+          campaignKey: campaign.campaignKey,
+          status: campaign.status,
+          draftSaved: true,
+        },
+      })
+
+      return NextResponse.json({
+        ok: true,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
+      })
+    }
+
     if (parsed.data.action === 'launch') {
       const rl = checkRateLimit({
         key: `email-campaign-launch:${admin.adminId}`,
@@ -154,7 +201,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const { campaign, alreadyLaunched, newlyQueued } = await launchEmailCampaign({
         adminId: admin.adminId,
         adminName: admin.name,
-        campaignKey: NEW_YEAR_2027_CAMPAIGN_KEY,
+        campaignId: parsed.data.campaignId,
+        campaignKey: parsed.data.campaignId ? undefined : NEW_YEAR_2027_CAMPAIGN_KEY,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        subject: parsed.data.subject,
+        bodyTemplate: parsed.data.bodyTemplate,
       })
 
       await writeAuditLog({
@@ -204,6 +256,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         adminId: admin.adminId,
         adminName: admin.name,
         adminEmail: admin.email,
+        name: parsed.data.name,
+        subject: parsed.data.subject,
+        bodyTemplate: parsed.data.bodyTemplate,
         testEmails: targetEmails,
       })
 
