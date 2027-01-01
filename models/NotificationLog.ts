@@ -118,6 +118,7 @@ export type ScheduledNotificationType =
    * Sent at the user's configured morning intelligence time.
    */
   | 'MORNING_INTELLIGENCE'
+  | 'WORK_UPCOMING_REMINDER'
   /**
    * Evening Daily Intelligence briefing.
    * Key format: "<userId>:EVENING_INTELLIGENCE:<YYYY-MM-DD>"
@@ -322,6 +323,7 @@ const NotificationLogSchema = new Schema<INotificationLog>(
         'ACADEMIC_VERIFICATION_REJECTED',
         'ACADEMIC_VERIFICATION_CHANGES_REQUESTED',
         'APP_UPDATE_REMINDER',
+        'WORK_UPCOMING_REMINDER',
       ],
       required: true,
     },

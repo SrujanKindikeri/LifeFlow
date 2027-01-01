@@ -7,6 +7,7 @@ import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
 import * as notificationsMod from '@/lib/notifications'
 import {
   cancelEmailCampaign,
+  generateCampaignWithAi,
   getCampaignAudienceStats,
   getCampaignDashboardStats,
   getEligibleCampaignUsers,
@@ -395,5 +396,37 @@ describe('Admin New Year 2027 Email Campaign', () => {
 
     const cancelled = await cancelEmailCampaign(String(scheduled._id))
     expect(cancelled?.status).toBe('cancelled')
+  })
+
+  it('generates AI occasion campaigns, substitutes registration_date, and enforces consent rules', async () => {
+    await seedTestUsers()
+    const ai = await generateCampaignWithAi({
+      prompt: 'Create a professional Diwali greeting email for all LifeFlow users.',
+    })
+    expect(ai.occasion).toBe('Diwali')
+    expect(ai.bodyTemplate).toContain('{{user_name}}')
+
+    const rendered = renderCampaignEmail({
+      userName: 'Alice Wonder',
+      userEmail: 'alice@example.com',
+      registrationDate: 'Jan 1, 2027',
+      subject: ai.subject,
+      bodyTemplate: ai.bodyTemplate,
+      logoUrl: 'https://lifeflow.app/logo.png',
+    })
+    expect(rendered.text).toContain('Jan 1, 2027')
+    expect(rendered.html).toContain('https://lifeflow.app/logo.png')
+
+    const promoUsers = await getFilteredCampaignUsers({
+      mode: 'all',
+      campaignCategory: 'promotional',
+    })
+    expect(promoUsers.map((u) => u.email).sort()).toEqual(['alice@example.com', 'bob@example.com'])
+
+    const serviceUsers = await getFilteredCampaignUsers({
+      mode: 'all',
+      campaignCategory: 'service_announcement',
+    })
+    expect(serviceUsers.map((u) => u.email)).toContain('optout@example.com')
   })
 })

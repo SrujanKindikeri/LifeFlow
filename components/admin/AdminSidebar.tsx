@@ -58,9 +58,11 @@ const NAV_GROUPS = [
   {
     label: 'Communications',
     items: [
-      { href: '/admin/email-campaigns', icon: Mail,      label: 'Email Campaigns', roles: ['super_admin', 'admin'] },
-      { href: '/admin/notifications',   icon: Bell,      label: 'Notifications',   roles: ['super_admin', 'admin', 'support'] },
-      { href: '/admin/announcements',   icon: Megaphone, label: 'Announcements',   roles: ['super_admin', 'admin'] },
+      { href: '/admin/email-campaigns',                icon: Mail,      label: 'Email Campaigns',        roles: ['super_admin'] },
+      { href: '/admin/email-campaigns?view=history',   icon: FileText,  label: 'Campaign History',       roles: ['super_admin'] },
+      { href: '/admin/email-campaigns?view=reports',   icon: Activity,  label: 'Email Delivery Reports', roles: ['super_admin'] },
+      { href: '/admin/notifications',                  icon: Bell,      label: 'Notifications',          roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/announcements',                  icon: Megaphone, label: 'Announcements',          roles: ['super_admin', 'admin'] },
     ],
   },
   {

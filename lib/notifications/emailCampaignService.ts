@@ -1,12 +1,15 @@
 import mongoose from 'mongoose'
 import User from '@/models/User'
 import EmailCampaign, {
+  type EmailCampaignCategory,
   type IEmailCampaign,
   type RecipientSelectionConfig,
 } from '@/models/EmailCampaign'
 import EmailCampaignRecipient, {
   type IEmailCampaignRecipient,
 } from '@/models/EmailCampaignRecipient'
+import { getCentralAiConfig } from '@/lib/ai/ai-config'
+import { runCentralAiCompletion } from '@/lib/ai/ai-client'
 import { getNotificationService } from '@/lib/notifications'
 import { isValidEmailAddress } from '@/lib/notifications/smtp.provider'
 import { buildUnsubscribeUrl } from '@/lib/notifications/unsubscribe'
@@ -38,6 +41,54 @@ Warm regards,
 Team LifeFlow
 Your Life, Better Flow.`
 
+export const CAMPAIGN_TEMPLATES = [
+  {
+    id: 'new-year',
+    occasion: 'New Year',
+    campaignCategory: 'promotional' as EmailCampaignCategory,
+    name: 'Happy New Year Wishes',
+    subject: 'Happy New Year 2027! 🎉 Wishing You a Wonderful Year Ahead',
+    previewText: 'Wishing you happiness, growth, and a wonderful year ahead with LifeFlow.',
+    bodyTemplate: NEW_YEAR_2027_TEMPLATE,
+  },
+  {
+    id: 'diwali',
+    occasion: 'Diwali',
+    campaignCategory: 'promotional' as EmailCampaignCategory,
+    name: 'Diwali Greetings',
+    subject: 'Happy Diwali! 🪔 Wishing You Light, Joy & Prosperity',
+    previewText: 'Warm Diwali wishes from Team LifeFlow to you and your loved ones.',
+    bodyTemplate: `Dear {{user_name}},\n\nHappy Diwali! 🪔✨\n\nMay the festival of lights bring warmth, joy, good health, and prosperity to you and your family.\n\nThank you for being a valued member of LifeFlow since {{registration_date}}.\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.`,
+  },
+  {
+    id: 'product-update',
+    occasion: 'Product Update',
+    campaignCategory: 'promotional' as EmailCampaignCategory,
+    name: 'LifeFlow Feature Update',
+    subject: 'New in LifeFlow: Smarter Tools for Your Everyday Flow ✨',
+    previewText: 'Discover the latest improvements we built for your productivity and peace of mind.',
+    bodyTemplate: `Dear {{user_name}},\n\nWe have exciting updates ready for you in LifeFlow!\n\nLog in to explore our latest enhancements across Personal, Academic, Work & Earnings, Entertainment, and PlayFlow.\n\nThank you for growing with us.\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.`,
+  },
+  {
+    id: 'maintenance',
+    occasion: 'Maintenance',
+    campaignCategory: 'service_announcement' as EmailCampaignCategory,
+    name: 'Scheduled Maintenance Notice',
+    subject: 'Scheduled LifeFlow Maintenance Notice',
+    previewText: 'Important information about upcoming planned system maintenance.',
+    bodyTemplate: `Dear {{user_name}},\n\nWe are performing scheduled infrastructure maintenance to keep LifeFlow fast, reliable, and secure.\n\nYour data remains safe throughout this window. Thank you for your patience.\n\nRegards,\nTeam LifeFlow`,
+  },
+  {
+    id: 'security',
+    occasion: 'Security Notice',
+    campaignCategory: 'service_announcement' as EmailCampaignCategory,
+    name: 'Important Security Update',
+    subject: 'Important Security Notice for Your LifeFlow Account',
+    previewText: 'Recommended security checkup for your LifeFlow account.',
+    bodyTemplate: `Dear {{user_name}},\n\nKeeping your LifeFlow account ({{user_email}}) secure is our top priority. We recommend reviewing your active sessions and enabling two-factor authentication in Security Settings.\n\nRegards,\nTeam LifeFlow Security`,
+  },
+]
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -55,19 +106,35 @@ export function sanitizeCampaignHtml(rawHtml: string): string {
     .replace(/(href|src)\s*=\s*(["'])\s*(javascript:|vbscript:|data:text\/html)[\s\S]*?\2/gi, '$1=$2#$2')
 }
 
-function applyTemplateVariables(raw: string, userName: string, userEmail: string, htmlEscapeValues = false): string {
+function applyTemplateVariables(
+  raw: string,
+  userName: string,
+  userEmail: string,
+  registrationDate: string,
+  htmlEscapeValues = false,
+): string {
   const safeName = htmlEscapeValues ? escapeHtml(userName) : userName
   const safeEmail = htmlEscapeValues ? escapeHtml(userEmail) : userEmail
+  const safeRegDate = htmlEscapeValues ? escapeHtml(registrationDate) : registrationDate
   return raw
     .replace(/\{\{user_name\}\}/g, safeName)
     .replace(/\{\{user_email\}\}/g, safeEmail)
+    .replace(/\{\{registration_date\}\}/g, safeRegDate)
+}
+
+function isSafeLogoUrl(url: string): boolean {
+  const clean = url.trim()
+  if (!clean) return false
+  return /^https:\/\//i.test(clean) || /^\/[a-zA-Z0-9_./-]+$/.test(clean)
 }
 
 export function renderCampaignEmail(params: {
   userName: string
   userEmail?: string
+  registrationDate?: string
   subject?: string
   previewText?: string
+  logoUrl?: string
   bodyTemplate?: string
   htmlBody?: string
   title?: string
@@ -75,17 +142,25 @@ export function renderCampaignEmail(params: {
 }): { subject: string; text: string; html: string } {
   const safeDisplayName = params.userName.trim() || 'LifeFlow Member'
   const safeEmail = (params.userEmail ?? '').trim()
+  const safeRegDate = (params.registrationDate ?? '').trim() || 'your join date'
   const subjectTemplate = (params.subject ?? '').trim() || NEW_YEAR_2027_SUBJECT
   const rawBody = (params.bodyTemplate ?? '').trim() || NEW_YEAR_2027_TEMPLATE
   const previewText = (params.previewText ?? '').trim()
+  const logoUrl = (params.logoUrl ?? '').trim()
 
-  const subject = applyTemplateVariables(subjectTemplate, safeDisplayName, safeEmail)
-  const text = applyTemplateVariables(rawBody, safeDisplayName, safeEmail)
+  const subject = applyTemplateVariables(subjectTemplate, safeDisplayName, safeEmail, safeRegDate)
+  const text = applyTemplateVariables(rawBody, safeDisplayName, safeEmail, safeRegDate)
   const heading = (params.title ?? '').trim() || subject.replace(/^\[TEST\]\s*/i, '')
 
   const customHtml = (params.htmlBody ?? '').trim()
   const bodyHtml = customHtml
-    ? applyTemplateVariables(sanitizeCampaignHtml(customHtml), safeDisplayName, safeEmail, true)
+    ? applyTemplateVariables(
+        sanitizeCampaignHtml(customHtml),
+        safeDisplayName,
+        safeEmail,
+        safeRegDate,
+        true,
+      )
     : rawBody
         .split(/\r?\n\s*\r?\n/)
         .map((block) => {
@@ -94,7 +169,8 @@ export function renderCampaignEmail(params: {
             .map((line) =>
               escapeHtml(line)
                 .replace(/\{\{user_name\}\}/g, `<strong>${escapeHtml(safeDisplayName)}</strong>`)
-                .replace(/\{\{user_email\}\}/g, escapeHtml(safeEmail)),
+                .replace(/\{\{user_email\}\}/g, escapeHtml(safeEmail))
+                .replace(/\{\{registration_date\}\}/g, escapeHtml(safeRegDate)),
             )
             .join('<br />')
           return `<p style="margin:0 0 16px;">${lines}</p>`
@@ -102,7 +178,13 @@ export function renderCampaignEmail(params: {
         .join('\n      ')
 
   const preheaderHtml = previewText
-    ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(applyTemplateVariables(previewText, safeDisplayName, safeEmail))}</div>`
+    ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(
+        applyTemplateVariables(previewText, safeDisplayName, safeEmail, safeRegDate),
+      )}</div>`
+    : ''
+
+  const logoHtml = isSafeLogoUrl(logoUrl)
+    ? `<img src="${escapeHtml(logoUrl)}" alt="LifeFlow" style="max-height:36px;margin-bottom:10px;display:block;border-radius:8px;" />`
     : ''
 
   const unsubscribeFooter = params.unsubscribeUrl
@@ -120,6 +202,7 @@ export function renderCampaignEmail(params: {
   ${preheaderHtml}
   <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
     <div style="background:linear-gradient(135deg,#2563eb,#4f46e5);padding:28px 32px;color:#ffffff;">
+      ${logoHtml}
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">LifeFlow</p>
       <h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:800;">${escapeHtml(heading)}</h1>
     </div>
@@ -202,12 +285,121 @@ export async function getCampaignAudienceStats() {
   }
 }
 
+export async function generateCampaignWithAi(params: {
+  prompt: string
+  occasion?: string
+}): Promise<{
+  name: string
+  occasion: string
+  campaignCategory: EmailCampaignCategory
+  subject: string
+  previewText: string
+  bodyTemplate: string
+  htmlBody: string
+  aiUsed: boolean
+}> {
+  const prompt = params.prompt.trim()
+  const lower = prompt.toLowerCase()
+
+  const detectedTemplate =
+    CAMPAIGN_TEMPLATES.find((t) => lower.includes(t.occasion.toLowerCase()) || lower.includes(t.id)) ??
+    (/\bchristmas\b/i.test(lower)
+      ? {
+          occasion: 'Christmas',
+          campaignCategory: 'promotional' as EmailCampaignCategory,
+          name: 'Christmas Greetings',
+          subject: 'Merry Christmas! 🎄 Warm Wishes from Team LifeFlow',
+          previewText: 'Wishing you peace, joy, and warm moments this holiday season.',
+          bodyTemplate: `Dear {{user_name}},\n\nMerry Christmas! 🎄✨\n\nWishing you and your loved ones a joyful, peaceful, and memorable holiday season.\n\nThank you for being part of LifeFlow.\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.`,
+        }
+      : /\bbirthday\b/i.test(lower)
+        ? {
+            occasion: 'Birthday',
+            campaignCategory: 'promotional' as EmailCampaignCategory,
+            name: 'Birthday Wishes',
+            subject: 'Happy Birthday, {{user_name}}! 🎂 Best Wishes from LifeFlow',
+            previewText: 'Celebrating you today — wishing you a wonderful year ahead!',
+            bodyTemplate: `Dear {{user_name}},\n\nHappy Birthday! 🎂🎉\n\nWishing you happiness, good health, and great success in the year ahead.\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.`,
+          }
+        : {
+            occasion: params.occasion?.trim() || 'Announcement',
+            campaignCategory: (/security|maintenance|outage|policy/i.test(lower)
+              ? 'service_announcement'
+              : 'promotional') as EmailCampaignCategory,
+            name: 'LifeFlow Community Update',
+            subject: 'An Update from Team LifeFlow ✨',
+            previewText: 'Important news and updates from LifeFlow.',
+            bodyTemplate: `Dear {{user_name}},\n\n${prompt}\n\nThank you for being part of LifeFlow.\n\nWarm regards,\nTeam LifeFlow\nYour Life, Better Flow.`,
+          })
+
+  const cfg = getCentralAiConfig()
+  if (!cfg.configured) {
+    return {
+      ...detectedTemplate,
+      htmlBody: '',
+      aiUsed: false,
+    }
+  }
+
+  try {
+    const aiRes = await runCentralAiCompletion({
+      operation: 'assistant_chat',
+      systemPrompt: `You write professional, warm LifeFlow email campaigns for the Super Admin.
+Always include {{user_name}} in the greeting. You may also use {{user_email}} and {{registration_date}}.
+Respond ONLY with valid JSON:
+{
+  "name": "string",
+  "occasion": "string",
+  "campaignCategory": "promotional" | "service_announcement",
+  "subject": "string",
+  "previewText": "string",
+  "bodyTemplate": "plain text email body"
+}`,
+      userPrompt: prompt,
+      maxTokens: 600,
+      temperature: 0.4,
+    })
+
+    const match = aiRes.text.match(/\{[\s\S]*\}/)
+    if (!match) throw new Error('No JSON in AI output')
+    const parsed = JSON.parse(match[0]) as Record<string, unknown>
+    const subject = String(parsed.subject ?? detectedTemplate.subject).trim() || detectedTemplate.subject
+    const bodyTemplate =
+      String(parsed.bodyTemplate ?? detectedTemplate.bodyTemplate).trim() || detectedTemplate.bodyTemplate
+
+    return {
+      name: String(parsed.name ?? detectedTemplate.name).trim() || detectedTemplate.name,
+      occasion: String(parsed.occasion ?? detectedTemplate.occasion).trim() || detectedTemplate.occasion,
+      campaignCategory:
+        parsed.campaignCategory === 'service_announcement'
+          ? 'service_announcement'
+          : detectedTemplate.campaignCategory,
+      subject,
+      previewText: String(parsed.previewText ?? detectedTemplate.previewText).trim(),
+      bodyTemplate,
+      htmlBody: '',
+      aiUsed: true,
+    }
+  } catch {
+    return {
+      ...detectedTemplate,
+      htmlBody: '',
+      aiUsed: false,
+    }
+  }
+}
+
 export async function getFilteredCampaignUsers(
-  selection?: Partial<RecipientSelectionConfig> & { limit?: number },
+  selection?: Partial<RecipientSelectionConfig> & {
+    limit?: number
+    campaignCategory?: EmailCampaignCategory
+  },
 ) {
   const query: Record<string, unknown> = {
     emailVerified: true,
-    'emailNotifications.enabled': { $ne: false },
+  }
+  if (selection?.campaignCategory !== 'service_announcement') {
+    query['emailNotifications.enabled'] = { $ne: false }
   }
 
   const accountStatus = selection?.accountStatus?.trim() || 'active'
@@ -293,10 +485,11 @@ export async function getFilteredCampaignUsers(
 
 export async function getCampaignDashboardStats() {
   const campaigns = await EmailCampaign.find()
-    .select('status sentCount deliveredCount failedCount pendingCount isTestRun')
+    .select('status totalRecipients sentCount deliveredCount failedCount pendingCount isTestRun')
     .lean<
       Array<{
         status: string
+        totalRecipients?: number
         sentCount?: number
         deliveredCount?: number
         failedCount?: number
@@ -308,15 +501,21 @@ export async function getCampaignDashboardStats() {
   let totalCampaigns = 0
   let draftCampaigns = 0
   let scheduledCampaigns = 0
+  let totalRecipients = 0
   let emailsSent = 0
+  let emailsDelivered = 0
   let emailsFailed = 0
   let pendingEmails = 0
 
   for (const c of campaigns) {
-    if (!c.isTestRun) totalCampaigns += 1
+    if (!c.isTestRun) {
+      totalCampaigns += 1
+      totalRecipients += c.totalRecipients ?? 0
+    }
     if (c.status === 'draft') draftCampaigns += 1
     if (c.status === 'scheduled') scheduledCampaigns += 1
     emailsSent += c.sentCount ?? 0
+    emailsDelivered += c.deliveredCount ?? 0
     emailsFailed += c.failedCount ?? 0
     pendingEmails += c.pendingCount ?? 0
   }
@@ -328,7 +527,9 @@ export async function getCampaignDashboardStats() {
     totalCampaigns,
     draftCampaigns,
     scheduledCampaigns,
+    totalRecipients,
     emailsSent,
+    emailsDelivered,
     emailsFailed,
     pendingEmails,
     deliveryRate,
@@ -393,22 +594,29 @@ export async function saveDraftCampaign(params: {
   adminId: string
   adminName: string
   name: string
+  occasion?: string
+  campaignCategory?: EmailCampaignCategory
   description?: string
   subject: string
   senderName?: string
   senderEmail?: string
   previewText?: string
+  logoUrl?: string
   bodyTemplate: string
   htmlBody?: string
   recipientSelection?: RecipientSelectionConfig
 }): Promise<IEmailCampaign> {
   const name = params.name.trim()
+  const occasion = (params.occasion ?? 'General Announcement').trim() || 'General Announcement'
+  const campaignCategory: EmailCampaignCategory =
+    params.campaignCategory === 'service_announcement' ? 'service_announcement' : 'promotional'
   const subject = params.subject.trim()
   const bodyTemplate = params.bodyTemplate.trim()
   const description = (params.description ?? '').trim()
   const senderName = (params.senderName ?? 'Team LifeFlow').trim() || 'Team LifeFlow'
   const senderEmail = (params.senderEmail ?? '').trim()
   const previewText = (params.previewText ?? '').trim()
+  const logoUrl = (params.logoUrl ?? '').trim()
   const htmlBody = params.htmlBody ? sanitizeCampaignHtml(params.htmlBody.trim()) : ''
   const recipientSelection = params.recipientSelection ?? { mode: 'all' }
 
@@ -421,11 +629,14 @@ export async function saveDraftCampaign(params: {
       throw new Error('Only draft or scheduled campaigns can be edited.')
     }
     existing.name = name
+    existing.occasion = occasion
+    existing.campaignCategory = campaignCategory
     existing.description = description
     existing.subject = subject
     existing.senderName = senderName
     existing.senderEmail = senderEmail
     existing.previewText = previewText
+    existing.logoUrl = logoUrl
     existing.bodyTemplate = bodyTemplate
     existing.htmlBody = htmlBody
     existing.recipientSelection = recipientSelection
@@ -442,11 +653,14 @@ export async function saveDraftCampaign(params: {
   return EmailCampaign.create({
     campaignKey: `${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name,
+    occasion,
+    campaignCategory,
     description,
     subject,
     senderName,
     senderEmail,
     previewText,
+    logoUrl,
     bodyTemplate,
     htmlBody,
     recipientSelection,
@@ -472,11 +686,14 @@ export async function scheduleEmailCampaign(params: {
   adminId: string
   adminName: string
   name: string
+  occasion?: string
+  campaignCategory?: EmailCampaignCategory
   description?: string
   subject: string
   senderName?: string
   senderEmail?: string
   previewText?: string
+  logoUrl?: string
   bodyTemplate: string
   htmlBody?: string
   recipientSelection?: RecipientSelectionConfig
@@ -486,7 +703,10 @@ export async function scheduleEmailCampaign(params: {
     throw new Error('Scheduled time must be in the future.')
   }
   const campaign = await saveDraftCampaign(params)
-  const eligible = await getFilteredCampaignUsers(campaign.recipientSelection)
+  const eligible = await getFilteredCampaignUsers({
+    ...campaign.recipientSelection,
+    campaignCategory: campaign.campaignCategory,
+  })
   campaign.status = 'scheduled'
   campaign.scheduledFor = params.scheduledFor
   campaign.totalRecipients = eligible.length
@@ -522,11 +742,14 @@ export async function launchEmailCampaign(params: {
   campaignId?: string
   campaignKey?: string
   name?: string
+  occasion?: string
+  campaignCategory?: EmailCampaignCategory
   description?: string
   subject?: string
   senderName?: string
   senderEmail?: string
   previewText?: string
+  logoUrl?: string
   bodyTemplate?: string
   htmlBody?: string
   recipientSelection?: RecipientSelectionConfig
@@ -565,18 +788,22 @@ export async function launchEmailCampaign(params: {
     }
   }
 
+  const resolvedCategory: EmailCampaignCategory =
+    params.campaignCategory ?? existing?.campaignCategory ?? 'promotional'
   const selection = params.recipientSelection ?? existing?.recipientSelection ?? { mode: 'all' }
   const eligible = isTestRun
     ? await getEligibleCampaignUsers(params.testEmails)
-    : await getFilteredCampaignUsers(selection)
+    : await getFilteredCampaignUsers({ ...selection, campaignCategory: resolvedCategory })
   const now = new Date()
 
   const resolvedName = (params.name ?? existing?.name ?? NEW_YEAR_2027_NAME).trim()
+  const resolvedOccasion = (params.occasion ?? existing?.occasion ?? 'General Announcement').trim()
   const resolvedDescription = (params.description ?? existing?.description ?? NEW_YEAR_2027_DESCRIPTION).trim()
   const resolvedSubject = (params.subject ?? existing?.subject ?? NEW_YEAR_2027_SUBJECT).trim()
   const resolvedSenderName = (params.senderName ?? existing?.senderName ?? 'Team LifeFlow').trim() || 'Team LifeFlow'
   const resolvedSenderEmail = (params.senderEmail ?? existing?.senderEmail ?? '').trim()
   const resolvedPreviewText = (params.previewText ?? existing?.previewText ?? '').trim()
+  const resolvedLogoUrl = (params.logoUrl ?? existing?.logoUrl ?? '').trim()
   const resolvedBody = (params.bodyTemplate ?? existing?.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE).trim()
   const resolvedHtml = params.htmlBody
     ? sanitizeCampaignHtml(params.htmlBody.trim())
@@ -584,11 +811,14 @@ export async function launchEmailCampaign(params: {
 
   if (existing && wasEditable) {
     existing.name = resolvedName
+    existing.occasion = resolvedOccasion
+    existing.campaignCategory = resolvedCategory
     existing.description = resolvedDescription
     existing.subject = resolvedSubject
     existing.senderName = resolvedSenderName
     existing.senderEmail = resolvedSenderEmail
     existing.previewText = resolvedPreviewText
+    existing.logoUrl = resolvedLogoUrl
     existing.bodyTemplate = resolvedBody
     existing.htmlBody = resolvedHtml
     existing.recipientSelection = selection
@@ -604,11 +834,14 @@ export async function launchEmailCampaign(params: {
     (await EmailCampaign.create({
       campaignKey,
       name: isTestRun ? `${resolvedName} (Test Group)` : resolvedName,
+      occasion: resolvedOccasion,
+      campaignCategory: resolvedCategory,
       description: resolvedDescription,
       subject: resolvedSubject,
       senderName: resolvedSenderName,
       senderEmail: resolvedSenderEmail,
       previewText: resolvedPreviewText,
+      logoUrl: resolvedLogoUrl,
       bodyTemplate: resolvedBody,
       htmlBody: resolvedHtml,
       recipientSelection: selection,
@@ -807,9 +1040,17 @@ async function processSingleCampaignRecipient(
     headers = { 'X-LifeFlow-Test-Run': 'true' }
   }
 
+  const userDoc = await User.findById(recipient.userId)
+    .select('createdAt')
+    .lean<{ createdAt?: Date } | null>()
+  const registrationDate = userDoc?.createdAt
+    ? new Date(userDoc.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+    : 'your join date'
+
   const rendered = renderCampaignEmail({
     userName: recipient.name,
     userEmail: recipient.email,
+    registrationDate,
     subject: meta.subject,
     previewText: meta.previewText,
     bodyTemplate: meta.bodyTemplate,

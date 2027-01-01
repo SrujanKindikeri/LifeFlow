@@ -5,18 +5,19 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Download,
   FileEdit,
   FlaskConical,
   Loader2,
   Mail,
   Pencil,
-  Percent,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   Send,
+  Sparkles,
   Users,
   XCircle,
 } from 'lucide-react'
@@ -34,10 +35,22 @@ interface DashboardStats {
   totalCampaigns: number
   draftCampaigns: number
   scheduledCampaigns: number
+  totalRecipients: number
   emailsSent: number
+  emailsDelivered: number
   emailsFailed: number
   pendingEmails: number
   deliveryRate: number
+}
+
+interface CampaignTemplatePreset {
+  id: string
+  occasion: string
+  campaignCategory: 'promotional' | 'service_announcement'
+  name: string
+  subject: string
+  previewText: string
+  bodyTemplate: string
 }
 
 interface SelectableUser {
@@ -52,11 +65,14 @@ interface CampaignSummary {
   _id: string
   campaignKey: string
   name: string
+  occasion?: string
+  campaignCategory?: 'promotional' | 'service_announcement'
   description: string
   subject: string
   senderName?: string
   senderEmail?: string
   previewText?: string
+  logoUrl?: string
   bodyTemplate: string
   htmlBody?: string
   status: 'draft' | 'scheduled' | 'queued' | 'sending' | 'completed' | 'completed_with_errors' | 'cancelled'
@@ -109,6 +125,8 @@ export function EmailCampaignsClient() {
   const [isEditing, setIsEditing] = useState(false)
   const [draftId, setDraftId] = useState<string | null>(null)
   const [draftName, setDraftName] = useState('Happy New Year 2027')
+  const [draftOccasion, setDraftOccasion] = useState('New Year')
+  const [draftCategory, setDraftCategory] = useState<'promotional' | 'service_announcement'>('promotional')
   const [draftDescription, setDraftDescription] = useState(
     'Personalized New Year 2027 wishes sent to all eligible, verified LifeFlow users.',
   )
@@ -118,8 +136,12 @@ export function EmailCampaignsClient() {
   const [draftSenderName, setDraftSenderName] = useState('Team LifeFlow')
   const [draftSenderEmail, setDraftSenderEmail] = useState('')
   const [draftPreviewText, setDraftPreviewText] = useState('')
+  const [draftLogoUrl, setDraftLogoUrl] = useState('')
   const [draftBody, setDraftBody] = useState('')
   const [draftHtmlBody, setDraftHtmlBody] = useState('')
+  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiGenerating, setAiGenerating] = useState(false)
+  const [templates, setTemplates] = useState<CampaignTemplatePreset[]>([])
   const [scheduleInput, setScheduleInput] = useState('')
   const [scheduleOpen, setScheduleOpen] = useState(false)
 
@@ -148,7 +170,9 @@ export function EmailCampaignsClient() {
     totalCampaigns: 0,
     draftCampaigns: 0,
     scheduledCampaigns: 0,
+    totalRecipients: 0,
     emailsSent: 0,
+    emailsDelivered: 0,
     emailsFailed: 0,
     pendingEmails: 0,
     deliveryRate: 100,
@@ -168,6 +192,7 @@ export function EmailCampaignsClient() {
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to load email campaigns')
       if (typeof json.adminEmail === 'string') setAdminEmail(json.adminEmail)
+      if (Array.isArray(json.templates)) setTemplates(json.templates)
       if (json.template) {
         setTemplate(json.template)
         setDraftBody((prev) => prev || json.template.bodyTemplate || '')
@@ -241,6 +266,41 @@ export function EmailCampaignsClient() {
         ? selectedUserIds.length
         : matchingTotal ?? audience.eligibleUsersCount
 
+  const handleAiGenerate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!aiPrompt.trim()) return
+    setAiGenerating(true)
+    try {
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'ai_generate',
+          prompt: aiPrompt.trim(),
+          occasion: draftOccasion,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'AI generation failed')
+      const g = json.generated
+      if (g) {
+        setDraftId(null)
+        setDraftName(g.name)
+        setDraftOccasion(g.occasion)
+        setDraftCategory(g.campaignCategory)
+        setDraftSubject(g.subject)
+        setDraftPreviewText(g.previewText ?? '')
+        setDraftBody(g.bodyTemplate)
+        setIsEditing(true)
+        success('AI generated your campaign draft. Review and edit before sending.')
+      }
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'AI generation failed')
+    } finally {
+      setAiGenerating(false)
+    }
+  }
+
   const handleSaveDraft = async () => {
     setBusy(true)
     try {
@@ -251,11 +311,14 @@ export function EmailCampaignsClient() {
           action: 'save_draft',
           ...(draftId ? { campaignId: draftId } : {}),
           name: draftName,
+          occasion: draftOccasion,
+          campaignCategory: draftCategory,
           description: draftDescription,
           subject: draftSubject,
           senderName: draftSenderName,
           ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
           previewText: draftPreviewText,
+          logoUrl: draftLogoUrl,
           bodyTemplate: draftBody || template.bodyTemplate,
           htmlBody: draftHtmlBody,
           recipientSelection: buildRecipientSelectionPayload(),
@@ -288,11 +351,14 @@ export function EmailCampaignsClient() {
           action: 'schedule',
           ...(draftId ? { campaignId: draftId } : {}),
           name: draftName.trim() || template.name,
+          occasion: draftOccasion.trim() || 'General Announcement',
+          campaignCategory: draftCategory,
           description: draftDescription.trim(),
           subject: draftSubject.trim() || template.subject,
           senderName: draftSenderName.trim() || 'Team LifeFlow',
           ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
           previewText: draftPreviewText.trim(),
+          logoUrl: draftLogoUrl.trim(),
           bodyTemplate: draftBody.trim() || template.bodyTemplate,
           htmlBody: draftHtmlBody,
           recipientSelection: buildRecipientSelectionPayload(),
@@ -352,11 +418,14 @@ export function EmailCampaignsClient() {
           ...(isCustom
             ? {
                 name: draftName.trim() || template.name,
+                occasion: draftOccasion.trim() || 'General Announcement',
+                campaignCategory: draftCategory,
                 description: draftDescription.trim(),
                 subject: draftSubject.trim() || template.subject,
                 senderName: draftSenderName.trim() || 'Team LifeFlow',
                 ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
                 previewText: draftPreviewText.trim(),
+                logoUrl: draftLogoUrl.trim(),
                 bodyTemplate: draftBody.trim() || template.bodyTemplate,
                 htmlBody: draftHtmlBody,
                 recipientSelection: buildRecipientSelectionPayload(),
@@ -449,8 +518,8 @@ export function EmailCampaignsClient() {
 
   return (
     <div className="space-y-5">
-      {/* KPI Row — 7 Dashboard Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      {/* KPI Row — 8 Dashboard Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
         <StatCard
           label="Total Campaigns"
           value={dashboardStats.totalCampaigns}
@@ -461,16 +530,23 @@ export function EmailCampaignsClient() {
         <StatCard
           label="Draft Campaigns"
           value={dashboardStats.draftCampaigns}
-          sub="Editable drafts"
+          sub="Editable"
           icon={<FileEdit size={16} />}
           loading={loading}
         />
         <StatCard
           label="Scheduled"
           value={dashboardStats.scheduledCampaigns}
-          sub="Awaiting send time"
+          sub="Queued for later"
           icon={<CalendarClock size={16} />}
           color="info"
+          loading={loading}
+        />
+        <StatCard
+          label="Total Recipients"
+          value={dashboardStats.totalRecipients}
+          sub={`${audience.eligibleUsersCount} eligible`}
+          icon={<Users size={16} />}
           loading={loading}
         />
         <StatCard
@@ -482,9 +558,17 @@ export function EmailCampaignsClient() {
           loading={loading}
         />
         <StatCard
+          label="Emails Delivered"
+          value={dashboardStats.emailsDelivered}
+          sub={`${dashboardStats.deliveryRate}% rate`}
+          icon={<CheckCircle2 size={16} />}
+          color="success"
+          loading={loading}
+        />
+        <StatCard
           label="Emails Failed"
           value={dashboardStats.emailsFailed}
-          sub={`${activeCampaign?.failedCount ?? 0} in active`}
+          sub={`${activeCampaign?.failedCount ?? 0} active`}
           icon={<XCircle size={16} />}
           color={dashboardStats.emailsFailed > 0 ? 'danger' : 'default'}
           loading={loading}
@@ -497,15 +581,53 @@ export function EmailCampaignsClient() {
           color={dashboardStats.pendingEmails > 0 ? 'warning' : 'default'}
           loading={loading}
         />
-        <StatCard
-          label="Delivery Rate"
-          value={`${dashboardStats.deliveryRate}%`}
-          sub={`${audience.eligibleUsersCount} eligible`}
-          icon={<Percent size={16} />}
-          color="success"
-          loading={loading}
-        />
       </div>
+
+      {/* AI Email Assistant & Reusable Templates */}
+      <AdminCard className="space-y-3">
+        <form onSubmit={(e) => void handleAiGenerate(e)} className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+            <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+            <span>AI Email Assistant:</span>
+          </div>
+          <input
+            type="text"
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            placeholder='e.g. "Create a professional Diwali greeting email for all LifeFlow users."'
+            className="flex-1 min-w-[240px] rounded-xl px-3 py-1.5 text-xs"
+            style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+          />
+          <GlassButton type="submit" variant="primary" size="xs" disabled={aiGenerating || !aiPrompt.trim()}>
+            {aiGenerating ? 'Generating...' : 'Generate with AI'}
+          </GlassButton>
+        </form>
+        {templates.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span style={{ color: 'var(--text-muted)' }}>Templates:</span>
+            {templates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => {
+                  setDraftId(null)
+                  setDraftName(tpl.name)
+                  setDraftOccasion(tpl.occasion)
+                  setDraftCategory(tpl.campaignCategory)
+                  setDraftSubject(tpl.subject)
+                  setDraftPreviewText(tpl.previewText)
+                  setDraftBody(tpl.bodyTemplate)
+                  setIsEditing(true)
+                }}
+                className="rounded-full px-2.5 py-0.5 font-medium cursor-pointer"
+                style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+              >
+                {tpl.occasion}
+              </button>
+            ))}
+          </div>
+        )}
+      </AdminCard>
 
       {/* Main Campaign & Email Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
@@ -687,6 +809,58 @@ export function EmailCampaignsClient() {
                 >
                   {'{{user_email}}'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftBody((b) => `${b || template.bodyTemplate} {{registration_date}}`)}
+                  className="rounded-lg px-2 py-0.5 font-mono cursor-pointer"
+                  style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                >
+                  {'{{registration_date}}'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Occasion / Purpose
+                  </span>
+                  <input
+                    type="text"
+                    value={draftOccasion}
+                    onChange={(e) => setDraftOccasion(e.target.value)}
+                    placeholder="e.g. Diwali, Product Update, Security"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Campaign Type (Consent)
+                  </span>
+                  <select
+                    value={draftCategory}
+                    onChange={(e) =>
+                      setDraftCategory(e.target.value as 'promotional' | 'service_announcement')
+                    }
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="promotional">Promotional / Greetings (respects opt-out)</option>
+                    <option value="service_announcement">Essential Service Announcement</option>
+                  </select>
+                </label>
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Header Logo URL (optional)
+                  </span>
+                  <input
+                    type="text"
+                    value={draftLogoUrl}
+                    onChange={(e) => setDraftLogoUrl(e.target.value)}
+                    placeholder="https://... or /logo.png"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
               </div>
               <label className="space-y-1 block">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -1049,8 +1223,19 @@ export function EmailCampaignsClient() {
             title="Per-Recipient Delivery Log"
             subtitle={`Tracking ${activeCampaign.totalRecipients} recipient(s) for ${activeCampaign.name}`}
             action={
-              <div className="flex flex-wrap gap-1.5">
-                {['all', 'sent', 'pending', 'failed', 'skipped'].map((st) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <a
+                  href={`/api/admin/email-campaigns?campaignId=${encodeURIComponent(activeCampaign._id)}&format=csv`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                  style={{
+                    background: 'var(--glass-subtle-bg)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <Download size={12} /> Export CSV
+                </a>
+                {['all', 'sent', 'delivered', 'pending', 'failed', 'skipped'].map((st) => (
                   <button
                     key={st}
                     type="button"

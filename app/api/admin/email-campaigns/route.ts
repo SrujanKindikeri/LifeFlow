@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import mongoose from 'mongoose'
 import { z } from 'zod'
-import { requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import { requireRole, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
 import { checkRateLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import EmailCampaign from '@/models/EmailCampaign'
 import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
 import {
+  CAMPAIGN_TEMPLATES,
   cancelEmailCampaign,
+  generateCampaignWithAi,
   getCampaignAudienceStats,
   getCampaignDashboardStats,
   getFilteredCampaignUsers,
@@ -40,14 +42,22 @@ const recipientSelectionSchema = z
 
 const actionSchema = z.discriminatedUnion('action', [
   z.object({
+    action: z.literal('ai_generate'),
+    prompt: z.string().trim().min(3).max(800),
+    occasion: z.string().trim().max(100).optional(),
+  }),
+  z.object({
     action: z.literal('save_draft'),
     campaignId: z.string().optional(),
     name: z.string().trim().min(2).max(120),
+    occasion: z.string().trim().max(100).optional(),
+    campaignCategory: z.enum(['promotional', 'service_announcement']).optional(),
     description: z.string().trim().max(400).optional(),
     subject: z.string().trim().min(2).max(200),
     senderName: z.string().trim().max(100).optional(),
     senderEmail: z.string().trim().email().or(z.literal('')).optional(),
     previewText: z.string().trim().max(250).optional(),
+    logoUrl: z.string().trim().max(400).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000),
     htmlBody: z.string().max(20000).optional(),
     recipientSelection: recipientSelectionSchema,
@@ -56,11 +66,14 @@ const actionSchema = z.discriminatedUnion('action', [
     action: z.literal('schedule'),
     campaignId: z.string().optional(),
     name: z.string().trim().min(2).max(120),
+    occasion: z.string().trim().max(100).optional(),
+    campaignCategory: z.enum(['promotional', 'service_announcement']).optional(),
     description: z.string().trim().max(400).optional(),
     subject: z.string().trim().min(2).max(200),
     senderName: z.string().trim().max(100).optional(),
     senderEmail: z.string().trim().email().or(z.literal('')).optional(),
     previewText: z.string().trim().max(250).optional(),
+    logoUrl: z.string().trim().max(400).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000),
     htmlBody: z.string().max(20000).optional(),
     recipientSelection: recipientSelectionSchema,
@@ -70,21 +83,26 @@ const actionSchema = z.discriminatedUnion('action', [
     action: z.literal('preview'),
     subject: z.string().trim().max(200).optional(),
     previewText: z.string().trim().max(250).optional(),
+    logoUrl: z.string().trim().max(400).optional(),
     bodyTemplate: z.string().trim().max(8000).optional(),
     htmlBody: z.string().max(20000).optional(),
     sampleName: z.string().trim().max(80).optional(),
     sampleEmail: z.string().trim().max(120).optional(),
+    sampleRegistrationDate: z.string().trim().max(40).optional(),
   }),
   z.object({
     action: z.literal('launch'),
     confirmed: z.literal(true),
     campaignId: z.string().optional(),
     name: z.string().trim().min(2).max(120).optional(),
+    occasion: z.string().trim().max(100).optional(),
+    campaignCategory: z.enum(['promotional', 'service_announcement']).optional(),
     description: z.string().trim().max(400).optional(),
     subject: z.string().trim().min(2).max(200).optional(),
     senderName: z.string().trim().max(100).optional(),
     senderEmail: z.string().trim().email().or(z.literal('')).optional(),
     previewText: z.string().trim().max(250).optional(),
+    logoUrl: z.string().trim().max(400).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000).optional(),
     htmlBody: z.string().max(20000).optional(),
     recipientSelection: recipientSelectionSchema,
@@ -114,7 +132,7 @@ const actionSchema = z.discriminatedUnion('action', [
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    const admin = await requirePermission('notifications', 'view', { skipActivityUpdate: true })
+    const admin = await requireRole('super_admin', { skipActivityUpdate: true })
     await connectDB()
 
     const view = req.nextUrl.searchParams.get('view')?.trim() ?? ''
@@ -207,9 +225,38 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       recipientTotal = total
     }
 
+    const format = req.nextUrl.searchParams.get('format')?.trim() ?? ''
+    if (format === 'csv' && activeCampaign) {
+      const exportRows = await EmailCampaignRecipient.find({ campaignId: activeCampaign._id })
+        .sort({ createdAt: 1 })
+        .select('name email status attempts maxAttempts sentAt deliveredAt lastError')
+        .lean()
+      const csvEscape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+      const header = 'Name,Email,Status,Attempts,SentAt,DeliveredAt,LastError'
+      const lines = exportRows.map((r) =>
+        [
+          csvEscape(r.name),
+          csvEscape(r.email),
+          csvEscape(r.status),
+          csvEscape(`${r.attempts}/${r.maxAttempts}`),
+          csvEscape(r.sentAt ? new Date(r.sentAt).toISOString() : ''),
+          csvEscape(r.deliveredAt ? new Date(r.deliveredAt).toISOString() : ''),
+          csvEscape(r.lastError ?? ''),
+        ].join(','),
+      )
+      return new NextResponse([header, ...lines].join('\n'), {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="campaign-${String(activeCampaign._id)}.csv"`,
+        },
+      })
+    }
+
     return NextResponse.json({
       adminEmail: admin.email,
       adminName: admin.name,
+      templates: CAMPAIGN_TEMPLATES,
       template: {
         campaignKey: NEW_YEAR_2027_CAMPAIGN_KEY,
         name: NEW_YEAR_2027_NAME,
@@ -239,7 +286,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
-    const admin = await requirePermission('notifications', 'publish')
+    const admin = await requireRole('super_admin')
     const body = await req.json().catch(() => null)
     const parsed = actionSchema.safeParse(body)
     if (!parsed.success) {
@@ -251,12 +298,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
 
+    if (parsed.data.action === 'ai_generate') {
+      const generated = await generateCampaignWithAi({
+        prompt: parsed.data.prompt,
+        occasion: parsed.data.occasion,
+      })
+      return NextResponse.json({ ok: true, generated })
+    }
+
     if (parsed.data.action === 'preview') {
       const rendered = renderCampaignEmail({
         userName: parsed.data.sampleName || admin.name,
         userEmail: parsed.data.sampleEmail || admin.email,
+        registrationDate: parsed.data.sampleRegistrationDate || 'Jan 1, 2027',
         subject: parsed.data.subject,
         previewText: parsed.data.previewText,
+        logoUrl: parsed.data.logoUrl,
         bodyTemplate: parsed.data.bodyTemplate,
         htmlBody: parsed.data.htmlBody,
       })
@@ -269,11 +326,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         adminId: admin.adminId,
         adminName: admin.name,
         name: parsed.data.name,
+        occasion: parsed.data.occasion,
+        campaignCategory: parsed.data.campaignCategory,
         description: parsed.data.description,
         subject: parsed.data.subject,
         senderName: parsed.data.senderName,
         senderEmail: parsed.data.senderEmail,
         previewText: parsed.data.previewText,
+        logoUrl: parsed.data.logoUrl,
         bodyTemplate: parsed.data.bodyTemplate,
         htmlBody: parsed.data.htmlBody,
         recipientSelection: parsed.data.recipientSelection,
@@ -312,11 +372,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         adminId: admin.adminId,
         adminName: admin.name,
         name: parsed.data.name,
+        occasion: parsed.data.occasion,
+        campaignCategory: parsed.data.campaignCategory,
         description: parsed.data.description,
         subject: parsed.data.subject,
         senderName: parsed.data.senderName,
         senderEmail: parsed.data.senderEmail,
         previewText: parsed.data.previewText,
+        logoUrl: parsed.data.logoUrl,
         bodyTemplate: parsed.data.bodyTemplate,
         htmlBody: parsed.data.htmlBody,
         recipientSelection: parsed.data.recipientSelection,
@@ -380,13 +443,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         adminId: admin.adminId,
         adminName: admin.name,
         campaignId: parsed.data.campaignId,
-        campaignKey: parsed.data.campaignId ? undefined : NEW_YEAR_2027_CAMPAIGN_KEY,
+        campaignKey:
+          parsed.data.campaignId || parsed.data.name
+            ? undefined
+            : NEW_YEAR_2027_CAMPAIGN_KEY,
         name: parsed.data.name,
+        occasion: parsed.data.occasion,
+        campaignCategory: parsed.data.campaignCategory,
         description: parsed.data.description,
         subject: parsed.data.subject,
         senderName: parsed.data.senderName,
         senderEmail: parsed.data.senderEmail,
         previewText: parsed.data.previewText,
+        logoUrl: parsed.data.logoUrl,
         bodyTemplate: parsed.data.bodyTemplate,
         htmlBody: parsed.data.htmlBody,
         recipientSelection: parsed.data.recipientSelection,

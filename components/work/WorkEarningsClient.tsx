@@ -15,9 +15,10 @@ import {
 } from 'lucide-react'
 
 import { computeShiftDuration } from '@/lib/work/earnings-engine'
+import { UpcomingWorkSection } from '@/components/work/UpcomingWorkSection'
 
 type PaymentType = 'hourly' | 'daily'
-type SectionTab = 'overview' | 'jobs' | 'daily_log' | 'payments'
+type SectionTab = 'overview' | 'upcoming' | 'jobs' | 'daily_log' | 'payments'
 
 interface JobItem {
   _id: string
@@ -748,11 +749,12 @@ export function WorkEarningsClient() {
         </div>
       </div>
 
-      {/* 4-Tab Navigation */}
+      {/* 5-Tab Navigation */}
       <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80">
         {(
           [
             { key: 'overview', label: 'Overview' },
+            { key: 'upcoming', label: 'Upcoming' },
             { key: 'jobs', label: `Jobs (${jobs.length})` },
             { key: 'daily_log', label: 'Daily Log' },
             { key: 'payments', label: 'Payments' },
@@ -783,6 +785,8 @@ export function WorkEarningsClient() {
       ) : null}
 
       {/* SECTION 0: OVERVIEW */}
+      {!loading && tab === 'upcoming' && <UpcomingWorkSection />}
+
       {!loading && tab === 'overview' && (
         <div className="space-y-5">
           {/* 2. Balanced Two-Column Layout: Work Summary & Payment Summary */}

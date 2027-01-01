@@ -1,11 +1,11 @@
-import { requirePermission, handleAdminPageAuthError } from '@/lib/admin-auth'
+import { requireRole, handleAdminPageAuthError } from '@/lib/admin-auth'
 import { AdminHeader } from '@/components/admin/AdminHeader'
 import { EmailCampaignsClient } from '@/components/admin/EmailCampaignsClient'
 
 export default async function AdminEmailCampaignsPage() {
   let admin
   try {
-    admin = await requirePermission('notifications', 'view', { skipActivityUpdate: true })
+    admin = await requireRole('super_admin', { skipActivityUpdate: true })
   } catch (err) {
     handleAdminPageAuthError(err)
   }

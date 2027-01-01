@@ -9,6 +9,8 @@ export type EmailCampaignStatus =
   | 'completed_with_errors'
   | 'cancelled'
 
+export type EmailCampaignCategory = 'promotional' | 'service_announcement'
+
 export interface RecipientSelectionConfig {
   mode: 'all' | 'selected' | 'filtered'
   selectedUserIds?: string[]
@@ -22,11 +24,14 @@ export interface IEmailCampaign extends Document {
   _id: mongoose.Types.ObjectId
   campaignKey: string
   name: string
+  occasion: string
+  campaignCategory: EmailCampaignCategory
   description: string
   subject: string
   senderName: string
   senderEmail: string
   previewText: string
+  logoUrl: string
   bodyTemplate: string
   htmlBody: string
   status: EmailCampaignStatus
@@ -53,11 +58,18 @@ const EmailCampaignSchema = new Schema<IEmailCampaign>(
   {
     campaignKey: { type: String, required: true, unique: true, index: true },
     name: { type: String, required: true, trim: true },
+    occasion: { type: String, default: 'General Announcement', trim: true, maxlength: 100 },
+    campaignCategory: {
+      type: String,
+      enum: ['promotional', 'service_announcement'],
+      default: 'promotional',
+    },
     description: { type: String, default: '' },
     subject: { type: String, required: true },
     senderName: { type: String, default: 'Team LifeFlow' },
     senderEmail: { type: String, default: '' },
     previewText: { type: String, default: '' },
+    logoUrl: { type: String, default: '' },
     bodyTemplate: { type: String, required: true },
     htmlBody: { type: String, default: '' },
     status: {

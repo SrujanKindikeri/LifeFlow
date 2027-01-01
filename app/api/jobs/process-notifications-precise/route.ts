@@ -70,6 +70,7 @@ import { runNotificationScheduler } from '@/lib/notificationScheduler'
 import { runDesktopIntelligenceDailyReports } from '@/lib/desktopIntelligenceReport'
 import { runUpdateCampaignReminders } from '@/lib/releases/updateReminderScheduler'
 import { processEmailCampaignBatch } from '@/lib/notifications/emailCampaignService'
+import { runWorkUpcomingReminders } from '@/lib/work/upcoming-reminders'
 import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
@@ -167,6 +168,11 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
         })
         await processEmailCampaignBatch({ batchSize: 15 }).catch((err) => {
           logger.warn('[jobs/process-notifications-precise] Email campaign batch error', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        await runWorkUpcomingReminders().catch((err) => {
+          logger.warn('[jobs/process-notifications-precise] Work upcoming reminders error', {
             error: err instanceof Error ? err.message : String(err),
           })
         })
