@@ -5,7 +5,11 @@ export interface IWorkShift extends Document {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
   lifeFlowId: string
-  jobProfileId: mongoose.Types.ObjectId
+  jobProfileId?: mongoose.Types.ObjectId | null
+  sourceUpcomingDutyId?: mongoose.Types.ObjectId | null
+  dutyTitle?: string
+  location?: string
+  completedAt?: Date | null
   workDate: string
   paymentType: WorkPaymentType
   startTime: string
@@ -28,7 +32,20 @@ const WorkShiftSchema = new Schema<IWorkShift>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     lifeFlowId: { type: String, required: true, index: true },
-    jobProfileId: { type: Schema.Types.ObjectId, ref: 'WorkJobProfile', required: true, index: true },
+    jobProfileId: {
+      type: Schema.Types.ObjectId,
+      ref: 'WorkJobProfile',
+      default: null,
+      index: true,
+    },
+    sourceUpcomingDutyId: {
+      type: Schema.Types.ObjectId,
+      ref: 'WorkUpcomingDuty',
+      default: null,
+    },
+    dutyTitle: { type: String, trim: true, maxlength: 160, default: '' },
+    location: { type: String, trim: true, maxlength: 160, default: '' },
+    completedAt: { type: Date, default: null },
     workDate: { type: String, required: true, maxlength: 10 },
     paymentType: {
       type: String,
@@ -51,7 +68,25 @@ const WorkShiftSchema = new Schema<IWorkShift>(
   { timestamps: true },
 )
 
-WorkShiftSchema.index({ userId: 1, jobProfileId: 1, workDate: 1 }, { unique: true })
+WorkShiftSchema.index(
+  { userId: 1, jobProfileId: 1, workDate: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      sourceUpcomingDutyId: null,
+      jobProfileId: { $type: 'objectId' },
+    },
+  },
+)
+WorkShiftSchema.index(
+  { userId: 1, sourceUpcomingDutyId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      sourceUpcomingDutyId: { $type: 'objectId' },
+    },
+  },
+)
 WorkShiftSchema.index({ userId: 1, workDate: -1 })
 
 const WorkShift: Model<IWorkShift> =

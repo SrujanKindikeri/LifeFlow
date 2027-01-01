@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import User from '@/models/User'
 import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
+import WorkShift from '@/models/WorkShift'
 import {
   buildCalendarMonthCells,
   filterAndSortUpcomingItems,
@@ -28,7 +29,11 @@ vi.mock('@/lib/session', () => ({
   }),
 }))
 
-import { GET as workUpcomingGet } from '@/app/api/work/upcoming/route'
+import {
+  GET as workUpcomingGet,
+  PATCH as workUpcomingPatch,
+} from '@/app/api/work/upcoming/route'
+import { GET as workShiftsGet } from '@/app/api/work/shifts/route'
 
 let mongod: MongoMemoryServer
 
@@ -48,6 +53,7 @@ beforeEach(async () => {
     User.deleteMany({}),
     WorkExpectedEarning.deleteMany({}),
     WorkUpcomingDuty.deleteMany({}),
+    WorkShift.deleteMany({}),
   ])
 
   const user = await User.create({
@@ -222,5 +228,135 @@ describe('Work & Earnings Upcoming Dashboard (DB Totals, Sorting, Calendar & Mul
     expect(getPaymentDisplayStatus({ status: 'pending', expectedDate: '2026-12-30' }, '2027-01-01')).toBe('Overdue')
     expect(getPaymentDisplayStatus({ status: 'pending', expectedDate: '2027-01-10' }, '2027-01-01')).toBe('Expected')
     expect(getPaymentDisplayStatus({ status: 'received', expectedDate: '2026-12-30' }, '2027-01-01')).toBe('Received')
+  })
+
+  it('returns all 38 upcoming duties and idempotently creates exactly one Daily Log entry when marking Done', async () => {
+    const uid = currentAuthUser!.userId
+    const lfid = currentAuthUser!.lifeFlowId
+
+    // Seed 38 duties across multiple dates (including 2 on the same date 2027-01-02)
+    const docs = Array.from({ length: 38 }, (_, idx) => {
+      const dayOffset = idx === 1 ? 0 : idx // idx 0 and idx 1 both on 2027-01-02
+      const dt = new Date(Date.UTC(2027, 0, 2 + dayOffset))
+      const ymd = dt.toISOString().slice(0, 10)
+      return {
+        userId: uid,
+        lifeFlowId: lfid,
+        title: `Duty #${idx + 1}`,
+        description: `Scheduled duty ${idx + 1}`,
+        scheduledDate: ymd,
+        startTime: idx === 1 ? '16:30' : '14:00',
+        endTime: idx === 1 ? '18:30' : '16:00',
+        location: `Room 8-3${String(idx).padStart(2, '0')}`,
+        status: 'pending' as const,
+      }
+    })
+    const createdDuties = await WorkUpcomingDuty.create(docs)
+
+    const initialRes = await workUpcomingGet(new NextRequest('http://localhost/api/work/upcoming'))
+    expect(initialRes.status).toBe(200)
+    const initialJson = await initialRes.json()
+    expect(initialJson.upcomingDuties).toHaveLength(38)
+    expect(initialJson.summary.pendingDutiesCount).toBe(38)
+    expect(initialJson.summary.completedDutiesCount).toBe(0)
+
+    const { filteredDuties: all38Active } = filterAndSortUpcomingItems({
+      earnings: initialJson.expectedEarnings,
+      duties: initialJson.upcomingDuties,
+      todayYmd: initialJson.todayYmd,
+      search: '',
+      statusFilter: 'active',
+      showPast: false,
+    })
+    expect(all38Active).toHaveLength(38)
+    expect(all38Active[0].scheduledDate).toBe('2027-01-02')
+    expect(all38Active[0].startTime).toBe('14:00')
+    expect(all38Active[1].scheduledDate).toBe('2027-01-02')
+    expect(all38Active[1].startTime).toBe('16:30')
+
+    // Mark Duty #1 Done twice (idempotency check) -> creates exactly 1 Daily Log entry
+    const firstDuty = createdDuties[0]!
+    const done1 = await workUpcomingPatch(
+      new NextRequest('http://localhost/api/work/upcoming', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemType: 'upcoming_duty',
+          id: String(firstDuty._id),
+          status: 'completed',
+        }),
+      }),
+    )
+    expect(done1.status).toBe(200)
+    const done1Json = await done1.json()
+    expect(done1Json.dailyLogCreated).toBe(true)
+    expect(done1Json.item.status).toBe('completed')
+    expect(done1Json.item.completedAt).toBeTruthy()
+
+    const done2 = await workUpcomingPatch(
+      new NextRequest('http://localhost/api/work/upcoming', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemType: 'upcoming_duty',
+          id: String(firstDuty._id),
+          status: 'completed',
+        }),
+      }),
+    )
+    expect(done2.status).toBe(200)
+
+    expect(
+      await WorkShift.countDocuments({ userId: uid, sourceUpcomingDutyId: firstDuty._id }),
+    ).toBe(1)
+
+    // Completing Duty #2 on the SAME date (2027-01-02) also succeeds without unique index conflict
+    const secondDuty = createdDuties[1]!
+    const doneSecondSameDay = await workUpcomingPatch(
+      new NextRequest('http://localhost/api/work/upcoming', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemType: 'upcoming_duty',
+          id: String(secondDuty._id),
+          status: 'completed',
+        }),
+      }),
+    )
+    expect(doneSecondSameDay.status).toBe(200)
+    expect(await WorkShift.countDocuments({ userId: uid })).toBe(2)
+
+    // Verify Daily Log API (/api/work/shifts) contains the completed duty details
+    const shiftsRes = await workShiftsGet(new NextRequest('http://localhost/api/work/shifts'))
+    expect(shiftsRes.status).toBe(200)
+    const shiftsJson = await shiftsRes.json()
+    expect(shiftsJson.logs).toHaveLength(2)
+    const log1 = shiftsJson.logs.find(
+      (l: { sourceUpcomingDutyId: string | null }) =>
+        l.sourceUpcomingDutyId === String(firstDuty._id),
+    )
+    expect(log1).toBeTruthy()
+    expect(log1.dutyTitle).toBe('Duty #1')
+    expect(log1.workDate).toBe('2027-01-02')
+    expect(log1.startTime).toBe('14:00')
+    expect(log1.endTime).toBe('16:00')
+    expect(log1.location).toBe('Room 8-300')
+
+    // Verify Upcoming summary counts updated (38 -> 36 active, 2 completed) & original duty preserved
+    const afterRes = await workUpcomingGet(new NextRequest('http://localhost/api/work/upcoming'))
+    const afterJson = await afterRes.json()
+    expect(afterJson.summary.pendingDutiesCount).toBe(36)
+    expect(afterJson.summary.completedDutiesCount).toBe(2)
+    expect(afterJson.upcomingDuties).toHaveLength(38) // preserved as completed history
+
+    const { filteredDuties: activeAfter } = filterAndSortUpcomingItems({
+      earnings: afterJson.expectedEarnings,
+      duties: afterJson.upcomingDuties,
+      todayYmd: afterJson.todayYmd,
+      search: '',
+      statusFilter: 'active',
+      showPast: false,
+    })
+    expect(activeAfter).toHaveLength(36)
   })
 })

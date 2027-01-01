@@ -268,6 +268,9 @@ export function UpcomingWorkSection() {
       setBanner(msg)
       setEditingItem(null)
       await loadUpcoming()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('lifeflow:work-upcoming-updated'))
+      }
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : 'Update failed')
     } finally {
@@ -443,8 +446,8 @@ export function UpcomingWorkSection() {
         )}
       </div>
 
-      {/* Independently Scrollable Upcoming Content */}
-      <div className="max-h-[calc(100dvh-16rem)] min-h-[360px] overflow-y-auto overscroll-contain space-y-5 pr-1 pb-6 scroll-smooth">
+      {/* Page-Flow Upcoming Content (no outer scroll trap, generous bottom padding) */}
+      <div className="space-y-5 pb-24 overflow-x-hidden">
         {/* 5 Live Summary Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="rounded-2xl border border-blue-200/80 bg-white/80 p-3.5 shadow-sm backdrop-blur-xl dark:border-blue-900/50 dark:bg-slate-900/75">
@@ -650,8 +653,8 @@ export function UpcomingWorkSection() {
           /* Two Liquid Glass Cards: Upcoming Duties + Upcoming Payments */
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
             {/* Card 1: Upcoming Duties */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 space-y-4">
-              <div className="flex items-start justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 flex flex-col space-y-4">
+              <div className="sticky top-0 z-10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md pb-2 flex items-start justify-between gap-3 border-b border-slate-200/60 dark:border-slate-800/60">
                 <div>
                   <div className="flex items-center gap-2">
                     <Clock size={16} className="text-blue-600" />
@@ -686,7 +689,7 @@ export function UpcomingWorkSection() {
                   No duties match the current filter. Use + Add Duty or paste a timetable in LifeFlow AI.
                 </p>
               ) : (
-                <div className="space-y-2.5">
+                <div className="max-h-[min(62dvh,560px)] overflow-y-auto overscroll-contain pr-1.5 space-y-2.5 scroll-smooth">
                   {filteredDuties.map((d) => {
                     const { dateLabel, weekday } = formatYmdWithWeekday(d.scheduledDate)
                     const displayStatus = getDutyDisplayStatus(d, todayYmd)
@@ -740,7 +743,7 @@ export function UpcomingWorkSection() {
                               onClick={() =>
                                 void handlePatchItem(
                                   { itemType: 'upcoming_duty', id: d._id, status: 'completed' },
-                                  'Marked duty as completed.',
+                                  'Duty marked as completed and added to Daily Log.',
                                 )
                               }
                               className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-500"
@@ -773,8 +776,8 @@ export function UpcomingWorkSection() {
             </div>
 
             {/* Card 2: Upcoming Payments */}
-            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 space-y-4">
-              <div className="flex items-start justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 flex flex-col space-y-4">
+              <div className="sticky top-0 z-10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md pb-2 flex items-start justify-between gap-3 border-b border-slate-200/60 dark:border-slate-800/60">
                 <div>
                   <div className="flex items-center gap-2">
                     <IndianRupee size={16} className="text-emerald-600" />
@@ -814,7 +817,7 @@ export function UpcomingWorkSection() {
                   No expected payments match the current filter.
                 </p>
               ) : (
-                <div className="space-y-2.5">
+                <div className="max-h-[min(62dvh,560px)] overflow-y-auto overscroll-contain pr-1.5 space-y-2.5 scroll-smooth">
                   {filteredEarnings.map((e) => {
                     const displayStatus = getPaymentDisplayStatus(e, todayYmd)
                     const { dateLabel } = formatYmdWithWeekday(e.expectedDate)
@@ -938,6 +941,21 @@ export function UpcomingWorkSection() {
                       {d.description && <p className="text-slate-500 break-words">{d.description}</p>}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {d.status === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handlePatchItem(
+                              { itemType: 'upcoming_duty', id: d._id, status: 'completed' },
+                              'Duty marked as completed and added to Daily Log.',
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-500"
+                        >
+                          <CheckCircle2 size={11} /> Done
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

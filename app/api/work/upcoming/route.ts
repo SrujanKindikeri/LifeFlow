@@ -8,6 +8,12 @@ import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/timetable-duty-
 import User from '@/models/User'
 import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
+import WorkJobProfile from '@/models/WorkJobProfile'
+import WorkShift from '@/models/WorkShift'
+import {
+  calculateDailyLogEarningsMinor,
+  computeShiftDuration,
+} from '@/lib/work/earnings-engine'
 
 export const dynamic = 'force-dynamic'
 
@@ -342,10 +348,84 @@ export async function PATCH(req: NextRequest) {
     }
     if (d.status !== undefined) {
       existing.status = d.status
-      existing.completedAt = d.status === 'completed' ? new Date() : null
+      existing.completedAt = d.status === 'completed' ? (existing.completedAt ?? new Date()) : null
     }
     existing.clientUpdatedAt = new Date()
     await existing.save()
+
+    let dailyLog: Record<string, unknown> | null = null
+    if (existing.status === 'completed') {
+      const startTime = existing.startTime || '09:00'
+      let endTime = existing.endTime || ''
+      if (!/^\d{2}:\d{2}$/.test(endTime)) {
+        const [sh, sm] = startTime.split(':').map(Number)
+        const total = ((sh || 9) * 60 + (sm || 0) + 60) % (24 * 60)
+        endTime = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+      }
+      const duration = computeShiftDuration({ startTime, endTime, breakMinutes: 0 })
+      const activeJob = await WorkJobProfile.findOne({ userId: auth.userId, isActive: true })
+        .sort({ updatedAt: -1 })
+        .lean()
+      const appliedRateMinor =
+        activeJob?.paymentType === 'hourly' ? activeJob.baseHourlyRateMinor : 0
+      const calcEarningsMinor =
+        appliedRateMinor > 0
+          ? calculateDailyLogEarningsMinor({
+              rateMinor: appliedRateMinor,
+              quantity: duration.netHours,
+            })
+          : 0
+      const noteParts = [
+        `Duty: ${existing.title}`,
+        existing.location ? `Room: ${existing.location}` : null,
+        existing.description ? existing.description : null,
+      ].filter(Boolean)
+
+      const shiftDoc = await WorkShift.findOneAndUpdate(
+        {
+          userId: auth.userId,
+          sourceUpcomingDutyId: existing._id,
+        },
+        {
+          $setOnInsert: {
+            userId: auth.userId,
+            lifeFlowId: existing.lifeFlowId,
+            jobProfileId: activeJob ? activeJob._id : null,
+            sourceUpcomingDutyId: existing._id,
+            dutyTitle: existing.title,
+            location: existing.location || '',
+            completedAt: existing.completedAt ?? new Date(),
+            workDate: existing.scheduledDate,
+            paymentType: 'hourly',
+            startTime,
+            endTime,
+            isOvernight: duration.isOvernight,
+            breakMinutes: 0,
+            netMinutes: duration.netMinutes,
+            netHours: duration.netHours,
+            quantity: duration.netHours,
+            appliedRateMinor,
+            calculatedEarningsMinor: calcEarningsMinor,
+            finalEarningsMinor: calcEarningsMinor,
+            currency: activeJob?.currency || 'INR',
+            notes: noteParts.join(' • ').slice(0, 400),
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      ).lean()
+
+      if (shiftDoc) {
+        dailyLog = {
+          ...shiftDoc,
+          _id: String(shiftDoc._id),
+          userId: String(shiftDoc.userId),
+          jobProfileId: shiftDoc.jobProfileId ? String(shiftDoc.jobProfileId) : '',
+          sourceUpcomingDutyId: shiftDoc.sourceUpcomingDutyId
+            ? String(shiftDoc.sourceUpcomingDutyId)
+            : null,
+        }
+      }
+    }
 
     return NextResponse.json({
       ok: true,
@@ -354,6 +434,7 @@ export async function PATCH(req: NextRequest) {
         _id: String(existing._id),
         userId: String(existing.userId),
       },
+      ...(dailyLog ? { dailyLogCreated: true, dailyLog } : {}),
     })
   } catch (err) {
     return handleWorkApiError('Updating upcoming work item', err)

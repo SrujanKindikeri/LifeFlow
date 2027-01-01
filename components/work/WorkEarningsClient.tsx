@@ -47,6 +47,9 @@ interface DailyLogItem {
   finalEarningsMinor: number
   currency: string
   notes?: string
+  dutyTitle?: string
+  location?: string
+  sourceUpcomingDutyId?: string | null
 }
 
 interface PaymentAllocationItem {
@@ -281,6 +284,13 @@ export function WorkEarningsClient() {
 
   useEffect(() => {
     void fetchAll()
+    const onUpcomingUpdated = () => {
+      void fetchAll()
+    }
+    window.addEventListener('lifeflow:work-upcoming-updated', onUpcomingUpdated)
+    return () => {
+      window.removeEventListener('lifeflow:work-upcoming-updated', onUpcomingUpdated)
+    }
   }, [fetchAll])
 
   const selectedLogJob = useMemo(
@@ -1374,7 +1384,11 @@ export function WorkEarningsClient() {
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                            {job ? `${job.companyName} · ${job.jobTitle}` : 'Work Entry'}
+                            {l.dutyTitle
+                              ? `${l.dutyTitle}${l.location ? ` (${l.location})` : ''}`
+                              : job
+                                ? `${job.companyName} · ${job.jobTitle}`
+                                : 'Work Entry'}
                           </span>
                           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             {l.workDate}
