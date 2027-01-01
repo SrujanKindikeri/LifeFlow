@@ -2,16 +2,20 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import {
+  CalendarClock,
   CheckCircle2,
   Clock,
+  FileEdit,
   FlaskConical,
   Loader2,
   Mail,
   Pencil,
+  Percent,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Send,
   Users,
   XCircle,
@@ -26,21 +30,45 @@ interface AudienceStats {
   eligibleUsersCount: number
 }
 
+interface DashboardStats {
+  totalCampaigns: number
+  draftCampaigns: number
+  scheduledCampaigns: number
+  emailsSent: number
+  emailsFailed: number
+  pendingEmails: number
+  deliveryRate: number
+}
+
+interface SelectableUser {
+  userId: string
+  name: string
+  email: string
+  accountStatus: string
+  createdAt: string | null
+}
+
 interface CampaignSummary {
   _id: string
   campaignKey: string
   name: string
   description: string
   subject: string
+  senderName?: string
+  senderEmail?: string
+  previewText?: string
   bodyTemplate: string
-  status: 'draft' | 'queued' | 'sending' | 'completed' | 'completed_with_errors'
+  htmlBody?: string
+  status: 'draft' | 'scheduled' | 'queued' | 'sending' | 'completed' | 'completed_with_errors' | 'cancelled'
   isTestRun: boolean
   createdByName: string
   totalRecipients: number
   pendingCount: number
   sentCount: number
+  deliveredCount?: number
   failedCount: number
   skippedCount: number
+  scheduledFor?: string | null
   startedAt: string | null
   completedAt: string | null
   createdAt: string
@@ -51,7 +79,7 @@ interface RecipientItem {
   userId: string
   name: string
   email: string
-  status: 'pending' | 'sending' | 'sent' | 'failed' | 'skipped'
+  status: 'pending' | 'sending' | 'sent' | 'delivered' | 'failed' | 'skipped'
   attempts: number
   maxAttempts: number
   lastError: string | null
@@ -60,8 +88,9 @@ interface RecipientItem {
 
 const STATUS_BADGE: Record<string, { bg: string; color: string; label: string }> = {
   pending: { bg: 'var(--warning-dim)', color: 'var(--warning-text)', label: 'Pending' },
-  sending: { bg: 'var(--info-dim)', color: 'var(--info)', label: 'Sending' },
-  sent: { bg: 'var(--success-dim)', color: 'var(--success-text)', label: 'SMTP Accepted' },
+  sending: { bg: 'var(--info-dim)', color: 'var(--info)', label: 'Processing' },
+  sent: { bg: 'var(--success-dim)', color: 'var(--success-text)', label: 'Sent (SMTP)' },
+  delivered: { bg: 'var(--success-dim)', color: 'var(--success-text)', label: 'Delivered' },
   failed: { bg: 'var(--danger-dim)', color: 'var(--danger-text)', label: 'Failed' },
   skipped: { bg: 'var(--glass-subtle-bg)', color: 'var(--text-muted)', label: 'Skipped' },
 }
@@ -86,7 +115,23 @@ export function EmailCampaignsClient() {
   const [draftSubject, setDraftSubject] = useState(
     'Happy New Year 2027! 🎉 Wishing You a Wonderful Year Ahead',
   )
+  const [draftSenderName, setDraftSenderName] = useState('Team LifeFlow')
+  const [draftSenderEmail, setDraftSenderEmail] = useState('')
+  const [draftPreviewText, setDraftPreviewText] = useState('')
   const [draftBody, setDraftBody] = useState('')
+  const [draftHtmlBody, setDraftHtmlBody] = useState('')
+  const [scheduleInput, setScheduleInput] = useState('')
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+
+  // Recipient selection & filtering
+  const [recipientMode, setRecipientMode] = useState<'all' | 'filtered' | 'selected'>('all')
+  const [recipientSearch, setRecipientSearch] = useState('')
+  const [recipientAccountStatus, setRecipientAccountStatus] = useState('active')
+  const [registeredFrom, setRegisteredFrom] = useState('')
+  const [registeredTo, setRegisteredTo] = useState('')
+  const [matchingUsers, setMatchingUsers] = useState<SelectableUser[]>([])
+  const [matchingTotal, setMatchingTotal] = useState<number | null>(null)
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([])
 
   const [template, setTemplate] = useState({
     name: 'Happy New Year 2027',
@@ -98,6 +143,15 @@ export function EmailCampaignsClient() {
     totalRegisteredUsers: 0,
     validEmailUsers: 0,
     eligibleUsersCount: 0,
+  })
+  const [dashboardStats, setDashboardStats] = useState<DashboardStats>({
+    totalCampaigns: 0,
+    draftCampaigns: 0,
+    scheduledCampaigns: 0,
+    emailsSent: 0,
+    emailsFailed: 0,
+    pendingEmails: 0,
+    deliveryRate: 100,
   })
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([])
   const [activeCampaign, setActiveCampaign] = useState<CampaignSummary | null>(null)
@@ -119,6 +173,7 @@ export function EmailCampaignsClient() {
         setDraftBody((prev) => prev || json.template.bodyTemplate || '')
       }
       if (json.audience) setAudience(json.audience)
+      if (json.dashboardStats) setDashboardStats(json.dashboardStats)
       if (Array.isArray(json.campaigns)) setCampaigns(json.campaigns)
       setActiveCampaign(json.activeCampaign ?? null)
       if (Array.isArray(json.recipients)) setRecipients(json.recipients)
@@ -148,6 +203,44 @@ export function EmailCampaignsClient() {
     return () => clearInterval(timer)
   }, [activeCampaign, loadData])
 
+  const loadMatchingUsers = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams({ view: 'recipients_preview', accountStatus: recipientAccountStatus })
+      if (recipientSearch.trim()) qs.set('search', recipientSearch.trim())
+      if (registeredFrom) qs.set('registeredFrom', registeredFrom)
+      if (registeredTo) qs.set('registeredTo', registeredTo)
+      const res = await fetch(`/api/admin/email-campaigns?${qs.toString()}`, { cache: 'no-store' })
+      if (!res.ok) return
+      const json = await res.json()
+      setMatchingUsers(Array.isArray(json.users) ? json.users : [])
+      setMatchingTotal(typeof json.totalMatching === 'number' ? json.totalMatching : null)
+    } catch {
+      // Non-fatal
+    }
+  }, [recipientAccountStatus, recipientSearch, registeredFrom, registeredTo])
+
+  useEffect(() => {
+    if (recipientMode !== 'all') {
+      void loadMatchingUsers()
+    }
+  }, [recipientMode, loadMatchingUsers])
+
+  const buildRecipientSelectionPayload = () => ({
+    mode: recipientMode,
+    ...(recipientMode === 'selected' ? { selectedUserIds } : {}),
+    accountStatus: recipientAccountStatus,
+    ...(registeredFrom ? { registeredFrom } : {}),
+    ...(registeredTo ? { registeredTo } : {}),
+    ...(recipientSearch.trim() ? { search: recipientSearch.trim() } : {}),
+  })
+
+  const effectiveRecipientCount =
+    recipientMode === 'all'
+      ? audience.eligibleUsersCount
+      : recipientMode === 'selected'
+        ? selectedUserIds.length
+        : matchingTotal ?? audience.eligibleUsersCount
+
   const handleSaveDraft = async () => {
     setBusy(true)
     try {
@@ -160,7 +253,12 @@ export function EmailCampaignsClient() {
           name: draftName,
           description: draftDescription,
           subject: draftSubject,
+          senderName: draftSenderName,
+          ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
+          previewText: draftPreviewText,
           bodyTemplate: draftBody || template.bodyTemplate,
+          htmlBody: draftHtmlBody,
+          recipientSelection: buildRecipientSelectionPayload(),
         }),
       })
       const json = await res.json()
@@ -179,13 +277,69 @@ export function EmailCampaignsClient() {
     }
   }
 
+  const handleScheduleCampaign = async () => {
+    if (!scheduleInput) return
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'schedule',
+          ...(draftId ? { campaignId: draftId } : {}),
+          name: draftName.trim() || template.name,
+          description: draftDescription.trim(),
+          subject: draftSubject.trim() || template.subject,
+          senderName: draftSenderName.trim() || 'Team LifeFlow',
+          ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
+          previewText: draftPreviewText.trim(),
+          bodyTemplate: draftBody.trim() || template.bodyTemplate,
+          htmlBody: draftHtmlBody,
+          recipientSelection: buildRecipientSelectionPayload(),
+          scheduledFor: new Date(scheduleInput).toISOString(),
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to schedule campaign')
+      setScheduleOpen(false)
+      if (json.campaign?._id) setSelectedCampaignId(json.campaign._id)
+      success(`Campaign scheduled for ${new Date(scheduleInput).toLocaleString()}.`)
+      await loadData()
+    } catch (e) {
+      error(e instanceof Error ? e.message : 'Failed to schedule campaign')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleCancelCampaign = async (campaignId: string) => {
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel', campaignId }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to cancel campaign')
+      success('Campaign cancelled.')
+      await loadData()
+    } catch (e) {
+      error(e instanceof Error ? e.message : 'Failed to cancel campaign')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleLaunchCampaign = async () => {
     setBusy(true)
     try {
       const isCustom =
         draftId !== null ||
+        recipientMode !== 'all' ||
         draftName.trim() !== template.name.trim() ||
         draftSubject.trim() !== template.subject.trim() ||
+        Boolean(draftHtmlBody.trim()) ||
         (draftBody.trim() && draftBody.trim() !== template.bodyTemplate.trim())
 
       const res = await fetch('/api/admin/email-campaigns', {
@@ -200,7 +354,12 @@ export function EmailCampaignsClient() {
                 name: draftName.trim() || template.name,
                 description: draftDescription.trim(),
                 subject: draftSubject.trim() || template.subject,
+                senderName: draftSenderName.trim() || 'Team LifeFlow',
+                ...(draftSenderEmail.trim() ? { senderEmail: draftSenderEmail.trim() } : {}),
+                previewText: draftPreviewText.trim(),
                 bodyTemplate: draftBody.trim() || template.bodyTemplate,
+                htmlBody: draftHtmlBody,
+                recipientSelection: buildRecipientSelectionPayload(),
               }
             : {}),
         }),
@@ -290,45 +449,60 @@ export function EmailCampaignsClient() {
 
   return (
     <div className="space-y-5">
-      {/* KPI Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+      {/* KPI Row — 7 Dashboard Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         <StatCard
-          label="Total Registered Users"
-          value={audience.totalRegisteredUsers}
-          sub={`${audience.validEmailUsers} with valid email`}
-          icon={<Users size={18} />}
+          label="Total Campaigns"
+          value={dashboardStats.totalCampaigns}
+          sub={`${audience.totalRegisteredUsers} users`}
+          icon={<Mail size={16} />}
           loading={loading}
         />
         <StatCard
-          label="Eligible Recipients"
-          value={audience.eligibleUsersCount}
-          sub="Verified, active & opted-in"
-          icon={<Mail size={18} />}
+          label="Draft Campaigns"
+          value={dashboardStats.draftCampaigns}
+          sub="Editable drafts"
+          icon={<FileEdit size={16} />}
+          loading={loading}
+        />
+        <StatCard
+          label="Scheduled"
+          value={dashboardStats.scheduledCampaigns}
+          sub="Awaiting send time"
+          icon={<CalendarClock size={16} />}
           color="info"
           loading={loading}
         />
         <StatCard
-          label="Successfully Sent"
-          value={activeCampaign?.sentCount ?? 0}
-          sub={activeCampaign ? `SMTP accepted · of ${activeCampaign.totalRecipients}` : 'Not launched yet'}
-          icon={<CheckCircle2 size={18} />}
+          label="Emails Sent"
+          value={dashboardStats.emailsSent}
+          sub="SMTP accepted"
+          icon={<CheckCircle2 size={16} />}
           color="success"
           loading={loading}
         />
         <StatCard
-          label="Pending Emails"
-          value={activeCampaign?.pendingCount ?? 0}
-          sub={activeCampaign ? `${activeCampaign.status.replace(/_/g, ' ')}` : 'Waiting to queue'}
-          icon={<Clock size={18} />}
-          color={(activeCampaign?.pendingCount ?? 0) > 0 ? 'warning' : 'default'}
+          label="Emails Failed"
+          value={dashboardStats.emailsFailed}
+          sub={`${activeCampaign?.failedCount ?? 0} in active`}
+          icon={<XCircle size={16} />}
+          color={dashboardStats.emailsFailed > 0 ? 'danger' : 'default'}
           loading={loading}
         />
         <StatCard
-          label="Failed Emails"
-          value={activeCampaign?.failedCount ?? 0}
-          sub={`${activeCampaign?.skippedCount ?? 0} skipped`}
-          icon={<XCircle size={18} />}
-          color={(activeCampaign?.failedCount ?? 0) > 0 ? 'danger' : 'default'}
+          label="Pending Emails"
+          value={dashboardStats.pendingEmails}
+          sub="In worker queue"
+          icon={<Clock size={16} />}
+          color={dashboardStats.pendingEmails > 0 ? 'warning' : 'default'}
+          loading={loading}
+        />
+        <StatCard
+          label="Delivery Rate"
+          value={`${dashboardStats.deliveryRate}%`}
+          sub={`${audience.eligibleUsersCount} eligible`}
+          icon={<Percent size={16} />}
+          color="success"
           loading={loading}
         />
       </div>
@@ -385,13 +559,22 @@ export function EmailCampaignsClient() {
                   Test Email
                 </GlassButton>
                 <GlassButton
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy || effectiveRecipientCount === 0}
+                  onClick={() => setScheduleOpen((v) => !v)}
+                  icon={<CalendarClock size={13} />}
+                >
+                  Schedule
+                </GlassButton>
+                <GlassButton
                   variant="primary"
                   size="sm"
-                  disabled={busy || audience.eligibleUsersCount === 0}
+                  disabled={busy || effectiveRecipientCount === 0}
                   onClick={() => setConfirmOpen(true)}
                   icon={<Send size={14} />}
                 >
-                  Send to All Users
+                  Send Now
                 </GlassButton>
               </div>
             }
@@ -430,28 +613,103 @@ export function EmailCampaignsClient() {
                   />
                 </label>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Sender Name
+                  </span>
+                  <input
+                    type="text"
+                    value={draftSenderName}
+                    onChange={(e) => setDraftSenderName(e.target.value)}
+                    placeholder="Team LifeFlow"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Sender Email (optional override)
+                  </span>
+                  <input
+                    type="email"
+                    value={draftSenderEmail}
+                    onChange={(e) => setDraftSenderEmail(e.target.value)}
+                    placeholder="Uses configured SMTP sender by default"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Description
+                  </span>
+                  <input
+                    type="text"
+                    value={draftDescription}
+                    onChange={(e) => setDraftDescription(e.target.value)}
+                    placeholder="Short description for campaign history"
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1 block">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    Preview Text (inbox preheader)
+                  </span>
+                  <input
+                    type="text"
+                    value={draftPreviewText}
+                    onChange={(e) => setDraftPreviewText(e.target.value)}
+                    placeholder="Wishing you a joyful and productive 2027..."
+                    className="w-full rounded-xl px-3 py-2 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span>Insert variable:</span>
+                <button
+                  type="button"
+                  onClick={() => setDraftBody((b) => `${b || template.bodyTemplate} {{user_name}}`)}
+                  className="rounded-lg px-2 py-0.5 font-mono cursor-pointer"
+                  style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                >
+                  {'{{user_name}}'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftBody((b) => `${b || template.bodyTemplate} {{user_email}}`)}
+                  className="rounded-lg px-2 py-0.5 font-mono cursor-pointer"
+                  style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                >
+                  {'{{user_email}}'}
+                </button>
+              </div>
               <label className="space-y-1 block">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  Description
+                  Plain-Text Email Body (supports {'{{user_name}}'} and {'{{user_email}}'})
                 </span>
-                <input
-                  type="text"
-                  value={draftDescription}
-                  onChange={(e) => setDraftDescription(e.target.value)}
-                  placeholder="Short description for campaign history"
-                  className="w-full rounded-xl px-3 py-2 text-xs"
+                <textarea
+                  rows={9}
+                  value={draftBody || template.bodyTemplate}
+                  onChange={(e) => setDraftBody(e.target.value)}
+                  className="w-full rounded-xl px-3 py-2 text-xs font-sans leading-relaxed"
                   style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
                 />
               </label>
               <label className="space-y-1 block">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                  Email Body Template (supports {'{{user_name}}'})
+                  Custom HTML Body (optional — sanitized server-side; leave empty to use responsive LifeFlow card)
                 </span>
                 <textarea
-                  rows={10}
-                  value={draftBody || template.bodyTemplate}
-                  onChange={(e) => setDraftBody(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 text-xs font-sans leading-relaxed"
+                  rows={4}
+                  value={draftHtmlBody}
+                  onChange={(e) => setDraftHtmlBody(e.target.value)}
+                  placeholder="<p>Dear {{user_name}}, ...</p>"
+                  className="w-full rounded-xl px-3 py-2 text-xs font-mono leading-relaxed"
                   style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
                 />
               </label>
@@ -502,6 +760,139 @@ export function EmailCampaignsClient() {
               </pre>
             </div>
           )}
+
+          {/* Schedule Bar */}
+          {scheduleOpen && (
+            <div
+              className="rounded-2xl p-3.5 flex flex-wrap items-center gap-2.5"
+              style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
+            >
+              <CalendarClock size={14} style={{ color: 'var(--accent)' }} />
+              <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Schedule Send:
+              </span>
+              <input
+                type="datetime-local"
+                value={scheduleInput}
+                onChange={(e) => setScheduleInput(e.target.value)}
+                className="rounded-xl px-3 py-1.5 text-xs"
+                style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+              />
+              <GlassButton
+                variant="primary"
+                size="xs"
+                disabled={busy || !scheduleInput}
+                onClick={() => void handleScheduleCampaign()}
+              >
+                Confirm Schedule ({effectiveRecipientCount} recipients)
+              </GlassButton>
+            </div>
+          )}
+
+          {/* Recipient Management */}
+          <div
+            className="rounded-2xl p-3.5 space-y-3"
+            style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <Users size={14} style={{ color: 'var(--accent)' }} />
+                <span>Recipients ({effectiveRecipientCount} eligible selected)</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['all', 'filtered', 'selected'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setRecipientMode(m)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer"
+                    style={{
+                      background: recipientMode === m ? 'var(--accent)' : 'var(--bg-primary)',
+                      color: recipientMode === m ? '#fff' : 'var(--text-secondary)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {m === 'all' ? 'All Eligible Users' : m === 'filtered' ? 'Filter Users' : 'Select Individual'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {recipientMode !== 'all' && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <div className="relative sm:col-span-2">
+                    <Search size={12} className="absolute left-2.5 top-2.5" style={{ color: 'var(--text-muted)' }} />
+                    <input
+                      type="text"
+                      value={recipientSearch}
+                      onChange={(e) => setRecipientSearch(e.target.value)}
+                      placeholder="Search name or email..."
+                      className="w-full rounded-xl pl-7 pr-3 py-1.5 text-xs"
+                      style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                  <select
+                    value={recipientAccountStatus}
+                    onChange={(e) => setRecipientAccountStatus(e.target.value)}
+                    className="rounded-xl px-2.5 py-1.5 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="active">Active accounts</option>
+                    <option value="all">All non-deleted</option>
+                  </select>
+                  <div className="flex gap-1">
+                    <input
+                      type="date"
+                      value={registeredFrom}
+                      onChange={(e) => setRegisteredFrom(e.target.value)}
+                      title="Registered from"
+                      className="w-1/2 rounded-xl px-2 py-1 text-[11px]"
+                      style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    />
+                    <input
+                      type="date"
+                      value={registeredTo}
+                      onChange={(e) => setRegisteredTo(e.target.value)}
+                      title="Registered to"
+                      className="w-1/2 rounded-xl px-2 py-1 text-[11px]"
+                      style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                </div>
+
+                {recipientMode === 'selected' && matchingUsers.length > 0 && (
+                  <div
+                    className="max-h-40 overflow-y-auto rounded-xl p-2 space-y-1 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)' }}
+                  >
+                    {matchingUsers.map((u) => {
+                      const checked = selectedUserIds.includes(u.userId)
+                      return (
+                        <label key={u.userId} className="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-black/5 cursor-pointer">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setSelectedUserIds((prev) =>
+                                  e.target.checked ? [...prev, u.userId] : prev.filter((id) => id !== u.userId),
+                                )
+                              }
+                            />
+                            <span className="font-medium truncate">{u.name}</span>
+                            <span className="font-mono text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {u.email}
+                            </span>
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Test Email Form */}
           <form
@@ -568,6 +959,21 @@ export function EmailCampaignsClient() {
                   <p>Completed: {new Date(activeCampaign.completedAt).toLocaleString()}</p>
                 )}
               </div>
+
+              {(activeCampaign.status === 'draft' ||
+                activeCampaign.status === 'scheduled' ||
+                activeCampaign.status === 'queued' ||
+                activeCampaign.status === 'sending') && (
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  disabled={busy}
+                  onClick={() => void handleCancelCampaign(activeCampaign._id)}
+                >
+                  Cancel Campaign
+                </GlassButton>
+              )}
 
               {activeCampaign.failedCount > 0 && (
                 <GlassButton
@@ -768,7 +1174,7 @@ export function EmailCampaignsClient() {
               style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
             >
               <p>
-                Eligible recipients: <strong>{audience.eligibleUsersCount}</strong>
+                Eligible recipients: <strong>{effectiveRecipientCount}</strong>
               </p>
               <p style={{ color: 'var(--text-muted)' }}>
                 Verified, active users with valid emails and email notifications enabled. Duplicates are automatically prevented.

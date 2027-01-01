@@ -4,6 +4,7 @@ export type CampaignRecipientStatus =
   | 'pending'
   | 'sending'
   | 'sent'
+  | 'delivered'
   | 'failed'
   | 'skipped'
 
@@ -21,6 +22,7 @@ export interface IEmailCampaignRecipient extends Document {
   messageId: string | null
   provider: string | null
   sentAt: Date | null
+  deliveredAt: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -42,7 +44,7 @@ const EmailCampaignRecipientSchema = new Schema<IEmailCampaignRecipient>(
     email: { type: String, required: true, lowercase: true, trim: true },
     status: {
       type: String,
-      enum: ['pending', 'sending', 'sent', 'failed', 'skipped'],
+      enum: ['pending', 'sending', 'sent', 'delivered', 'failed', 'skipped'],
       default: 'pending',
       index: true,
     },
@@ -50,9 +52,10 @@ const EmailCampaignRecipientSchema = new Schema<IEmailCampaignRecipient>(
     maxAttempts: { type: Number, default: 3 },
     nextRetryAt: { type: Date, default: Date.now, index: true },
     lastError: { type: String, default: null },
-    messageId: { type: String, default: null },
+    messageId: { type: String, default: null, index: true },
     provider: { type: String, default: null },
     sentAt: { type: Date, default: null },
+    deliveredAt: { type: Date, default: null },
   },
   { timestamps: true },
 )

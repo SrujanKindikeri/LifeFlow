@@ -7,7 +7,10 @@ import { connectDB } from '@/lib/db'
 import EmailCampaign from '@/models/EmailCampaign'
 import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
 import {
+  cancelEmailCampaign,
   getCampaignAudienceStats,
+  getCampaignDashboardStats,
+  getFilteredCampaignUsers,
   launchEmailCampaign,
   NEW_YEAR_2027_CAMPAIGN_KEY,
   NEW_YEAR_2027_DESCRIPTION,
@@ -15,12 +18,25 @@ import {
   NEW_YEAR_2027_SUBJECT,
   NEW_YEAR_2027_TEMPLATE,
   processEmailCampaignBatch,
+  renderCampaignEmail,
   retryFailedCampaignRecipients,
   saveDraftCampaign,
+  scheduleEmailCampaign,
   sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
 export const dynamic = 'force-dynamic'
+
+const recipientSelectionSchema = z
+  .object({
+    mode: z.enum(['all', 'selected', 'filtered']),
+    selectedUserIds: z.array(z.string()).max(5000).optional(),
+    accountStatus: z.string().max(32).optional(),
+    registeredFrom: z.string().max(40).optional(),
+    registeredTo: z.string().max(40).optional(),
+    search: z.string().max(120).optional(),
+  })
+  .optional()
 
 const actionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -29,7 +45,35 @@ const actionSchema = z.discriminatedUnion('action', [
     name: z.string().trim().min(2).max(120),
     description: z.string().trim().max(400).optional(),
     subject: z.string().trim().min(2).max(200),
+    senderName: z.string().trim().max(100).optional(),
+    senderEmail: z.string().trim().email().or(z.literal('')).optional(),
+    previewText: z.string().trim().max(250).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000),
+    htmlBody: z.string().max(20000).optional(),
+    recipientSelection: recipientSelectionSchema,
+  }),
+  z.object({
+    action: z.literal('schedule'),
+    campaignId: z.string().optional(),
+    name: z.string().trim().min(2).max(120),
+    description: z.string().trim().max(400).optional(),
+    subject: z.string().trim().min(2).max(200),
+    senderName: z.string().trim().max(100).optional(),
+    senderEmail: z.string().trim().email().or(z.literal('')).optional(),
+    previewText: z.string().trim().max(250).optional(),
+    bodyTemplate: z.string().trim().min(5).max(8000),
+    htmlBody: z.string().max(20000).optional(),
+    recipientSelection: recipientSelectionSchema,
+    scheduledFor: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal('preview'),
+    subject: z.string().trim().max(200).optional(),
+    previewText: z.string().trim().max(250).optional(),
+    bodyTemplate: z.string().trim().max(8000).optional(),
+    htmlBody: z.string().max(20000).optional(),
+    sampleName: z.string().trim().max(80).optional(),
+    sampleEmail: z.string().trim().max(120).optional(),
   }),
   z.object({
     action: z.literal('launch'),
@@ -38,14 +82,25 @@ const actionSchema = z.discriminatedUnion('action', [
     name: z.string().trim().min(2).max(120).optional(),
     description: z.string().trim().max(400).optional(),
     subject: z.string().trim().min(2).max(200).optional(),
+    senderName: z.string().trim().max(100).optional(),
+    senderEmail: z.string().trim().email().or(z.literal('')).optional(),
+    previewText: z.string().trim().max(250).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000).optional(),
+    htmlBody: z.string().max(20000).optional(),
+    recipientSelection: recipientSelectionSchema,
   }),
   z.object({
     action: z.literal('send_test'),
     testEmails: z.array(z.string().trim().email()).max(20).optional(),
     name: z.string().trim().min(2).max(120).optional(),
     subject: z.string().trim().min(2).max(200).optional(),
+    previewText: z.string().trim().max(250).optional(),
     bodyTemplate: z.string().trim().min(5).max(8000).optional(),
+    htmlBody: z.string().max(20000).optional(),
+  }),
+  z.object({
+    action: z.literal('cancel'),
+    campaignId: z.string().min(1),
   }),
   z.object({
     action: z.literal('retry_failed'),
@@ -62,14 +117,54 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const admin = await requirePermission('notifications', 'view', { skipActivityUpdate: true })
     await connectDB()
 
+    const view = req.nextUrl.searchParams.get('view')?.trim() ?? ''
+    if (view === 'recipients_preview') {
+      const search = req.nextUrl.searchParams.get('search')?.trim() ?? ''
+      const accountStatus = req.nextUrl.searchParams.get('accountStatus')?.trim() || 'active'
+      const registeredFrom = req.nextUrl.searchParams.get('registeredFrom')?.trim() || ''
+      const registeredTo = req.nextUrl.searchParams.get('registeredTo')?.trim() || ''
+      const users = await getFilteredCampaignUsers({
+        mode: 'filtered',
+        search,
+        accountStatus,
+        registeredFrom,
+        registeredTo,
+        limit: 100,
+      })
+      const exactTotal =
+        users.length < 100
+          ? users.length
+          : (
+              await getFilteredCampaignUsers({
+                mode: 'filtered',
+                search,
+                accountStatus,
+                registeredFrom,
+                registeredTo,
+              })
+            ).length
+
+      return NextResponse.json({
+        totalMatching: exactTotal,
+        users: users.map((u) => ({
+          userId: String(u.userId),
+          name: u.name,
+          email: u.email,
+          accountStatus: u.accountStatus,
+          createdAt: u.createdAt ? u.createdAt.toISOString() : null,
+        })),
+      })
+    }
+
     const campaignIdParam = req.nextUrl.searchParams.get('campaignId')?.trim() ?? ''
     const statusFilter = req.nextUrl.searchParams.get('status')?.trim() ?? 'all'
     const page = Math.max(1, Number(req.nextUrl.searchParams.get('page') ?? '1') || 1)
     const limit = 25
 
-    const [audience, campaigns] = await Promise.all([
+    const [audience, dashboardStats, campaigns] = await Promise.all([
       getCampaignAudienceStats(),
-      EmailCampaign.find().sort({ createdAt: -1 }).limit(15).lean(),
+      getCampaignDashboardStats(),
+      EmailCampaign.find().sort({ createdAt: -1 }).limit(20).lean(),
     ])
 
     const activeCampaign =
@@ -123,6 +218,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         bodyTemplate: NEW_YEAR_2027_TEMPLATE,
       },
       audience,
+      dashboardStats,
       campaigns: campaigns.map((c) => ({
         ...c,
         _id: String(c._id),
@@ -155,6 +251,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     await connectDB()
 
+    if (parsed.data.action === 'preview') {
+      const rendered = renderCampaignEmail({
+        userName: parsed.data.sampleName || admin.name,
+        userEmail: parsed.data.sampleEmail || admin.email,
+        subject: parsed.data.subject,
+        previewText: parsed.data.previewText,
+        bodyTemplate: parsed.data.bodyTemplate,
+        htmlBody: parsed.data.htmlBody,
+      })
+      return NextResponse.json({ ok: true, preview: rendered })
+    }
+
     if (parsed.data.action === 'save_draft') {
       const campaign = await saveDraftCampaign({
         campaignId: parsed.data.campaignId,
@@ -163,7 +271,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         name: parsed.data.name,
         description: parsed.data.description,
         subject: parsed.data.subject,
+        senderName: parsed.data.senderName,
+        senderEmail: parsed.data.senderEmail,
+        previewText: parsed.data.previewText,
         bodyTemplate: parsed.data.bodyTemplate,
+        htmlBody: parsed.data.htmlBody,
+        recipientSelection: parsed.data.recipientSelection,
       })
 
       await writeAuditLog({
@@ -177,6 +290,71 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           status: campaign.status,
           draftSaved: true,
         },
+      })
+
+      return NextResponse.json({
+        ok: true,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
+      })
+    }
+
+    if (parsed.data.action === 'schedule') {
+      const scheduledDate = new Date(parsed.data.scheduledFor)
+      if (Number.isNaN(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now()) {
+        return NextResponse.json(
+          { error: 'Scheduled date/time must be in the future.' },
+          { status: 400 },
+        )
+      }
+
+      const campaign = await scheduleEmailCampaign({
+        campaignId: parsed.data.campaignId,
+        adminId: admin.adminId,
+        adminName: admin.name,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        subject: parsed.data.subject,
+        senderName: parsed.data.senderName,
+        senderEmail: parsed.data.senderEmail,
+        previewText: parsed.data.previewText,
+        bodyTemplate: parsed.data.bodyTemplate,
+        htmlBody: parsed.data.htmlBody,
+        recipientSelection: parsed.data.recipientSelection,
+        scheduledFor: scheduledDate,
+      })
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'announcement_published',
+        module: 'notifications',
+        target: { type: 'EmailCampaign', id: String(campaign._id) },
+        result: 'success',
+        metadata: {
+          campaignKey: campaign.campaignKey,
+          scheduledFor: scheduledDate.toISOString(),
+          totalRecipients: campaign.totalRecipients,
+        },
+      })
+
+      return NextResponse.json({
+        ok: true,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
+      })
+    }
+
+    if (parsed.data.action === 'cancel') {
+      const campaign = await cancelEmailCampaign(parsed.data.campaignId)
+      if (!campaign) {
+        return NextResponse.json({ error: 'Campaign not found' }, { status: 404 })
+      }
+
+      await writeAuditLog({
+        actor: admin,
+        action: 'announcement_published',
+        module: 'notifications',
+        target: { type: 'EmailCampaign', id: String(campaign._id) },
+        result: 'success',
+        metadata: { cancelled: true, campaignKey: campaign.campaignKey },
       })
 
       return NextResponse.json({
@@ -206,7 +384,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         name: parsed.data.name,
         description: parsed.data.description,
         subject: parsed.data.subject,
+        senderName: parsed.data.senderName,
+        senderEmail: parsed.data.senderEmail,
+        previewText: parsed.data.previewText,
         bodyTemplate: parsed.data.bodyTemplate,
+        htmlBody: parsed.data.htmlBody,
+        recipientSelection: parsed.data.recipientSelection,
       })
 
       await writeAuditLog({
@@ -258,7 +441,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         adminEmail: admin.email,
         name: parsed.data.name,
         subject: parsed.data.subject,
+        previewText: parsed.data.previewText,
         bodyTemplate: parsed.data.bodyTemplate,
+        htmlBody: parsed.data.htmlBody,
         testEmails: targetEmails,
       })
 

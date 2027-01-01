@@ -1,6 +1,9 @@
 import mongoose from 'mongoose'
 import User from '@/models/User'
-import EmailCampaign, { type IEmailCampaign } from '@/models/EmailCampaign'
+import EmailCampaign, {
+  type IEmailCampaign,
+  type RecipientSelectionConfig,
+} from '@/models/EmailCampaign'
 import EmailCampaignRecipient, {
   type IEmailCampaignRecipient,
 } from '@/models/EmailCampaignRecipient'
@@ -44,36 +47,63 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
+export function sanitizeCampaignHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<\s*(script|iframe|object|embed|form|meta|link|base)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|form|meta|link|base)[^>]*\/?\s*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*(javascript:|vbscript:|data:text\/html)[\s\S]*?\2/gi, '$1=$2#$2')
+}
+
+function applyTemplateVariables(raw: string, userName: string, userEmail: string, htmlEscapeValues = false): string {
+  const safeName = htmlEscapeValues ? escapeHtml(userName) : userName
+  const safeEmail = htmlEscapeValues ? escapeHtml(userEmail) : userEmail
+  return raw
+    .replace(/\{\{user_name\}\}/g, safeName)
+    .replace(/\{\{user_email\}\}/g, safeEmail)
+}
+
 export function renderCampaignEmail(params: {
   userName: string
+  userEmail?: string
   subject?: string
+  previewText?: string
   bodyTemplate?: string
+  htmlBody?: string
   title?: string
   unsubscribeUrl?: string
 }): { subject: string; text: string; html: string } {
   const safeDisplayName = params.userName.trim() || 'LifeFlow Member'
+  const safeEmail = (params.userEmail ?? '').trim()
   const subjectTemplate = (params.subject ?? '').trim() || NEW_YEAR_2027_SUBJECT
   const rawBody = (params.bodyTemplate ?? '').trim() || NEW_YEAR_2027_TEMPLATE
+  const previewText = (params.previewText ?? '').trim()
 
-  const subject = subjectTemplate.replace(/\{\{user_name\}\}/g, safeDisplayName)
-  const text = rawBody.replace(/\{\{user_name\}\}/g, safeDisplayName)
+  const subject = applyTemplateVariables(subjectTemplate, safeDisplayName, safeEmail)
+  const text = applyTemplateVariables(rawBody, safeDisplayName, safeEmail)
   const heading = (params.title ?? '').trim() || subject.replace(/^\[TEST\]\s*/i, '')
 
-  const paragraphsHtml = rawBody
-    .split(/\r?\n\s*\r?\n/)
-    .map((block) => {
-      const lines = block
-        .split(/\r?\n/)
-        .map((line) =>
-          escapeHtml(line).replace(
-            /\{\{user_name\}\}/g,
-            `<strong>${escapeHtml(safeDisplayName)}</strong>`,
-          ),
-        )
-        .join('<br />')
-      return `<p style="margin:0 0 16px;">${lines}</p>`
-    })
-    .join('\n      ')
+  const customHtml = (params.htmlBody ?? '').trim()
+  const bodyHtml = customHtml
+    ? applyTemplateVariables(sanitizeCampaignHtml(customHtml), safeDisplayName, safeEmail, true)
+    : rawBody
+        .split(/\r?\n\s*\r?\n/)
+        .map((block) => {
+          const lines = block
+            .split(/\r?\n/)
+            .map((line) =>
+              escapeHtml(line)
+                .replace(/\{\{user_name\}\}/g, `<strong>${escapeHtml(safeDisplayName)}</strong>`)
+                .replace(/\{\{user_email\}\}/g, escapeHtml(safeEmail)),
+            )
+            .join('<br />')
+          return `<p style="margin:0 0 16px;">${lines}</p>`
+        })
+        .join('\n      ')
+
+  const preheaderHtml = previewText
+    ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(applyTemplateVariables(previewText, safeDisplayName, safeEmail))}</div>`
+    : ''
 
   const unsubscribeFooter = params.unsubscribeUrl
     ? `<p style="margin:24px 0 0;font-size:12px;color:#64748b;">Don't want to receive LifeFlow community emails? <a href="${escapeHtml(params.unsubscribeUrl)}" style="color:#2563eb;text-decoration:underline;">Unsubscribe</a></p>`
@@ -87,13 +117,14 @@ export function renderCampaignEmail(params: {
   <title>${escapeHtml(subject)}</title>
 </head>
 <body style="margin:0;padding:32px 16px;background:#f4f7fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  ${preheaderHtml}
   <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;box-shadow:0 8px 30px rgba(15,23,42,0.06);">
     <div style="background:linear-gradient(135deg,#2563eb,#4f46e5);padding:28px 32px;color:#ffffff;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">LifeFlow</p>
       <h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:800;">${escapeHtml(heading)}</h1>
     </div>
     <div style="padding:28px 32px;font-size:15px;line-height:1.7;color:#1e293b;">
-      ${paragraphsHtml}
+      ${bodyHtml}
       ${unsubscribeFooter}
     </div>
   </div>
@@ -171,10 +202,144 @@ export async function getCampaignAudienceStats() {
   }
 }
 
+export async function getFilteredCampaignUsers(
+  selection?: Partial<RecipientSelectionConfig> & { limit?: number },
+) {
+  const query: Record<string, unknown> = {
+    emailVerified: true,
+    'emailNotifications.enabled': { $ne: false },
+  }
+
+  const accountStatus = selection?.accountStatus?.trim() || 'active'
+  if (accountStatus !== 'all') {
+    query.accountStatus = accountStatus
+  } else {
+    query.accountStatus = { $ne: 'deleted' }
+  }
+
+  if (selection?.mode === 'selected' && Array.isArray(selection.selectedUserIds) && selection.selectedUserIds.length > 0) {
+    const validIds = selection.selectedUserIds
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id))
+    query._id = { $in: validIds }
+  }
+
+  if (selection?.registeredFrom || selection?.registeredTo) {
+    const createdAt: Record<string, Date> = {}
+    if (selection.registeredFrom) {
+      const fromDate = new Date(selection.registeredFrom)
+      if (!Number.isNaN(fromDate.getTime())) createdAt.$gte = fromDate
+    }
+    if (selection.registeredTo) {
+      const toDate = new Date(selection.registeredTo)
+      if (!Number.isNaN(toDate.getTime())) {
+        toDate.setHours(23, 59, 59, 999)
+        createdAt.$lte = toDate
+      }
+    }
+    if (Object.keys(createdAt).length > 0) {
+      query.createdAt = createdAt
+    }
+  }
+
+  if (selection?.search?.trim()) {
+    const escaped = selection.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rx = new RegExp(escaped, 'i')
+    query.$or = [{ name: rx }, { email: rx }]
+  }
+
+  let dbQuery = User.find(query)
+    .sort({ createdAt: -1 })
+    .select('_id name email accountStatus createdAt')
+  if (selection?.limit && selection.limit > 0) {
+    dbQuery = dbQuery.limit(selection.limit)
+  }
+
+  const docs = await dbQuery.lean<
+    Array<{
+      _id: mongoose.Types.ObjectId
+      name?: string
+      email?: string
+      accountStatus?: string
+      createdAt?: Date
+    }>
+  >()
+
+  const seenEmails = new Set<string>()
+  const eligible: Array<{
+    userId: mongoose.Types.ObjectId
+    name: string
+    email: string
+    accountStatus: string
+    createdAt: Date | null
+  }> = []
+
+  for (const u of docs) {
+    const email = (u.email ?? '').trim().toLowerCase()
+    if (!isValidEmailAddress(email)) continue
+    if (seenEmails.has(email)) continue
+    seenEmails.add(email)
+    eligible.push({
+      userId: u._id,
+      name: (u.name ?? '').trim() || 'LifeFlow Member',
+      email,
+      accountStatus: u.accountStatus ?? 'active',
+      createdAt: u.createdAt ?? null,
+    })
+  }
+
+  return eligible
+}
+
+export async function getCampaignDashboardStats() {
+  const campaigns = await EmailCampaign.find()
+    .select('status sentCount deliveredCount failedCount pendingCount isTestRun')
+    .lean<
+      Array<{
+        status: string
+        sentCount?: number
+        deliveredCount?: number
+        failedCount?: number
+        pendingCount?: number
+        isTestRun?: boolean
+      }>
+    >()
+
+  let totalCampaigns = 0
+  let draftCampaigns = 0
+  let scheduledCampaigns = 0
+  let emailsSent = 0
+  let emailsFailed = 0
+  let pendingEmails = 0
+
+  for (const c of campaigns) {
+    if (!c.isTestRun) totalCampaigns += 1
+    if (c.status === 'draft') draftCampaigns += 1
+    if (c.status === 'scheduled') scheduledCampaigns += 1
+    emailsSent += c.sentCount ?? 0
+    emailsFailed += c.failedCount ?? 0
+    pendingEmails += c.pendingCount ?? 0
+  }
+
+  const totalAttempted = emailsSent + emailsFailed
+  const deliveryRate = totalAttempted > 0 ? Math.round((emailsSent / totalAttempted) * 100) : 100
+
+  return {
+    totalCampaigns,
+    draftCampaigns,
+    scheduledCampaigns,
+    emailsSent,
+    emailsFailed,
+    pendingEmails,
+    deliveryRate,
+  }
+}
+
 export async function refreshCampaignCounts(
   campaignId: mongoose.Types.ObjectId | string,
 ): Promise<IEmailCampaign | null> {
   const objId = typeof campaignId === 'string' ? new mongoose.Types.ObjectId(campaignId) : campaignId
+  const existing = await EmailCampaign.findById(objId).select('status').lean<{ status: IEmailCampaign['status'] } | null>()
   const agg = await EmailCampaignRecipient.aggregate<{ _id: string; count: number }>([
     { $match: { campaignId: objId } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -184,19 +349,24 @@ export async function refreshCampaignCounts(
   for (const row of agg) counts[row._id] = row.count
 
   const pendingCount = (counts.pending ?? 0) + (counts.sending ?? 0)
-  const sentCount = counts.sent ?? 0
+  const deliveredCount = counts.delivered ?? 0
+  const sentCount = (counts.sent ?? 0) + deliveredCount
   const failedCount = counts.failed ?? 0
   const skippedCount = counts.skipped ?? 0
   const totalRecipients = pendingCount + sentCount + failedCount + skippedCount
 
-  let nextStatus: IEmailCampaign['status'] = 'sending'
+  let nextStatus: IEmailCampaign['status'] = existing?.status === 'cancelled' ? 'cancelled' : 'sending'
   let completedAt: Date | null = null
-  if (totalRecipients === 0) {
-    nextStatus = 'completed'
-    completedAt = new Date()
-  } else if (pendingCount === 0) {
-    nextStatus = failedCount > 0 ? 'completed_with_errors' : 'completed'
-    completedAt = new Date()
+  if (nextStatus !== 'cancelled') {
+    if (existing?.status === 'draft' || existing?.status === 'scheduled') {
+      nextStatus = existing.status
+    } else if (totalRecipients === 0) {
+      nextStatus = 'completed'
+      completedAt = new Date()
+    } else if (pendingCount === 0) {
+      nextStatus = failedCount > 0 ? 'completed_with_errors' : 'completed'
+      completedAt = new Date()
+    }
   }
 
   return EmailCampaign.findByIdAndUpdate(
@@ -206,6 +376,7 @@ export async function refreshCampaignCounts(
         totalRecipients,
         pendingCount,
         sentCount,
+        deliveredCount,
         failedCount,
         skippedCount,
         status: nextStatus,
@@ -224,25 +395,40 @@ export async function saveDraftCampaign(params: {
   name: string
   description?: string
   subject: string
+  senderName?: string
+  senderEmail?: string
+  previewText?: string
   bodyTemplate: string
+  htmlBody?: string
+  recipientSelection?: RecipientSelectionConfig
 }): Promise<IEmailCampaign> {
   const name = params.name.trim()
   const subject = params.subject.trim()
   const bodyTemplate = params.bodyTemplate.trim()
   const description = (params.description ?? '').trim()
+  const senderName = (params.senderName ?? 'Team LifeFlow').trim() || 'Team LifeFlow'
+  const senderEmail = (params.senderEmail ?? '').trim()
+  const previewText = (params.previewText ?? '').trim()
+  const htmlBody = params.htmlBody ? sanitizeCampaignHtml(params.htmlBody.trim()) : ''
+  const recipientSelection = params.recipientSelection ?? { mode: 'all' }
 
   if (params.campaignId && mongoose.Types.ObjectId.isValid(params.campaignId)) {
     const existing = await EmailCampaign.findById(params.campaignId)
     if (!existing) {
       throw new Error('Campaign not found.')
     }
-    if (existing.status !== 'draft') {
-      throw new Error('Only draft campaigns can be edited.')
+    if (existing.status !== 'draft' && existing.status !== 'scheduled') {
+      throw new Error('Only draft or scheduled campaigns can be edited.')
     }
     existing.name = name
     existing.description = description
     existing.subject = subject
+    existing.senderName = senderName
+    existing.senderEmail = senderEmail
+    existing.previewText = previewText
     existing.bodyTemplate = bodyTemplate
+    existing.htmlBody = htmlBody
+    existing.recipientSelection = recipientSelection
     await existing.save()
     return existing
   }
@@ -258,7 +444,12 @@ export async function saveDraftCampaign(params: {
     name,
     description,
     subject,
+    senderName,
+    senderEmail,
+    previewText,
     bodyTemplate,
+    htmlBody,
+    recipientSelection,
     status: 'draft',
     isTestRun: false,
     createdByAdminId: params.adminId,
@@ -266,11 +457,63 @@ export async function saveDraftCampaign(params: {
     totalRecipients: 0,
     pendingCount: 0,
     sentCount: 0,
+    deliveredCount: 0,
     failedCount: 0,
     skippedCount: 0,
+    scheduledFor: null,
     startedAt: null,
     completedAt: null,
+    cancelledAt: null,
   })
+}
+
+export async function scheduleEmailCampaign(params: {
+  campaignId?: string
+  adminId: string
+  adminName: string
+  name: string
+  description?: string
+  subject: string
+  senderName?: string
+  senderEmail?: string
+  previewText?: string
+  bodyTemplate: string
+  htmlBody?: string
+  recipientSelection?: RecipientSelectionConfig
+  scheduledFor: Date
+}): Promise<IEmailCampaign> {
+  if (Number.isNaN(params.scheduledFor.getTime()) || params.scheduledFor.getTime() <= Date.now()) {
+    throw new Error('Scheduled time must be in the future.')
+  }
+  const campaign = await saveDraftCampaign(params)
+  const eligible = await getFilteredCampaignUsers(campaign.recipientSelection)
+  campaign.status = 'scheduled'
+  campaign.scheduledFor = params.scheduledFor
+  campaign.totalRecipients = eligible.length
+  campaign.pendingCount = eligible.length
+  await campaign.save()
+  return campaign
+}
+
+export async function cancelEmailCampaign(campaignId: string): Promise<IEmailCampaign | null> {
+  if (!mongoose.Types.ObjectId.isValid(campaignId)) return null
+  const campaign = await EmailCampaign.findById(campaignId)
+  if (!campaign) return null
+  if (campaign.status === 'completed' || campaign.status === 'cancelled') {
+    return campaign
+  }
+
+  const now = new Date()
+  campaign.status = 'cancelled'
+  campaign.cancelledAt = now
+  await campaign.save()
+
+  await EmailCampaignRecipient.updateMany(
+    { campaignId: campaign._id, status: 'pending' },
+    { $set: { status: 'skipped', lastError: 'Campaign cancelled by administrator' } },
+  )
+
+  return refreshCampaignCounts(campaign._id)
 }
 
 export async function launchEmailCampaign(params: {
@@ -281,7 +524,12 @@ export async function launchEmailCampaign(params: {
   name?: string
   description?: string
   subject?: string
+  senderName?: string
+  senderEmail?: string
+  previewText?: string
   bodyTemplate?: string
+  htmlBody?: string
+  recipientSelection?: RecipientSelectionConfig
   testEmails?: string[]
 }): Promise<{
   campaign: IEmailCampaign
@@ -303,29 +551,49 @@ export async function launchEmailCampaign(params: {
     existing = await EmailCampaign.findOne({ campaignKey })
   }
 
-  const wasDraft = existing?.status === 'draft'
+  const wasEditable = existing?.status === 'draft' || existing?.status === 'scheduled'
 
   if (existing && !isTestRun) {
     // Idempotency: do not duplicate campaign or re-send to already-sent users
-    if (existing.status === 'queued' || existing.status === 'sending' || existing.status === 'completed') {
+    if (
+      existing.status === 'queued' ||
+      existing.status === 'sending' ||
+      existing.status === 'completed' ||
+      existing.status === 'cancelled'
+    ) {
       return { campaign: existing, alreadyLaunched: true, newlyQueued: 0 }
     }
   }
 
-  const eligible = await getEligibleCampaignUsers(isTestRun ? params.testEmails : undefined)
+  const selection = params.recipientSelection ?? existing?.recipientSelection ?? { mode: 'all' }
+  const eligible = isTestRun
+    ? await getEligibleCampaignUsers(params.testEmails)
+    : await getFilteredCampaignUsers(selection)
   const now = new Date()
 
   const resolvedName = (params.name ?? existing?.name ?? NEW_YEAR_2027_NAME).trim()
   const resolvedDescription = (params.description ?? existing?.description ?? NEW_YEAR_2027_DESCRIPTION).trim()
   const resolvedSubject = (params.subject ?? existing?.subject ?? NEW_YEAR_2027_SUBJECT).trim()
+  const resolvedSenderName = (params.senderName ?? existing?.senderName ?? 'Team LifeFlow').trim() || 'Team LifeFlow'
+  const resolvedSenderEmail = (params.senderEmail ?? existing?.senderEmail ?? '').trim()
+  const resolvedPreviewText = (params.previewText ?? existing?.previewText ?? '').trim()
   const resolvedBody = (params.bodyTemplate ?? existing?.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE).trim()
+  const resolvedHtml = params.htmlBody
+    ? sanitizeCampaignHtml(params.htmlBody.trim())
+    : existing?.htmlBody ?? ''
 
-  if (existing && existing.status === 'draft') {
+  if (existing && wasEditable) {
     existing.name = resolvedName
     existing.description = resolvedDescription
     existing.subject = resolvedSubject
+    existing.senderName = resolvedSenderName
+    existing.senderEmail = resolvedSenderEmail
+    existing.previewText = resolvedPreviewText
     existing.bodyTemplate = resolvedBody
+    existing.htmlBody = resolvedHtml
+    existing.recipientSelection = selection
     existing.status = eligible.length > 0 ? 'queued' : 'completed'
+    existing.scheduledFor = null
     existing.startedAt = now
     existing.completedAt = eligible.length === 0 ? now : null
     await existing.save()
@@ -338,7 +606,12 @@ export async function launchEmailCampaign(params: {
       name: isTestRun ? `${resolvedName} (Test Group)` : resolvedName,
       description: resolvedDescription,
       subject: resolvedSubject,
+      senderName: resolvedSenderName,
+      senderEmail: resolvedSenderEmail,
+      previewText: resolvedPreviewText,
       bodyTemplate: resolvedBody,
+      htmlBody: resolvedHtml,
+      recipientSelection: selection,
       status: eligible.length > 0 ? 'queued' : 'completed',
       isTestRun,
       createdByAdminId: params.adminId,
@@ -346,6 +619,7 @@ export async function launchEmailCampaign(params: {
       totalRecipients: eligible.length,
       pendingCount: eligible.length,
       sentCount: 0,
+      deliveredCount: 0,
       failedCount: 0,
       skippedCount: 0,
       startedAt: now,
@@ -377,7 +651,7 @@ export async function launchEmailCampaign(params: {
   const refreshed = (await refreshCampaignCounts(campaign._id)) ?? campaign
   return {
     campaign: refreshed,
-    alreadyLaunched: Boolean(existing && !wasDraft),
+    alreadyLaunched: Boolean(existing && !wasEditable),
     newlyQueued,
   }
 }
@@ -388,7 +662,9 @@ export async function sendAdminTestEmail(params: {
   adminEmail: string
   name?: string
   subject?: string
+  previewText?: string
   bodyTemplate?: string
+  htmlBody?: string
   testEmails?: string[]
 }): Promise<{
   campaign: IEmailCampaign
@@ -416,7 +692,9 @@ export async function sendAdminTestEmail(params: {
 
   const resolvedName = (params.name ?? NEW_YEAR_2027_NAME).trim()
   const resolvedSubject = (params.subject ?? NEW_YEAR_2027_SUBJECT).trim()
+  const resolvedPreviewText = (params.previewText ?? '').trim()
   const resolvedBody = (params.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE).trim()
+  const resolvedHtml = params.htmlBody ? sanitizeCampaignHtml(params.htmlBody.trim()) : ''
 
   const now = new Date()
   const campaign = await EmailCampaign.create({
@@ -424,7 +702,9 @@ export async function sendAdminTestEmail(params: {
     name: `${resolvedName} (Test Email)`,
     description: NEW_YEAR_2027_DESCRIPTION,
     subject: `[TEST] ${resolvedSubject}`,
+    previewText: resolvedPreviewText,
     bodyTemplate: resolvedBody,
+    htmlBody: resolvedHtml,
     status: 'queued',
     isTestRun: true,
     createdByAdminId: params.adminId,
@@ -495,7 +775,13 @@ export async function retryFailedCampaignRecipients(campaignId: string): Promise
 async function processSingleCampaignRecipient(
   recipient: IEmailCampaignRecipient,
   notifier: Awaited<ReturnType<typeof getNotificationService>>,
-  meta: { isTestRun: boolean; subject: string; bodyTemplate: string },
+  meta: {
+    isTestRun: boolean
+    subject: string
+    previewText: string
+    bodyTemplate: string
+    htmlBody: string
+  },
 ): Promise<'sent' | 'failed' | 'skipped' | 'retrying'> {
   if (!isValidEmailAddress(recipient.email)) {
     await EmailCampaignRecipient.updateOne(
@@ -523,8 +809,11 @@ async function processSingleCampaignRecipient(
 
   const rendered = renderCampaignEmail({
     userName: recipient.name,
+    userEmail: recipient.email,
     subject: meta.subject,
+    previewText: meta.previewText,
     bodyTemplate: meta.bodyTemplate,
+    htmlBody: meta.htmlBody,
     unsubscribeUrl,
   })
 
@@ -618,6 +907,26 @@ export async function processEmailCampaignBatch(params?: {
   const batchSize = Math.max(1, Math.min(50, params?.batchSize ?? 15))
   const concurrency = Math.max(1, Math.min(5, params?.concurrency ?? 3))
   const now = new Date()
+
+  // Promote any scheduled campaigns whose scheduledFor <= now into queued
+  const dueScheduled = await EmailCampaign.find({
+    status: 'scheduled',
+    scheduledFor: { $lte: now },
+  }).lean<IEmailCampaign[]>()
+
+  for (const scheduled of dueScheduled) {
+    await launchEmailCampaign({
+      adminId: scheduled.createdByAdminId,
+      adminName: scheduled.createdByName,
+      campaignId: String(scheduled._id),
+    }).catch((err) => {
+      logger.error('[email-campaign] Failed to promote scheduled campaign', {
+        campaignId: String(scheduled._id),
+        error: err instanceof Error ? err.message : String(err),
+      })
+    })
+  }
+
   const staleThreshold = new Date(now.getTime() - 5 * 60_000)
 
   // Resume interrupted campaigns safely: recover recipients stuck in 'sending' for > 5 minutes
@@ -673,18 +982,32 @@ export async function processEmailCampaignBatch(params?: {
   )
   const campaignMetaCache = new Map<
     string,
-    { isTestRun: boolean; subject: string; bodyTemplate: string }
+    {
+      isTestRun: boolean
+      subject: string
+      previewText: string
+      bodyTemplate: string
+      htmlBody: string
+    }
   >()
 
   async function getCampaignMeta(campaignId: string) {
     if (campaignMetaCache.has(campaignId)) return campaignMetaCache.get(campaignId)!
     const doc = await EmailCampaign.findById(campaignId)
-      .select('isTestRun subject bodyTemplate')
-      .lean<{ isTestRun?: boolean; subject?: string; bodyTemplate?: string } | null>()
+      .select('isTestRun subject previewText bodyTemplate htmlBody')
+      .lean<{
+        isTestRun?: boolean
+        subject?: string
+        previewText?: string
+        bodyTemplate?: string
+        htmlBody?: string
+      } | null>()
     const val = {
       isTestRun: Boolean(doc?.isTestRun),
       subject: doc?.subject ?? NEW_YEAR_2027_SUBJECT,
+      previewText: doc?.previewText ?? '',
       bodyTemplate: doc?.bodyTemplate ?? NEW_YEAR_2027_TEMPLATE,
+      htmlBody: doc?.htmlBody ?? '',
     }
     campaignMetaCache.set(campaignId, val)
     return val

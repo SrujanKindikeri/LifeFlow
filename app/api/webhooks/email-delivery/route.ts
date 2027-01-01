@@ -14,6 +14,7 @@ import { connectDB } from '@/lib/db'
 import { recordEmailSuppression } from '@/lib/email/suppression'
 import AcademicEmailDelivery from '@/models/AcademicEmailDelivery'
 import AcademicVerificationMessage from '@/models/AcademicVerificationMessage'
+import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
 import EmailDeliveryEvent from '@/models/EmailDeliveryEvent'
 import NotificationLog from '@/models/NotificationLog'
 
@@ -87,6 +88,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       { providerMessageId },
       { $set: { deliveryStatus: academicStatus } },
     ),
+    ...(eventType === 'delivered'
+      ? [
+          EmailCampaignRecipient.updateMany(
+            { messageId: providerMessageId, status: { $in: ['sent', 'sending'] } },
+            { $set: { status: 'delivered', deliveredAt: now, lastError: null } },
+          ),
+        ]
+      : eventType === 'bounced' || eventType === 'complained' || eventType === 'rejected' || eventType === 'failed'
+        ? [
+            EmailCampaignRecipient.updateMany(
+              { messageId: providerMessageId, status: { $in: ['sent', 'sending'] } },
+              { $set: { status: 'failed', lastError: reasonDetail ?? `Provider ${eventType}` } },
+            ),
+          ]
+        : []),
     EmailDeliveryEvent.updateMany(
       { providerReference: providerMessageId },
       {

@@ -6,14 +6,20 @@ import EmailCampaign from '@/models/EmailCampaign'
 import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
 import * as notificationsMod from '@/lib/notifications'
 import {
+  cancelEmailCampaign,
   getCampaignAudienceStats,
+  getCampaignDashboardStats,
   getEligibleCampaignUsers,
+  getFilteredCampaignUsers,
   launchEmailCampaign,
   NEW_YEAR_2027_SUBJECT,
   processEmailCampaignBatch,
+  renderCampaignEmail,
   renderNewYear2027Email,
   retryFailedCampaignRecipients,
+  sanitizeCampaignHtml,
   saveDraftCampaign,
+  scheduleEmailCampaign,
   sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
@@ -339,5 +345,55 @@ describe('Admin New Year 2027 Email Campaign', () => {
         text: expect.stringMatching(/^Dear .+ updated message!$/),
       }),
     )
+  })
+
+  it('sanitizes HTML, filters/selects recipients, schedules, cancels, and computes dashboard stats', async () => {
+    const users = await seedTestUsers()
+    const alice = users.find((u) => u.email === 'alice@example.com')!
+
+    const sanitized = sanitizeCampaignHtml(
+      '<p onclick="alert(1)">Hello {{user_name}} ({{user_email}})</p><script>evil()</script><a href="javascript:void(0)">Link</a>',
+    )
+    expect(sanitized).not.toContain('<script>')
+    expect(sanitized).not.toContain('onclick=')
+    expect(sanitized).not.toContain('javascript:')
+
+    const rendered = renderCampaignEmail({
+      userName: 'Alice Wonder',
+      userEmail: 'alice@example.com',
+      subject: 'Hi {{user_name}}',
+      bodyTemplate: 'Email: {{user_email}}',
+      htmlBody: sanitized,
+    })
+    expect(rendered.text).toBe('Email: alice@example.com')
+    expect(rendered.html).toContain('Alice Wonder (alice@example.com)')
+
+    const filtered = await getFilteredCampaignUsers({ mode: 'filtered', search: 'alice' })
+    expect(filtered.map((u) => u.email)).toEqual(['alice@example.com'])
+
+    const selected = await getFilteredCampaignUsers({
+      mode: 'selected',
+      selectedUserIds: [String(alice._id)],
+    })
+    expect(selected.map((u) => u.email)).toEqual(['alice@example.com'])
+
+    const scheduled = await scheduleEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+      name: 'Scheduled Blast',
+      subject: 'Scheduled Subject',
+      bodyTemplate: 'Dear {{user_name}}, scheduled!',
+      scheduledFor: new Date(Date.now() + 60_000),
+      recipientSelection: { mode: 'selected', selectedUserIds: [String(alice._id)] },
+    })
+    expect(scheduled.status).toBe('scheduled')
+    expect(scheduled.totalRecipients).toBe(1)
+
+    const stats = await getCampaignDashboardStats()
+    expect(stats.totalCampaigns).toBe(1)
+    expect(stats.scheduledCampaigns).toBe(1)
+
+    const cancelled = await cancelEmailCampaign(String(scheduled._id))
+    expect(cancelled?.status).toBe('cancelled')
   })
 })
