@@ -1,6 +1,10 @@
 import 'server-only'
 import { z } from 'zod'
 import { isValidObjectId } from 'mongoose'
+import {
+  saveUpcomingDutiesForUser,
+  type ParsedTimetableDuty,
+} from '@/lib/work/timetable-duty-parser'
 import AcademicAssignment from '@/models/AcademicAssignment'
 import AcademicExam from '@/models/AcademicExam'
 import AcademicProfile from '@/models/AcademicProfile'
@@ -436,6 +440,42 @@ export const AGENT_TOOL_DEFINITIONS = [
           scope: { type: 'string', enum: ['request', 'conversation'] },
         },
         required: ['operation', 'purpose'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'create_upcoming_duty',
+      description: 'Create an Upcoming Duty in Work & Earnings (preventing duplicates).',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          scheduledDate: { type: 'string', description: 'YYYY-MM-DD' },
+          startTime: { type: 'string', description: 'HH:mm' },
+          endTime: { type: 'string', description: 'HH:mm' },
+          location: { type: 'string' },
+          description: { type: 'string' },
+        },
+        required: ['title', 'scheduledDate', 'startTime'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'save_upcoming_duties_batch',
+      description: 'Save a confirmed list of Upcoming Duties into Work & Earnings (preventing duplicates).',
+      parameters: {
+        type: 'object',
+        properties: {
+          duties: {
+            type: 'array',
+            items: { type: 'object' },
+          },
+        },
+        required: ['duties'],
       },
     },
   },
@@ -1348,6 +1388,63 @@ export async function executeAgentTool(
           maxTokens: 1800,
         })
         return { ok: true, data: { guidance: llmRes.structured, placementMatches: oppMatches } }
+      }
+
+      case 'create_upcoming_duty': {
+        const scheduledDate = String(args.scheduledDate ?? '').trim()
+        const startTime = String(args.startTime ?? '').trim()
+        const endTime = String(args.endTime ?? '').trim()
+        const location = String(args.location ?? '').trim()
+        const title = String(args.title ?? '').trim() || (location ? `Scheduled Duty (${location})` : 'Scheduled Duty')
+        const description = String(args.description ?? '').trim()
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) || !/^\d{2}:\d{2}$/.test(startTime)) {
+          return { ok: false, error: 'Valid scheduledDate (YYYY-MM-DD) and startTime (HH:mm) are required.' }
+        }
+        const saved = await saveUpcomingDutiesForUser({
+          userId: ctx.userId,
+          lifeFlowId: ctx.lifeFlowId,
+          duties: [
+            {
+              scheduledDate,
+              displayDate: scheduledDate,
+              dayOfWeek: '',
+              startTime,
+              endTime,
+              displayTime: endTime ? `${startTime} – ${endTime}` : startTime,
+              location,
+              title,
+              description,
+            },
+          ],
+        })
+        return {
+          ok: true,
+          data: {
+            createdCount: saved.created.length,
+            duplicateCount: saved.duplicates.length,
+            workUpcomingUpdated: saved.created.length > 0,
+          },
+        }
+      }
+
+      case 'save_upcoming_duties_batch': {
+        const duties = Array.isArray(args.duties) ? (args.duties as ParsedTimetableDuty[]) : []
+        if (duties.length === 0) {
+          return { ok: false, error: 'No duties provided to save.' }
+        }
+        const saved = await saveUpcomingDutiesForUser({
+          userId: ctx.userId,
+          lifeFlowId: ctx.lifeFlowId,
+          duties,
+        })
+        return {
+          ok: true,
+          data: {
+            createdCount: saved.created.length,
+            duplicateCount: saved.duplicates.length,
+            workUpcomingUpdated: saved.created.length > 0,
+          },
+        }
       }
 
       default:

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { connectDB } from '@/lib/db'
 import { requireAuth } from '@/lib/session'
 import { handleWorkApiError } from '@/lib/work/api-error'
-import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/upcoming-ai'
+import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/timetable-duty-parser'
 import User from '@/models/User'
 import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
@@ -213,6 +213,31 @@ export async function POST(req: NextRequest) {
           },
         },
         { status: 201 },
+      )
+    }
+
+    const existing = await WorkUpcomingDuty.findOne({
+      userId: auth.userId,
+      scheduledDate: d.scheduledDate,
+      startTime: d.startTime,
+      endTime: d.endTime ?? '',
+      location: d.location ?? '',
+      status: { $ne: 'cancelled' },
+    }).lean()
+
+    if (existing) {
+      return NextResponse.json(
+        {
+          ok: true,
+          duplicate: true,
+          itemType: 'upcoming_duty',
+          item: {
+            ...existing,
+            _id: String(existing._id),
+            userId: String(existing.userId),
+          },
+        },
+        { status: 200 },
       )
     }
 

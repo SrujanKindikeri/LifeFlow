@@ -10,8 +10,6 @@ import {
   List,
   MapPin,
   Pencil,
-  Plus,
-  Sparkles,
   Trash2,
   WifiOff,
   X,
@@ -60,24 +58,8 @@ interface UpcomingSummary {
   completedDutiesCount: number
 }
 
-interface AiPreviewState {
-  intent: 'expected_earning' | 'upcoming_duty' | 'ambiguous'
-  needsClarification: boolean
-  clarificationQuestion: string | null
-  missingFields: string[]
-  preview: Record<string, unknown> | null
-}
-
 const CACHE_KEY = 'lifeflow_work_upcoming_cache_v1'
 const OFFLINE_QUEUE_KEY = 'lifeflow_work_upcoming_offline_queue_v1'
-
-const AI_EXAMPLES = [
-  'I expect ₹15,000 from Rahul on January 10.',
-  'I have a work duty tomorrow at 9 AM.',
-  'Add a freelance project payment of ₹8,000 expected next Friday.',
-  'Remind me about my meeting on January 15 at 3 PM.',
-  'I have a duty every Monday at 10 AM.',
-]
 
 function formatMoney(amountMinor: number, currency = 'INR'): string {
   const val = (amountMinor || 0) / 100
@@ -112,24 +94,6 @@ export function UpcomingWorkSection() {
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list')
   const [showPast, setShowPast] = useState(false)
   const [calendarMonth, setCalendarMonth] = useState(() => new Date().toISOString().slice(0, 7))
-
-  // AI Natural Language state
-  const [aiInput, setAiInput] = useState('')
-  const [aiParsing, setAiParsing] = useState(false)
-  const [aiResult, setAiResult] = useState<AiPreviewState | null>(null)
-
-  // Editable preview fields before confirmation
-  const [confirmAmount, setConfirmAmount] = useState('')
-  const [confirmSource, setConfirmSource] = useState('')
-  const [confirmTitle, setConfirmTitle] = useState('')
-  const [confirmDate, setConfirmDate] = useState('')
-  const [confirmStartTime, setConfirmStartTime] = useState('09:00')
-  const [confirmEndTime, setConfirmEndTime] = useState('10:00')
-  const [confirmLocation, setConfirmLocation] = useState('')
-  const [confirmPriority, setConfirmPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium')
-  const [confirmRecurrence, setConfirmRecurrence] = useState<'none' | 'weekly'>('none')
-  const [confirmDesc, setConfirmDesc] = useState('')
-  const [confirmReminder, setConfirmReminder] = useState('same_day')
 
   // Inline Edit modal
   const [editingItem, setEditingItem] = useState<
@@ -219,115 +183,25 @@ export function UpcomingWorkSection() {
       void loadUpcoming()
     }
     const onOffline = () => setOffline(true)
+    const onUpcomingUpdated = () => {
+      void loadUpcoming()
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'lifeflow_work_upcoming_refresh') {
+        void loadUpcoming()
+      }
+    }
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
+    window.addEventListener('lifeflow:work-upcoming-updated', onUpcomingUpdated)
+    window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
+      window.removeEventListener('lifeflow:work-upcoming-updated', onUpcomingUpdated)
+      window.removeEventListener('storage', onStorage)
     }
   }, [loadUpcoming])
-
-  const handleAiParse = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!aiInput.trim()) return
-    setAiParsing(true)
-    setErrorMsg(null)
-    setBanner(null)
-    try {
-      const res = await fetch('/api/work/upcoming/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: aiInput.trim() }),
-      })
-      const json = await res.json()
-      if (!res.ok) throw new Error(json.error ?? 'AI could not process that request')
-      setAiResult(json)
-      const p = json.preview ?? {}
-      if (p.type === 'expected_earning') {
-        setConfirmAmount(p.amount != null ? String(p.amount) : '')
-        setConfirmSource(String(p.sourceName ?? ''))
-        setConfirmDate(String(p.expectedDate ?? ''))
-        setConfirmDesc(String(p.description ?? ''))
-        setConfirmReminder(String(p.reminderTiming ?? 'same_day'))
-      } else if (p.type === 'upcoming_duty') {
-        setConfirmTitle(String(p.title ?? 'Work Duty'))
-        setConfirmDate(String(p.scheduledDate ?? ''))
-        setConfirmStartTime(String(p.startTime ?? '09:00'))
-        setConfirmEndTime(String(p.endTime ?? '10:00'))
-        setConfirmLocation(String(p.location ?? ''))
-        setConfirmPriority((p.priority as 'low' | 'medium' | 'high' | 'urgent') ?? 'medium')
-        setConfirmRecurrence((p.recurrence as 'none' | 'weekly') ?? 'none')
-        setConfirmDesc(String(p.description ?? ''))
-        setConfirmReminder(String(p.reminderTiming ?? '1_hour_before'))
-      }
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to analyze message')
-    } finally {
-      setAiParsing(false)
-    }
-  }
-
-  const handleConfirmSave = async () => {
-    if (!aiResult?.preview) return
-    const isEarning = aiResult.preview.type === 'expected_earning'
-    const payload: Record<string, unknown> = isEarning
-      ? {
-          itemType: 'expected_earning',
-          confirmed: true,
-          amount: Number(confirmAmount),
-          currency: String(aiResult.preview.currency ?? 'INR'),
-          sourceName: confirmSource.trim(),
-          expectedDate: confirmDate.trim(),
-          description: confirmDesc.trim(),
-          reminderTiming: confirmReminder,
-          clientUpdatedAt: new Date().toISOString(),
-        }
-      : {
-          itemType: 'upcoming_duty',
-          confirmed: true,
-          title: confirmTitle.trim(),
-          description: confirmDesc.trim(),
-          scheduledDate: confirmDate.trim(),
-          startTime: confirmStartTime.trim(),
-          endTime: confirmEndTime.trim(),
-          location: confirmLocation.trim(),
-          priority: confirmPriority,
-          recurrence: confirmRecurrence,
-          reminderTiming: confirmReminder,
-          clientUpdatedAt: new Date().toISOString(),
-        }
-
-    setBusy(true)
-    setErrorMsg(null)
-    try {
-      if (typeof window !== 'undefined' && !navigator.onLine) {
-        const raw = localStorage.getItem(OFFLINE_QUEUE_KEY)
-        const queue = raw ? (JSON.parse(raw) as unknown[]) : []
-        queue.push({ method: 'POST', body: payload })
-        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue))
-        setAiResult(null)
-        setAiInput('')
-        setBanner('Saved offline — will sync automatically when you reconnect.')
-        return
-      }
-
-      const res = await fetch('/api/work/upcoming', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      const json = await res.json()
-      if (!res.ok) throw new Error(json.error ?? 'Could not save entry')
-      setAiResult(null)
-      setAiInput('')
-      setBanner(isEarning ? 'Expected earning saved.' : 'Upcoming duty scheduled.')
-      await loadUpcoming()
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : 'Save failed')
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const handlePatchItem = async (payload: Record<string, unknown>, msg: string) => {
     setBusy(true)
@@ -396,14 +270,16 @@ export function UpcomingWorkSection() {
 
   return (
     <div className="space-y-5">
-      {/* LifeFlow AI Natural Language Entry Bar */}
+      {/* Upcoming Controls Bar */}
       <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-4 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles size={16} className="text-indigo-500" />
+          <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              LifeFlow AI — Natural Language Upcoming Entry
+              Upcoming Earnings &amp; Duties
             </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Track expected payments and scheduled work duties in list or calendar view.
+            </p>
           </div>
           <div className="flex items-center gap-2">
             {offline && (
@@ -441,37 +317,6 @@ export function UpcomingWorkSection() {
           </div>
         </div>
 
-        <form onSubmit={handleAiParse} className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={aiInput}
-            onChange={(e) => setAiInput(e.target.value)}
-            placeholder='Try: "I expect ₹15,000 from Rahul on January 10" or "I have a work duty tomorrow at 9 AM"'
-            className="flex-1 min-w-[240px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-          />
-          <button
-            type="submit"
-            disabled={aiParsing || !aiInput.trim()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            <Sparkles size={14} />
-            {aiParsing ? 'Analyzing...' : 'Parse with AI'}
-          </button>
-        </form>
-
-        <div className="flex flex-wrap gap-1.5">
-          {AI_EXAMPLES.map((ex) => (
-            <button
-              key={ex}
-              type="button"
-              onClick={() => setAiInput(ex)}
-              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
-            >
-              {ex}
-            </button>
-          ))}
-        </div>
-
         {banner && (
           <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
             {banner}
@@ -480,133 +325,6 @@ export function UpcomingWorkSection() {
         {errorMsg && (
           <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
             {errorMsg}
-          </div>
-        )}
-
-        {/* Structured Confirmation Preview */}
-        {aiResult && (
-          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3 dark:border-indigo-800 dark:bg-indigo-950/30">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                  {aiResult.preview?.type === 'expected_earning'
-                    ? 'Confirm Expected Earning'
-                    : aiResult.preview?.type === 'upcoming_duty'
-                      ? 'Confirm Upcoming Duty'
-                      : 'Clarification Needed'}
-                </p>
-                {aiResult.clarificationQuestion && (
-                  <p className="text-xs font-medium text-amber-700 dark:text-amber-300 mt-0.5">
-                    {aiResult.clarificationQuestion}
-                  </p>
-                )}
-              </div>
-              <button type="button" onClick={() => setAiResult(null)} className="text-slate-400 hover:text-slate-700">
-                <X size={16} />
-              </button>
-            </div>
-
-            {aiResult.preview?.type === 'expected_earning' && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
-                <input
-                  type="number"
-                  step="0.01"
-                  value={confirmAmount}
-                  onChange={(e) => setConfirmAmount(e.target.value)}
-                  placeholder="Amount"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <input
-                  type="text"
-                  value={confirmSource}
-                  onChange={(e) => setConfirmSource(e.target.value)}
-                  placeholder="Client / Source"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <input
-                  type="date"
-                  value={confirmDate}
-                  onChange={(e) => setConfirmDate(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <select
-                  value={confirmReminder}
-                  onChange={(e) => setConfirmReminder(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                >
-                  <option value="same_day">Remind same day (9 AM)</option>
-                  <option value="1_day_before">Remind 1 day before</option>
-                  <option value="none">No reminder</option>
-                </select>
-              </div>
-            )}
-
-            {aiResult.preview?.type === 'upcoming_duty' && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
-                <input
-                  type="text"
-                  value={confirmTitle}
-                  onChange={(e) => setConfirmTitle(e.target.value)}
-                  placeholder="Duty / Work Title"
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <input
-                  type="date"
-                  value={confirmDate}
-                  onChange={(e) => setConfirmDate(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                />
-                <div className="flex gap-1.5">
-                  <input
-                    type="time"
-                    value={confirmStartTime}
-                    onChange={(e) => setConfirmStartTime(e.target.value)}
-                    className="w-1/2 rounded-xl border border-slate-200 bg-white px-2 py-2 dark:border-slate-700 dark:bg-slate-900"
-                  />
-                  <input
-                    type="time"
-                    value={confirmEndTime}
-                    onChange={(e) => setConfirmEndTime(e.target.value)}
-                    className="w-1/2 rounded-xl border border-slate-200 bg-white px-2 py-2 dark:border-slate-700 dark:bg-slate-900"
-                  />
-                </div>
-                <select
-                  value={confirmPriority}
-                  onChange={(e) => setConfirmPriority(e.target.value as 'low' | 'medium' | 'high' | 'urgent')}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                >
-                  <option value="low">Low priority</option>
-                  <option value="medium">Medium priority</option>
-                  <option value="high">High priority</option>
-                  <option value="urgent">Urgent</option>
-                </select>
-              </div>
-            )}
-
-            {aiResult.preview && (
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAiResult(null)}
-                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    busy ||
-                    (aiResult.preview.type === 'expected_earning'
-                      ? !confirmAmount || Number(confirmAmount) <= 0 || !confirmSource.trim() || !confirmDate
-                      : !confirmTitle.trim() || !confirmDate || !confirmStartTime)
-                  }
-                  onClick={() => void handleConfirmSave()}
-                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  <Plus size={13} /> Confirm &amp; Save
-                </button>
-              </div>
-            )}
           </div>
         )}
       </div>

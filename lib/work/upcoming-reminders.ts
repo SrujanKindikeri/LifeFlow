@@ -4,7 +4,7 @@ import WorkExpectedEarning from '@/models/WorkExpectedEarning'
 import WorkUpcomingDuty from '@/models/WorkUpcomingDuty'
 import { createNotificationForUser } from '@/lib/createNotification'
 import { getNotificationService } from '@/lib/notifications'
-import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/upcoming-ai'
+import { addDaysToYmd, getTodayDateInTimezone } from '@/lib/work/timetable-duty-parser'
 import logger from '@/lib/logger'
 
 function getLocalHourMinute(now: Date, timezone: string): { ymd: string; minutesOfDay: number } {

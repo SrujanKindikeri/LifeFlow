@@ -92,6 +92,13 @@ function isImageMime(mime: string, ext: string): boolean {
   return mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp'].includes(ext.toLowerCase())
 }
 
+interface PendingActionReq {
+  id: string
+  toolName: string
+  summary: string
+  affectedPreview: string[]
+}
+
 interface AssistantApiResponse {
   error?: string
   conversationId?: string
@@ -100,6 +107,18 @@ interface AssistantApiResponse {
   messages?: ChatMessageItem[]
   providerStatus?: AiProviderStatus
   vaultPermissionRequest?: VaultPermissionReq | null
+  pendingAction?: PendingActionReq | null
+  workUpcomingUpdated?: boolean
+}
+
+function notifyWorkUpcomingUpdated() {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('lifeflow:work-upcoming-updated'))
+  try {
+    localStorage.setItem('lifeflow_work_upcoming_refresh', String(Date.now()))
+  } catch {
+    // Non-fatal
+  }
 }
 
 const EXAMPLE_PROMPTS = [
@@ -198,6 +217,7 @@ export function AssistantClient() {
 
   const [vaultPermissionRequest, setVaultPermissionRequest] = useState<VaultPermissionReq | null>(null)
   const [lastVaultQuestion, setLastVaultQuestion] = useState('')
+  const [pendingAction, setPendingAction] = useState<PendingActionReq | null>(null)
 
   const chatScrollEndRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
@@ -678,6 +698,14 @@ export function AssistantClient() {
       } else {
         setVaultPermissionRequest(null)
       }
+      if (data.pendingAction) {
+        setPendingAction(data.pendingAction)
+      } else {
+        setPendingAction(null)
+      }
+      if (data.workUpcomingUpdated) {
+        notifyWorkUpcomingUpdated()
+      }
     } catch {
       if (!regenerate) {
         setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
@@ -691,6 +719,42 @@ export function AssistantClient() {
       setErrorBanner('Network error while reaching LifeFlow AI. Please try again.')
     } finally {
       setStreamingText(null)
+      setAsking(false)
+    }
+  }
+
+  const handlePendingActionDecision = async (decision: 'confirm' | 'cancel') => {
+    if (!pendingAction || asking) return
+    setAsking(true)
+    setErrorBanner(null)
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          period,
+          ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          confirmPendingActionId: pendingAction.id,
+          decision,
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as AssistantApiResponse
+      if (!res.ok) {
+        const msg = data.error || 'Could not confirm action.'
+        setErrorBanner(msg)
+        toastError(msg)
+        return
+      }
+      setPendingAction(null)
+      if (Array.isArray(data.conversations)) setConversations(data.conversations)
+      if (Array.isArray(data.messages)) setMessages(data.messages)
+      if (data.workUpcomingUpdated) {
+        notifyWorkUpcomingUpdated()
+      }
+    } catch {
+      setErrorBanner('Network error while confirming action. Please retry.')
+    } finally {
       setAsking(false)
     }
   }
@@ -1262,6 +1326,42 @@ export function AssistantClient() {
             </div>
           )}
         </div>
+
+        {/* Pending Timetable / Action Confirmation Prompt */}
+        {pendingAction && (
+          <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 mb-2 shrink-0">
+            <div className="p-3.5 rounded-xl border border-blue-500/35 bg-blue-500/[0.08] space-y-2 text-xs">
+              <div className="font-semibold text-blue-700 dark:text-blue-300">
+                {pendingAction.summary}
+              </div>
+              {pendingAction.affectedPreview.length > 0 && (
+                <ul className="list-disc pl-4 text-[11px] space-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {pendingAction.affectedPreview.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <GlassButton
+                  size="sm"
+                  variant="primary"
+                  disabled={asking}
+                  onClick={() => void handlePendingActionDecision('confirm')}
+                >
+                  Confirm &amp; Save All
+                </GlassButton>
+                <GlassButton
+                  size="sm"
+                  variant="danger"
+                  disabled={asking}
+                  onClick={() => void handlePendingActionDecision('cancel')}
+                >
+                  Cancel
+                </GlassButton>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Vault Permission Prompt */}
         {vaultPermissionRequest && (

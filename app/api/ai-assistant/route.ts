@@ -10,6 +10,11 @@ import AiChatMessage, { type AiChatMode, type AiMessageAttachmentMeta } from '@/
 import AiAttachment from '@/models/AiAttachment'
 import AiConversation from '@/models/AiConversation'
 import AiPendingAction from '@/models/AiPendingAction'
+import User from '@/models/User'
+import {
+  parseTimetableDuties,
+  saveUpcomingDutiesForUser,
+} from '@/lib/work/timetable-duty-parser'
 import {
   createConversationForUser,
   deleteConversationForUser,
@@ -552,24 +557,47 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         ? `**${confirmRes.status === 'cancelled' ? 'Action Cancelled' : 'Action Completed'}:** ${confirmRes.summary}`
         : `**Action Failed:** ${confirmRes.error || confirmRes.summary}`
 
+      const confirmConvId =
+        typeof body.conversationId === 'string' && body.conversationId.trim()
+          ? body.conversationId.trim()
+          : null
+      const ownedConfirmConv = confirmConvId
+        ? await findActiveOwnedConversation({
+            userId: auth.userId,
+            conversationId: confirmConvId,
+          })
+        : null
+
       await AiChatMessage.create({
         userId: uid,
         lifeFlowId: auth.lifeFlowId,
+        ...(ownedConfirmConv
+          ? { conversationId: ownedConfirmConv._id, expiresAt: ownedConfirmConv.expiresAt }
+          : {}),
         role: 'assistant',
         content: replyText,
         period,
         mode: 'ai_provider',
       })
-      const [context, messages] = await Promise.all([
+      const [context, messages, conversations] = await Promise.all([
         buildPersonalAiContext({ userId: auth.userId, period }),
-        fetchUserChatHistory(auth.userId),
+        fetchUserChatHistory(auth.userId, ownedConfirmConv ? String(ownedConfirmConv._id) : null),
+        listActiveConversationsForUser(auth.userId),
       ])
       return NextResponse.json({
         userId: auth.userId,
+        ...(ownedConfirmConv
+          ? {
+              conversationId: String(ownedConfirmConv._id),
+              activeConversationId: String(ownedConfirmConv._id),
+            }
+          : {}),
+        conversations,
         context,
         providerStatus,
         messages,
         confirmResult: confirmRes,
+        workUpcomingUpdated: Boolean(confirmRes.result?.workUpcomingUpdated),
         answer: replyText,
         mode: 'ai_provider',
         providerConfigured: providerStatus.configured,
@@ -841,17 +869,105 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       activeConv = found
     }
 
-    const result = await runCentralLifeFlowAgent({
-      userId: auth.userId,
-      lifeFlowId: auth.lifeFlowId,
-      question: agentQuestion,
-      period,
-      conversationId: activeConv ? String(activeConv._id) : null,
-      docTickets: body.docTickets,
-      folderTickets: body.folderTickets,
-      regenerate: body.regenerate === true,
-      ...(images.length > 0 ? { images } : {}),
-    })
+    let result: Awaited<ReturnType<typeof runCentralLifeFlowAgent>>
+    let workUpcomingUpdated = false
+
+    const userDoc = await User.findById(auth.userId)
+      .select('timezone')
+      .lean<{ timezone?: string } | null>()
+    const userTimezone = userDoc?.timezone || 'UTC'
+    const parsedTimetable = parseTimetableDuties(question, userTimezone)
+
+    if (parsedTimetable.isTimetable) {
+      if (parsedTimetable.needsClarification) {
+        result = {
+          answer:
+            parsedTimetable.clarificationQuestion ||
+            'Please provide the missing date, start/end time (with AM/PM), or location so I can schedule this duty accurately.',
+          mode: 'ai_provider',
+          providerConfigured: providerStatus.configured,
+          configurationMessage: providerStatus.configurationMessage,
+          executedTools: [],
+        }
+      } else if (parsedTimetable.duties.length === 1) {
+        const d = parsedTimetable.duties[0]!
+        const saved = await saveUpcomingDutiesForUser({
+          userId: auth.userId,
+          lifeFlowId: auth.lifeFlowId,
+          duties: [d],
+        })
+        workUpcomingUpdated = saved.created.length > 0
+        const answer =
+          saved.created.length > 0
+            ? [
+                'Saved this **Upcoming Duty** to **Work & Earnings**:',
+                `- **Date:** ${d.displayDate} (\`${d.scheduledDate}\`)${d.dayOfWeek ? ` (${d.dayOfWeek})` : ''}`,
+                `- **Time:** ${d.displayTime}`,
+                `- **Location:** ${d.location || 'Not specified'}`,
+                `- **Type:** Upcoming duty`,
+              ].join('\n')
+            : [
+                'This **Upcoming Duty** is already scheduled in **Work & Earnings** (duplicate prevented):',
+                `- **Date:** ${d.displayDate} (\`${d.scheduledDate}\`)`,
+                `- **Time:** ${d.displayTime}`,
+                `- **Location:** ${d.location || 'Not specified'}`,
+              ].join('\n')
+
+        result = {
+          answer,
+          mode: 'ai_provider',
+          providerConfigured: providerStatus.configured,
+          configurationMessage: providerStatus.configurationMessage,
+          executedTools: [{ toolName: 'create_upcoming_duty', ok: true }],
+        }
+      } else {
+        const previewLines = parsedTimetable.duties.map(
+          (d, idx) =>
+            `${idx + 1}. **${d.displayDate}** — ${d.displayTime}${d.location ? ` • Room ${d.location}` : ''}`,
+        )
+        const pending = await AiPendingAction.create({
+          userId: uid,
+          lifeFlowId: auth.lifeFlowId,
+          toolName: 'save_upcoming_duties_batch',
+          args: { duties: parsedTimetable.duties },
+          summary: `Save ${parsedTimetable.duties.length} upcoming duties to Work & Earnings`,
+          affectedPreview: parsedTimetable.duties.map(
+            (d) => `${d.scheduledDate} ${d.displayTime} (${d.location || 'Duty'})`,
+          ),
+          status: 'pending',
+          expiresAt: new Date(Date.now() + 15 * 60_000),
+        })
+        result = {
+          answer: [
+            `I extracted **${parsedTimetable.duties.length} scheduled duties** from your timetable. Please confirm to save them to **Work & Earnings → Upcoming Duties**:`,
+            '',
+            ...previewLines,
+          ].join('\n'),
+          mode: 'ai_provider',
+          providerConfigured: providerStatus.configured,
+          configurationMessage: providerStatus.configurationMessage,
+          pendingAction: {
+            id: String(pending._id),
+            toolName: pending.toolName,
+            summary: pending.summary,
+            affectedPreview: pending.affectedPreview,
+          },
+          executedTools: [],
+        }
+      }
+    } else {
+      result = await runCentralLifeFlowAgent({
+        userId: auth.userId,
+        lifeFlowId: auth.lifeFlowId,
+        question: agentQuestion,
+        period,
+        conversationId: activeConv ? String(activeConv._id) : null,
+        docTickets: body.docTickets,
+        folderTickets: body.folderTickets,
+        regenerate: body.regenerate === true,
+        ...(images.length > 0 ? { images } : {}),
+      })
+    }
 
     if (result.mode === 'provider_error') {
       const existingConvId = activeConv ? String(activeConv._id) : null
@@ -946,6 +1062,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       context,
       providerStatus,
       messages,
+      workUpcomingUpdated,
       ...result,
     }
 
