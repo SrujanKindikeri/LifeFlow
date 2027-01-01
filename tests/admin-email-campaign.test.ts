@@ -8,15 +8,18 @@ import * as notificationsMod from '@/lib/notifications'
 import {
   cancelEmailCampaign,
   generateCampaignWithAi,
+  getAllCampaignDirectoryUsers,
   getCampaignAudienceStats,
   getCampaignDashboardStats,
   getEligibleCampaignUsers,
   getFilteredCampaignUsers,
   launchEmailCampaign,
   NEW_YEAR_2027_SUBJECT,
+  pauseEmailCampaign,
   processEmailCampaignBatch,
   renderCampaignEmail,
   renderNewYear2027Email,
+  resumeEmailCampaign,
   retryFailedCampaignRecipients,
   sanitizeCampaignHtml,
   saveDraftCampaign,
@@ -428,5 +431,88 @@ describe('Admin New Year 2027 Email Campaign', () => {
       campaignCategory: 'service_announcement',
     })
     expect(serviceUsers.map((u) => u.email)).toContain('optout@example.com')
+  })
+
+  it('lists all registered users with exclusion reasons, reflects new signups, enforces pagination independence, and supports pause/resume without premature sending', async () => {
+    await seedTestUsers()
+    const hash = '$2a$10$abcdefghijklmnopqrstuv'
+    await User.create({
+      publicId: 'LF-10000006',
+      name: 'Deleted User',
+      email: 'deleted@example.com',
+      passwordHash: hash,
+      accountStatus: 'deleted',
+      emailVerified: true,
+      emailNotifications: { enabled: true },
+    })
+
+    const sendMock = vi.fn().mockResolvedValue({
+      ok: true,
+      messageId: '<safe-msg@lifeflow>',
+      provider: 'smtp',
+    })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    // 1. Directory returns ALL 6 users including opted-out, unverified, suspended, and deleted
+    const page1 = await getAllCampaignDirectoryUsers({ page: 1, limit: 2 })
+    expect(page1.totalRegisteredUsers).toBe(6)
+    expect(page1.totalMatching).toBe(6)
+    expect(page1.users).toHaveLength(2)
+    expect(page1.eligibleCount).toBe(2)
+    expect(page1.excludedCount).toBe(4)
+
+    const allDir = await getAllCampaignDirectoryUsers({ page: 1, limit: 20 })
+    const byEmail = new Map(allDir.users.map((u) => [u.email, u]))
+    expect(byEmail.get('optout@example.com')?.exclusionReason).toBe('Email notifications OFF')
+    expect(byEmail.get('unverified@example.com')?.exclusionReason).toBe('Email not verified')
+    expect(byEmail.get('suspended@example.com')?.exclusionReason).toBe('Suspended account')
+    expect(byEmail.get('deleted@example.com')?.exclusionReason).toBe('Deleted account')
+
+    // 2. Newly registered user appears automatically on refresh
+    await User.create({
+      publicId: 'LF-10000007',
+      name: 'Charlie New',
+      email: 'charlie@example.com',
+      passwordHash: hash,
+      accountStatus: 'active',
+      emailVerified: true,
+      emailNotifications: { enabled: true },
+    })
+    const refreshedDir = await getAllCampaignDirectoryUsers({ page: 1, limit: 20 })
+    expect(refreshedDir.totalRegisteredUsers).toBe(7)
+    expect(refreshedDir.eligibleCount).toBe(3)
+
+    // 3. Saving draft & running worker before launch sends ZERO emails
+    const draft = await saveDraftCampaign({
+      adminId: 'admin-1',
+      adminName: 'Super Admin',
+      name: 'Controlled Campaign',
+      subject: 'Hello {{user_name}}',
+      bodyTemplate: 'Dear {{user_name}}, update.',
+    })
+    expect(draft.status).toBe('draft')
+    const preLaunchBatch = await processEmailCampaignBatch({ batchSize: 10 })
+    expect(preLaunchBatch.processed).toBe(0)
+    expect(sendMock).not.toHaveBeenCalled()
+
+    // 4. Launch includes ALL 3 eligible users (unaffected by page=1, limit=2) and supports pause/resume
+    const launched = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Super Admin',
+      campaignId: String(draft._id),
+    })
+    expect(launched.campaign.totalRecipients).toBe(3)
+
+    await pauseEmailCampaign(String(draft._id))
+    const pausedBatch = await processEmailCampaignBatch({ campaignId: String(draft._id), batchSize: 10 })
+    expect(pausedBatch.processed).toBe(0)
+    expect(sendMock).not.toHaveBeenCalled()
+
+    await resumeEmailCampaign(String(draft._id))
+    const resumedBatch = await processEmailCampaignBatch({ campaignId: String(draft._id), batchSize: 10 })
+    expect(resumedBatch.sent).toBe(3)
+    expect(sendMock).toHaveBeenCalledTimes(3)
   })
 })

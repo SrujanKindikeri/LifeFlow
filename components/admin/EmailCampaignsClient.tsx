@@ -58,7 +58,11 @@ interface SelectableUser {
   name: string
   email: string
   accountStatus: string
+  emailVerified: boolean
+  emailNotificationsEnabled: boolean
   createdAt: string | null
+  eligible: boolean
+  exclusionReason: string | null
 }
 
 interface CampaignSummary {
@@ -75,7 +79,7 @@ interface CampaignSummary {
   logoUrl?: string
   bodyTemplate: string
   htmlBody?: string
-  status: 'draft' | 'scheduled' | 'queued' | 'sending' | 'completed' | 'completed_with_errors' | 'cancelled'
+  status: 'draft' | 'scheduled' | 'queued' | 'sending' | 'paused' | 'completed' | 'completed_with_errors' | 'cancelled'
   isTestRun: boolean
   createdByName: string
   totalRecipients: number
@@ -145,12 +149,23 @@ export function EmailCampaignsClient() {
   const [scheduleInput, setScheduleInput] = useState('')
   const [scheduleOpen, setScheduleOpen] = useState(false)
 
-  // Recipient selection & filtering
+  // Recipient selection & full user directory
   const [recipientMode, setRecipientMode] = useState<'all' | 'filtered' | 'selected'>('all')
+  const [showDirectory, setShowDirectory] = useState(true)
   const [recipientSearch, setRecipientSearch] = useState('')
-  const [recipientAccountStatus, setRecipientAccountStatus] = useState('active')
+  const [recipientAccountStatus, setRecipientAccountStatus] = useState('all')
+  const [recipientVerifiedFilter, setRecipientVerifiedFilter] = useState('all')
+  const [recipientNotifFilter, setRecipientNotifFilter] = useState('all')
+  const [recipientEligibilityFilter, setRecipientEligibilityFilter] = useState('all')
   const [registeredFrom, setRegisteredFrom] = useState('')
   const [registeredTo, setRegisteredTo] = useState('')
+  const [dirPage, setDirPage] = useState(1)
+  const [dirTotalPages, setDirTotalPages] = useState(1)
+  const [dirCounts, setDirCounts] = useState({
+    totalRegisteredUsers: 0,
+    eligibleCount: 0,
+    excludedCount: 0,
+  })
   const [matchingUsers, setMatchingUsers] = useState<SelectableUser[]>([])
   const [matchingTotal, setMatchingTotal] = useState<number | null>(null)
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([])
@@ -230,7 +245,16 @@ export function EmailCampaignsClient() {
 
   const loadMatchingUsers = useCallback(async () => {
     try {
-      const qs = new URLSearchParams({ view: 'recipients_preview', accountStatus: recipientAccountStatus })
+      const qs = new URLSearchParams({
+        view: 'recipients_preview',
+        accountStatus: recipientAccountStatus,
+        emailVerified: recipientVerifiedFilter,
+        emailNotifications: recipientNotifFilter,
+        eligibility: recipientEligibilityFilter,
+        campaignCategory: draftCategory,
+        page: String(dirPage),
+        limit: '25',
+      })
       if (recipientSearch.trim()) qs.set('search', recipientSearch.trim())
       if (registeredFrom) qs.set('registeredFrom', registeredFrom)
       if (registeredTo) qs.set('registeredTo', registeredTo)
@@ -239,16 +263,51 @@ export function EmailCampaignsClient() {
       const json = await res.json()
       setMatchingUsers(Array.isArray(json.users) ? json.users : [])
       setMatchingTotal(typeof json.totalMatching === 'number' ? json.totalMatching : null)
+      setDirTotalPages(typeof json.totalPages === 'number' ? json.totalPages : 1)
+      setDirCounts({
+        totalRegisteredUsers: json.totalRegisteredUsers ?? 0,
+        eligibleCount: json.eligibleCount ?? 0,
+        excludedCount: json.excludedCount ?? 0,
+      })
     } catch {
       // Non-fatal
     }
-  }, [recipientAccountStatus, recipientSearch, registeredFrom, registeredTo])
+  }, [
+    recipientAccountStatus,
+    recipientVerifiedFilter,
+    recipientNotifFilter,
+    recipientEligibilityFilter,
+    draftCategory,
+    dirPage,
+    recipientSearch,
+    registeredFrom,
+    registeredTo,
+  ])
 
   useEffect(() => {
-    if (recipientMode !== 'all') {
+    if (showDirectory || recipientMode !== 'all') {
       void loadMatchingUsers()
     }
-  }, [recipientMode, loadMatchingUsers])
+  }, [showDirectory, recipientMode, loadMatchingUsers])
+
+  const handlePauseOrResume = async (campaignId: string, action: 'pause' | 'resume') => {
+    setBusy(true)
+    try {
+      const res = await fetch('/api/admin/email-campaigns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, campaignId }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Action failed')
+      success(action === 'pause' ? 'Campaign paused.' : 'Campaign resumed.')
+      await loadData()
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'Action failed')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const buildRecipientSelectionPayload = () => ({
     mode: recipientMode,
@@ -963,17 +1022,38 @@ export function EmailCampaignsClient() {
             </div>
           )}
 
-          {/* Recipient Management */}
+          {/* Recipient Management & Full User Directory */}
           <div
             className="rounded-2xl p-3.5 space-y-3"
             style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                <Users size={14} style={{ color: 'var(--accent)' }} />
-                <span>Recipients ({effectiveRecipientCount} eligible selected)</span>
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  <Users size={14} style={{ color: 'var(--accent)' }} />
+                  <span>
+                    Recipients — Total: {dirCounts.totalRegisteredUsers || audience.totalRegisteredUsers} · Eligible:{' '}
+                    {dirCounts.eligibleCount || audience.eligibleUsersCount} · Excluded: {dirCounts.excludedCount} · Selected:{' '}
+                    {effectiveRecipientCount}
+                  </span>
+                </div>
+                <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  Saving a draft or previewing a campaign does not send any email. Selecting All Eligible Users includes every eligible user across all pages.
+                </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDirectory((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                  style={{
+                    background: 'var(--bg-primary)',
+                    color: 'var(--text-secondary)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  {showDirectory ? 'Hide Directory' : 'Review Recipients'}
+                </button>
                 {(['all', 'filtered', 'selected'] as const).map((m) => (
                   <button
                     key={m}
@@ -992,15 +1072,18 @@ export function EmailCampaignsClient() {
               </div>
             </div>
 
-            {recipientMode !== 'all' && (
+            {(showDirectory || recipientMode !== 'all') && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
                   <div className="relative sm:col-span-2">
                     <Search size={12} className="absolute left-2.5 top-2.5" style={{ color: 'var(--text-muted)' }} />
                     <input
                       type="text"
                       value={recipientSearch}
-                      onChange={(e) => setRecipientSearch(e.target.value)}
+                      onChange={(e) => {
+                        setRecipientSearch(e.target.value)
+                        setDirPage(1)
+                      }}
                       placeholder="Search name or email..."
                       className="w-full rounded-xl pl-7 pr-3 py-1.5 text-xs"
                       style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
@@ -1008,60 +1091,151 @@ export function EmailCampaignsClient() {
                   </div>
                   <select
                     value={recipientAccountStatus}
-                    onChange={(e) => setRecipientAccountStatus(e.target.value)}
-                    className="rounded-xl px-2.5 py-1.5 text-xs"
+                    onChange={(e) => {
+                      setRecipientAccountStatus(e.target.value)
+                      setDirPage(1)
+                    }}
+                    className="rounded-xl px-2 py-1.5 text-xs"
                     style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
                   >
-                    <option value="active">Active accounts</option>
-                    <option value="all">All non-deleted</option>
+                    <option value="all">All Statuses</option>
+                    <option value="active">Active</option>
+                    <option value="suspended">Suspended</option>
+                    <option value="deleted">Deleted</option>
                   </select>
-                  <div className="flex gap-1">
-                    <input
-                      type="date"
-                      value={registeredFrom}
-                      onChange={(e) => setRegisteredFrom(e.target.value)}
-                      title="Registered from"
-                      className="w-1/2 rounded-xl px-2 py-1 text-[11px]"
-                      style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
-                    />
-                    <input
-                      type="date"
-                      value={registeredTo}
-                      onChange={(e) => setRegisteredTo(e.target.value)}
-                      title="Registered to"
-                      className="w-1/2 rounded-xl px-2 py-1 text-[11px]"
-                      style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
-                    />
-                  </div>
+                  <select
+                    value={recipientVerifiedFilter}
+                    onChange={(e) => {
+                      setRecipientVerifiedFilter(e.target.value)
+                      setDirPage(1)
+                    }}
+                    className="rounded-xl px-2 py-1.5 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="all">All Verification</option>
+                    <option value="verified">Email Verified</option>
+                    <option value="unverified">Email Not Verified</option>
+                  </select>
+                  <select
+                    value={recipientNotifFilter}
+                    onChange={(e) => {
+                      setRecipientNotifFilter(e.target.value)
+                      setDirPage(1)
+                    }}
+                    className="rounded-xl px-2 py-1.5 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="all">All Preferences</option>
+                    <option value="on">Notifications ON</option>
+                    <option value="off">Notifications OFF</option>
+                  </select>
+                  <select
+                    value={recipientEligibilityFilter}
+                    onChange={(e) => {
+                      setRecipientEligibilityFilter(e.target.value)
+                      setDirPage(1)
+                    }}
+                    className="rounded-xl px-2 py-1.5 text-xs"
+                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="all">All Eligibility</option>
+                    <option value="eligible">Eligible Only</option>
+                    <option value="excluded">Excluded Only</option>
+                  </select>
                 </div>
 
-                {recipientMode === 'selected' && matchingUsers.length > 0 && (
-                  <div
-                    className="max-h-40 overflow-y-auto rounded-xl p-2 space-y-1 text-xs"
-                    style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)' }}
-                  >
-                    {matchingUsers.map((u) => {
-                      const checked = selectedUserIds.includes(u.userId)
-                      return (
-                        <label key={u.userId} className="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-black/5 cursor-pointer">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setSelectedUserIds((prev) =>
-                                  e.target.checked ? [...prev, u.userId] : prev.filter((id) => id !== u.userId),
-                                )
-                              }
-                            />
-                            <span className="font-medium truncate">{u.name}</span>
-                            <span className="font-mono text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              {u.email}
-                            </span>
-                          </span>
-                        </label>
-                      )
-                    })}
+                <div className="overflow-x-auto rounded-xl" style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)' }}>
+                  <table className="w-full text-left text-[11px]">
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-muted)' }}>
+                        {recipientMode === 'selected' && <th className="py-1.5 px-2">Pick</th>}
+                        <th className="py-1.5 px-2">User</th>
+                        <th className="py-1.5 px-2">Email</th>
+                        <th className="py-1.5 px-2">Account</th>
+                        <th className="py-1.5 px-2">Verification</th>
+                        <th className="py-1.5 px-2">Email Pref</th>
+                        <th className="py-1.5 px-2">Eligibility</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matchingUsers.length === 0 ? (
+                        <tr>
+                          <td colSpan={recipientMode === 'selected' ? 7 : 6} className="py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                            No registered users match the current filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        matchingUsers.map((u) => {
+                          const checked = selectedUserIds.includes(u.userId)
+                          return (
+                            <tr key={u.userId} style={{ borderBottom: '1px solid var(--border)' }}>
+                              {recipientMode === 'selected' && (
+                                <td className="py-1.5 px-2">
+                                  <input
+                                    type="checkbox"
+                                    disabled={!u.eligible}
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setSelectedUserIds((prev) =>
+                                        e.target.checked ? [...prev, u.userId] : prev.filter((id) => id !== u.userId),
+                                      )
+                                    }
+                                  />
+                                </td>
+                              )}
+                              <td className="py-1.5 px-2 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                {u.name}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono">{u.email || '—'}</td>
+                              <td className="py-1.5 px-2 capitalize">{u.accountStatus}</td>
+                              <td className="py-1.5 px-2">
+                                <span style={{ color: u.emailVerified ? 'var(--success-text)' : 'var(--warning-text)' }}>
+                                  {u.emailVerified ? 'Verified' : 'Not verified'}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <span style={{ color: u.emailNotificationsEnabled ? 'var(--success-text)' : 'var(--danger-text)' }}>
+                                  {u.emailNotificationsEnabled ? 'ON' : 'OFF'}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2">
+                                {u.eligible ? (
+                                  <span style={{ color: 'var(--success-text)' }}>Eligible</span>
+                                ) : (
+                                  <span style={{ color: 'var(--danger-text)' }}>{u.exclusionReason}</span>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {dirTotalPages > 1 && (
+                  <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <span>
+                      Page {dirPage} / {dirTotalPages} ({matchingTotal ?? matchingUsers.length} matching)
+                    </span>
+                    <div className="flex gap-1.5">
+                      <GlassButton
+                        variant="secondary"
+                        size="xs"
+                        disabled={dirPage <= 1}
+                        onClick={() => setDirPage((p) => Math.max(1, p - 1))}
+                      >
+                        Prev
+                      </GlassButton>
+                      <GlassButton
+                        variant="secondary"
+                        size="xs"
+                        disabled={dirPage >= dirTotalPages}
+                        onClick={() => setDirPage((p) => Math.min(dirTotalPages, p + 1))}
+                      >
+                        Next
+                      </GlassButton>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1134,10 +1308,35 @@ export function EmailCampaignsClient() {
                 )}
               </div>
 
+              {(activeCampaign.status === 'queued' || activeCampaign.status === 'sending') && (
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  disabled={busy}
+                  onClick={() => void handlePauseOrResume(activeCampaign._id, 'pause')}
+                >
+                  Pause Campaign
+                </GlassButton>
+              )}
+
+              {activeCampaign.status === 'paused' && (
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  fullWidth
+                  disabled={busy}
+                  onClick={() => void handlePauseOrResume(activeCampaign._id, 'resume')}
+                >
+                  Resume Campaign
+                </GlassButton>
+              )}
+
               {(activeCampaign.status === 'draft' ||
                 activeCampaign.status === 'scheduled' ||
                 activeCampaign.status === 'queued' ||
-                activeCampaign.status === 'sending') && (
+                activeCampaign.status === 'sending' ||
+                activeCampaign.status === 'paused') && (
                 <GlassButton
                   variant="secondary"
                   size="sm"
@@ -1349,20 +1548,29 @@ export function EmailCampaignsClient() {
         >
           <AdminCard className="w-full max-w-md space-y-4">
             <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-              Happy New Year 2027 Campaign
+              Confirm Campaign Delivery
             </h3>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              You&apos;re about to send personalized New Year wishes to all eligible LifeFlow users.
+              Please review the campaign details and recipient counts before queuing email delivery.
             </p>
             <div
-              className="rounded-xl p-3 text-xs space-y-1"
+              className="rounded-xl p-3 text-xs space-y-1.5"
               style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
             >
               <p>
+                Campaign: <strong>{draftName || template.name}</strong>
+              </p>
+              <p>
+                Subject: <strong>{draftSubject || template.subject}</strong>
+              </p>
+              <p>
                 Eligible recipients: <strong>{effectiveRecipientCount}</strong>
               </p>
+              <p>
+                Excluded recipients: <strong>{dirCounts.excludedCount}</strong>
+              </p>
               <p style={{ color: 'var(--text-muted)' }}>
-                Verified, active users with valid emails and email notifications enabled. Duplicates are automatically prevented.
+                Opted-out, unverified, invalid, suspended, and deleted accounts are automatically excluded. Duplicates are prevented.
               </p>
             </div>
             <div className="flex justify-end gap-2">

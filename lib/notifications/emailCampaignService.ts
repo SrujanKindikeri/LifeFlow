@@ -267,6 +267,155 @@ export async function getEligibleCampaignUsers(filterEmails?: string[]) {
   return eligible
 }
 
+export interface CampaignDirectoryUser {
+  userId: string
+  name: string
+  email: string
+  accountStatus: string
+  emailVerified: boolean
+  emailNotificationsEnabled: boolean
+  createdAt: string | null
+  eligible: boolean
+  exclusionReason: string | null
+}
+
+export function evaluateCampaignUserEligibility(
+  u: {
+    email?: string
+    accountStatus?: string
+    emailVerified?: boolean
+    emailNotifications?: { enabled?: boolean }
+  },
+  campaignCategory: EmailCampaignCategory = 'promotional',
+): { eligible: boolean; exclusionReason: string | null } {
+  const email = (u.email ?? '').trim().toLowerCase()
+  const status = u.accountStatus ?? 'active'
+  if (status === 'deleted') return { eligible: false, exclusionReason: 'Deleted account' }
+  if (status === 'suspended') return { eligible: false, exclusionReason: 'Suspended account' }
+  if (!isValidEmailAddress(email)) return { eligible: false, exclusionReason: 'Invalid email' }
+  if (!u.emailVerified) return { eligible: false, exclusionReason: 'Email not verified' }
+  if (campaignCategory !== 'service_announcement' && u.emailNotifications?.enabled === false) {
+    return { eligible: false, exclusionReason: 'Email notifications OFF' }
+  }
+  return { eligible: true, exclusionReason: null }
+}
+
+export async function getAllCampaignDirectoryUsers(params?: {
+  search?: string
+  accountStatus?: string
+  emailVerified?: string
+  emailNotifications?: string
+  eligibility?: string
+  registeredFrom?: string
+  registeredTo?: string
+  campaignCategory?: EmailCampaignCategory
+  page?: number
+  limit?: number
+}): Promise<{
+  users: CampaignDirectoryUser[]
+  totalMatching: number
+  totalRegisteredUsers: number
+  eligibleCount: number
+  excludedCount: number
+  page: number
+  limit: number
+  totalPages: number
+}> {
+  const page = Math.max(1, params?.page ?? 1)
+  const limit = Math.max(1, Math.min(100, params?.limit ?? 25))
+  const category: EmailCampaignCategory = params?.campaignCategory ?? 'promotional'
+
+  const query: Record<string, unknown> = {}
+  if (params?.accountStatus && params.accountStatus !== 'all') {
+    query.accountStatus = params.accountStatus
+  }
+  if (params?.emailVerified === 'verified') query.emailVerified = true
+  if (params?.emailVerified === 'unverified') query.emailVerified = false
+  if (params?.emailNotifications === 'on') query['emailNotifications.enabled'] = { $ne: false }
+  if (params?.emailNotifications === 'off') query['emailNotifications.enabled'] = false
+
+  if (params?.registeredFrom || params?.registeredTo) {
+    const createdAt: Record<string, Date> = {}
+    if (params.registeredFrom) {
+      const fromDate = new Date(params.registeredFrom)
+      if (!Number.isNaN(fromDate.getTime())) createdAt.$gte = fromDate
+    }
+    if (params.registeredTo) {
+      const toDate = new Date(params.registeredTo)
+      if (!Number.isNaN(toDate.getTime())) {
+        toDate.setHours(23, 59, 59, 999)
+        createdAt.$lte = toDate
+      }
+    }
+    if (Object.keys(createdAt).length > 0) query.createdAt = createdAt
+  }
+
+  if (params?.search?.trim()) {
+    const escaped = params.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const rx = new RegExp(escaped, 'i')
+    query.$or = [{ name: rx }, { email: rx }]
+  }
+
+  const [allCount, docs] = await Promise.all([
+    User.countDocuments({}),
+    User.find(query)
+      .sort({ createdAt: -1 })
+      .select('_id name email accountStatus emailVerified emailNotifications createdAt')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId
+          name?: string
+          email?: string
+          accountStatus?: string
+          emailVerified?: boolean
+          emailNotifications?: { enabled?: boolean }
+          createdAt?: Date
+        }>
+      >(),
+  ])
+
+  const mapped: CampaignDirectoryUser[] = docs.map((u) => {
+    const evalRes = evaluateCampaignUserEligibility(u, category)
+    return {
+      userId: String(u._id),
+      name: (u.name ?? '').trim() || 'LifeFlow Member',
+      email: (u.email ?? '').trim().toLowerCase(),
+      accountStatus: u.accountStatus ?? 'active',
+      emailVerified: Boolean(u.emailVerified),
+      emailNotificationsEnabled: u.emailNotifications?.enabled !== false,
+      createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : null,
+      eligible: evalRes.eligible,
+      exclusionReason: evalRes.exclusionReason,
+    }
+  })
+
+  const eligibleCount = mapped.filter((u) => u.eligible).length
+  const excludedCount = mapped.length - eligibleCount
+
+  const filteredByEligibility =
+    params?.eligibility === 'eligible'
+      ? mapped.filter((u) => u.eligible)
+      : params?.eligibility === 'excluded'
+        ? mapped.filter((u) => !u.eligible)
+        : mapped
+
+  const totalMatching = filteredByEligibility.length
+  const totalPages = Math.max(1, Math.ceil(totalMatching / limit))
+  const safePage = Math.min(page, totalPages)
+  const paged = filteredByEligibility.slice((safePage - 1) * limit, safePage * limit)
+
+  return {
+    users: paged,
+    totalMatching,
+    totalRegisteredUsers: allCount,
+    eligibleCount,
+    excludedCount,
+    page: safePage,
+    limit,
+    totalPages,
+  }
+}
+
 export async function getCampaignAudienceStats() {
   const [totalRegisteredUsers, validEmailRaw, eligibleUsers] = await Promise.all([
     User.countDocuments({}),
@@ -559,7 +708,7 @@ export async function refreshCampaignCounts(
   let nextStatus: IEmailCampaign['status'] = existing?.status === 'cancelled' ? 'cancelled' : 'sending'
   let completedAt: Date | null = null
   if (nextStatus !== 'cancelled') {
-    if (existing?.status === 'draft' || existing?.status === 'scheduled') {
+    if (existing?.status === 'draft' || existing?.status === 'scheduled' || existing?.status === 'paused') {
       nextStatus = existing.status
     } else if (totalRecipients === 0) {
       nextStatus = 'completed'
@@ -713,6 +862,30 @@ export async function scheduleEmailCampaign(params: {
   campaign.pendingCount = eligible.length
   await campaign.save()
   return campaign
+}
+
+export async function pauseEmailCampaign(campaignId: string): Promise<IEmailCampaign | null> {
+  if (!mongoose.Types.ObjectId.isValid(campaignId)) return null
+  const campaign = await EmailCampaign.findById(campaignId)
+  if (!campaign) return null
+  if (campaign.status !== 'queued' && campaign.status !== 'sending') {
+    return campaign
+  }
+  campaign.status = 'paused'
+  await campaign.save()
+  return refreshCampaignCounts(campaign._id)
+}
+
+export async function resumeEmailCampaign(campaignId: string): Promise<IEmailCampaign | null> {
+  if (!mongoose.Types.ObjectId.isValid(campaignId)) return null
+  const campaign = await EmailCampaign.findById(campaignId)
+  if (!campaign) return null
+  if (campaign.status !== 'paused') {
+    return campaign
+  }
+  campaign.status = 'queued'
+  await campaign.save()
+  return refreshCampaignCounts(campaign._id)
 }
 
 export async function cancelEmailCampaign(campaignId: string): Promise<IEmailCampaign | null> {
@@ -990,19 +1163,37 @@ export async function retryFailedCampaignRecipients(campaignId: string): Promise
   const objId = new mongoose.Types.ObjectId(campaignId)
   const now = new Date()
 
-  const res = await EmailCampaignRecipient.updateMany(
-    { campaignId: objId, status: 'failed' },
-    {
-      $set: {
-        status: 'pending',
-        nextRetryAt: now,
-        maxAttempts: 5,
+  const failedRows = await EmailCampaignRecipient.find({ campaignId: objId, status: 'failed' })
+    .select('_id email')
+    .lean<Array<{ _id: mongoose.Types.ObjectId; email: string }>>()
+
+  const retryableIds = failedRows.filter((r) => isValidEmailAddress(r.email)).map((r) => r._id)
+  const invalidIds = failedRows.filter((r) => !isValidEmailAddress(r.email)).map((r) => r._id)
+
+  if (invalidIds.length > 0) {
+    await EmailCampaignRecipient.updateMany(
+      { _id: { $in: invalidIds } },
+      { $set: { status: 'skipped', lastError: 'Permanently invalid email address' } },
+    )
+  }
+
+  let requeuedCount = 0
+  if (retryableIds.length > 0) {
+    const res = await EmailCampaignRecipient.updateMany(
+      { _id: { $in: retryableIds } },
+      {
+        $set: {
+          status: 'pending',
+          nextRetryAt: now,
+          maxAttempts: 5,
+        },
       },
-    },
-  )
+    )
+    requeuedCount = res.modifiedCount ?? 0
+  }
 
   const campaign = await refreshCampaignCounts(objId)
-  return { campaign, requeuedCount: res.modifiedCount ?? 0 }
+  return { campaign, requeuedCount }
 }
 
 async function processSingleCampaignRecipient(
@@ -1211,7 +1402,21 @@ export async function processEmailCampaignBatch(params?: {
     nextRetryAt: { $lte: now },
   }
   if (params?.campaignId && mongoose.Types.ObjectId.isValid(params.campaignId)) {
+    const targetDoc = await EmailCampaign.findById(params.campaignId)
+      .select('status')
+      .lean<{ status?: string } | null>()
+    if (!targetDoc || (targetDoc.status !== 'queued' && targetDoc.status !== 'sending')) {
+      return { processed: 0, sent: 0, failed: 0, skipped: 0 }
+    }
     filter.campaignId = new mongoose.Types.ObjectId(params.campaignId)
+  } else {
+    const activeCampaigns = await EmailCampaign.find({ status: { $in: ['queued', 'sending'] } })
+      .select('_id')
+      .lean<Array<{ _id: mongoose.Types.ObjectId }>>()
+    if (activeCampaigns.length === 0) {
+      return { processed: 0, sent: 0, failed: 0, skipped: 0 }
+    }
+    filter.campaignId = { $in: activeCampaigns.map((c) => c._id) }
   }
 
   let processed = 0

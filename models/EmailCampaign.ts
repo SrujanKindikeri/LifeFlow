@@ -5,6 +5,7 @@ export type EmailCampaignStatus =
   | 'scheduled'
   | 'queued'
   | 'sending'
+  | 'paused'
   | 'completed'
   | 'completed_with_errors'
   | 'cancelled'
@@ -74,7 +75,7 @@ const EmailCampaignSchema = new Schema<IEmailCampaign>(
     htmlBody: { type: String, default: '' },
     status: {
       type: String,
-      enum: ['draft', 'scheduled', 'queued', 'sending', 'completed', 'completed_with_errors', 'cancelled'],
+      enum: ['draft', 'scheduled', 'queued', 'sending', 'paused', 'completed', 'completed_with_errors', 'cancelled'],
       default: 'draft',
       index: true,
     },

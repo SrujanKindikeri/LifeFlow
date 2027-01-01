@@ -10,17 +10,19 @@ import {
   CAMPAIGN_TEMPLATES,
   cancelEmailCampaign,
   generateCampaignWithAi,
+  getAllCampaignDirectoryUsers,
   getCampaignAudienceStats,
   getCampaignDashboardStats,
-  getFilteredCampaignUsers,
   launchEmailCampaign,
   NEW_YEAR_2027_CAMPAIGN_KEY,
   NEW_YEAR_2027_DESCRIPTION,
   NEW_YEAR_2027_NAME,
   NEW_YEAR_2027_SUBJECT,
   NEW_YEAR_2027_TEMPLATE,
+  pauseEmailCampaign,
   processEmailCampaignBatch,
   renderCampaignEmail,
+  resumeEmailCampaign,
   retryFailedCampaignRecipients,
   saveDraftCampaign,
   scheduleEmailCampaign,
@@ -121,6 +123,14 @@ const actionSchema = z.discriminatedUnion('action', [
     campaignId: z.string().min(1),
   }),
   z.object({
+    action: z.literal('pause'),
+    campaignId: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal('resume'),
+    campaignId: z.string().min(1),
+  }),
+  z.object({
     action: z.literal('retry_failed'),
     campaignId: z.string().min(1),
   }),
@@ -138,40 +148,33 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const view = req.nextUrl.searchParams.get('view')?.trim() ?? ''
     if (view === 'recipients_preview') {
       const search = req.nextUrl.searchParams.get('search')?.trim() ?? ''
-      const accountStatus = req.nextUrl.searchParams.get('accountStatus')?.trim() || 'active'
+      const accountStatus = req.nextUrl.searchParams.get('accountStatus')?.trim() || 'all'
+      const emailVerified = req.nextUrl.searchParams.get('emailVerified')?.trim() || 'all'
+      const emailNotifications = req.nextUrl.searchParams.get('emailNotifications')?.trim() || 'all'
+      const eligibility = req.nextUrl.searchParams.get('eligibility')?.trim() || 'all'
       const registeredFrom = req.nextUrl.searchParams.get('registeredFrom')?.trim() || ''
       const registeredTo = req.nextUrl.searchParams.get('registeredTo')?.trim() || ''
-      const users = await getFilteredCampaignUsers({
-        mode: 'filtered',
+      const campaignCategory =
+        req.nextUrl.searchParams.get('campaignCategory') === 'service_announcement'
+          ? 'service_announcement'
+          : 'promotional'
+      const dirPage = Math.max(1, Number(req.nextUrl.searchParams.get('page') ?? '1') || 1)
+      const dirLimit = Math.max(1, Math.min(100, Number(req.nextUrl.searchParams.get('limit') ?? '25') || 25))
+
+      const directory = await getAllCampaignDirectoryUsers({
         search,
         accountStatus,
+        emailVerified,
+        emailNotifications,
+        eligibility,
         registeredFrom,
         registeredTo,
-        limit: 100,
+        campaignCategory,
+        page: dirPage,
+        limit: dirLimit,
       })
-      const exactTotal =
-        users.length < 100
-          ? users.length
-          : (
-              await getFilteredCampaignUsers({
-                mode: 'filtered',
-                search,
-                accountStatus,
-                registeredFrom,
-                registeredTo,
-              })
-            ).length
 
-      return NextResponse.json({
-        totalMatching: exactTotal,
-        users: users.map((u) => ({
-          userId: String(u.userId),
-          name: u.name,
-          email: u.email,
-          accountStatus: u.accountStatus,
-          createdAt: u.createdAt ? u.createdAt.toISOString() : null,
-        })),
-      })
+      return NextResponse.json(directory)
     }
 
     const campaignIdParam = req.nextUrl.searchParams.get('campaignId')?.trim() ?? ''
@@ -420,6 +423,45 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         metadata: { cancelled: true, campaignKey: campaign.campaignKey },
       })
 
+      return NextResponse.json({
+        ok: true,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
+      })
+    }
+
+    if (parsed.data.action === 'pause') {
+      const campaign = await pauseEmailCampaign(parsed.data.campaignId)
+      if (!campaign) {
+        return NextResponse.json({ error: 'Campaign not found' }, { status: 404 })
+      }
+      await writeAuditLog({
+        actor: admin,
+        action: 'announcement_published',
+        module: 'notifications',
+        target: { type: 'EmailCampaign', id: String(campaign._id) },
+        result: 'success',
+        metadata: { paused: true, campaignKey: campaign.campaignKey },
+      })
+      return NextResponse.json({
+        ok: true,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
+      })
+    }
+
+    if (parsed.data.action === 'resume') {
+      const campaign = await resumeEmailCampaign(parsed.data.campaignId)
+      if (!campaign) {
+        return NextResponse.json({ error: 'Campaign not found' }, { status: 404 })
+      }
+      await writeAuditLog({
+        actor: admin,
+        action: 'announcement_published',
+        module: 'notifications',
+        target: { type: 'EmailCampaign', id: String(campaign._id) },
+        result: 'success',
+        metadata: { resumed: true, campaignKey: campaign.campaignKey },
+      })
+      void processEmailCampaignBatch({ campaignId: String(campaign._id), batchSize: 15 }).catch(() => undefined)
       return NextResponse.json({
         ok: true,
         campaign: { ...campaign.toObject(), _id: String(campaign._id) },
