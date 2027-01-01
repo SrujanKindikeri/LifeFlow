@@ -355,10 +355,10 @@ export function EmailCampaignsClient() {
 
   const effectiveRecipientCount =
     recipientMode === 'all'
-      ? audience.eligibleUsersCount
+      ? dirCounts.eligibleCount
       : recipientMode === 'selected'
         ? selectedUserIds.length
-        : matchingTotal ?? audience.eligibleUsersCount
+        : matchingTotal ?? dirCounts.eligibleCount
 
   const handleAiGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -790,7 +790,7 @@ export function EmailCampaignsClient() {
                   onClick={() => setConfirmOpen(true)}
                   icon={<Send size={14} />}
                 >
-                  Send Now
+                  Send Campaign ({effectiveRecipientCount})
                 </GlassButton>
               </div>
             }
@@ -1683,6 +1683,14 @@ export function EmailCampaignsClient() {
                 Campaign: <strong>{draftName || template.name}</strong>
               </p>
               <p>
+                Category:{' '}
+                <strong>
+                  {draftCategory === 'service_announcement'
+                    ? 'Service Announcement (Welcome / Essential)'
+                    : 'Promotional (Opt-In Only)'}
+                </strong>
+              </p>
+              <p>
                 Subject: <strong>{draftSubject || template.subject}</strong>
               </p>
               <p>
@@ -1692,7 +1700,9 @@ export function EmailCampaignsClient() {
                 Excluded recipients: <strong>{dirCounts.excludedCount}</strong>
               </p>
               <p style={{ color: 'var(--text-muted)' }}>
-                Opted-out, unverified, invalid, suspended, and deleted accounts are automatically excluded. Duplicates are prevented.
+                {draftCategory === 'service_announcement'
+                  ? 'Active users with valid, non-suppressed email addresses are included. Deleted, suspended, invalid, and suppressed addresses are excluded.'
+                  : 'Opted-out, unverified, invalid, suppressed, suspended, and deleted accounts are automatically excluded. Duplicates are prevented.'}
               </p>
             </div>
             <div className="flex justify-end gap-2">
@@ -1711,7 +1721,7 @@ export function EmailCampaignsClient() {
                 disabled={busy}
                 onClick={() => void handleLaunchCampaign()}
               >
-                Send to All Users
+                Send Campaign
               </GlassButton>
             </div>
           </AdminCard>

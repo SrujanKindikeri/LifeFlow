@@ -8,6 +8,7 @@ import EmailCampaign, {
 import EmailCampaignRecipient, {
   type IEmailCampaignRecipient,
 } from '@/models/EmailCampaignRecipient'
+import EmailSuppression from '@/models/EmailSuppression'
 import { getCentralAiConfig } from '@/lib/ai/ai-config'
 import { runCentralAiCompletion } from '@/lib/ai/ai-client'
 import { getNotificationService } from '@/lib/notifications'
@@ -41,7 +42,34 @@ Warm regards,
 Team LifeFlow
 Your Life, Better Flow.`
 
+export const WELCOME_2027_CAMPAIGN_KEY = 'welcome-2027-service-announcement'
+export const WELCOME_2027_NAME = 'Welcome 2027'
+export const WELCOME_2027_SUBJECT = 'Welcome to 2027 – Wishing You a Wonderful New Year!'
+export const WELCOME_2027_TEMPLATE = `Dear {{user_name}},
+
+Welcome to 2027! 🎉
+
+As we step into a brand new year, we want to thank you for being a valued part of the LifeFlow community.
+
+Wishing you clarity, good health, steady progress, and a wonderful year ahead.
+
+Open LifeFlow anytime to continue your journey:
+{{app_url}}
+
+Warm regards,
+Team LifeFlow
+Your Life, Better Flow.`
+
 export const CAMPAIGN_TEMPLATES = [
+  {
+    id: 'welcome-2027',
+    occasion: 'Welcome 2027',
+    campaignCategory: 'service_announcement' as EmailCampaignCategory,
+    name: WELCOME_2027_NAME,
+    subject: WELCOME_2027_SUBJECT,
+    previewText: 'Welcome to 2027 from Team LifeFlow — thank you for being part of our community.',
+    bodyTemplate: WELCOME_2027_TEMPLATE,
+  },
   {
     id: 'new-year',
     occasion: 'New Year',
@@ -113,13 +141,16 @@ function applyTemplateVariables(
   registrationDate: string,
   htmlEscapeValues = false,
 ): string {
+  const appUrl = getAppUrl().replace(/\/+$/, '')
   const safeName = htmlEscapeValues ? escapeHtml(userName) : userName
   const safeEmail = htmlEscapeValues ? escapeHtml(userEmail) : userEmail
   const safeRegDate = htmlEscapeValues ? escapeHtml(registrationDate) : registrationDate
+  const safeAppUrl = htmlEscapeValues ? escapeHtml(appUrl) : appUrl
   return raw
     .replace(/\{\{user_name\}\}/g, safeName)
     .replace(/\{\{user_email\}\}/g, safeEmail)
     .replace(/\{\{registration_date\}\}/g, safeRegDate)
+    .replace(/\{\{app_url\}\}/g, safeAppUrl)
 }
 
 function isSafeLogoUrl(url: string): boolean {
@@ -170,7 +201,11 @@ export function renderCampaignEmail(params: {
               escapeHtml(line)
                 .replace(/\{\{user_name\}\}/g, `<strong>${escapeHtml(safeDisplayName)}</strong>`)
                 .replace(/\{\{user_email\}\}/g, escapeHtml(safeEmail))
-                .replace(/\{\{registration_date\}\}/g, escapeHtml(safeRegDate)),
+                .replace(/\{\{registration_date\}\}/g, escapeHtml(safeRegDate))
+                .replace(/\{\{app_url\}\}/g, () => {
+                  const appUrl = getAppUrl().replace(/\/+$/, '')
+                  return `<a href="${escapeHtml(appUrl)}" style="color:#2563eb;text-decoration:underline;font-weight:600;">${escapeHtml(appUrl)}</a>`
+                }),
             )
             .join('<br />')
           return `<p style="margin:0 0 16px;">${lines}</p>`
@@ -283,6 +318,20 @@ export interface CampaignDirectoryUser {
   exclusionReason: string | null
 }
 
+async function getSuppressedEmailMap(): Promise<Map<string, string>> {
+  const rows = await EmailSuppression.find({})
+    .select('email reason')
+    .lean<Array<{ email?: string; reason?: string }>>()
+  const map = new Map<string, string>()
+  for (const row of rows) {
+    const email = (row.email ?? '').trim().toLowerCase()
+    if (email) {
+      map.set(email, row.reason ?? 'suppressed')
+    }
+  }
+  return map
+}
+
 export function evaluateCampaignUserEligibility(
   u: {
     email?: string
@@ -291,15 +340,21 @@ export function evaluateCampaignUserEligibility(
     emailNotifications?: { enabled?: boolean }
   },
   campaignCategory: EmailCampaignCategory = 'promotional',
+  suppressedReason?: string | null,
 ): { eligible: boolean; exclusionReason: string | null } {
   const email = (u.email ?? '').trim().toLowerCase()
   const status = u.accountStatus ?? 'active'
   if (status === 'deleted') return { eligible: false, exclusionReason: 'Deleted account' }
   if (status === 'suspended') return { eligible: false, exclusionReason: 'Suspended account' }
   if (!isValidEmailAddress(email)) return { eligible: false, exclusionReason: 'Invalid email' }
-  if (!u.emailVerified) return { eligible: false, exclusionReason: 'Email not verified' }
-  if (campaignCategory !== 'service_announcement' && u.emailNotifications?.enabled !== true) {
-    return { eligible: false, exclusionReason: 'Email notifications OFF' }
+  if (suppressedReason) {
+    return { eligible: false, exclusionReason: `Suppressed (${suppressedReason})` }
+  }
+  if (campaignCategory !== 'service_announcement') {
+    if (!u.emailVerified) return { eligible: false, exclusionReason: 'Email not verified' }
+    if (u.emailNotifications?.enabled !== true) {
+      return { eligible: false, exclusionReason: 'Email notifications OFF' }
+    }
   }
   return { eligible: true, exclusionReason: null }
 }
@@ -364,8 +419,9 @@ export async function getAllCampaignDirectoryUsers(params?: {
     query.$or = [{ name: rx }, { email: rx }]
   }
 
-  const [allCount, docs] = await Promise.all([
+  const [allCount, suppressedMap, docs] = await Promise.all([
     User.countDocuments({}),
+    getSuppressedEmailMap(),
     User.find(query)
       .sort({ createdAt: -1 })
       .select(
@@ -389,12 +445,13 @@ export async function getAllCampaignDirectoryUsers(params?: {
   ])
 
   const mapped: CampaignDirectoryUser[] = docs.map((u) => {
-    const evalRes = evaluateCampaignUserEligibility(u, category)
+    const normalizedEmail = (u.email ?? '').trim().toLowerCase()
+    const evalRes = evaluateCampaignUserEligibility(u, category, suppressedMap.get(normalizedEmail))
     const notifEnabled = u.emailNotifications?.enabled === true
     return {
       userId: String(u._id),
       name: (u.name ?? '').trim() || 'LifeFlow Member',
-      email: (u.email ?? '').trim().toLowerCase(),
+      email: normalizedEmail,
       accountStatus: u.accountStatus ?? 'active',
       emailVerified: Boolean(u.emailVerified),
       emailNotificationsEnabled: notifEnabled,
@@ -573,18 +630,20 @@ export async function getFilteredCampaignUsers(
     campaignCategory?: EmailCampaignCategory
   },
 ) {
-  const query: Record<string, unknown> = {
-    emailVerified: true,
-  }
+  const query: Record<string, unknown> = {}
   if (selection?.campaignCategory !== 'service_announcement') {
+    query.emailVerified = true
     query['emailNotifications.enabled'] = true
   }
 
   const accountStatus = selection?.accountStatus?.trim() || 'active'
+  if (accountStatus === 'deleted' || accountStatus === 'suspended') {
+    return []
+  }
   if (accountStatus !== 'all') {
     query.accountStatus = accountStatus
   } else {
-    query.accountStatus = { $ne: 'deleted' }
+    query.accountStatus = { $nin: ['deleted', 'suspended'] }
   }
 
   if (selection?.mode === 'selected' && Array.isArray(selection.selectedUserIds) && selection.selectedUserIds.length > 0) {
@@ -625,15 +684,18 @@ export async function getFilteredCampaignUsers(
     dbQuery = dbQuery.limit(selection.limit)
   }
 
-  const docs = await dbQuery.lean<
-    Array<{
-      _id: mongoose.Types.ObjectId
-      name?: string
-      email?: string
-      accountStatus?: string
-      createdAt?: Date
-    }>
-  >()
+  const [suppressedMap, docs] = await Promise.all([
+    getSuppressedEmailMap(),
+    dbQuery.lean<
+      Array<{
+        _id: mongoose.Types.ObjectId
+        name?: string
+        email?: string
+        accountStatus?: string
+        createdAt?: Date
+      }>
+    >(),
+  ])
 
   const seenEmails = new Set<string>()
   const eligible: Array<{
@@ -647,6 +709,7 @@ export async function getFilteredCampaignUsers(
   for (const u of docs) {
     const email = (u.email ?? '').trim().toLowerCase()
     if (!isValidEmailAddress(email)) continue
+    if (suppressedMap.has(email)) continue
     if (seenEmails.has(email)) continue
     seenEmails.add(email)
     eligible.push({
