@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import mongoose from 'mongoose'
 import { z } from 'zod'
 import { requirePermission, handleAdminAuthError, writeAuditLog } from '@/lib/admin-auth'
+import { checkRateLimit } from '@/lib/auth/rate-limit'
 import { connectDB } from '@/lib/db'
 import EmailCampaign from '@/models/EmailCampaign'
 import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
@@ -15,6 +16,7 @@ import {
   NEW_YEAR_2027_TEMPLATE,
   processEmailCampaignBatch,
   retryFailedCampaignRecipients,
+  sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
 export const dynamic = 'force-dynamic'
@@ -26,7 +28,7 @@ const actionSchema = z.discriminatedUnion('action', [
   }),
   z.object({
     action: z.literal('send_test'),
-    testEmails: z.array(z.string().trim().email()).min(1).max(20),
+    testEmails: z.array(z.string().trim().email()).max(20).optional(),
   }),
   z.object({
     action: z.literal('retry_failed'),
@@ -40,7 +42,7 @@ const actionSchema = z.discriminatedUnion('action', [
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    await requirePermission('notifications', 'view', { skipActivityUpdate: true })
+    const admin = await requirePermission('notifications', 'view', { skipActivityUpdate: true })
     await connectDB()
 
     const campaignIdParam = req.nextUrl.searchParams.get('campaignId')?.trim() ?? ''
@@ -94,6 +96,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     }
 
     return NextResponse.json({
+      adminEmail: admin.email,
+      adminName: admin.name,
       template: {
         campaignKey: NEW_YEAR_2027_CAMPAIGN_KEY,
         name: NEW_YEAR_2027_NAME,
@@ -135,6 +139,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
 
     if (parsed.data.action === 'launch') {
+      const rl = checkRateLimit({
+        key: `email-campaign-launch:${admin.adminId}`,
+        limit: 5,
+        windowMs: 60_000,
+      })
+      if (!rl.allowed) {
+        return NextResponse.json(
+          { error: 'Too many campaign launch requests. Please wait a minute and try again.' },
+          { status: 429 },
+        )
+      }
+
       const { campaign, alreadyLaunched, newlyQueued } = await launchEmailCampaign({
         adminId: admin.adminId,
         adminName: admin.name,
@@ -167,11 +183,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     if (parsed.data.action === 'send_test') {
-      const { campaign, newlyQueued } = await launchEmailCampaign({
+      const rl = checkRateLimit({
+        key: `email-campaign-test:${admin.adminId}`,
+        limit: 10,
+        windowMs: 60_000,
+      })
+      if (!rl.allowed) {
+        return NextResponse.json(
+          { error: 'Too many test email requests. Please wait a minute and try again.' },
+          { status: 429 },
+        )
+      }
+
+      const targetEmails =
+        parsed.data.testEmails && parsed.data.testEmails.length > 0
+          ? parsed.data.testEmails
+          : [admin.email]
+
+      const { campaign, batch } = await sendAdminTestEmail({
         adminId: admin.adminId,
         adminName: admin.name,
-        campaignKey: NEW_YEAR_2027_CAMPAIGN_KEY,
-        testEmails: parsed.data.testEmails,
+        adminEmail: admin.email,
+        testEmails: targetEmails,
       })
 
       await writeAuditLog({
@@ -182,21 +215,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         result: 'success',
         metadata: {
           isTestRun: true,
-          testCount: parsed.data.testEmails.length,
-          newlyQueued,
+          testCount: targetEmails.length,
         },
       })
-
-      const batch = await processEmailCampaignBatch({
-        campaignId: String(campaign._id),
-        batchSize: 20,
-      })
-      const refreshed = await EmailCampaign.findById(campaign._id).lean()
 
       return NextResponse.json({
         ok: true,
         batch,
-        campaign: refreshed ? { ...refreshed, _id: String(refreshed._id) } : null,
+        campaign: { ...campaign.toObject(), _id: String(campaign._id) },
       })
     }
 

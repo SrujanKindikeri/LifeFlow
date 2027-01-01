@@ -13,6 +13,7 @@ import {
   processEmailCampaignBatch,
   renderNewYear2027Email,
   retryFailedCampaignRecipients,
+  sendAdminTestEmail,
 } from '@/lib/notifications/emailCampaignService'
 
 let mongod: MongoMemoryServer
@@ -217,5 +218,71 @@ describe('Admin New Year 2027 Email Campaign', () => {
     expect(finalCampaign?.status).toBe('completed')
     expect(finalCampaign?.sentCount).toBe(2)
     expect(finalCampaign?.failedCount).toBe(0)
+  })
+
+  it('sends test email to admin email even when admin is not in User collection and does not block live launch', async () => {
+    await seedTestUsers()
+    const sendMock = vi.fn().mockResolvedValue({
+      ok: true,
+      messageId: '<test-msg@lifeflow>',
+      provider: 'smtp',
+    })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    const testRes = await sendAdminTestEmail({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+      adminEmail: 'root-admin@lifeflow.app',
+    })
+    expect(testRes.campaign.isTestRun).toBe(true)
+    expect(testRes.batch.sent).toBe(1)
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'root-admin@lifeflow.app',
+        subject: `[TEST] ${NEW_YEAR_2027_SUBJECT}`,
+      }),
+    )
+
+    // Live campaign can still launch for all eligible registered users
+    const live = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+    })
+    expect(live.alreadyLaunched).toBe(false)
+    expect(live.newlyQueued).toBe(2)
+  })
+
+  it('recovers stale sending recipients when resuming an interrupted campaign', async () => {
+    await seedTestUsers()
+    const sendMock = vi.fn().mockResolvedValue({
+      ok: true,
+      messageId: '<resumed@lifeflow>',
+      provider: 'smtp',
+    })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    const { campaign } = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Root Admin',
+    })
+
+    // Simulate a worker crash leaving one recipient stuck in 'sending' for 10 minutes
+    const tenMinAgo = new Date(Date.now() - 10 * 60_000)
+    await EmailCampaignRecipient.updateOne(
+      { campaignId: campaign._id, email: 'alice@example.com' },
+      { $set: { status: 'sending', attempts: 1, updatedAt: tenMinAgo } },
+      { timestamps: false },
+    )
+
+    const batch = await processEmailCampaignBatch({
+      campaignId: String(campaign._id),
+      batchSize: 10,
+    })
+    expect(batch.sent).toBe(2)
+    expect(sendMock).toHaveBeenCalledTimes(2)
   })
 })

@@ -58,7 +58,7 @@ interface RecipientItem {
 const STATUS_BADGE: Record<string, { bg: string; color: string; label: string }> = {
   pending: { bg: 'var(--warning-dim)', color: 'var(--warning-text)', label: 'Pending' },
   sending: { bg: 'var(--info-dim)', color: 'var(--info)', label: 'Sending' },
-  sent: { bg: 'var(--success-dim)', color: 'var(--success-text)', label: 'Sent' },
+  sent: { bg: 'var(--success-dim)', color: 'var(--success-text)', label: 'SMTP Accepted' },
   failed: { bg: 'var(--danger-dim)', color: 'var(--danger-text)', label: 'Failed' },
   skipped: { bg: 'var(--glass-subtle-bg)', color: 'var(--text-muted)', label: 'Skipped' },
 }
@@ -69,6 +69,7 @@ export function EmailCampaignsClient() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [adminEmail, setAdminEmail] = useState('')
   const [testEmailsInput, setTestEmailsInput] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [selectedCampaignId, setSelectedCampaignId] = useState('')
@@ -99,6 +100,7 @@ export function EmailCampaignsClient() {
       const res = await fetch(`/api/admin/email-campaigns?${qs.toString()}`, { cache: 'no-store' })
       const json = await res.json()
       if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to load email campaigns')
+      if (typeof json.adminEmail === 'string') setAdminEmail(json.adminEmail)
       if (json.template) setTemplate(json.template)
       if (json.audience) setAudience(json.audience)
       if (Array.isArray(json.campaigns)) setCampaigns(json.campaigns)
@@ -155,25 +157,32 @@ export function EmailCampaignsClient() {
     }
   }
 
-  const handleSendTest = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const emails = testEmailsInput
-      .split(/[\s,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    if (emails.length === 0) return
+  const handleSendTest = async (e?: React.FormEvent, useAdminEmailOnly = false) => {
+    e?.preventDefault()
+    const emails = useAdminEmailOnly
+      ? adminEmail
+        ? [adminEmail]
+        : []
+      : testEmailsInput
+          .split(/[\s,;]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+    if (emails.length === 0 && !adminEmail) return
 
     setBusy(true)
     try {
       const res = await fetch('/api/admin/email-campaigns', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'send_test', testEmails: emails }),
+        body: JSON.stringify({
+          action: 'send_test',
+          ...(emails.length > 0 ? { testEmails: emails } : {}),
+        }),
       })
       const json = await res.json()
-      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to send test group')
+      if (!res.ok) throw new Error(json?.error?.message ?? json?.error ?? 'Failed to send test email')
       if (json.campaign?._id) setSelectedCampaignId(json.campaign._id)
-      success(`Test run processed: ${json.batch?.sent ?? 0} sent, ${json.batch?.failed ?? 0} failed.`)
+      success(`Test email processed: ${json.batch?.sent ?? 0} accepted by SMTP, ${json.batch?.failed ?? 0} failed.`)
       await loadData()
     } catch (e) {
       error(e instanceof Error ? e.message : 'Failed to send test emails')
@@ -214,7 +223,7 @@ export function EmailCampaignsClient() {
   return (
     <div className="space-y-5">
       {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         <StatCard
           label="Total Registered Users"
           value={audience.totalRegisteredUsers}
@@ -231,17 +240,25 @@ export function EmailCampaignsClient() {
           loading={loading}
         />
         <StatCard
-          label="Emails Successfully Sent"
+          label="Successfully Sent"
           value={activeCampaign?.sentCount ?? 0}
-          sub={activeCampaign ? `Out of ${activeCampaign.totalRecipients}` : 'Not launched yet'}
+          sub={activeCampaign ? `SMTP accepted · of ${activeCampaign.totalRecipients}` : 'Not launched yet'}
           icon={<CheckCircle2 size={18} />}
           color="success"
           loading={loading}
         />
         <StatCard
+          label="Pending Emails"
+          value={activeCampaign?.pendingCount ?? 0}
+          sub={activeCampaign ? `${activeCampaign.status.replace(/_/g, ' ')}` : 'Waiting to queue'}
+          icon={<Clock size={18} />}
+          color={(activeCampaign?.pendingCount ?? 0) > 0 ? 'warning' : 'default'}
+          loading={loading}
+        />
+        <StatCard
           label="Failed Emails"
           value={activeCampaign?.failedCount ?? 0}
-          sub={`${activeCampaign?.pendingCount ?? 0} pending`}
+          sub={`${activeCampaign?.skippedCount ?? 0} skipped`}
           icon={<XCircle size={18} />}
           color={(activeCampaign?.failedCount ?? 0) > 0 ? 'danger' : 'default'}
           loading={loading}
@@ -265,13 +282,22 @@ export function EmailCampaignsClient() {
                   Refresh
                 </GlassButton>
                 <GlassButton
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy || !adminEmail}
+                  onClick={() => void handleSendTest(undefined, true)}
+                  icon={<FlaskConical size={13} />}
+                >
+                  Test Email
+                </GlassButton>
+                <GlassButton
                   variant="primary"
                   size="sm"
                   disabled={busy || audience.eligibleUsersCount === 0}
                   onClick={() => setConfirmOpen(true)}
                   icon={<Send size={14} />}
                 >
-                  Send New Year Wishes
+                  Send to All Users
                 </GlassButton>
               </div>
             }
@@ -297,26 +323,31 @@ export function EmailCampaignsClient() {
             </pre>
           </div>
 
-          {/* Test Group Form */}
+          {/* Test Email Form */}
           <form
-            onSubmit={handleSendTest}
+            onSubmit={(e) => void handleSendTest(e, false)}
             className="rounded-2xl p-3.5 flex flex-wrap items-center gap-2.5"
             style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
               <FlaskConical size={14} style={{ color: 'var(--accent)' }} />
-              <span>Test Group:</span>
+              <span>Test Email:</span>
             </div>
             <input
               type="text"
               value={testEmailsInput}
               onChange={(e) => setTestEmailsInput(e.target.value)}
-              placeholder="Comma-separated registered user emails for test run"
+              placeholder={adminEmail ? `Leave blank for ${adminEmail}, or enter emails` : 'Enter test email address(es)'}
               className="flex-1 min-w-[220px] rounded-xl px-3 py-1.5 text-xs"
               style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
             />
-            <GlassButton type="submit" variant="secondary" size="xs" disabled={busy || !testEmailsInput.trim()}>
-              Send Test Batch
+            <GlassButton
+              type="submit"
+              variant="secondary"
+              size="xs"
+              disabled={busy || (!testEmailsInput.trim() && !adminEmail)}
+            >
+              Send Test Email
             </GlassButton>
           </form>
         </AdminCard>
@@ -380,7 +411,7 @@ export function EmailCampaignsClient() {
           {campaigns.length > 0 && (
             <div className="space-y-1.5 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
               <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Recent Runs
+                Campaign History
               </p>
               {campaigns.map((c) => (
                 <button
@@ -398,7 +429,23 @@ export function EmailCampaignsClient() {
                     color: 'var(--text-primary)',
                   }}
                 >
-                  <span className="truncate font-semibold">{c.name}</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-semibold">{c.name}</span>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[9.5px] font-bold uppercase shrink-0"
+                        style={{
+                          background: c.isTestRun ? 'var(--warning-dim)' : 'var(--info-dim)',
+                          color: c.isTestRun ? 'var(--warning-text)' : 'var(--info)',
+                        }}
+                      >
+                        {c.isTestRun ? 'Test' : 'Live'}
+                      </span>
+                    </div>
+                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      {new Date(c.createdAt).toLocaleDateString()} · {c.status.replace(/_/g, ' ')}
+                    </p>
+                  </div>
                   <span className="text-[10.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
                     {c.sentCount}/{c.totalRecipients}
                   </span>
@@ -531,17 +578,17 @@ export function EmailCampaignsClient() {
         >
           <AdminCard className="w-full max-w-md space-y-4">
             <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-              Confirm Campaign Launch
+              Happy New Year 2027 Campaign
             </h3>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              Send Happy New Year 2027 wishes to all eligible LifeFlow users?
+              You&apos;re about to send personalized New Year wishes to all eligible LifeFlow users.
             </p>
             <div
               className="rounded-xl p-3 text-xs space-y-1"
               style={{ background: 'var(--glass-subtle-bg)', border: '1px solid var(--border)' }}
             >
               <p>
-                Estimated eligible recipients: <strong>{audience.eligibleUsersCount}</strong>
+                Eligible recipients: <strong>{audience.eligibleUsersCount}</strong>
               </p>
               <p style={{ color: 'var(--text-muted)' }}>
                 Verified, active users with valid emails and email notifications enabled. Duplicates are automatically prevented.
@@ -563,7 +610,7 @@ export function EmailCampaignsClient() {
                 disabled={busy}
                 onClick={() => void handleLaunchCampaign()}
               >
-                Confirm &amp; Send
+                Send to All Users
               </GlassButton>
             </div>
           </AdminCard>

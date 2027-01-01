@@ -5,10 +5,11 @@ import Link from 'next/link'
 import {
   Activity, Users, MonitorSmartphone, ShieldAlert, HardDrive,
   Settings2, ScrollText, RefreshCw, AlertTriangle, CheckCircle2, Lock,
-  GraduationCap, Briefcase,
+  GraduationCap, Briefcase, Mail,
 } from 'lucide-react'
 import { AdminCard } from '@/components/admin/AdminCard'
 import { AcademicVerificationPanel } from '@/components/admin/AcademicVerificationPanel'
+import { EmailCampaignsClient } from '@/components/admin/EmailCampaignsClient'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
@@ -23,6 +24,7 @@ type ModuleKey =
   | 'operations'
   | 'audit'
   | 'academic_verification'
+  | 'email_campaigns'
 
 interface CommandCenterPayload {
   generatedAt: string
@@ -264,6 +266,9 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
     { key: 'operations', label: 'F · Operations', icon: <Settings2 size={14} /> },
     { key: 'audit', label: 'G · Audit Logs', icon: <ScrollText size={14} /> },
     { key: 'academic_verification', label: 'H · Academic Verification', icon: <GraduationCap size={14} /> },
+    ...(adminRole === 'super_admin' || adminRole === 'admin'
+      ? [{ key: 'email_campaigns' as ModuleKey, label: 'J · Email Campaigns', icon: <Mail size={14} /> }]
+      : []),
   ]
 
   return (
@@ -312,6 +317,10 @@ export function CommandCenterClient({ adminRole }: { adminRole: AdminRole }) {
           {/* MODULE A — OVERVIEW */}
           {activeTab === 'academic_verification' && (
             <AcademicVerificationPanel />
+          )}
+
+          {activeTab === 'email_campaigns' && (
+            <EmailCampaignsClient />
           )}
 
           {activeTab === 'overview' && (

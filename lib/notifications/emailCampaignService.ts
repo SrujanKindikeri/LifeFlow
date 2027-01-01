@@ -264,6 +264,84 @@ export async function launchEmailCampaign(params: {
   }
 }
 
+export async function sendAdminTestEmail(params: {
+  adminId: string
+  adminName: string
+  adminEmail: string
+  testEmails?: string[]
+}): Promise<{
+  campaign: IEmailCampaign
+  batch: { processed: number; sent: number; failed: number; skipped: number }
+}> {
+  const requested = (params.testEmails && params.testEmails.length > 0
+    ? params.testEmails
+    : [params.adminEmail]
+  )
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => isValidEmailAddress(e))
+
+  const uniqueEmails = Array.from(new Set(requested))
+  if (uniqueEmails.length === 0) {
+    throw new Error('No valid test email address provided.')
+  }
+
+  // Look up matching User records for personalization if available; otherwise use adminName/email local part
+  const userDocs = await User.find({ email: { $in: uniqueEmails } })
+    .select('_id name email')
+    .lean<Array<{ _id: mongoose.Types.ObjectId; name?: string; email?: string }>>()
+  const userByEmail = new Map(
+    userDocs.map((u) => [(u.email ?? '').trim().toLowerCase(), u]),
+  )
+
+  const now = new Date()
+  const campaign = await EmailCampaign.create({
+    campaignKey: `${NEW_YEAR_2027_CAMPAIGN_KEY}-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: `${NEW_YEAR_2027_NAME} (Test Email)`,
+    description: NEW_YEAR_2027_DESCRIPTION,
+    subject: `[TEST] ${NEW_YEAR_2027_SUBJECT}`,
+    bodyTemplate: NEW_YEAR_2027_TEMPLATE,
+    status: 'queued',
+    isTestRun: true,
+    createdByAdminId: params.adminId,
+    createdByName: params.adminName,
+    totalRecipients: uniqueEmails.length,
+    pendingCount: uniqueEmails.length,
+    sentCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+    startedAt: now,
+    completedAt: null,
+  })
+
+  const docs = uniqueEmails.map((email) => {
+    const matchedUser = userByEmail.get(email)
+    const fallbackName =
+      email === params.adminEmail.trim().toLowerCase()
+        ? params.adminName
+        : email.split('@')[0] || 'LifeFlow Admin'
+    return {
+      campaignId: campaign._id,
+      userId: matchedUser?._id ?? new mongoose.Types.ObjectId(),
+      name: (matchedUser?.name ?? '').trim() || fallbackName,
+      email,
+      status: 'pending' as const,
+      attempts: 0,
+      maxAttempts: 2,
+      nextRetryAt: now,
+    }
+  })
+
+  await EmailCampaignRecipient.insertMany(docs, { ordered: false })
+
+  const batch = await processEmailCampaignBatch({
+    campaignId: String(campaign._id),
+    batchSize: uniqueEmails.length,
+  })
+  const refreshed = (await EmailCampaign.findById(campaign._id)) ?? campaign
+
+  return { campaign: refreshed, batch }
+}
+
 export async function retryFailedCampaignRecipients(campaignId: string): Promise<{
   campaign: IEmailCampaign | null
   requeuedCount: number
@@ -289,9 +367,118 @@ export async function retryFailedCampaignRecipients(campaignId: string): Promise
   return { campaign, requeuedCount: res.modifiedCount ?? 0 }
 }
 
+async function processSingleCampaignRecipient(
+  recipient: IEmailCampaignRecipient,
+  notifier: Awaited<ReturnType<typeof getNotificationService>>,
+  isTestRun: boolean,
+): Promise<'sent' | 'failed' | 'skipped' | 'retrying'> {
+  if (!isValidEmailAddress(recipient.email)) {
+    await EmailCampaignRecipient.updateOne(
+      { _id: recipient._id },
+      { $set: { status: 'skipped', lastError: 'Invalid email address' } },
+    )
+    return 'skipped'
+  }
+
+  let unsubscribeUrl: string | undefined
+  let headers: Record<string, string> | undefined
+  if (!isTestRun) {
+    try {
+      unsubscribeUrl = buildUnsubscribeUrl(String(recipient.userId), 'all', getAppUrl())
+      headers = {
+        'List-Unsubscribe': `<${unsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      }
+    } catch {
+      // Non-fatal in test environments without UNSUBSCRIBE_SECRET / APP_URL
+    }
+  } else {
+    headers = { 'X-LifeFlow-Test-Run': 'true' }
+  }
+
+  const rendered = renderNewYear2027Email({
+    userName: recipient.name,
+    unsubscribeUrl,
+  })
+
+  const subject = isTestRun ? `[TEST] ${rendered.subject}` : rendered.subject
+
+  const result = await notifier.send({
+    to: recipient.email,
+    subject,
+    text: rendered.text,
+    html: rendered.html,
+    category: 'email_campaign',
+    ...(headers ? { headers } : {}),
+  })
+
+  if (result.ok) {
+    await EmailCampaignRecipient.updateOne(
+      { _id: recipient._id },
+      {
+        $set: {
+          status: 'sent',
+          messageId: result.messageId ?? null,
+          provider: result.provider ?? null,
+          sentAt: new Date(),
+          lastError: null,
+        },
+      },
+    )
+    return 'sent'
+  }
+
+  if (result.suppressed) {
+    await EmailCampaignRecipient.updateOne(
+      { _id: recipient._id },
+      {
+        $set: {
+          status: 'skipped',
+          provider: result.provider ?? null,
+          lastError: result.error ?? 'Suppressed by unsubscribe/bounce policy',
+        },
+      },
+    )
+    return 'skipped'
+  }
+
+  const isRetryable =
+    (result.errorCategory === 'transient' || result.errorCategory === 'timeout') &&
+    recipient.attempts < recipient.maxAttempts
+
+  if (isRetryable) {
+    const backoffMs = Math.min(300_000, 15_000 * Math.pow(3, recipient.attempts - 1))
+    await EmailCampaignRecipient.updateOne(
+      { _id: recipient._id },
+      {
+        $set: {
+          status: 'pending',
+          nextRetryAt: new Date(Date.now() + backoffMs),
+          lastError: (result.error ?? 'Temporary SMTP failure').slice(0, 300),
+          provider: result.provider ?? null,
+        },
+      },
+    )
+    return 'retrying'
+  }
+
+  await EmailCampaignRecipient.updateOne(
+    { _id: recipient._id },
+    {
+      $set: {
+        status: 'failed',
+        lastError: (result.error ?? 'Email delivery failed').slice(0, 300),
+        provider: result.provider ?? null,
+      },
+    },
+  )
+  return 'failed'
+}
+
 export async function processEmailCampaignBatch(params?: {
   campaignId?: string
   batchSize?: number
+  concurrency?: number
 }): Promise<{
   processed: number
   sent: number
@@ -299,7 +486,44 @@ export async function processEmailCampaignBatch(params?: {
   skipped: number
 }> {
   const batchSize = Math.max(1, Math.min(50, params?.batchSize ?? 15))
+  const concurrency = Math.max(1, Math.min(5, params?.concurrency ?? 3))
   const now = new Date()
+  const staleThreshold = new Date(now.getTime() - 5 * 60_000)
+
+  // Resume interrupted campaigns safely: recover recipients stuck in 'sending' for > 5 minutes
+  const staleFilter: Record<string, unknown> = {
+    status: 'sending',
+    updatedAt: { $lte: staleThreshold },
+  }
+  if (params?.campaignId && mongoose.Types.ObjectId.isValid(params.campaignId)) {
+    staleFilter.campaignId = new mongoose.Types.ObjectId(params.campaignId)
+  }
+  const staleRecipients = await EmailCampaignRecipient.find(staleFilter)
+    .select('_id attempts maxAttempts campaignId')
+    .lean<Array<{ _id: mongoose.Types.ObjectId; attempts: number; maxAttempts: number; campaignId: mongoose.Types.ObjectId }>>()
+
+  if (staleRecipients.length > 0) {
+    const retryableIds = staleRecipients
+      .filter((r) => r.attempts < r.maxAttempts)
+      .map((r) => r._id)
+    const exhaustedIds = staleRecipients
+      .filter((r) => r.attempts >= r.maxAttempts)
+      .map((r) => r._id)
+
+    if (retryableIds.length > 0) {
+      await EmailCampaignRecipient.updateMany(
+        { _id: { $in: retryableIds } },
+        { $set: { status: 'pending', nextRetryAt: now, lastError: 'Recovered from interrupted worker' } },
+      )
+    }
+    if (exhaustedIds.length > 0) {
+      await EmailCampaignRecipient.updateMany(
+        { _id: { $in: exhaustedIds } },
+        { $set: { status: 'failed', lastError: 'Interrupted while sending (max attempts reached)' } },
+      )
+    }
+  }
+
   const notifier = await getNotificationService()
 
   const filter: Record<string, unknown> = {
@@ -314,112 +538,48 @@ export async function processEmailCampaignBatch(params?: {
   let sent = 0
   let failed = 0
   let skipped = 0
-  const touchedCampaignIds = new Set<string>()
+  const touchedCampaignIds = new Set<string>(
+    staleRecipients.map((r) => String(r.campaignId)),
+  )
+  const testRunCache = new Map<string, boolean>()
 
-  for (let i = 0; i < batchSize; i += 1) {
-    const recipient = await EmailCampaignRecipient.findOneAndUpdate(
-      filter,
-      { $set: { status: 'sending' }, $inc: { attempts: 1 } },
-      { sort: { nextRetryAt: 1, createdAt: 1 }, returnDocument: 'after' },
-    ).lean<IEmailCampaignRecipient | null>()
+  async function isCampaignTestRun(campaignId: string): Promise<boolean> {
+    if (testRunCache.has(campaignId)) return testRunCache.get(campaignId)!
+    const doc = await EmailCampaign.findById(campaignId).select('isTestRun').lean<{ isTestRun?: boolean } | null>()
+    const val = Boolean(doc?.isTestRun)
+    testRunCache.set(campaignId, val)
+    return val
+  }
 
-    if (!recipient) break
-
-    processed += 1
-    touchedCampaignIds.add(String(recipient.campaignId))
-
-    if (!isValidEmailAddress(recipient.email)) {
-      await EmailCampaignRecipient.updateOne(
-        { _id: recipient._id },
-        { $set: { status: 'skipped', lastError: 'Invalid email address' } },
-      )
-      skipped += 1
-      continue
+  while (processed < batchSize) {
+    const chunkTarget = Math.min(concurrency, batchSize - processed)
+    const claimed: IEmailCampaignRecipient[] = []
+    for (let i = 0; i < chunkTarget; i += 1) {
+      const recipient = await EmailCampaignRecipient.findOneAndUpdate(
+        filter,
+        { $set: { status: 'sending' }, $inc: { attempts: 1 } },
+        { sort: { nextRetryAt: 1, createdAt: 1 }, returnDocument: 'after' },
+      ).lean<IEmailCampaignRecipient | null>()
+      if (!recipient) break
+      claimed.push(recipient)
     }
 
-    let unsubscribeUrl: string | undefined
-    let headers: Record<string, string> | undefined
-    try {
-      unsubscribeUrl = buildUnsubscribeUrl(String(recipient.userId), 'all', getAppUrl())
-      headers = {
-        'List-Unsubscribe': `<${unsubscribeUrl}>`,
-        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-      }
-    } catch {
-      // Non-fatal in test environments without UNSUBSCRIBE_SECRET / APP_URL
-    }
+    if (claimed.length === 0) break
 
-    const rendered = renderNewYear2027Email({
-      userName: recipient.name,
-      unsubscribeUrl,
-    })
+    const outcomes = await Promise.all(
+      claimed.map(async (recipient) => {
+        const cid = String(recipient.campaignId)
+        touchedCampaignIds.add(cid)
+        const testRun = await isCampaignTestRun(cid)
+        return processSingleCampaignRecipient(recipient, notifier, testRun)
+      }),
+    )
 
-    const result = await notifier.send({
-      to: recipient.email,
-      subject: rendered.subject,
-      text: rendered.text,
-      html: rendered.html,
-      category: 'email_campaign',
-      ...(headers ? { headers } : {}),
-    })
-
-    if (result.ok) {
-      await EmailCampaignRecipient.updateOne(
-        { _id: recipient._id },
-        {
-          $set: {
-            status: 'sent',
-            messageId: result.messageId ?? null,
-            provider: result.provider ?? null,
-            sentAt: new Date(),
-            lastError: null,
-          },
-        },
-      )
-      sent += 1
-    } else if (result.suppressed) {
-      await EmailCampaignRecipient.updateOne(
-        { _id: recipient._id },
-        {
-          $set: {
-            status: 'skipped',
-            provider: result.provider ?? null,
-            lastError: result.error ?? 'Suppressed by unsubscribe/bounce policy',
-          },
-        },
-      )
-      skipped += 1
-    } else {
-      const isRetryable =
-        (result.errorCategory === 'transient' || result.errorCategory === 'timeout') &&
-        recipient.attempts < recipient.maxAttempts
-
-      if (isRetryable) {
-        const backoffMs = Math.min(300_000, 15_000 * Math.pow(3, recipient.attempts - 1))
-        await EmailCampaignRecipient.updateOne(
-          { _id: recipient._id },
-          {
-            $set: {
-              status: 'pending',
-              nextRetryAt: new Date(Date.now() + backoffMs),
-              lastError: (result.error ?? 'Temporary SMTP failure').slice(0, 300),
-              provider: result.provider ?? null,
-            },
-          },
-        )
-      } else {
-        await EmailCampaignRecipient.updateOne(
-          { _id: recipient._id },
-          {
-            $set: {
-              status: 'failed',
-              lastError: (result.error ?? 'Email delivery failed').slice(0, 300),
-              provider: result.provider ?? null,
-            },
-          },
-        )
-        failed += 1
-      }
+    processed += claimed.length
+    for (const outcome of outcomes) {
+      if (outcome === 'sent') sent += 1
+      else if (outcome === 'failed') failed += 1
+      else if (outcome === 'skipped') skipped += 1
     }
   }
 
