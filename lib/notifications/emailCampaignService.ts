@@ -276,6 +276,7 @@ export interface CampaignDirectoryUser {
   emailNotificationsEnabled: boolean
   emailConsentStatus: 'not_set' | 'granted' | 'revoked'
   emailConsentAt: string | null
+  emailConsentSource: string | null
   emailPreferenceUpdatedAt: string | null
   createdAt: string | null
   eligible: boolean
@@ -368,7 +369,7 @@ export async function getAllCampaignDirectoryUsers(params?: {
     User.find(query)
       .sort({ createdAt: -1 })
       .select(
-        '_id name email accountStatus emailVerified emailNotifications emailConsentStatus emailConsentAt emailPreferenceUpdatedAt createdAt'
+        '_id name email accountStatus emailVerified emailNotifications emailConsentStatus emailConsentAt emailConsentSource emailPreferenceUpdatedAt createdAt'
       )
       .lean<
         Array<{
@@ -380,6 +381,7 @@ export async function getAllCampaignDirectoryUsers(params?: {
           emailNotifications?: { enabled?: boolean }
           emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
           emailConsentAt?: Date | null
+          emailConsentSource?: string | null
           emailPreferenceUpdatedAt?: Date | null
           createdAt?: Date
         }>
@@ -398,6 +400,7 @@ export async function getAllCampaignDirectoryUsers(params?: {
       emailNotificationsEnabled: notifEnabled,
       emailConsentStatus: u.emailConsentStatus ?? (notifEnabled ? 'granted' : 'not_set'),
       emailConsentAt: u.emailConsentAt ? new Date(u.emailConsentAt).toISOString() : null,
+      emailConsentSource: u.emailConsentSource ?? null,
       emailPreferenceUpdatedAt: u.emailPreferenceUpdatedAt
         ? new Date(u.emailPreferenceUpdatedAt).toISOString()
         : null,

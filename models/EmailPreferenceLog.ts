@@ -5,6 +5,7 @@ export type EmailPreferenceSource =
   | 'email_preferences_page'
   | 'profile_settings'
   | 'unsubscribe_link'
+  | 'public_opt_in'
   | 'api'
 
 export interface IEmailPreferenceLog extends Document {
@@ -50,7 +51,7 @@ const EmailPreferenceLogSchema = new Schema<IEmailPreferenceLog>(
     consentText: { type: String, default: null },
     source: {
       type: String,
-      enum: ['email_preferences_page', 'profile_settings', 'unsubscribe_link', 'api'],
+      enum: ['email_preferences_page', 'profile_settings', 'unsubscribe_link', 'public_opt_in', 'api'],
       required: true,
       default: 'email_preferences_page',
     },

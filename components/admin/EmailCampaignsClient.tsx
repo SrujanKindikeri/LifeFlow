@@ -62,6 +62,7 @@ interface SelectableUser {
   emailNotificationsEnabled: boolean
   emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
   emailConsentAt?: string | null
+  emailConsentSource?: string | null
   emailPreferenceUpdatedAt?: string | null
   createdAt: string | null
   eligible: boolean
@@ -1295,7 +1296,15 @@ export function EmailCampaignsClient() {
                                 </span>
                               </td>
                               <td className="py-1.5 px-2" style={{ color: 'var(--text-muted)' }}>
-                                {u.emailConsentStatus ?? (u.emailNotificationsEnabled ? 'granted' : 'not_set')}
+                                <div>
+                                  {u.emailConsentStatus ?? (u.emailNotificationsEnabled ? 'granted' : 'not_set')}
+                                  {u.emailConsentSource ? ` (${u.emailConsentSource.replace(/_/g, ' ')})` : ''}
+                                </div>
+                                {u.emailConsentAt && (
+                                  <div className="text-[10px]">
+                                    {new Date(u.emailConsentAt).toLocaleDateString()}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-1.5 px-2">
                                 {u.eligible ? (

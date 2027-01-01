@@ -1,7 +1,10 @@
+import crypto from 'crypto'
 import mongoose from 'mongoose'
 import User, { type IUser } from '@/models/User'
 import EmailPreferenceLog, { type EmailPreferenceSource } from '@/models/EmailPreferenceLog'
+import EmailOptInToken from '@/models/EmailOptInToken'
 import { getNotificationService } from '@/lib/notifications'
+import { buildUnsubscribeUrl } from '@/lib/notifications/unsubscribe'
 import { getAppUrl } from '@/lib/env'
 import { logger } from '@/lib/logger'
 
@@ -185,6 +188,7 @@ export async function updateUserEmailPreference(params: {
     emailConsentStatus: consentStatus,
     emailConsentAt: now,
     emailConsentVersion: 'v1',
+    emailConsentSource: params.source ?? 'email_preferences_page',
     emailPreferenceUpdatedAt: now,
   }
 
@@ -387,5 +391,245 @@ export async function sendEmailPreferenceInvitations(params: {
     skipped,
     failed,
     results,
+  }
+}
+
+export class PublicOptInTokenError extends Error {
+  readonly statusCode: number
+  constructor(message: string, statusCode = 400) {
+    super(message)
+    this.name = 'PublicOptInTokenError'
+    this.statusCode = statusCode
+  }
+}
+
+const PUBLIC_OPT_IN_TOKEN_TTL_MS = 30 * 60 * 1000 // 30 minutes
+
+function hashOptInToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex')
+}
+
+export async function requestPublicEmailOptIn(params: {
+  email: string
+  consentText?: string
+  requestedIp?: string | null
+}): Promise<{ sent: boolean }> {
+  const normalizedEmail = params.email.trim().toLowerCase()
+  if (!isValidEmailAddress(normalizedEmail)) {
+    return { sent: false }
+  }
+
+  const user = await User.findOne({ email: normalizedEmail })
+    .select('_id name email accountStatus emailVerified')
+    .lean<{
+      _id: mongoose.Types.ObjectId
+      name?: string
+      email?: string
+      accountStatus?: string
+      emailVerified?: boolean
+    } | null>()
+
+  // Never reveal whether the email exists or its status; silently skip non-active accounts
+  if (!user || (user.accountStatus ?? 'active') !== 'active') {
+    return { sent: false }
+  }
+
+  const now = new Date()
+  const rawToken = crypto.randomBytes(32).toString('hex')
+  const tokenHash = hashOptInToken(rawToken)
+  const expiresAt = new Date(now.getTime() + PUBLIC_OPT_IN_TOKEN_TTL_MS)
+
+  // Invalidate any prior unused tokens for this user so only the latest link is valid
+  await EmailOptInToken.updateMany(
+    { userId: user._id, usedAt: null },
+    { $set: { usedAt: now } },
+  )
+
+  await EmailOptInToken.create({
+    tokenHash,
+    userId: user._id,
+    email: normalizedEmail,
+    consentText: params.consentText?.trim() || DEFAULT_CONSENT_TEXT,
+    expiresAt,
+    requestedIp: params.requestedIp ?? null,
+  })
+
+  const appUrl = getAppUrl().replace(/\/+$/, '')
+  const confirmUrl = `${appUrl}/email-preferences?token=${encodeURIComponent(rawToken)}`
+  let unsubscribeUrl: string | undefined
+  try {
+    unsubscribeUrl = buildUnsubscribeUrl(String(user._id), 'all', appUrl)
+  } catch {
+    unsubscribeUrl = undefined
+  }
+
+  const name = (user.name ?? '').trim() || 'LifeFlow Member'
+  const text = [
+    `Hi ${name},`,
+    '',
+    'We received a request to enable LifeFlow email notifications for this email address.',
+    'Nothing has been enabled yet. To confirm your consent and turn ON email notifications, open the link below (valid for 30 minutes):',
+    '',
+    confirmUrl,
+    '',
+    'If you did not request this, you can safely ignore this email — your preferences will remain unchanged.',
+    unsubscribeUrl ? `\nUnsubscribe at any time: ${unsubscribeUrl}` : '',
+    '',
+    'Team LifeFlow',
+  ].join('\n')
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;">
+    <p style="margin:0 0 12px;font-size:15px;">Hi ${escapeHtml(name)},</p>
+    <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#334155;">
+      We received a request to enable LifeFlow email notifications for <strong>${escapeHtml(normalizedEmail)}</strong>.
+    </p>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
+      Your preferences have <strong>not</strong> been changed yet. Click below within 30 minutes to verify ownership and confirm your consent:
+    </p>
+    <a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:11px 20px;border-radius:10px;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;">
+      Confirm &amp; Enable Email Notifications
+    </a>
+    <p style="margin:18px 0 0;font-size:12px;color:#64748b;">
+      If you did not request this, simply ignore this email. Nothing will change.
+    </p>
+    ${
+      unsubscribeUrl
+        ? `<p style="margin:12px 0 0;font-size:12px;color:#64748b;"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#2563eb;text-decoration:underline;">Unsubscribe anytime</a></p>`
+        : ''
+    }
+  </div>
+</body>
+</html>`
+
+  const notifier = await getNotificationService()
+  const sendRes = await notifier.send({
+    to: normalizedEmail,
+    subject: 'Confirm your LifeFlow email notification opt-in',
+    text,
+    html,
+    category: 'email_opt_in_verification',
+    ...(unsubscribeUrl
+      ? {
+          headers: {
+            'List-Unsubscribe': `<${unsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }
+      : {}),
+  })
+
+  return { sent: sendRes.ok }
+}
+
+export async function confirmPublicEmailOptIn(params: {
+  token: string
+  ipAddress?: string | null
+  userAgent?: string | null
+}): Promise<{
+  ok: true
+  emailVerified: boolean
+  unsubscribeUrl: string | null
+  consentedAt: string
+}> {
+  const rawToken = params.token.trim()
+  if (!rawToken || rawToken.length < 16) {
+    throw new PublicOptInTokenError('Invalid confirmation link.', 400)
+  }
+
+  const tokenHash = hashOptInToken(rawToken)
+  const now = new Date()
+
+  // Atomically consume single-use, non-expired token
+  const consumed = await EmailOptInToken.findOneAndUpdate(
+    {
+      tokenHash,
+      usedAt: null,
+      expiresAt: { $gt: now },
+    },
+    { $set: { usedAt: now } },
+    { returnDocument: 'after' },
+  ).lean()
+
+  if (!consumed) {
+    const existing = await EmailOptInToken.findOne({ tokenHash })
+      .select('usedAt expiresAt')
+      .lean<{ usedAt?: Date | null; expiresAt?: Date } | null>()
+
+    if (existing?.usedAt) {
+      throw new PublicOptInTokenError('This confirmation link has already been used.', 400)
+    }
+    if (existing?.expiresAt && existing.expiresAt <= now) {
+      throw new PublicOptInTokenError('This confirmation link has expired. Please request a new one.', 400)
+    }
+    throw new PublicOptInTokenError('Invalid or expired confirmation link.', 400)
+  }
+
+  const user = await User.findById(consumed.userId)
+    .select('_id email accountStatus emailVerified emailNotifications')
+    .lean<{
+      _id: mongoose.Types.ObjectId
+      email?: string
+      accountStatus?: string
+      emailVerified?: boolean
+      emailNotifications?: { enabled?: boolean }
+    } | null>()
+
+  if (!user || (user.accountStatus ?? 'active') !== 'active') {
+    throw new PublicOptInTokenError('Account is not eligible for email preferences.', 400)
+  }
+
+  const previousEnabled = user.emailNotifications?.enabled === true
+
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: {
+        'emailNotifications.enabled': true,
+        emailConsentStatus: 'granted',
+        emailConsentAt: now,
+        emailConsentVersion: 'v1',
+        emailConsentSource: 'public_opt_in',
+        emailPreferenceUpdatedAt: now,
+      },
+    },
+  )
+
+  await EmailPreferenceLog.create({
+    userId: user._id,
+    userEmail: (user.email ?? consumed.email).trim().toLowerCase(),
+    previousEnabled,
+    newEnabled: true,
+    consentStatus: 'granted',
+    explicitConsent: true,
+    consentVersion: 'v1',
+    consentText: consumed.consentText || DEFAULT_CONSENT_TEXT,
+    source: 'public_opt_in',
+    actorUserId: user._id,
+    ipAddress: params.ipAddress ?? null,
+    userAgent: params.userAgent ?? null,
+  })
+
+  let unsubscribeUrl: string | null = null
+  try {
+    unsubscribeUrl = buildUnsubscribeUrl(String(user._id), 'all', getAppUrl())
+  } catch {
+    unsubscribeUrl = null
+  }
+
+  logger.info('[email-preference] Public opt-in confirmed', {
+    userId: String(user._id),
+    previousEnabled,
+    source: 'public_opt_in',
+  })
+
+  return {
+    ok: true,
+    emailVerified: Boolean(user.emailVerified),
+    unsubscribeUrl,
+    consentedAt: now.toISOString(),
   }
 }

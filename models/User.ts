@@ -106,6 +106,7 @@ export interface IUser extends Document {
   emailConsentStatus?: 'not_set' | 'granted' | 'revoked'
   emailConsentAt?: Date | null
   emailConsentVersion?: string | null
+  emailConsentSource?: string | null
   emailPreferenceUpdatedAt?: Date | null
 
   // ── Notification activation ───────────────────────────────────────────────
@@ -455,6 +456,10 @@ const UserSchema = new Schema<IUser>(
       default: null,
     },
     emailConsentVersion: {
+      type: String,
+      default: null,
+    },
+    emailConsentSource: {
       type: String,
       default: null,
     },

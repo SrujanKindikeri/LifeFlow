@@ -42,6 +42,7 @@ async function applyUnsubscribe(userId: string, category: UnsubscribeCategory): 
           'emailNotifications.enabled': false,
           emailConsentStatus: 'revoked',
           emailConsentAt: now,
+          emailConsentSource: 'unsubscribe_link',
           emailPreferenceUpdatedAt: now,
         }
       : {
