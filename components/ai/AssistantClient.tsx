@@ -186,6 +186,8 @@ export function AssistantClient() {
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [preEditDraft, setPreEditDraft] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
+  const [streamingText, setStreamingText] = useState<string | null>(null)
+  const [failedPromptToRetry, setFailedPromptToRetry] = useState<string | null>(null)
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachmentItem[]>([])
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [uploadProgressPct, setUploadProgressPct] = useState(0)
@@ -502,14 +504,21 @@ export function AssistantClient() {
       toastError('Message cannot be empty.')
       return
     }
+    const targetMessageId = editingMessageId
+    const restoredDraft = preEditDraft
     setSavingEdit(true)
     setErrorBanner(null)
+    setFailedPromptToRetry(null)
     try {
       const res = await fetch('/api/ai-assistant', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ messageId: editingMessageId, content: nextContent }),
+        body: JSON.stringify({
+          messageId: targetMessageId,
+          content: nextContent,
+          regenerate: false,
+        }),
       })
       const data = (await res.json().catch(() => ({}))) as AssistantApiResponse & {
         message?: ChatMessageItem
@@ -523,14 +532,17 @@ export function AssistantClient() {
       if (Array.isArray(data.messages)) {
         setMessages(data.messages)
       } else if (data.message) {
-        setMessages((prev) =>
-          prev.map((m) => (m._id === editingMessageId ? data.message! : m)),
-        )
+        setMessages((prev) => {
+          const idx = prev.findIndex((m) => m._id === targetMessageId)
+          if (idx === -1) return prev
+          return [...prev.slice(0, idx), data.message!]
+        })
       }
       setEditingMessageId(null)
-      setQuestion(preEditDraft)
+      setQuestion(restoredDraft)
       setPreEditDraft('')
-      toastSuccess('Message updated.')
+      setSavingEdit(false)
+      await handleSend(nextContent, true, true)
     } catch {
       toastError('Network error while saving edit.')
     } finally {
@@ -538,8 +550,12 @@ export function AssistantClient() {
     }
   }
 
-  const handleSend = async (promptText?: string, regenerate = false) => {
-    if (editingMessageId) {
+  const handleSend = async (
+    promptText?: string,
+    regenerate = false,
+    bypassEditCheck = false,
+  ) => {
+    if (editingMessageId && !bypassEditCheck) {
       await handleSaveEdit()
       return
     }
@@ -549,6 +565,7 @@ export function AssistantClient() {
     if (!q || asking || uploadingFiles) return
 
     setErrorBanner(null)
+    setFailedPromptToRetry(null)
     tempMsgIdRef.current += 1
     const optimisticId = `local-${tempMsgIdRef.current}`
 
@@ -571,6 +588,7 @@ export function AssistantClient() {
     }
 
     setAsking(true)
+    setStreamingText('')
     try {
       const res = await fetch('/api/ai-assistant', {
         method: 'POST',
@@ -579,12 +597,54 @@ export function AssistantClient() {
         body: JSON.stringify({
           question: q,
           period,
+          stream: true,
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
           ...(regenerate ? { regenerate: true } : {}),
           ...(attached.length > 0 ? { attachmentIds: attached.map((a) => a.id) } : {}),
         }),
       })
-      const data = (await res.json().catch(() => ({}))) as AssistantApiResponse
+
+      const contentType = res.headers.get('content-type') || ''
+      let data: AssistantApiResponse = {}
+
+      if (res.ok && contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let accumulated = ''
+
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const events = buffer.split('\n\n')
+          buffer = events.pop() ?? ''
+          for (const evt of events) {
+            const dataLine = evt
+              .split('\n')
+              .find((l) => l.startsWith('data: '))
+            if (!dataLine) continue
+            try {
+              const parsed = JSON.parse(dataLine.slice(6)) as {
+                type?: string
+                delta?: string
+                data?: AssistantApiResponse
+              }
+              if (parsed.type === 'delta' && typeof parsed.delta === 'string') {
+                accumulated += parsed.delta
+                setStreamingText(accumulated)
+              } else if (parsed.type === 'done' && parsed.data) {
+                data = parsed.data
+              }
+            } catch {
+              // Ignore malformed SSE chunk
+            }
+          }
+        }
+      } else {
+        data = (await res.json().catch(() => ({}))) as AssistantApiResponse
+      }
+
       if (!res.ok) {
         if (!regenerate) {
           setMessages((prev) => prev.filter((m) => m._id !== optimisticId))
@@ -592,6 +652,8 @@ export function AssistantClient() {
             setQuestion(rawQ)
             setPendingAttachments(attached)
           }
+        } else {
+          setFailedPromptToRetry(q)
         }
         const msg = data.error || 'LifeFlow AI could not process that request.'
         setErrorBanner(msg)
@@ -623,9 +685,12 @@ export function AssistantClient() {
           setQuestion(rawQ)
           setPendingAttachments(attached)
         }
+      } else {
+        setFailedPromptToRetry(q)
       }
       setErrorBanner('Network error while reaching LifeFlow AI. Please try again.')
     } finally {
+      setStreamingText(null)
       setAsking(false)
     }
   }
@@ -1163,10 +1228,36 @@ export function AssistantClient() {
               })}
 
               {asking && (
-                <div className="text-xs py-1" style={{ color: 'var(--text-muted)' }}>
-                  LifeFlow AI is thinking…
+                <div className="w-full space-y-2 text-sm">
+                  {streamingText ? (
+                    <AiMarkdownMessage content={streamingText} />
+                  ) : (
+                    <div className="text-xs py-1" style={{ color: 'var(--text-muted)' }}>
+                      LifeFlow AI is thinking…
+                    </div>
+                  )}
                 </div>
               )}
+              {!asking &&
+                messages.length > 0 &&
+                messages[messages.length - 1]?.role === 'user' &&
+                !editingMessageId && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <GlassButton
+                      size="xs"
+                      variant="secondary"
+                      onClick={() =>
+                        void handleSend(
+                          failedPromptToRetry ?? messages[messages.length - 1]!.content,
+                          true,
+                        )
+                      }
+                      icon={<RotateCcw size={12} />}
+                    >
+                      Retry Response
+                    </GlassButton>
+                  </div>
+                )}
               <div ref={chatScrollEndRef} />
             </div>
           )}
@@ -1219,25 +1310,26 @@ export function AssistantClient() {
           <div className="max-w-3xl mx-auto w-full space-y-2">
             {/* Edit Mode Banner */}
             {editingMessageId && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs text-blue-800">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs" style={{ color: 'var(--text-primary)' }}>
                 <span className="flex items-center gap-1.5 font-semibold">
                   <Pencil size={12} />
-                  Editing sent message
+                  Editing sent message (saving will regenerate response)
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={savingEdit || !question.trim()}
+                    disabled={savingEdit || asking || !question.trim()}
                     onClick={() => void handleSaveEdit()}
                     className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-40"
                   >
-                    {savingEdit ? 'Saving…' : 'Save Changes'}
+                    {savingEdit ? 'Saving…' : 'Save & Regenerate'}
                   </button>
                   <button
                     type="button"
-                    disabled={savingEdit}
+                    disabled={savingEdit || asking}
                     onClick={cancelEditingMessage}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    className="rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                    style={{ border: '1px solid var(--border-subtle)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
                   >
                     Cancel
                   </button>

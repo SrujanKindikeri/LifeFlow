@@ -204,6 +204,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       period?: unknown
       conversationId?: unknown
       regenerate?: unknown
+      stream?: unknown
       summaryOnly?: unknown
       confirmPendingActionId?: unknown
       decision?: unknown
@@ -848,6 +849,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       conversationId: activeConv ? String(activeConv._id) : null,
       docTickets: body.docTickets,
       folderTickets: body.folderTickets,
+      regenerate: body.regenerate === true,
       ...(images.length > 0 ? { images } : {}),
     })
 
@@ -934,7 +936,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       fetchUserChatHistory(auth.userId, convIdStr),
       listActiveConversationsForUser(auth.userId),
     ])
-    return NextResponse.json({
+
+    const payload = {
       userId: auth.userId,
       conversationId: convIdStr,
       activeConversationId: convIdStr,
@@ -944,7 +947,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       providerStatus,
       messages,
       ...result,
-    })
+    }
+
+    if (body.stream === true) {
+      const encoder = new TextEncoder()
+      const textToStream = assistantReplyText || ''
+      const chunkSize = 24
+      const sseStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            for (let i = 0; i < textToStream.length; i += chunkSize) {
+              const delta = textToStream.slice(i, i + chunkSize)
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify({ type: 'delta', delta })}\n\n`),
+              )
+            }
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'done', data: payload })}\n\n`),
+            )
+            controller.close()
+          } catch (streamErr) {
+            controller.error(streamErr)
+          }
+        },
+      })
+      return new NextResponse(sseStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        },
+      })
+    }
+
+    return NextResponse.json(payload)
   } catch (err) {
     return handleApiAuthError(err)
   }
@@ -991,6 +1028,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       title?: unknown
       messageId?: unknown
       content?: unknown
+      regenerate?: unknown
     }
 
     // Edit an existing sent user message
@@ -1030,10 +1068,96 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       msg.editedAt = new Date()
       await msg.save()
 
+      const uid = new mongoose.Types.ObjectId(auth.userId)
+      const branchScope: Record<string, unknown> = {
+        userId: uid,
+        $or: [
+          { createdAt: { $gt: msg.createdAt } },
+          { createdAt: msg.createdAt, _id: { $gt: msg._id } },
+        ],
+      }
+      if (msg.conversationId) {
+        branchScope.conversationId = msg.conversationId
+      } else {
+        branchScope.conversationId = { $exists: false }
+      }
+
+      // Invalidate/remove all subsequent messages & AI responses from the active conversation branch
+      await AiChatMessage.deleteMany(branchScope)
+
       const convIdStr = msg.conversationId ? String(msg.conversationId) : null
+      if (msg.conversationId) {
+        await AiConversation.updateOne(
+          { _id: msg.conversationId, userId: uid },
+          { $set: { updatedAt: new Date() } },
+        )
+      }
+
+      if (body.regenerate === true) {
+        const result = await runCentralLifeFlowAgent({
+          userId: auth.userId,
+          lifeFlowId: auth.lifeFlowId,
+          question: nextContent,
+          period: msg.period,
+          conversationId: convIdStr,
+          regenerate: true,
+        })
+
+        if (result.mode === 'provider_error') {
+          const [messages, conversations] = await Promise.all([
+            fetchUserChatHistory(auth.userId, convIdStr),
+            listActiveConversationsForUser(auth.userId),
+          ])
+          return NextResponse.json(
+            {
+              error: result.providerError || 'LifeFlow AI provider failed to respond. Please retry.',
+              edited: true,
+              regenerationFailed: true,
+              conversationId: convIdStr ?? undefined,
+              activeConversationId: convIdStr,
+              conversations,
+              message: serializeChatMessages([msg.toObject()])[0],
+              messages,
+              ...result,
+            },
+            { status: 502 },
+          )
+        }
+
+        const assistantReplyText =
+          result.answer || result.providerError || result.configurationMessage
+        await AiChatMessage.create({
+          userId: uid,
+          lifeFlowId: auth.lifeFlowId,
+          ...(msg.conversationId ? { conversationId: msg.conversationId } : {}),
+          role: 'assistant' as const,
+          content: assistantReplyText,
+          period: msg.period,
+          mode: result.mode,
+          ...(msg.expiresAt ? { expiresAt: msg.expiresAt } : {}),
+        })
+
+        const [messages, conversations] = await Promise.all([
+          fetchUserChatHistory(auth.userId, convIdStr),
+          listActiveConversationsForUser(auth.userId),
+        ])
+        return NextResponse.json({
+          edited: true,
+          regenerated: true,
+          conversationId: convIdStr ?? undefined,
+          activeConversationId: convIdStr,
+          conversations,
+          message: serializeChatMessages([msg.toObject()])[0],
+          messages,
+          ...result,
+        })
+      }
+
       const messages = await fetchUserChatHistory(auth.userId, convIdStr)
       return NextResponse.json({
         edited: true,
+        conversationId: convIdStr ?? undefined,
+        activeConversationId: convIdStr,
         message: serializeChatMessages([msg.toObject()])[0],
         messages,
       })

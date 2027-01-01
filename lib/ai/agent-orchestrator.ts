@@ -74,6 +74,7 @@ export async function runCentralLifeFlowAgent(params: {
   docTickets?: Record<string, string>
   folderTickets?: Record<string, string>
   images?: Array<{ mimeType: string; base64: string; name: string }>
+  regenerate?: boolean
 }): Promise<AgentRunResult> {
   const cfg = getCentralAiConfig()
   if (!cfg.configured) {
@@ -147,9 +148,14 @@ export async function runCentralLifeFlowAgent(params: {
         ]
       : params.question.trim()
 
+  const historyForContext =
+    params.regenerate && recentHistory[0]?.role === 'user'
+      ? recentHistory.slice(1)
+      : recentHistory
+
   const messages: Array<Record<string, unknown>> = [
     { role: 'system', content: systemPrompt },
-    ...buildConversationHistoryMessages(recentHistory),
+    ...buildConversationHistoryMessages(historyForContext),
     { role: 'user', content: userMessageContent },
   ]
 
