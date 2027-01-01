@@ -10,6 +10,14 @@ import { MongoMemoryServer } from 'mongodb-memory-server'
 let mongod: MongoMemoryServer | null = null
 
 export async function startDb(): Promise<void> {
+  const g = global as typeof globalThis & {
+    _mongooseCache?: { conn: unknown; promise: unknown; closingPromise: unknown }
+  }
+  if (g._mongooseCache) {
+    g._mongooseCache.conn = null
+    g._mongooseCache.promise = null
+    g._mongooseCache.closingPromise = null
+  }
   mongod = await MongoMemoryServer.create({
     instance: {
       launchTimeout: 30000,
@@ -25,6 +33,14 @@ export async function startDb(): Promise<void> {
 
 export async function stopDb(): Promise<void> {
   await mongoose.disconnect()
+  const g = global as typeof globalThis & {
+    _mongooseCache?: { conn: unknown; promise: unknown; closingPromise: unknown }
+  }
+  if (g._mongooseCache) {
+    g._mongooseCache.conn = null
+    g._mongooseCache.promise = null
+    g._mongooseCache.closingPromise = null
+  }
   await mongod?.stop()
   mongod = null
   delete process.env.MONGODB_URI

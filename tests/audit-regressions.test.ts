@@ -26,11 +26,13 @@ const {
   mockRequireAuth,
   mockRequireAdmin,
   mockRequireRole,
+  mockRequirePermission,
 } = vi.hoisted(() => ({
   mockGetSession: vi.fn(),
   mockRequireAuth: vi.fn(),
   mockRequireAdmin: vi.fn(),
   mockRequireRole: vi.fn(),
+  mockRequirePermission: vi.fn(),
 }))
 
 vi.mock('@/lib/session', async (importOriginal) => {
@@ -48,6 +50,7 @@ vi.mock('@/lib/admin-auth', async (importOriginal) => {
     ...actual,
     requireAdmin: mockRequireAdmin,
     requireRole: mockRequireRole,
+    requirePermission: mockRequirePermission,
   }
 })
 
@@ -209,24 +212,24 @@ describe('Regression 2 — /api/admin/support/tickets/[id] RBAC and ObjectId che
     })
 
     // Invalid ID on GET -> 404
-    mockRequireAdmin.mockResolvedValueOnce({ adminId: new mongoose.Types.ObjectId().toString(), role: 'auditor' })
+    mockRequirePermission.mockResolvedValueOnce({ adminId: new mongoose.Types.ObjectId().toString(), role: 'auditor' })
     const badGet = await adminTicketGET(
       jsonReq('http://localhost/api/admin/support/tickets/not-valid-id', 'GET'),
       { params: Promise.resolve({ id: 'not-valid-id' }) }
     )
     expect(badGet.status).toBe(404)
 
-    // Auditor on PATCH -> 403 via requireRole('support')
-    mockRequireRole.mockRejectedValueOnce(new Error('AdminForbidden'))
+    // Auditor on PATCH -> 403 via requirePermission('support', 'edit')
+    mockRequirePermission.mockRejectedValueOnce(new Error('AdminForbidden'))
     const forbiddenPatch = await adminTicketPATCH(
       jsonReq(`http://localhost/api/admin/support/tickets/${ticket._id}`, 'PATCH', { status: 'closed' }),
       { params: Promise.resolve({ id: ticket._id.toString() }) }
     )
     expect(forbiddenPatch.status).toBe(403)
-    expect(mockRequireRole).toHaveBeenCalledWith('support')
+    expect(mockRequirePermission).toHaveBeenCalledWith('support', 'edit')
 
     // Invalid ID on PATCH -> 404 even with support role
-    mockRequireRole.mockResolvedValueOnce({ adminId: new mongoose.Types.ObjectId().toString(), role: 'support' })
+    mockRequirePermission.mockResolvedValueOnce({ adminId: new mongoose.Types.ObjectId().toString(), role: 'support' })
     const badPatch = await adminTicketPATCH(
       jsonReq('http://localhost/api/admin/support/tickets/invalid-id', 'PATCH', { status: 'waiting_for_user' }),
       { params: Promise.resolve({ id: 'invalid-id' }) }
@@ -235,7 +238,7 @@ describe('Regression 2 — /api/admin/support/tickets/[id] RBAC and ObjectId che
 
     // Support role updating status -> 200
     const adminId = new mongoose.Types.ObjectId().toString()
-    mockRequireRole.mockResolvedValueOnce({ adminId, role: 'support', name: 'Support Agent' })
+    mockRequirePermission.mockResolvedValueOnce({ adminId, role: 'support', name: 'Support Agent' })
     const okPatch = await adminTicketPATCH(
       jsonReq(`http://localhost/api/admin/support/tickets/${ticket._id}`, 'PATCH', { status: 'waiting_for_user' }),
       { params: Promise.resolve({ id: ticket._id.toString() }) }

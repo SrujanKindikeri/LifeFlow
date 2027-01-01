@@ -63,7 +63,7 @@ beforeEach(async () => {
     SystemIssue.deleteMany({}),
     ModuleEvent.deleteMany({}),
     FeatureUsageEvent.deleteMany({}),
-    AuditLog.deleteMany({}),
+    AuditLog.collection.deleteMany({}),
   ])
 
   const [u1, u2] = await User.create([
@@ -159,7 +159,7 @@ describe('Admin User Diagnostics, Notification Monitoring & System Health', () =
     )
     const allBody = await allRes.json()
     expect(allBody.summary.total).toBe(3)
-    expect(allBody.summary.delivered).toBe(1)
+    expect(allBody.summary.acceptedByProvider).toBe(1)
     expect(allBody.summary.failed).toBe(1)
     expect(allBody.summary.deadLetter).toBe(1)
 

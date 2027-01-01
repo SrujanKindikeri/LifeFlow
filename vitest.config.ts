@@ -8,11 +8,9 @@ export default defineConfig({
     setupFiles: ['tests/setup-test-consent.ts'],
     testTimeout: 60_000,   // mongo-memory-server startup can be slow
     hookTimeout: 60_000,
-    // Run test files serially so the in-process MongoDB port doesn't conflict
+    // Run test files serially in isolated forks so in-process MongoDB ports and mocks don't conflict
+    fileParallelism: false,
     pool: 'forks',
-    poolOptions: {
-      forks: { singleFork: true },
-    },
     env: {
       SESSION_SECRET: 'test-session-secret-at-least-32-chars-long-for-tests!!',
       MONGODB_DB_NAME: 'test',
