@@ -557,6 +557,60 @@ export async function resolveMoneyRecordRecipient(params: {
   }
 }
 
+function sanitizeTransactionTitle(reason?: string | null): string {
+  const trimmed = (reason ?? '').trim()
+  if (!trimmed || /^[\p{P}\p{S}\s]+$/u.test(trimmed)) {
+    return 'Payment Details'
+  }
+  return trimmed
+}
+
+function resolvePaymentStatusInfo(
+  rawStatus: string | undefined,
+  bal: { totalMinor: number; paidMinor: number; remainingMinor: number },
+): {
+  label: 'Paid' | 'Partially Paid' | 'Overdue' | 'Pending'
+  bg: string
+  border: string
+  text: string
+  dot: string
+} {
+  if (rawStatus === 'paid' || (bal.totalMinor > 0 && bal.remainingMinor <= 0)) {
+    return {
+      label: 'Paid',
+      bg: '#ecfdf5',
+      border: '#a7f3d0',
+      text: '#047857',
+      dot: '#10b981',
+    }
+  }
+  if (rawStatus === 'overdue') {
+    return {
+      label: 'Overdue',
+      bg: '#fef2f2',
+      border: '#fecaca',
+      text: '#b91c1c',
+      dot: '#ef4444',
+    }
+  }
+  if (rawStatus === 'partially_paid' || (bal.paidMinor > 0 && bal.remainingMinor > 0)) {
+    return {
+      label: 'Partially Paid',
+      bg: '#eff6ff',
+      border: '#bfdbfe',
+      text: '#1d4ed8',
+      dot: '#2563eb',
+    }
+  }
+  return {
+    label: 'Pending',
+    bg: '#fffbeb',
+    border: '#fde68a',
+    text: '#b45309',
+    dot: '#f59e0b',
+  }
+}
+
 export async function getMoneyRecordEmailPreviewAndHistory(params: {
   userId: string
   recordId: string
@@ -616,13 +670,12 @@ export async function getMoneyRecordEmailPreviewAndHistory(params: {
   const remainingStr = formatPaise(bal.remainingMinor, currency)
   const txRef = `TXN-${String(record._id).slice(-8).toUpperCase()}`
 
-  const defaultSubject = `Payment Details (${txRef}): ${record.reason} (${totalStr})`
+  const safeTitle = sanitizeTransactionTitle(record.reason)
+  const defaultSubject = `Payment Details (${txRef}): ${safeTitle} (${totalStr})`
   const defaultMessage = [
     `Hi ${recipient.name},`,
     '',
-    `${sender.name} shared the payment details for "${record.reason}" (${txRef}).`,
-    '',
-    'Please review the breakdown below.',
+    `${sender.name} has shared a payment update with you. Here's the complete breakdown for your reference.`,
   ].join('\n')
 
   return {
@@ -693,8 +746,8 @@ export async function sendSingleMoneyRecordEmail(params: {
 
   const payments = await MoneyPayment.find({ moneyRecordId: record._id, userId: uid })
     .sort({ paymentDate: -1, createdAt: -1 })
-    .select('amountMinor paymentDate')
-    .lean<Array<{ amountMinor: number; paymentDate?: string }>>()
+    .select('amountMinor paymentDate note')
+    .lean<Array<{ amountMinor: number; paymentDate?: string; note?: string }>>()
 
   const bal = calcBalance(
     record.originalAmountMinor,
@@ -711,68 +764,215 @@ export async function sendSingleMoneyRecordEmail(params: {
   const paidStr = formatPaise(bal.paidMinor, currency)
   const remainingStr = formatPaise(bal.remainingMinor, currency)
   const txRef = `TXN-${String(record._id).slice(-8).toUpperCase()}`
+  const safeTitle = sanitizeTransactionTitle(record.reason)
   const categoryLabel =
     record.category?.trim() || (record.direction === 'given' ? 'Money Lent' : 'Money Borrowed')
   const includeNotes = params.includeNotes === true && Boolean(record.note?.trim())
+  const statusInfo = resolvePaymentStatusInfo(record.status, bal)
+  const isPartiallyPaid = statusInfo.label === 'Partially Paid'
+  const paidPct =
+    bal.totalMinor > 0
+      ? Math.min(100, Math.max(0, Math.round((bal.paidMinor / bal.totalMinor) * 100)))
+      : 0
 
   const subject =
     params.subject?.trim().slice(0, 200) ||
-    `Payment Details (${txRef}): ${record.reason} (${totalStr})`
+    `Payment Details (${txRef}): ${safeTitle} (${totalStr})`
 
   const detailLines = [
     `Recipient: ${recipient.name} (${recipient.lifeFlowId})`,
     `Sender: ${sender.name}`,
     `Transaction Reference: ${txRef}`,
-    `Title: ${record.reason}`,
-    `Type: ${categoryLabel}`,
-    `Original Amount: ${originalStr} (${currency})`,
-    `Additional Amounts: ${additionalStr} (${currency})`,
-    `Total Amount: ${totalStr} (${currency})`,
-    `Amount Already Paid: ${paidStr} (${currency})`,
-    `Remaining Balance: ${remainingStr} (${currency})`,
+    `Transaction Title: ${safeTitle}`,
+    `Transaction Type: ${categoryLabel}`,
+    `Original Amount: ${originalStr}`,
+    `Additional Amounts: ${additionalStr}`,
+    `Total Amount: ${totalStr}`,
+    `Amount Paid: ${paidStr}`,
+    `Remaining Balance: ${remainingStr}`,
     `Transaction Date: ${record.givenDate}`,
     ...(latestPaymentDate ? [`Latest Payment Date: ${latestPaymentDate}`] : []),
     ...(record.dueDate ? [`Due Date: ${record.dueDate}`] : []),
     ...(includeNotes ? [`Notes: ${record.note!.trim()}`] : []),
   ]
 
+  const paymentHistoryText =
+    payments.length > 0
+      ? [
+          '',
+          'Payment History:',
+          ...payments.map((p) => {
+            const pAmt = formatPaise(p.amountMinor, currency)
+            const pDate = p.paymentDate || 'Date not specified'
+            const pNote = p.note?.trim() ? ` — ${p.note.trim()}` : ''
+            return `- ${pDate}: ${pAmt}${pNote}`
+          }),
+        ]
+      : []
+
   const customMsg = params.message?.trim()
+  const greetingTextLines = customMsg
+    ? [customMsg]
+    : [
+        `Hi ${recipient.name},`,
+        '',
+        `${sender.name} has shared a payment update with you. Here's the complete breakdown for your reference.`,
+      ]
+
   const textBody = [
-    ...(customMsg
-      ? [customMsg, '']
-      : [`Hi ${recipient.name},`, '', `${sender.name} shared the payment details for "${record.reason}".`, '']),
+    'LifeFlow — Payment Details',
+    'A clear summary of the amount shared with you.',
+    '',
+    `Total Amount: ${totalStr}`,
+    `Status: ${statusInfo.label}`,
+    '',
+    ...greetingTextLines,
+    '',
+    'Payment Breakdown:',
     ...detailLines,
+    '',
+    `Payment Progress: ${paidPct}% paid (${paidStr} of ${totalStr}, ${remainingStr} remaining)`,
+    ...paymentHistoryText,
+    '',
+    '---',
+    'This payment update was shared with you through LifeFlow.',
+    'Support: lifeflow4u.support@gmail.com',
+    'Note: This email is informational and replies may not be monitored.',
   ].join('\n')
 
-  const htmlRows = [
-    ['Recipient', `${recipient.name} (${recipient.lifeFlowId})`],
-    ['Sender', sender.name],
-    ['Transaction Ref', txRef],
-    ['Title', record.reason],
-    ['Type', categoryLabel],
-    ['Original Amount', `${originalStr} (${currency})`],
-    ['Additional Amounts', `${additionalStr} (${currency})`],
-    ['Total Amount', `${totalStr} (${currency})`],
-    ['Amount Paid', `${paidStr} (${currency})`],
-    ['Remaining Balance', `${remainingStr} (${currency})`],
-    ['Transaction Date', record.givenDate],
-    ...(latestPaymentDate ? [['Latest Payment Date', latestPaymentDate]] : []),
-    ...(record.dueDate ? [['Due Date', record.dueDate]] : []),
-    ...(includeNotes ? [['Notes', record.note!.trim()]] : []),
+  const breakdownItems: Array<{ label: string; value: string; highlight?: boolean }> = [
+    { label: 'Transaction Reference', value: txRef },
+    { label: 'Transaction Title', value: safeTitle },
+    { label: 'Transaction Type', value: categoryLabel },
+    { label: 'Original Amount', value: originalStr },
+    { label: 'Additional Amounts', value: additionalStr },
+    { label: 'Total Amount', value: totalStr },
+    { label: 'Amount Paid', value: paidStr },
+    { label: 'Remaining Balance', value: remainingStr, highlight: isPartiallyPaid },
+    { label: 'Transaction Date', value: record.givenDate },
+    ...(latestPaymentDate ? [{ label: 'Latest Payment Date', value: latestPaymentDate }] : []),
+    ...(record.dueDate ? [{ label: 'Due Date', value: record.dueDate }] : []),
+    ...(includeNotes ? [{ label: 'Notes', value: record.note!.trim() }] : []),
   ]
-    .map(
-      ([k, v]) =>
-        `<tr><td style="padding:6px 0;color:#64748b;font-size:13px;width:150px;">${escapeHtml(k)}</td><td style="padding:6px 0;color:#111827;font-size:13px;font-weight:600;">${escapeHtml(v)}</td></tr>`,
-    )
+
+  const htmlRows = breakdownItems
+    .map(({ label, value, highlight }) => {
+      const rowBg = highlight ? 'background-color:#eff6ff;' : ''
+      const labelColor = highlight ? '#1d4ed8' : '#64748b'
+      const valueColor = highlight ? '#1e40af' : '#0f172a'
+      const valueWeight = highlight ? '700' : '600'
+      return `<tr>
+        <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;color:${labelColor};font-size:13px;font-weight:500;width:44%;${rowBg}">${escapeHtml(label)}</td>
+        <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;color:${valueColor};font-size:13px;font-weight:${valueWeight};text-align:right;${rowBg}">${escapeHtml(value)}</td>
+      </tr>`
+    })
     .join('')
 
+  const greetingHtml = customMsg
+    ? `<p style="margin:0;font-size:14.5px;color:#334155;line-height:1.65;white-space:pre-line;">${escapeHtml(customMsg)}</p>`
+    : `<p style="margin:0 0 8px 0;font-size:15px;font-weight:600;color:#0f172a;line-height:1.5;">Hi ${escapeHtml(recipient.name)},</p>
+       <p style="margin:0;font-size:14.5px;color:#475569;line-height:1.65;">${escapeHtml(sender.name)} has shared a payment update with you. Here's the complete breakdown for your reference.</p>`
+
+  const paymentHistoryHtml =
+    payments.length > 0
+      ? `<div style="margin-top:22px;">
+          <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#64748b;margin-bottom:10px;">Payment History</div>
+          <table role="presentation" style="width:100%;border-collapse:collapse;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+            <tbody>
+              ${payments
+                .map((p) => {
+                  const pAmt = formatPaise(p.amountMinor, currency)
+                  const pDate = p.paymentDate || 'Date not specified'
+                  const pNote = p.note?.trim()
+                  return `<tr>
+                    <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;vertical-align:top;">
+                      <div style="font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(pDate)}</div>
+                      ${pNote ? `<div style="font-size:12px;color:#64748b;margin-top:2px;">${escapeHtml(pNote)}</div>` : ''}
+                    </td>
+                    <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;text-align:right;vertical-align:top;font-size:13.5px;font-weight:600;color:#047857;white-space:nowrap;">${escapeHtml(pAmt)}</td>
+                  </tr>`
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>`
+      : ''
+
   const htmlBody = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;color:#111827;line-height:1.5;">
-      <h2 style="margin:0 0 10px 0;font-size:17px;color:#0f172a;">${escapeHtml(subject)}</h2>
-      ${customMsg ? `<p style="margin:0 0 14px 0;font-size:13.5px;color:#334155;white-space:pre-line;">${escapeHtml(customMsg)}</p>` : ''}
-      <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;">
-        <tbody>${htmlRows}</tbody>
-      </table>
+    <div style="background-color:#f8fafc;padding:28px 14px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+      <div style="max-width:580px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;box-shadow:0 8px 28px rgba(15,23,42,0.06);">
+        <div style="height:4px;background:linear-gradient(90deg,#2563eb 0%,#7c3aed 100%);font-size:0;line-height:0;">&nbsp;</div>
+        <div style="padding:26px 28px 20px 28px;background-color:#ffffff;border-bottom:1px solid #f1f5f9;">
+          <table role="presentation" style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="vertical-align:middle;">
+                <span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:8px;background:linear-gradient(135deg,#2563eb 0%,#7c3aed 100%);color:#ffffff;font-size:12px;font-weight:800;letter-spacing:-0.02em;vertical-align:middle;">LF</span>
+                <span style="display:inline-block;margin-left:8px;font-size:16px;font-weight:700;color:#0f172a;letter-spacing:-0.01em;vertical-align:middle;">LifeFlow</span>
+              </td>
+              <td style="text-align:right;vertical-align:middle;">
+                <span style="font-size:11px;font-weight:600;color:#6366f1;background-color:#eef2ff;padding:4px 10px;border-radius:999px;">${escapeHtml(txRef)}</span>
+              </td>
+            </tr>
+          </table>
+          <h1 style="margin:18px 0 4px 0;font-size:22px;font-weight:700;color:#0f172a;letter-spacing:-0.02em;line-height:1.25;">Payment Details</h1>
+          <p style="margin:0;font-size:14px;color:#64748b;line-height:1.5;">A clear summary of the amount shared with you.</p>
+        </div>
+
+        <div style="padding:24px 28px 28px 28px;">
+          <div style="background:linear-gradient(135deg,#f8fafc 0%,#f5f3ff 100%);border:1px solid #e2e8f0;border-radius:16px;padding:20px 22px;margin-bottom:22px;">
+            <table role="presentation" style="width:100%;border-collapse:collapse;">
+              <tr>
+                <td style="vertical-align:middle;">
+                  <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#64748b;margin-bottom:4px;">Total Amount</div>
+                  <div style="font-size:32px;font-weight:800;color:#0f172a;letter-spacing:-0.03em;line-height:1.1;">${escapeHtml(totalStr)}</div>
+                </td>
+                <td style="text-align:right;vertical-align:middle;">
+                  <span style="display:inline-block;padding:6px 12px;border-radius:999px;background-color:${statusInfo.bg};border:1px solid ${statusInfo.border};color:${statusInfo.text};font-size:12px;font-weight:700;white-space:nowrap;">
+                    <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background-color:${statusInfo.dot};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(statusInfo.label)}
+                  </span>
+                </td>
+              </tr>
+            </table>
+          </div>
+
+          <div style="margin-bottom:22px;">
+            ${greetingHtml}
+          </div>
+
+          <div style="margin-bottom:22px;">
+            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#64748b;margin-bottom:10px;">Payment Breakdown</div>
+            <table role="presentation" style="width:100%;border-collapse:collapse;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;">
+              <tbody>${htmlRows}</tbody>
+            </table>
+          </div>
+
+          <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:16px 18px;">
+            <table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:8px;">
+              <tr>
+                <td style="font-size:12.5px;font-weight:600;color:#334155;">Payment Progress</td>
+                <td style="text-align:right;font-size:12.5px;font-weight:700;color:#2563eb;">${paidPct}%</td>
+              </tr>
+            </table>
+            <div style="width:100%;height:8px;background-color:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <div style="width:${paidPct}%;height:8px;background:linear-gradient(90deg,#2563eb 0%,#7c3aed 100%);border-radius:999px;"></div>
+            </div>
+            <table role="presentation" style="width:100%;border-collapse:collapse;margin-top:8px;">
+              <tr>
+                <td style="font-size:12px;color:#64748b;">Paid: <strong style="color:#0f172a;">${escapeHtml(paidStr)}</strong></td>
+                <td style="text-align:right;font-size:12px;color:#64748b;">Remaining: <strong style="color:#0f172a;">${escapeHtml(remainingStr)}</strong></td>
+              </tr>
+            </table>
+          </div>
+
+          ${paymentHistoryHtml}
+        </div>
+
+        <div style="padding:18px 28px 22px 28px;background-color:#f8fafc;border-top:1px solid #f1f5f9;text-align:center;">
+          <p style="margin:0 0 6px 0;font-size:12.5px;font-weight:500;color:#475569;">This payment update was shared with you through <strong>LifeFlow</strong>.</p>
+          <p style="margin:0 0 6px 0;font-size:12px;color:#64748b;">Need help? Contact <a href="mailto:lifeflow4u.support@gmail.com" style="color:#2563eb;text-decoration:none;font-weight:600;">lifeflow4u.support@gmail.com</a></p>
+          <p style="margin:0;font-size:11px;color:#94a3b8;">This email is informational and replies may not be monitored.</p>
+        </div>
+      </div>
     </div>
   `
 

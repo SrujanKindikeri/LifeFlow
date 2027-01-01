@@ -112,6 +112,7 @@ async function seedUsersAndRecords() {
     moneyRecordId: recordA._id,
     amountMinor: 400_000, // ₹4,000 paid
     paymentDate: '2026-12-28',
+    note: 'UPI transfer #1',
   })
 
   const recordB = await MoneyRecord.create({
@@ -218,6 +219,7 @@ describe('Money Tracker Send Email (Linked LifeFlow ID Recipient Resolution)', (
     expect(sendMock.mock.calls[0][0].to).not.toBe('attacker@evil.com')
 
     const textBody: string = sendMock.mock.calls[0][0].text
+    const htmlBody: string = sendMock.mock.calls[0][0].html
     expect(textBody).toContain('vundela Naga kumar Reddy')
     expect(textBody).toContain('Srujan Kindikeri')
     expect(textBody).toContain('TXN-')
@@ -227,6 +229,19 @@ describe('Money Tracker Send Email (Linked LifeFlow ID Recipient Resolution)', (
     expect(textBody).toContain('4,000')
     expect(textBody).toContain('8,500')
     expect(textBody).toContain('2026-12-28')
+    expect(textBody).toContain('Partially Paid')
+    expect(textBody).toContain('32%')
+    expect(textBody).toContain('UPI transfer #1')
+    expect(textBody).toContain('lifeflow4u.support@gmail.com')
+
+    expect(htmlBody).toContain('Payment Details')
+    expect(htmlBody).toContain('A clear summary of the amount shared with you.')
+    expect(htmlBody).toContain('Partially Paid')
+    expect(htmlBody).toContain('32%')
+    expect(htmlBody).toContain('Payment History')
+    expect(htmlBody).toContain('UPI transfer #1')
+    expect(htmlBody).toContain('background-color:#eff6ff')
+    expect(htmlBody).toContain('lifeflow4u.support@gmail.com')
 
     // Delivery history recorded
     const logs = await MoneyRecordEmailLog.find({ moneyRecordId: recordA._id }).lean()
@@ -310,5 +325,110 @@ describe('Money Tracker Send Email (Linked LifeFlow ID Recipient Resolution)', (
     )
     expect(unauthRes.status).toBe(404)
     expect(sendMock).not.toHaveBeenCalled()
+  })
+
+  it('renders Paid (100%), Pending (0%, no invented history), and sanitizes "." titles to Payment Details', async () => {
+    const { sender, contactA } = await seedUsersAndRecords()
+    currentAuthUser = {
+      userId: String(sender._id),
+      lifeFlowId: sender.publicId,
+      email: sender.email,
+      name: sender.name,
+    }
+
+    const paidRecord = await MoneyRecord.create({
+      userId: sender._id,
+      lifeFlowId: sender.publicId,
+      person: {
+        name: contactA.name,
+        linkedLifeFlowId: contactA.publicId,
+        linkedUserId: contactA._id,
+      },
+      direction: 'given',
+      originalAmountMinor: 500_000,
+      currency: 'INR',
+      additionalAmounts: [],
+      reason: 'Laptop Repair',
+      givenDate: '2026-12-15',
+      status: 'paid',
+    })
+
+    await MoneyPayment.create({
+      userId: sender._id,
+      lifeFlowId: sender.publicId,
+      moneyRecordId: paidRecord._id,
+      amountMinor: 500_000,
+      paymentDate: '2026-12-20',
+      note: 'Full settlement',
+    })
+
+    const dotTitlePendingRecord = await MoneyRecord.create({
+      userId: sender._id,
+      lifeFlowId: sender.publicId,
+      person: {
+        name: contactA.name,
+        linkedLifeFlowId: contactA.publicId,
+        linkedUserId: contactA._id,
+      },
+      direction: 'given',
+      originalAmountMinor: 365_400, // ₹3,654
+      currency: 'INR',
+      additionalAmounts: [],
+      reason: '.',
+      givenDate: '2026-12-29',
+      status: 'pending',
+    })
+
+    const sendMock = vi.fn().mockResolvedValue({ ok: true, messageId: 'smtp-money-2' })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    } as unknown as Awaited<ReturnType<typeof notificationsMod.getNotificationService>>)
+
+    // 1. Fully Paid record
+    const paidRes = await sendEmailPost(
+      new NextRequest(`http://localhost/api/money-records/${String(paidRecord._id)}/send-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: true }),
+      }),
+      { params: Promise.resolve({ id: String(paidRecord._id) }) },
+    )
+    expect(paidRes.status).toBe(200)
+    const paidHtml: string = sendMock.mock.calls[0][0].html
+    const paidText: string = sendMock.mock.calls[0][0].text
+    expect(paidHtml).toContain('Paid')
+    expect(paidHtml).toContain('100%')
+    expect(paidHtml).toContain('Full settlement')
+    expect(paidText).toContain('has shared a payment update with you')
+
+    // 2. Pending record with "." title -> sanitized to "Payment Details", 0% progress, no Payment History
+    const getDotRes = await sendEmailGet(
+      new NextRequest(`http://localhost/api/money-records/${String(dotTitlePendingRecord._id)}/send-email`),
+      { params: Promise.resolve({ id: String(dotTitlePendingRecord._id) }) },
+    )
+    expect(getDotRes.status).toBe(200)
+    const getDotJson = await getDotRes.json()
+    expect(getDotJson.preview.subject).toContain('Payment Details')
+    expect(getDotJson.preview.message).not.toContain('"."')
+    expect(getDotJson.preview.message).toContain('has shared a payment update with you')
+
+    const pendingRes = await sendEmailPost(
+      new NextRequest(`http://localhost/api/money-records/${String(dotTitlePendingRecord._id)}/send-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: true }),
+      }),
+      { params: Promise.resolve({ id: String(dotTitlePendingRecord._id) }) },
+    )
+    expect(pendingRes.status).toBe(200)
+    const pendingHtml: string = sendMock.mock.calls[1][0].html
+    const pendingText: string = sendMock.mock.calls[1][0].text
+    expect(pendingHtml).toContain('Pending')
+    expect(pendingHtml).toContain('0%')
+    expect(pendingHtml).toContain('3,654')
+    expect(pendingHtml).not.toContain('Payment History')
+    expect(pendingText).not.toContain('Payment History:')
+    expect(pendingText).toContain('Transaction Title: Payment Details')
+    expect(pendingText).not.toContain('"."')
   })
 })
