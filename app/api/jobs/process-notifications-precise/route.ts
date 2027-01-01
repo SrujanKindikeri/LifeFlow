@@ -69,6 +69,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { runNotificationScheduler } from '@/lib/notificationScheduler'
 import { runDesktopIntelligenceDailyReports } from '@/lib/desktopIntelligenceReport'
 import { runUpdateCampaignReminders } from '@/lib/releases/updateReminderScheduler'
+import { processEmailCampaignBatch } from '@/lib/notifications/emailCampaignService'
 import { withSchedulerLock } from '@/lib/schedulerLock'
 import logger from '@/lib/logger'
 
@@ -161,6 +162,11 @@ async function handleRequest(req: NextRequest): Promise<NextResponse> {
         })
         await runUpdateCampaignReminders().catch((err) => {
           logger.warn('[jobs/process-notifications-precise] Update campaign reminders error', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        })
+        await processEmailCampaignBatch({ batchSize: 15 }).catch((err) => {
+          logger.warn('[jobs/process-notifications-precise] Email campaign batch error', {
             error: err instanceof Error ? err.message : String(err),
           })
         })

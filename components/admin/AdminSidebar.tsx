@@ -9,7 +9,7 @@ import {
   Shield, FileText, Server, Megaphone, HeadphonesIcon,
   UserCog, Settings, LogOut, Layers, Wallet, GraduationCap,
   UserCircle, Terminal, UserSearch, Briefcase, KeyRound, Download,
-  Film, Gamepad2,
+  Film, Gamepad2, Mail,
 } from 'lucide-react'
 import type { AdminRole } from '@/models/AdminUser'
 
@@ -51,6 +51,7 @@ const NAV_GROUPS = [
       { href: '/admin/entertainment',         icon: Film,      label: 'Entertainment',        roles: ['super_admin', 'admin', 'entertainment_admin', 'moderator'] },
       { href: '/admin/playflow',              icon: Gamepad2,  label: 'PlayFlow',             roles: ['super_admin', 'admin', 'playflow_admin', 'moderator'] },
       { href: '/admin/notifications', icon: Bell,           label: 'Notifications',        roles: ['super_admin', 'admin', 'support'] },
+      { href: '/admin/email-campaigns', icon: Mail,         label: 'Email Campaigns',      roles: ['super_admin', 'admin'] },
       { href: '/admin/releases',      icon: Download,       label: 'App Update Management', roles: ['super_admin', 'admin'] },
       { href: '/admin/sync',          icon: RefreshCw,    label: 'Data Sync',      roles: ['super_admin', 'admin'] },
       { href: '/admin/announcements', icon: Megaphone,    label: 'Announcements',  roles: ['super_admin', 'admin'] },

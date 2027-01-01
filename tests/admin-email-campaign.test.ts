@@ -1,0 +1,221 @@
+import mongoose from 'mongoose'
+import { MongoMemoryServer } from 'mongodb-memory-server'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import User from '@/models/User'
+import EmailCampaign from '@/models/EmailCampaign'
+import EmailCampaignRecipient from '@/models/EmailCampaignRecipient'
+import * as notificationsMod from '@/lib/notifications'
+import {
+  getCampaignAudienceStats,
+  getEligibleCampaignUsers,
+  launchEmailCampaign,
+  NEW_YEAR_2027_SUBJECT,
+  processEmailCampaignBatch,
+  renderNewYear2027Email,
+  retryFailedCampaignRecipients,
+} from '@/lib/notifications/emailCampaignService'
+
+let mongod: MongoMemoryServer
+
+beforeAll(async () => {
+  mongod = await MongoMemoryServer.create()
+  await mongoose.connect(mongod.getUri())
+})
+
+afterAll(async () => {
+  await mongoose.disconnect()
+  await mongod.stop()
+})
+
+beforeEach(async () => {
+  vi.restoreAllMocks()
+  await Promise.all([
+    User.deleteMany({}),
+    EmailCampaign.deleteMany({}),
+    EmailCampaignRecipient.deleteMany({}),
+  ])
+})
+
+async function seedTestUsers() {
+  const hash = '$2a$10$abcdefghijklmnopqrstuv'
+  return User.create([
+    {
+      publicId: 'LF-10000001',
+      name: 'Alice Wonder',
+      email: 'alice@example.com',
+      passwordHash: hash,
+      accountStatus: 'active',
+      emailVerified: true,
+      emailNotifications: { enabled: true },
+    },
+    {
+      publicId: 'LF-10000002',
+      name: 'Bob Builder',
+      email: 'bob@example.com',
+      passwordHash: hash,
+      accountStatus: 'active',
+      emailVerified: true,
+      emailNotifications: { enabled: true },
+    },
+    {
+      publicId: 'LF-10000003',
+      name: 'Unverified User',
+      email: 'unverified@example.com',
+      passwordHash: hash,
+      accountStatus: 'active',
+      emailVerified: false,
+      emailNotifications: { enabled: true },
+    },
+    {
+      publicId: 'LF-10000004',
+      name: 'Opted Out User',
+      email: 'optout@example.com',
+      passwordHash: hash,
+      accountStatus: 'active',
+      emailVerified: true,
+      emailNotifications: { enabled: false },
+    },
+    {
+      publicId: 'LF-10000005',
+      name: 'Suspended User',
+      email: 'suspended@example.com',
+      passwordHash: hash,
+      accountStatus: 'suspended',
+      emailVerified: true,
+      emailNotifications: { enabled: true },
+    },
+  ])
+}
+
+describe('Admin New Year 2027 Email Campaign', () => {
+  it('filters eligible users (active, verified, valid email, opted-in) and computes stats', async () => {
+    await seedTestUsers()
+    const eligible = await getEligibleCampaignUsers()
+    expect(eligible.map((u) => u.email).sort()).toEqual([
+      'alice@example.com',
+      'bob@example.com',
+    ])
+
+    const stats = await getCampaignAudienceStats()
+    expect(stats.totalRegisteredUsers).toBe(5)
+    expect(stats.eligibleUsersCount).toBe(2)
+  })
+
+  it('personalizes New Year 2027 email subject and content for each user', () => {
+    const rendered = renderNewYear2027Email({
+      userName: 'Alice Wonder',
+      unsubscribeUrl: 'https://lifeflow.app/api/notifications/unsubscribe?token=abc',
+    })
+    expect(rendered.subject).toBe(NEW_YEAR_2027_SUBJECT)
+    expect(rendered.text).toContain('Dear Alice Wonder,')
+    expect(rendered.text).toContain('Happy New Year 2027!')
+    expect(rendered.text).toContain('Team LifeFlow')
+    expect(rendered.html).toContain('Dear <strong>Alice Wonder</strong>,')
+    expect(rendered.html).toContain('Unsubscribe')
+  })
+
+  it('prevents duplicate campaign launches and duplicate recipient sends via idempotency', async () => {
+    await seedTestUsers()
+    const sendMock = vi.fn().mockResolvedValue({
+      ok: true,
+      messageId: '<msg-1@lifeflow>',
+      provider: 'smtp',
+    })
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    const first = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Super Admin',
+    })
+    expect(first.alreadyLaunched).toBe(false)
+    expect(first.newlyQueued).toBe(2)
+    expect(first.campaign.totalRecipients).toBe(2)
+
+    // Second launch attempt is idempotent and queues 0 duplicates
+    const second = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Super Admin',
+    })
+    expect(second.alreadyLaunched).toBe(true)
+    expect(second.newlyQueued).toBe(0)
+
+    const batch = await processEmailCampaignBatch({
+      campaignId: String(first.campaign._id),
+      batchSize: 10,
+    })
+    expect(batch.processed).toBe(2)
+    expect(batch.sent).toBe(2)
+    expect(batch.failed).toBe(0)
+    expect(sendMock).toHaveBeenCalledTimes(2)
+
+    const sentEmails = sendMock.mock.calls.map((c) => c[0].to).sort()
+    expect(sentEmails).toEqual(['alice@example.com', 'bob@example.com'])
+
+    const updatedCampaign = await EmailCampaign.findById(first.campaign._id).lean()
+    expect(updatedCampaign?.status).toBe('completed')
+    expect(updatedCampaign?.sentCount).toBe(2)
+    expect(updatedCampaign?.pendingCount).toBe(0)
+  })
+
+  it('records failed emails and retries only failed recipients without duplicating sent users', async () => {
+    await seedTestUsers()
+    const sendMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        messageId: '<ok-1@lifeflow>',
+        provider: 'smtp',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        provider: 'smtp',
+        error: 'SMTP rejected recipient (550)',
+        errorCategory: 'permanent',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        messageId: '<ok-retry@lifeflow>',
+        provider: 'smtp',
+      })
+
+    vi.spyOn(notificationsMod, 'getNotificationService').mockResolvedValue({
+      send: sendMock,
+    })
+
+    const { campaign } = await launchEmailCampaign({
+      adminId: 'admin-1',
+      adminName: 'Super Admin',
+    })
+
+    const firstBatch = await processEmailCampaignBatch({
+      campaignId: String(campaign._id),
+      batchSize: 10,
+    })
+    expect(firstBatch.sent).toBe(1)
+    expect(firstBatch.failed).toBe(1)
+
+    const midCampaign = await EmailCampaign.findById(campaign._id).lean()
+    expect(midCampaign?.status).toBe('completed_with_errors')
+    expect(midCampaign?.sentCount).toBe(1)
+    expect(midCampaign?.failedCount).toBe(1)
+
+    // Retry failed recipients -> only the 1 failed recipient is re-sent
+    const retryRes = await retryFailedCampaignRecipients(String(campaign._id))
+    expect(retryRes.requeuedCount).toBe(1)
+
+    const secondBatch = await processEmailCampaignBatch({
+      campaignId: String(campaign._id),
+      batchSize: 10,
+    })
+    expect(secondBatch.processed).toBe(1)
+    expect(secondBatch.sent).toBe(1)
+    expect(sendMock).toHaveBeenCalledTimes(3)
+
+    const finalCampaign = await EmailCampaign.findById(campaign._id).lean()
+    expect(finalCampaign?.status).toBe('completed')
+    expect(finalCampaign?.sentCount).toBe(2)
+    expect(finalCampaign?.failedCount).toBe(0)
+  })
+})
