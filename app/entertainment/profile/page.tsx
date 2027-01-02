@@ -18,12 +18,14 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Flag,
 } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
 import { ALL_ENTERTAINMENT_GENRES } from '@/lib/entertainment/catalog'
 import { invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
+import { ReportSupportModal } from '@/components/support/ReportSupportModal'
 
 type ProfileTab =
   | 'account'
@@ -32,6 +34,16 @@ type ProfileTab =
   | 'privacy_security'
   | 'notifications'
   | 'appearance'
+  | 'support_report'
+
+interface SupportTicketSummary {
+  id: string
+  subject: string
+  category: string
+  priority: string
+  status: string
+  createdAt: string
+}
 
 interface UserAccountInfo {
   id: string
@@ -127,7 +139,48 @@ export default function EntertainmentProfilePage() {
   const router = useRouter()
   const { success, error } = useToast()
   const [activeTab, setActiveTab] = useState<ProfileTab>('account')
+  const [supportOpen, setSupportOpen] = useState(false)
+  const [supportTickets, setSupportTickets] = useState<SupportTicketSummary[]>([])
+  const [supportLoading, setSupportLoading] = useState(false)
   const [loading, setLoading] = useState(true)
+
+  async function loadSupportTickets() {
+    setSupportLoading(true)
+    try {
+      const res = await fetch('/api/support/tickets?module=entertainment', { cache: 'no-store' })
+      if (res.ok) {
+        const json = await res.json()
+        setSupportTickets(json.tickets ?? json.data?.tickets ?? [])
+      }
+    } finally {
+      setSupportLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tab = new URLSearchParams(window.location.search).get('tab') as ProfileTab | null
+    if (
+      tab &&
+      [
+        'account',
+        'preferences',
+        'watch_together',
+        'privacy_security',
+        'notifications',
+        'appearance',
+        'support_report',
+      ].includes(tab)
+    ) {
+      setActiveTab(tab)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeTab === 'support_report') {
+      void loadSupportTickets()
+    }
+  }, [activeTab])
   const [saving, setSaving] = useState(false)
   const [copiedId, setCopiedId] = useState(false)
 
@@ -394,6 +447,7 @@ export default function EntertainmentProfilePage() {
     { id: 'privacy_security', label: 'Privacy & Security', icon: Shield },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'appearance', label: 'Appearance', icon: Palette },
+    { id: 'support_report', label: 'Support & Report', icon: Flag },
   ]
 
   return (
@@ -1297,6 +1351,73 @@ export default function EntertainmentProfilePage() {
           </GlassButton>
         </GlassCard>
       )}
+
+      {activeTab === 'support_report' && (
+        <GlassCard className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                Support &amp; Report
+              </h2>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Submit a support request, report content or room issues, and track your ticket status.
+              </p>
+            </div>
+            <GlassButton
+              variant="primary"
+              size="sm"
+              onClick={() => setSupportOpen(true)}
+              icon={<Flag size={14} />}
+            >
+              New Support Ticket / Report
+            </GlassButton>
+          </div>
+
+          {supportLoading ? (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Loading your support tickets...
+            </p>
+          ) : supportTickets.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No support tickets or reports submitted yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {supportTickets.map((t) => (
+                <div
+                  key={t.id}
+                  className="glass-subtle rounded-xl p-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {t.subject}
+                    </p>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t.category.replace(/_/g, ' ')} · Priority: {t.priority} ·{' '}
+                      {new Date(t.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-400 capitalize">
+                    {t.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      <ReportSupportModal
+        open={supportOpen}
+        onClose={() => {
+          setSupportOpen(false)
+          if (activeTab === 'support_report') {
+            void loadSupportTickets()
+          }
+        }}
+        module="entertainment"
+        contextMetadata={{ pathname: '/entertainment/profile' }}
+      />
     </div>
   )
 }

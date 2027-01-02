@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
 import {
   Home,
@@ -11,13 +11,10 @@ import {
   Bookmark,
   Users,
   History,
-  LayoutDashboard,
-  Sparkles,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   X,
-  Flag,
   Star,
   CalendarClock,
   Newspaper,
@@ -28,7 +25,7 @@ import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
 import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
-import { ReportSupportModal } from '@/components/support/ReportSupportModal'
+import { ExperienceSwitcherDropdown } from '@/components/layout/ExperienceSwitcherDropdown'
 
 const ENTERTAINMENT_NAV_GROUPS = [
   {
@@ -106,15 +103,11 @@ export function EntertainmentSidebar({
   onNavigate,
 }: EntertainmentSidebarProps = {}) {
   const pathname = usePathname()
-  const router = useRouter()
   const { success, error } = useToast()
   const [tabletExpanded, setTabletExpanded] = useState(false)
   const [userAvatar, setUserAvatar] = useState<string | null>(null)
   const [userInitials, setUserInitials] = useState<string>('?')
-  const [supportOpen, setSupportOpen] = useState(false)
-
-  const roomMatch = pathname.match(/^\/entertainment\/rooms\/([^/]+)/)
-  const activeRoomId = roomMatch?.[1]
+  const [switcherOpen, setSwitcherOpen] = useState(false)
 
   useEffect(() => {
     void fetchAuthMeOnce().then(({ data }) => {
@@ -134,20 +127,8 @@ export function EntertainmentSidebar({
 
   useEffect(() => {
     setTabletExpanded(false)
+    setSwitcherOpen(false)
   }, [pathname])
-
-  async function handleSwitchToPersonal() {
-    onNavigate?.()
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('lifeflow_last_experience', 'personal')
-    }
-    await fetch('/api/experience', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ experience: 'personal' }),
-    }).catch(() => {})
-    router.push('/app/dashboard')
-  }
 
   async function handleLogout() {
     try {
@@ -204,7 +185,7 @@ export function EntertainmentSidebar({
         aria-label="Entertainment sidebar"
       >
         <div
-          className="glass-panel glass-catchlight flex flex-col rounded-2xl py-4 overflow-hidden"
+          className="glass-panel glass-catchlight flex flex-col rounded-2xl py-4 overflow-visible"
           style={{
             height: '100%',
             minHeight: 0,
@@ -344,12 +325,25 @@ export function EntertainmentSidebar({
 
           {/* Bottom actions */}
           <div
-            className="flex flex-col gap-0.5 pt-3 mt-2 flex-shrink-0"
+            className="relative flex flex-col gap-0.5 pt-3 mt-2 flex-shrink-0"
             style={{ borderTop: '1px solid var(--border)' }}
           >
+            {/* 1. Switch Experience */}
+            <ExperienceSwitcherDropdown
+              currentExperience="entertainment"
+              showLabels={showLabels}
+              open={switcherOpen}
+              onOpenChange={setSwitcherOpen}
+              onNavigate={onNavigate}
+            />
+
+            {/* 2. Profile */}
             <Link
               href="/entertainment/profile"
-              onClick={() => onNavigate?.()}
+              onClick={() => {
+                setSwitcherOpen(false)
+                onNavigate?.()
+              }}
               title="Profile"
               aria-current={pathname.startsWith('/entertainment/profile') ? 'page' : undefined}
               className="w-full"
@@ -383,87 +377,11 @@ export function EntertainmentSidebar({
               </motion.div>
             </Link>
 
-            <button
-              type="button"
-              onClick={() => setSupportOpen(true)}
-              title="Support & Report"
-              className="w-full text-left"
-            >
-              <motion.div
-                whileHover={{ x: 2 }}
-                className={cn(
-                  'nav-hover flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors w-full',
-                  showLabels ? 'justify-start' : 'justify-center lg:justify-start',
-                )}
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Flag size={15} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
-                <span
-                  className={cn(
-                    'overflow-hidden whitespace-nowrap',
-                    showLabels ? 'inline' : 'hidden lg:inline',
-                  )}
-                >
-                  Support & Report
-                </span>
-              </motion.div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSwitchToPersonal()}
-              title="Switch to Personal"
-              className="w-full text-left"
-            >
-              <motion.div
-                whileHover={{ x: 2 }}
-                className={cn(
-                  'nav-hover flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
-                  showLabels ? 'justify-start' : 'justify-center lg:justify-start',
-                )}
-                style={{ color: 'var(--accent-text)' }}
-              >
-                <LayoutDashboard size={15} className="shrink-0" style={{ color: 'var(--accent)' }} />
-                <span
-                  className={cn(
-                    'overflow-hidden whitespace-nowrap',
-                    showLabels ? 'inline' : 'hidden lg:inline',
-                  )}
-                >
-                  Switch to Personal
-                </span>
-              </motion.div>
-            </button>
-
-            <Link
-              href="/experience"
-              onClick={() => onNavigate?.()}
-              title="Experience Selector"
-              className="w-full"
-            >
-              <motion.div
-                whileHover={{ x: 2 }}
-                className={cn(
-                  'nav-hover flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors w-full',
-                  showLabels ? 'justify-start' : 'justify-center lg:justify-start',
-                )}
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Sparkles size={15} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
-                <span
-                  className={cn(
-                    'overflow-hidden whitespace-nowrap',
-                    showLabels ? 'inline' : 'hidden lg:inline',
-                  )}
-                >
-                  Experiences
-                </span>
-              </motion.div>
-            </Link>
-
+            {/* 3. Sign Out */}
             <button
               type="button"
               onClick={() => {
+                setSwitcherOpen(false)
                 onNavigate?.()
                 void handleLogout()
               }}
@@ -473,7 +391,7 @@ export function EntertainmentSidebar({
               <motion.div
                 whileHover={{ x: 2 }}
                 className={cn(
-                  'nav-hover-danger flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
+                  'nav-hover-danger flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full cursor-pointer',
                   showLabels ? 'justify-start' : 'justify-center lg:justify-start',
                 )}
                 style={{ color: isDrawer ? 'var(--danger)' : 'var(--text-muted)' }}
@@ -492,15 +410,6 @@ export function EntertainmentSidebar({
           </div>
         </div>
       </aside>
-      <ReportSupportModal
-        open={supportOpen}
-        onClose={() => setSupportOpen(false)}
-        module="entertainment"
-        targetType={activeRoomId ? 'room' : undefined}
-        targetId={activeRoomId}
-        targetLabel={activeRoomId ? `Watch Room ${activeRoomId}` : undefined}
-        contextMetadata={activeRoomId ? { roomId: activeRoomId, pathname } : { pathname }}
-      />
     </>
   )
 }

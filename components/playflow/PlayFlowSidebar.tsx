@@ -9,11 +9,6 @@ import {
   Users,
   Trophy,
   History,
-  ArrowLeftRight,
-  ChevronUp,
-  LayoutDashboard,
-  Film,
-  Sparkles,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,7 +16,7 @@ import {
   X,
   Flag,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { fetchAuthMeOnce, invalidateAuthMeCache } from '@/lib/auth/clientMeCache'
@@ -29,6 +24,7 @@ import { broadcastTabAuthEvent } from '@/lib/auth/session-sync'
 import { PLAYFLOW_SIDEBAR_GAMES } from '@/lib/playflow/games'
 import { isPlayFlowCommSupportedClient } from '@/lib/playflow/commClient'
 import { ReportSupportModal } from '@/components/support/ReportSupportModal'
+import { ExperienceSwitcherDropdown } from '@/components/layout/ExperienceSwitcherDropdown'
 
 const PLAYFLOW_NAV_GROUPS = [
   {
@@ -103,7 +99,6 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
   const [commSupported, setCommSupported] = useState(false)
-  const switcherRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setCommSupported(isPlayFlowCommSupportedClient())
@@ -114,25 +109,8 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
   const activeGameSlug = pathname.match(/^\/playflow\/(chess|ludo|snakes|xo|tycoon|blackjack)/)?.[1]
 
   useEffect(() => {
-    if (!switcherOpen) return
-    const onPointerDown = (e: MouseEvent) => {
-      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
-        setSwitcherOpen(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSwitcherOpen(false)
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [switcherOpen])
-
-  useEffect(() => {
     setTabletExpanded(false)
+    setSwitcherOpen(false)
   }, [pathname])
 
   useEffect(() => {
@@ -152,24 +130,6 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
       setUserInitials(initials)
     })
   }, [])
-
-  async function switchExperience(target: 'personal' | 'entertainment' | 'selector') {
-    if (target === 'selector') {
-      onNavigate?.()
-      router.push('/experience')
-      return
-    }
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('lifeflow_last_experience', target)
-    }
-    await fetch('/api/experience', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ experience: target }),
-    }).catch(() => {})
-    onNavigate?.()
-    router.push(target === 'personal' ? '/app/dashboard' : '/entertainment/home')
-  }
 
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
@@ -383,115 +343,13 @@ export function PlayFlowSidebar({ isDrawer = false, onNavigate }: PlayFlowSideba
             className="flex flex-col gap-0.5 pt-3 mt-2 flex-shrink-0"
             style={{ borderTop: '1px solid var(--border)' }}
           >
-            <div ref={switcherRef} className="relative">
-              {switcherOpen && (
-                <div
-                  role="menu"
-                  aria-label="Switch Experience"
-                  className="absolute bottom-full left-0 mb-2 w-60 rounded-2xl border border-slate-200/80 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl z-50 space-y-1"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setSwitcherOpen(false)
-                      void switchExperience('personal')
-                    }}
-                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-blue-50/80 cursor-pointer"
-                  >
-                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                      <LayoutDashboard size={14} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900">LifeFlow Personal</p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        Notes, tasks, habits &amp; finances
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setSwitcherOpen(false)
-                      void switchExperience('entertainment')
-                    }}
-                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-blue-50/80 cursor-pointer"
-                  >
-                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                      <Film size={14} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900">LifeFlow Entertainment</p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        Movies, watch parties &amp; music
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setSwitcherOpen(false)
-                      void switchExperience('selector')
-                    }}
-                    className="w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-slate-100/80 cursor-pointer"
-                  >
-                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
-                      <Sparkles size={14} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900">All Experiences</p>
-                      <p className="text-[11px] text-slate-500 truncate">View all LifeFlow modes</p>
-                    </div>
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                aria-expanded={switcherOpen}
-                aria-haspopup="menu"
-                onClick={() => setSwitcherOpen((o) => !o)}
-                title="Switch Experience"
-                className="w-full text-left cursor-pointer"
-              >
-                <motion.div
-                  whileHover={{ x: 2 }}
-                  className={cn(
-                    'nav-hover flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors w-full',
-                    showLabels ? 'justify-between' : 'justify-center lg:justify-between',
-                  )}
-                  style={{ color: 'var(--accent-text)' }}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <ArrowLeftRight
-                      size={15}
-                      className="shrink-0"
-                      style={{ color: 'var(--accent)' }}
-                    />
-                    <span
-                      className={cn(
-                        'overflow-hidden whitespace-nowrap',
-                        showLabels ? 'inline' : 'hidden lg:inline',
-                      )}
-                    >
-                      Switch Experience
-                    </span>
-                  </span>
-                  <ChevronUp
-                    size={13}
-                    className={cn(
-                      'shrink-0 text-slate-400 transition-transform',
-                      switcherOpen && 'rotate-180',
-                      showLabels ? 'inline' : 'hidden lg:inline',
-                    )}
-                  />
-                </motion.div>
-              </button>
-            </div>
+            <ExperienceSwitcherDropdown
+              currentExperience="playflow"
+              showLabels={showLabels}
+              open={switcherOpen}
+              onOpenChange={setSwitcherOpen}
+              onNavigate={onNavigate}
+            />
 
             <button
               type="button"
