@@ -38,6 +38,7 @@ import {
   SectionHeader,
   StatCard,
 } from '@/components/admin/AdminCard'
+import { formatBoxOfficeAmount } from '@/lib/entertainment/cinema-format'
 import type { AdminRole } from '@/models/AdminUser'
 
 type CinemaSection =
@@ -116,6 +117,7 @@ interface AdminMovieItem {
   language: string
   industry: string
   releaseDate: string
+  releaseYear?: number
   releaseStatus: 'upcoming' | 'in_theaters' | 'ott' | 'released' | 'delayed' | 'cancelled'
   ottPlatform: string
   director: string
@@ -159,6 +161,7 @@ interface AdminBoxOfficeItem {
   sourceName: string
   verificationStatus: 'verified' | 'estimate'
   archived: boolean
+  updatedAt?: string
 }
 
 interface ModerationPayload {
@@ -306,11 +309,21 @@ export function CinemaManagementClient({ adminRole }: { adminRole: AdminRole }) 
 
   // Box office form
   const [boMovieId, setBoMovieId] = useState('')
+  const [boMovieSearch, setBoMovieSearch] = useState('')
+  const [showQuickAddMovie, setShowQuickAddMovie] = useState(false)
+  const [quickTitle, setQuickTitle] = useState('')
+  const [quickLang, setQuickLang] = useState('Telugu')
+  const [quickIndustry, setQuickIndustry] = useState('Tollywood')
+  const [quickDate, setQuickDate] = useState('')
+  const [quickPoster, setQuickPoster] = useState('')
+  const [quickSaving, setQuickSaving] = useState(false)
   const [boAmount, setBoAmount] = useState('')
   const [boCurrency, setBoCurrency] = useState('INR')
   const [boTerritory, setBoTerritory] = useState<'domestic' | 'worldwide' | 'overseas'>('domestic')
   const [boPeriod, setBoPeriod] = useState<'today' | 'opening_day' | 'first_week' | 'weekend' | 'total'>('opening_day')
   const [boBudget, setBoBudget] = useState('')
+  const [boUnit, setBoUnit] = useState<'cr' | 'lakh' | 'raw'>('cr')
+  const [editingBoxOfficeId, setEditingBoxOfficeId] = useState<string | null>(null)
   const [boDate, setBoDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [boSource, setBoSource] = useState('')
   const [boVerify, setBoVerify] = useState<'verified' | 'estimate'>('estimate')
@@ -444,15 +457,17 @@ export function CinemaManagementClient({ adminRole }: { adminRole: AdminRole }) 
       } else if (section === 'box_office') {
         const [boRes, movRes] = await Promise.all([
           fetch('/api/admin/cinema/box-office?includeArchived=true'),
-          fetch('/api/admin/cinema/movies?limit=50'),
+          fetch('/api/admin/cinema/movies?limit=200'),
         ])
-        const bj = await boRes.json()
+        const bj = await boRes.json().catch(() => ({}))
         if (!boRes.ok) throw new Error(bj?.error?.message ?? 'Failed to load box office records')
         setBoxOffice(bj.items ?? [])
-        if (movRes.ok) {
-          const mj = await movRes.json()
-          setMovies(mj.items ?? [])
+
+        const mj = await movRes.json().catch(() => ({}))
+        if (!movRes.ok) {
+          throw new Error(mj?.error?.message ?? 'Failed to load movies for Box Office selector')
         }
+        setMovies(mj.items ?? [])
       } else if (section === 'moderation') {
         const res = await fetch('/api/admin/cinema/moderation')
         const j = await res.json()
@@ -596,31 +611,94 @@ export function CinemaManagementClient({ adminRole }: { adminRole: AdminRole }) 
     }
   }
 
+  async function handleQuickAddMovie(e: React.FormEvent) {
+    e.preventDefault()
+    if (!quickTitle.trim() || quickSaving) return
+    setQuickSaving(true)
+    setFeedback(null)
+    setError(null)
+    try {
+      const res = await fetch('/api/admin/cinema/movies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: quickTitle.trim(),
+          language: quickLang,
+          industry: quickIndustry.trim(),
+          releaseDate: quickDate,
+          releaseStatus: quickDate && quickDate > new Date().toISOString().slice(0, 10) ? 'upcoming' : 'released',
+          posterUrl: quickPoster.trim(),
+        }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j?.error?.message ?? 'Failed to create movie')
+      const created = j.item as AdminMovieItem
+      setMovies((prev) => [created, ...prev.filter((m) => m._id !== created._id)])
+      setBoMovieId(created._id)
+      setBoMovieSearch('')
+      setQuickTitle('')
+      setQuickDate('')
+      setQuickPoster('')
+      setShowQuickAddMovie(false)
+      setFeedback(`Movie "${created.title}" created and selected.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to create movie')
+    } finally {
+      setQuickSaving(false)
+    }
+  }
+
   async function handleCreateBoxOffice(e: React.FormEvent) {
     e.preventDefault()
     setFeedback(null)
     setError(null)
+    if (!boMovieId) {
+      setError('Please select a movie before saving a Box Office record.')
+      return
+    }
+    const rawAmount = Number(boAmount)
+    if (!boSource.trim() || !boDate || boAmount === '' || Number.isNaN(rawAmount) || rawAmount < 0) {
+      setError('Please provide a valid non-negative collection amount, reporting date, and data source.')
+      return
+    }
+    const rawBudget = boBudget.trim() ? Number(boBudget) : null
+    if (rawBudget !== null && (Number.isNaN(rawBudget) || rawBudget < 0)) {
+      setError('Budget cannot be negative.')
+      return
+    }
+    const multiplier =
+      boCurrency === 'INR'
+        ? boUnit === 'cr'
+          ? 10_000_000
+          : boUnit === 'lakh'
+            ? 100_000
+            : 1
+        : 1
+    const baseAmount = Math.round(rawAmount * multiplier)
+    const baseBudget = rawBudget !== null ? Math.round(rawBudget * multiplier) : null
     try {
+      const isEdit = Boolean(editingBoxOfficeId)
       const res = await fetch('/api/admin/cinema/box-office', {
-        method: 'POST',
+        method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          movieId: boMovieId,
-          amount: Number(boAmount),
+          ...(isEdit ? { id: editingBoxOfficeId } : { movieId: boMovieId }),
+          amount: baseAmount,
           currency: boCurrency,
           territory: boTerritory,
           period: boPeriod,
-          budget: boBudget ? Number(boBudget) : null,
+          budget: baseBudget,
           reportingDate: boDate,
-          sourceName: boSource,
+          sourceName: boSource.trim(),
           verificationStatus: boVerify,
         }),
       })
       const j = await res.json()
-      if (!res.ok) throw new Error(j?.error?.message ?? 'Failed to add box office record')
+      if (!res.ok) throw new Error(j?.error?.message ?? 'Failed to save box office record')
       setBoAmount('')
       setBoBudget('')
-      setFeedback('Box office record saved.')
+      setEditingBoxOfficeId(null)
+      setFeedback(isEdit ? 'Box office record updated.' : 'Box office record saved.')
       await loadSection()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save box office record')
@@ -1377,41 +1455,348 @@ export function CinemaManagementClient({ adminRole }: { adminRole: AdminRole }) 
         <div className="space-y-4">
           {canWrite && (
             <AdminCard>
-              <SectionHeader title="Add Box Office Collection Record" />
-              <form onSubmit={(e) => void handleCreateBoxOffice(e)} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                <select required value={boMovieId} onChange={(e) => setBoMovieId(e.target.value)} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent">
-                  <option value="" className="text-slate-900">Select Movie...</option>
-                  {movies.map((m) => <option key={m._id} value={m._id} className="text-slate-900">{m.title} ({m.language})</option>)}
-                </select>
-                <select value={boTerritory} onChange={(e) => setBoTerritory(e.target.value as AdminBoxOfficeItem['territory'])} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent">
-                  <option value="domestic" className="text-slate-900">Domestic</option>
-                  <option value="worldwide" className="text-slate-900">Worldwide</option>
-                  <option value="overseas" className="text-slate-900">Overseas</option>
-                </select>
-                <select value={boPeriod} onChange={(e) => setBoPeriod(e.target.value as AdminBoxOfficeItem['period'])} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent">
-                  <option value="today" className="text-slate-900">Today</option>
-                  <option value="opening_day" className="text-slate-900">Opening Day</option>
-                  <option value="first_week" className="text-slate-900">First Week</option>
-                  <option value="weekend" className="text-slate-900">Weekend</option>
-                  <option value="total" className="text-slate-900">Cumulative Total</option>
-                </select>
-                <input type="number" required min={0} value={boAmount} onChange={(e) => setBoAmount(e.target.value)} placeholder="Collection amount" className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent" />
-                <select value={boCurrency} onChange={(e) => setBoCurrency(e.target.value)} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent">
-                  <option value="INR" className="text-slate-900">INR (₹)</option>
-                  <option value="USD" className="text-slate-900">USD ($)</option>
-                  <option value="EUR" className="text-slate-900">EUR (€)</option>
-                </select>
-                <input type="number" min={0} value={boBudget} onChange={(e) => setBoBudget(e.target.value)} placeholder="Budget (optional)" className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent" />
-                <input type="date" required value={boDate} onChange={(e) => setBoDate(e.target.value)} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent" />
-                <input type="text" required value={boSource} onChange={(e) => setBoSource(e.target.value)} placeholder="Data source (e.g. Sacnilk)" className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent" />
-                <select value={boVerify} onChange={(e) => setBoVerify(e.target.value as 'verified' | 'estimate')} className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent">
-                  <option value="estimate" className="text-slate-900">Estimate</option>
-                  <option value="verified" className="text-slate-900">Verified Report</option>
-                </select>
-                <button type="submit" className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">
-                  Save Record
-                </button>
-              </form>
+              <SectionHeader
+                title="Add Box Office Collection Record"
+                action={
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedIds([])
+                        setSection('upcoming')
+                      }}
+                      className="text-xs font-semibold text-blue-500 hover:underline cursor-pointer"
+                    >
+                      Go to Upcoming Movies
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickAddMovie((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Plus size={12} /> {showQuickAddMovie ? 'Close Movie Form' : 'Add New Movie'}
+                    </button>
+                  </div>
+                }
+              />
+
+              {showQuickAddMovie && (
+                <form
+                  onSubmit={(e) => void handleQuickAddMovie(e)}
+                  className="mb-4 p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 grid grid-cols-1 sm:grid-cols-5 gap-2.5"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={quickTitle}
+                    onChange={(e) => setQuickTitle(e.target.value)}
+                    placeholder="Movie title *"
+                    className="sm:col-span-2 px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                  />
+                  <select
+                    value={quickLang}
+                    onChange={(e) => setQuickLang(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l} value={l} className="text-slate-900">
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={quickIndustry}
+                    onChange={(e) => setQuickIndustry(e.target.value)}
+                    placeholder="Industry (e.g. Tollywood)"
+                    className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                  />
+                  <input
+                    type="date"
+                    value={quickDate}
+                    onChange={(e) => setQuickDate(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                  />
+                  <input
+                    type="text"
+                    value={quickPoster}
+                    onChange={(e) => setQuickPoster(e.target.value)}
+                    placeholder="Poster URL (optional)"
+                    className="sm:col-span-3 px-3 py-1.5 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                  />
+                  <button
+                    type="submit"
+                    disabled={quickSaving}
+                    className="sm:col-span-2 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {quickSaving ? 'Saving Movie...' : 'Save & Select Movie'}
+                  </button>
+                </form>
+              )}
+
+              {movies.length === 0 ? (
+                <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <p className="font-bold text-amber-500">No movies found in the Cinema database.</p>
+                    <p style={{ color: 'var(--text-secondary)' }}>
+                      Add a movie using &ldquo;Add New Movie&rdquo; above or create one in Upcoming Movies first.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedIds([])
+                      setSection('upcoming')
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold cursor-pointer"
+                  >
+                    Add in Upcoming Movies
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleCreateBoxOffice(e)} className="space-y-4">
+                  {/* Row 1: Movie Details */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Movie Details
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Search Movie
+                        </label>
+                        <input
+                          type="text"
+                          value={boMovieSearch}
+                          onChange={(e) => setBoMovieSearch(e.target.value)}
+                          placeholder="Filter by title or language..."
+                          aria-label="Search movie by title"
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        />
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Select Movie *
+                        </label>
+                        <select
+                          required
+                          disabled={Boolean(editingBoxOfficeId)}
+                          value={boMovieId}
+                          onChange={(e) => setBoMovieId(e.target.value)}
+                          aria-label="Select Movie"
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent disabled:opacity-60"
+                        >
+                          <option value="" className="text-slate-900">
+                            Select Movie ({movies.filter((m) => !boMovieSearch.trim() || m.title.toLowerCase().includes(boMovieSearch.trim().toLowerCase()) || m.language.toLowerCase().includes(boMovieSearch.trim().toLowerCase())).length} available)...
+                          </option>
+                          {movies
+                            .filter(
+                              (m) =>
+                                !boMovieSearch.trim() ||
+                                m.title.toLowerCase().includes(boMovieSearch.trim().toLowerCase()) ||
+                                m.language.toLowerCase().includes(boMovieSearch.trim().toLowerCase()),
+                            )
+                            .map((m) => {
+                              const yr = m.releaseDate?.slice(0, 4) || m.releaseYear || 'TBA'
+                              const langIndustry = m.industry ? `${m.language} / ${m.industry}` : m.language
+                              return (
+                                <option key={m._id} value={m._id} className="text-slate-900">
+                                  {m.title} — {langIndustry} · {yr} · {m.releaseStatus.replace(/_/g, ' ')}
+                                </option>
+                              )
+                            })}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Industry / Language
+                        </label>
+                        <div className="px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 opacity-80 truncate">
+                          {(() => {
+                            const sel = movies.find((m) => m._id === boMovieId)
+                            if (!sel) return 'Auto-filled on selection'
+                            return sel.industry ? `${sel.industry} · ${sel.language}` : sel.language
+                          })()}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Collection Details */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Collection Details
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Territory *
+                        </label>
+                        <select
+                          value={boTerritory}
+                          onChange={(e) => setBoTerritory(e.target.value as AdminBoxOfficeItem['territory'])}
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        >
+                          <option value="domestic" className="text-slate-900">Domestic</option>
+                          <option value="overseas" className="text-slate-900">Overseas</option>
+                          <option value="worldwide" className="text-slate-900">Worldwide</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Collection Period *
+                        </label>
+                        <select
+                          value={boPeriod}
+                          onChange={(e) => setBoPeriod(e.target.value as AdminBoxOfficeItem['period'])}
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        >
+                          <option value="opening_day" className="text-slate-900">Opening Day</option>
+                          <option value="today" className="text-slate-900">Today</option>
+                          <option value="weekend" className="text-slate-900">Weekend</option>
+                          <option value="first_week" className="text-slate-900">First Week</option>
+                          <option value="total" className="text-slate-900">Total</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Currency &amp; Unit
+                        </label>
+                        <div className="flex gap-2">
+                          <select
+                            value={boCurrency}
+                            onChange={(e) => {
+                              const next = e.target.value
+                              setBoCurrency(next)
+                              if (next !== 'INR') setBoUnit('raw')
+                              else setBoUnit('cr')
+                            }}
+                            className="flex-1 px-2.5 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                          >
+                            <option value="INR" className="text-slate-900">INR (₹)</option>
+                            <option value="USD" className="text-slate-900">USD ($)</option>
+                            <option value="EUR" className="text-slate-900">EUR (€)</option>
+                          </select>
+                          {boCurrency === 'INR' && (
+                            <select
+                              value={boUnit}
+                              onChange={(e) => setBoUnit(e.target.value as 'cr' | 'lakh' | 'raw')}
+                              aria-label="INR Unit"
+                              className="px-2.5 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                            >
+                              <option value="cr" className="text-slate-900">Crores (Cr)</option>
+                              <option value="lakh" className="text-slate-900">Lakhs (L)</option>
+                              <option value="raw" className="text-slate-900">Exact (₹)</option>
+                            </select>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          {boCurrency === 'INR'
+                            ? `Collection Amount (₹ ${boUnit === 'cr' ? 'Cr' : boUnit === 'lakh' ? 'Lakhs' : 'Rupees'}) *`
+                            : `Collection Amount (${boCurrency}) *`}
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={0}
+                          step="any"
+                          value={boAmount}
+                          onChange={(e) => setBoAmount(e.target.value)}
+                          placeholder={boCurrency === 'INR' && boUnit === 'cr' ? 'e.g. 5.10' : 'e.g. 1250000'}
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 3: Reporting Details */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Reporting Details
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Report Date *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={boDate}
+                          onChange={(e) => setBoDate(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Data Source *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={boSource}
+                          onChange={(e) => setBoSource(e.target.value)}
+                          placeholder="e.g. Sacnilk, Box Office Mojo"
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          Verification Status
+                        </label>
+                        <select
+                          value={boVerify}
+                          onChange={(e) => setBoVerify(e.target.value as 'verified' | 'estimate')}
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        >
+                          <option value="estimate" className="text-slate-900">Estimate</option>
+                          <option value="verified" className="text-slate-900">Verified Report</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          {boCurrency === 'INR'
+                            ? `Budget (₹ ${boUnit === 'cr' ? 'Cr' : boUnit === 'lakh' ? 'Lakhs' : 'Rupees'}) (optional)`
+                            : `Budget (${boCurrency}) (optional)`}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={boBudget}
+                          onChange={(e) => setBoBudget(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full px-3 py-2 rounded-xl text-xs border border-black/10 dark:border-white/15 bg-transparent"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {editingBoxOfficeId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBoxOfficeId(null)
+                          setBoAmount('')
+                          setBoBudget('')
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-black/10 dark:border-white/15 cursor-pointer"
+                      >
+                        Cancel Edit
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer hover:bg-blue-500"
+                    >
+                      {editingBoxOfficeId ? 'Update Box Office Record' : 'Save Box Office Record'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </AdminCard>
           )}
           {canWrite && selectedIds.length > 0 && (
@@ -1456,15 +1841,44 @@ export function CinemaManagementClient({ adminRole }: { adminRole: AdminRole }) 
                       )}
                       <div>
                         <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                          {b.movieTitle} ({b.language}) — {b.territory} / {b.period}: {b.currency} {b.amount.toLocaleString()}
+                          {b.movieTitle} ({b.language}) — {b.territory} · {b.period.replace(/_/g, ' ')}:{' '}
+                          <span className="text-emerald-500">{formatBoxOfficeAmount(b.amount, b.currency)}</span>
                         </p>
                         <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Source: {b.sourceName} · Date: {b.reportingDate} · {b.verificationStatus} {b.archived ? '· ARCHIVED' : ''}
+                          Source: {b.sourceName} · Report Date: {b.reportingDate} · {b.verificationStatus}
+                          {b.budget ? ` · Budget: ${formatBoxOfficeAmount(b.budget, b.currency)}` : ''}
+                          {b.updatedAt ? ` · Updated ${new Date(b.updatedAt).toLocaleDateString()}` : ''}
+                          {b.archived ? ' · ARCHIVED' : ''}
                         </p>
                       </div>
                     </div>
                     {canWrite && (
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingBoxOfficeId(b._id)
+                            setBoMovieId(b.movieId)
+                            setBoTerritory(b.territory)
+                            setBoPeriod(b.period)
+                            setBoCurrency(b.currency)
+                            if (b.currency === 'INR') {
+                              setBoUnit('cr')
+                              setBoAmount((b.amount / 10_000_000).toFixed(2))
+                              setBoBudget(b.budget ? (b.budget / 10_000_000).toFixed(2) : '')
+                            } else {
+                              setBoUnit('raw')
+                              setBoAmount(String(b.amount))
+                              setBoBudget(b.budget ? String(b.budget) : '')
+                            }
+                            setBoDate(b.reportingDate)
+                            setBoSource(b.sourceName)
+                            setBoVerify(b.verificationStatus)
+                          }}
+                          className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-blue-500/15 text-blue-500 cursor-pointer"
+                        >
+                          Edit
+                        </button>
                         <button
                           type="button"
                           onClick={async () => {

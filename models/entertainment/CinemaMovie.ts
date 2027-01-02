@@ -37,7 +37,7 @@ export interface ICinemaBoxOffice {
 export interface ICinemaMovie extends Document {
   _id: mongoose.Types.ObjectId
   slug: string
-  tmdbId: number | null
+  tmdbId?: number | null
   title: string
   originalTitle: string
   tagline: string
@@ -105,7 +105,7 @@ const CinemaBoxOfficeSchema = new Schema<ICinemaBoxOffice>(
 const CinemaMovieSchema = new Schema<ICinemaMovie>(
   {
     slug: { type: String, required: true, unique: true, trim: true, maxlength: 160 },
-    tmdbId: { type: Number, default: null, index: { unique: true, sparse: true } },
+    tmdbId: { type: Number, default: undefined },
     title: { type: String, required: true, trim: true, maxlength: 240 },
     originalTitle: { type: String, default: '', trim: true, maxlength: 240 },
     tagline: { type: String, default: '', trim: true, maxlength: 400 },
@@ -164,6 +164,10 @@ const CinemaMovieSchema = new Schema<ICinemaMovie>(
   },
 )
 
+CinemaMovieSchema.index(
+  { tmdbId: 1 },
+  { unique: true, partialFilterExpression: { tmdbId: { $type: 'number' } } },
+)
 CinemaMovieSchema.index({ enabled: 1, trendingScore: -1, popularity: -1 })
 CinemaMovieSchema.index({ enabled: 1, releaseStatus: 1, releaseDate: 1 })
 CinemaMovieSchema.index({ enabled: 1, language: 1, releaseDate: -1 })

@@ -77,7 +77,11 @@ import {
   DELETE as reviewCommentDel,
   PUT as reviewCommentInteract,
 } from '@/app/api/entertainment/cinema/reviews/[reviewId]/comments/route'
-import { POST as adminBoxOfficePost } from '@/app/api/admin/cinema/box-office/route'
+import {
+  POST as adminBoxOfficePost,
+  PATCH as adminBoxOfficePatch,
+} from '@/app/api/admin/cinema/box-office/route'
+import { formatBoxOfficeAmount } from '@/lib/entertainment/cinema-format'
 import { PATCH as adminModerationPatch } from '@/app/api/admin/cinema/moderation/route'
 import { POST as adminCinemaNewsPost } from '@/app/api/admin/cinema/news/route'
 import { POST as articleInteractPost } from '@/app/api/entertainment/cinema/news/[articleId]/interact/route'
@@ -85,6 +89,10 @@ import {
   GET as adminCinemaDeleteImpactGet,
   POST as adminCinemaDeletePost,
 } from '@/app/api/admin/cinema/delete/route'
+import {
+  GET as adminCinemaMoviesGet,
+  POST as adminCinemaMoviesPost,
+} from '@/app/api/admin/cinema/movies/route'
 
 let mongod: MongoMemoryServer
 
@@ -892,5 +900,153 @@ describe('Cinema Hub End-to-End APIs', () => {
     expect(await MovieInterest.countDocuments({ movieId: movie._id })).toBe(0)
     expect(await MovieReview.countDocuments({ movieId: movie._id })).toBe(0)
     expect(await CinemaAuditLog.countDocuments({ action: 'movie.deleted' })).toBe(1)
+  })
+
+  it('populates Box Office Select Movie from upcoming & released movies, supports search, quick-add movie, and saving Box Office record', async () => {
+    currentAdmin = {
+      adminId: 'admin-1',
+      email: 'admin@lifeflow.app',
+      name: 'Super Admin',
+      role: 'super_admin',
+    }
+
+    await adminCinemaMoviesPost(
+      new NextRequest('http://localhost/api/admin/cinema/movies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Kalki 2898 AD Part 2',
+          language: 'Telugu',
+          industry: 'Tollywood',
+          releaseDate: '2027-11-12',
+          releaseStatus: 'upcoming',
+        }),
+      }),
+    )
+
+    const releasedRes = await adminCinemaMoviesPost(
+      new NextRequest('http://localhost/api/admin/cinema/movies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Pushpa 2 The Rule',
+          language: 'Telugu',
+          industry: 'Tollywood',
+          releaseDate: '2024-12-05',
+          releaseStatus: 'released',
+        }),
+      }),
+    )
+    const releasedMovie = (await releasedRes.json()).item
+
+    const listRes = await adminCinemaMoviesGet(
+      new NextRequest('http://localhost/api/admin/cinema/movies?limit=200'),
+    )
+    expect(listRes.status).toBe(200)
+    const listJson = await listRes.json()
+    expect(listJson.items.length).toBeGreaterThanOrEqual(2)
+    expect(listJson.items.some((m: { releaseStatus: string }) => m.releaseStatus === 'upcoming')).toBe(true)
+    expect(listJson.items.some((m: { releaseStatus: string }) => m.releaseStatus === 'released')).toBe(true)
+
+    const searchRes = await adminCinemaMoviesGet(
+      new NextRequest('http://localhost/api/admin/cinema/movies?limit=200&q=Pushpa'),
+    )
+    const searchJson = await searchRes.json()
+    expect(searchJson.items).toHaveLength(1)
+    expect(searchJson.items[0].title).toBe('Pushpa 2 The Rule')
+
+    const boRes = await adminBoxOfficePost(
+      new NextRequest('http://localhost/api/admin/cinema/box-office', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: releasedMovie._id,
+          amount: 1_750_000_000,
+          currency: 'INR',
+          territory: 'worldwide',
+          period: 'total',
+          budget: 450_000_000,
+          reportingDate: '2026-12-20',
+          sourceName: 'Sacnilk',
+          verificationStatus: 'verified',
+        }),
+      }),
+    )
+    expect(boRes.status).toBe(201)
+    const boCreated = (await boRes.json()).item
+
+    // INR Crores formatting check
+    expect(formatBoxOfficeAmount(51_000_000, 'INR')).toBe('₹5.10 Cr')
+
+    // Reject negative amount
+    const negRes = await adminBoxOfficePost(
+      new NextRequest('http://localhost/api/admin/cinema/box-office', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: releasedMovie._id,
+          amount: -100,
+          currency: 'INR',
+          territory: 'domestic',
+          period: 'today',
+          reportingDate: '2026-12-20',
+          sourceName: 'Sacnilk',
+          verificationStatus: 'estimate',
+        }),
+      }),
+    )
+    expect(negRes.status).toBe(400)
+
+    // Reject duplicate movie + territory + period + same reportingDate (409)
+    const dupRes = await adminBoxOfficePost(
+      new NextRequest('http://localhost/api/admin/cinema/box-office', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: releasedMovie._id,
+          amount: 1_800_000_000,
+          currency: 'INR',
+          territory: 'worldwide',
+          period: 'total',
+          reportingDate: '2026-12-20',
+          sourceName: 'Sacnilk',
+          verificationStatus: 'verified',
+        }),
+      }),
+    )
+    expect(dupRes.status).toBe(409)
+
+    // Allow separate reportingDate to preserve history
+    const histRes = await adminBoxOfficePost(
+      new NextRequest('http://localhost/api/admin/cinema/box-office', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: releasedMovie._id,
+          amount: 1_820_000_000,
+          currency: 'INR',
+          territory: 'worldwide',
+          period: 'total',
+          reportingDate: '2026-12-21',
+          sourceName: 'Sacnilk',
+          verificationStatus: 'verified',
+        }),
+      }),
+    )
+    expect(histRes.status).toBe(201)
+
+    // Edit existing record
+    const editRes = await adminBoxOfficePatch(
+      new NextRequest('http://localhost/api/admin/cinema/box-office', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: boCreated._id,
+          amount: 1_760_000_000,
+        }),
+      }),
+    )
+    expect(editRes.status).toBe(200)
+    expect((await editRes.json()).item.amount).toBe(1_760_000_000)
   })
 })

@@ -3,7 +3,7 @@ import mongoose from 'mongoose'
 import { z } from 'zod'
 import { requirePermission, handleAdminAuthError } from '@/lib/admin-auth'
 import { connectDB } from '@/lib/db'
-import { apiSuccess, badRequest, notFound } from '@/lib/api-response'
+import { apiSuccess, badRequest, conflict, notFound } from '@/lib/api-response'
 import CinemaMovie from '@/models/entertainment/CinemaMovie'
 import BoxOfficeRecord from '@/models/entertainment/BoxOfficeRecord'
 import { recordCinemaAudit } from '@/lib/entertainment/cinema-audit'
@@ -126,6 +126,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
     const movie = await CinemaMovie.findById(d.movieId).lean()
     if (!movie) return notFound('Movie not found')
+
+    const existingDuplicate = await BoxOfficeRecord.findOne({
+      movieId: movie._id,
+      territory: d.territory,
+      period: d.period,
+      reportingDate: d.reportingDate,
+      archived: false,
+    })
+      .select('_id')
+      .lean()
+    if (existingDuplicate) {
+      return conflict(
+        `A ${d.territory} ${d.period.replace(/_/g, ' ')} record already exists for ${movie.title} on ${d.reportingDate}. Edit the existing record or choose a different reporting date.`,
+      )
+    }
 
     const created = await BoxOfficeRecord.create({
       movieId: movie._id,

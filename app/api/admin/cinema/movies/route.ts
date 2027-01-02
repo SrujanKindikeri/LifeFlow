@@ -94,7 +94,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const language = sp.get('language') ?? 'All'
     const status = sp.get('status') ?? 'all'
     const page = Math.max(1, Number(sp.get('page') || 1))
-    const limit = Math.min(50, Math.max(1, Number(sp.get('limit') || 20)))
+    const limit = Math.min(200, Math.max(1, Number(sp.get('limit') || 20)))
 
     const filter: Record<string, unknown> = {}
     if (language !== 'All') filter.language = language
