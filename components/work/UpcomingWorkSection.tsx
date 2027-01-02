@@ -3,17 +3,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   IndianRupee,
-  List,
   MapPin,
   Pencil,
-  Plus,
-  Search,
   Trash2,
   WifiOff,
   X,
@@ -80,10 +76,10 @@ export function UpcomingWorkSection() {
     completedDutiesCount: 0,
   })
 
-  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list')
-  const [showPast, setShowPast] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<UpcomingStatusFilter>('active')
+  const [viewMode] = useState<'list' | 'calendar'>('list')
+  const [showPast] = useState(false)
+  const [searchQuery] = useState('')
+  const [statusFilter] = useState<UpcomingStatusFilter>('active')
   const [calendarMonth, setCalendarMonth] = useState(() => new Date().toISOString().slice(0, 7))
   const [selectedDayYmd, setSelectedDayYmd] = useState<string | null>(null)
 
@@ -342,109 +338,25 @@ export function UpcomingWorkSection() {
 
   return (
     <div className="flex flex-col space-y-4">
-      {/* Sticky Controls & Filter Bar */}
-      <div className="sticky top-0 z-10 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/90 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Upcoming Duties &amp; Payments
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Live database totals across all scheduled duties and expected payments.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {offline && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-                <WifiOff size={11} /> Offline Mode
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setCreateType('upcoming_duty')
-                setCreateDate(todayYmd)
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-500"
-            >
-              <Plus size={12} /> Add Duty
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCreateType('expected_earning')
-                setCreateDate(todayYmd)
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              <Plus size={12} /> Add Payment
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPast((v) => !v)}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              {showPast ? 'Hide Completed' : 'Show Past & Completed'}
-            </button>
-            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                  viewMode === 'list' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'
-                }`}
-              >
-                <List size={12} /> List
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('calendar')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                  viewMode === 'calendar' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'
-                }`}
-              >
-                <Calendar size={12} /> Calendar
-              </button>
+      {(offline || banner || errorMsg) && (
+        <div className="space-y-2">
+          {offline && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+              <WifiOff size={11} /> Offline Mode
+            </span>
+          )}
+          {banner && (
+            <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+              {banner}
             </div>
-          </div>
+          )}
+          {errorMsg && (
+            <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+              {errorMsg}
+            </div>
+          )}
         </div>
-
-        {/* Search & Status Filters */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search duties, rooms, clients, or notes..."
-              className="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-            />
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as UpcomingStatusFilter)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-          >
-            <option value="active">Active (Upcoming &amp; Overdue)</option>
-            <option value="today">Today</option>
-            <option value="overdue">Overdue Payments</option>
-            <option value="completed">Completed / Received / Cancelled</option>
-            <option value="all">All Records</option>
-          </select>
-        </div>
-
-        {banner && (
-          <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-            {banner}
-          </div>
-        )}
-        {errorMsg && (
-          <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-            {errorMsg}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Page-Flow Upcoming Content (no outer scroll trap, generous bottom padding) */}
       <div className="space-y-5 pb-24 overflow-x-hidden">
