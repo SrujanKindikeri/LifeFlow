@@ -48,10 +48,12 @@ const APP_URL                  = (process.env.APP_URL ?? 'http://app:3000').repl
 const POLL_INTERVAL_MS         = Math.max(1000, parseInt(process.env.POLL_INTERVAL_MS ?? '5000', 10))
 const SUBSCRIPTION_INTERVAL_MS = Math.max(60_000, parseInt(process.env.SUBSCRIPTION_INTERVAL_MS ?? '600000', 10))
 const AI_CLEANUP_INTERVAL_MS   = Math.max(3_600_000, parseInt(process.env.AI_CLEANUP_INTERVAL_MS ?? '86400000', 10))
+const CINEMA_SYNC_INTERVAL_MS  = Math.max(1_800_000, parseInt(process.env.CINEMA_SYNC_INTERVAL_MS ?? '21600000', 10))
 const LOG_LEVEL                = (process.env.WORKER_LOG_LEVEL ?? 'info').toLowerCase()
 const ENDPOINT                 = `${APP_URL}/api/jobs/process-notifications-precise`
 const SUBSCRIPTIONS_ENDPOINT   = `${APP_URL}/api/jobs/process-subscriptions`
 const AI_CLEANUP_ENDPOINT      = `${APP_URL}/api/jobs/cleanup-ai-conversations`
+const CINEMA_SYNC_ENDPOINT     = `${APP_URL}/api/jobs/cinema-sync`
 const HEARTBEAT_FILE           = '/tmp/lifeflow-worker-heartbeat'
 
 // Secret resolution — prefer SCHEDULER_SECRET, fall back to CRON_SECRET
@@ -216,6 +218,7 @@ async function pollOnce() {
 
 let lastSubscriptionRunAt = 0
 let lastAiCleanupRunAt = 0
+let lastCinemaSyncRunAt = 0
 
 function touchHeartbeat() {
   try {
@@ -265,6 +268,26 @@ async function pollAiCleanupIfDue() {
   }
 }
 
+async function pollCinemaSyncIfDue() {
+  const now = Date.now()
+  if (now - lastCinemaSyncRunAt < CINEMA_SYNC_INTERVAL_MS) return
+  lastCinemaSyncRunAt = now
+  try {
+    const res = await fetch(CINEMA_SYNC_ENDPOINT, {
+      method:  'POST',
+      headers: {
+        'Authorization': `Bearer ${SECRET}`,
+        'Content-Type':  'application/json',
+        'User-Agent':    'lifeflow-notification-worker/1.0',
+      },
+      signal: AbortSignal.timeout(45_000),
+    })
+    log('info', 'Cinema Hub sync poll complete', { statusCode: res.status })
+  } catch (err) {
+    log('warn', 'Cinema Hub sync poll skipped/failed', { error: err.message })
+  }
+}
+
 async function main() {
   // Wait for the Next.js app to be ready before starting the poll loop
   await waitForApp()
@@ -287,6 +310,7 @@ async function main() {
   if (consecutiveErrors === 0) touchHeartbeat()
   await pollSubscriptionsIfDue()
   await pollAiCleanupIfDue()
+  await pollCinemaSyncIfDue()
 
   while (running) {
     await sleep(POLL_INTERVAL_MS)
@@ -295,6 +319,7 @@ async function main() {
     if (consecutiveErrors === 0) touchHeartbeat()
     await pollSubscriptionsIfDue()
     await pollAiCleanupIfDue()
+    await pollCinemaSyncIfDue()
   }
 
   log('info', 'Worker stopped')

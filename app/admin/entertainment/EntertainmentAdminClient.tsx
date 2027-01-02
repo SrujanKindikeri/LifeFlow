@@ -14,8 +14,9 @@ import {
 } from '@/components/admin/AdminCard'
 import { formatRelativeTime } from '@/lib/utils'
 import type { AdminRole } from '@/models/AdminUser'
+import { CinemaAdminTab } from './CinemaAdminTab'
 
-type TabId = 'overview' | 'content' | 'rooms' | 'chat'
+type TabId = 'overview' | 'content' | 'rooms' | 'chat' | 'cinema'
 
 interface EntertainmentOverview {
   metrics: {
@@ -404,6 +405,7 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
     { id: 'content', label: 'Content Catalog' },
     { id: 'rooms', label: 'Watch Rooms' },
     { id: 'chat', label: 'Chat Moderation' },
+    { id: 'cinema', label: 'Cinema Hub' },
   ]
 
   return (
@@ -948,6 +950,8 @@ export function EntertainmentAdminClient({ adminRole: _adminRole }: { adminRole:
           </AdminCard>
         </div>
       )}
+
+      {tab === 'cinema' && <CinemaAdminTab canWrite={Boolean(_adminRole)} />}
     </div>
   )
 }

@@ -18,6 +18,10 @@ import {
   PanelLeftOpen,
   X,
   Flag,
+  Star,
+  CalendarClock,
+  Newspaper,
+  TrendingUp,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -32,6 +36,15 @@ const ENTERTAINMENT_NAV_GROUPS = [
     items: [
       { href: '/entertainment/home', label: 'Home', icon: Home },
       { href: '/entertainment/discover', label: 'Discover', icon: Compass },
+    ],
+  },
+  {
+    label: 'Cinema Hub',
+    items: [
+      { href: '/entertainment/reviews', label: 'Movie Reviews', icon: Star },
+      { href: '/entertainment/upcoming', label: 'Upcoming Movies', icon: CalendarClock },
+      { href: '/entertainment/news', label: 'Industry Updates', icon: Newspaper },
+      { href: '/entertainment/box-office', label: 'Box Office', icon: TrendingUp },
     ],
   },
   {

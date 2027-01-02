@@ -17,8 +17,21 @@ import {
   History,
   Compass,
   KeyRound,
+  Film,
+  CalendarClock,
+  Newspaper,
+  TrendingUp,
+  ExternalLink,
+  MessageSquareQuote,
 } from 'lucide-react'
 import type { EntertainmentMovie } from '@/lib/entertainment/catalog'
+import {
+  formatBoxOfficeAmount,
+  type CinemaMovieView,
+  type CinemaNewsView,
+  type CinemaReviewView,
+} from '@/lib/entertainment/cinema-format'
+import { CinemaPosterCard } from '@/components/entertainment/CinemaPosterCard'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { GlassButton } from '@/components/ui/GlassButton'
 import { useToast } from '@/components/ui/Toast'
@@ -90,6 +103,11 @@ export default function EntertainmentHomePage() {
   const [rooms, setRooms] = useState<ActiveRoom[]>([])
   const [invitations, setInvitations] = useState<RoomInvite[]>([])
   const [friends, setFriends] = useState<FriendItem[]>([])
+  const [trendingMovies, setTrendingMovies] = useState<CinemaMovieView[]>([])
+  const [upcomingReleases, setUpcomingReleases] = useState<CinemaMovieView[]>([])
+  const [latestReviews, setLatestReviews] = useState<CinemaReviewView[]>([])
+  const [industryHeadlines, setIndustryHeadlines] = useState<CinemaNewsView[]>([])
+  const [boxOfficeHighlights, setBoxOfficeHighlights] = useState<CinemaMovieView[]>([])
   const [joinCode, setJoinCode] = useState('')
   const [loading, setLoading] = useState(true)
   const [creatingRoomFor, setCreatingRoomFor] = useState<string | null>(null)
@@ -97,13 +115,14 @@ export default function EntertainmentHomePage() {
   async function loadHome() {
     setLoading(true)
     try {
-      const [catRes, wlRes, histRes, roomsRes, invRes, frRes] = await Promise.all([
+      const [catRes, wlRes, histRes, roomsRes, invRes, frRes, cinemaRes] = await Promise.all([
         fetch('/api/entertainment/catalog', { cache: 'no-store' }),
         fetch('/api/entertainment/watchlist', { cache: 'no-store' }),
         fetch('/api/entertainment/history', { cache: 'no-store' }),
         fetch('/api/entertainment/rooms', { cache: 'no-store' }),
         fetch('/api/entertainment/invitations', { cache: 'no-store' }),
         fetch('/api/entertainment/friends', { cache: 'no-store' }),
+        fetch('/api/entertainment/cinema/home', { cache: 'no-store' }),
       ])
       if (catRes.ok) {
         const d = await catRes.json()
@@ -130,6 +149,14 @@ export default function EntertainmentHomePage() {
       if (frRes.ok) {
         const d = await frRes.json()
         setFriends(d.friends ?? [])
+      }
+      if (cinemaRes.ok) {
+        const d = await cinemaRes.json()
+        setTrendingMovies(d.trendingMovies ?? [])
+        setUpcomingReleases(d.upcomingReleases ?? [])
+        setLatestReviews(d.latestReviews ?? [])
+        setIndustryHeadlines(d.industryHeadlines ?? [])
+        setBoxOfficeHighlights(d.boxOfficeHighlights ?? [])
       }
     } finally {
       setLoading(false)
@@ -240,6 +267,46 @@ export default function EntertainmentHomePage() {
         })
         router.push(`/entertainment/rooms/${d.roomId}`)
       }
+    }
+  }
+
+  async function handleToggleCinemaWatchlist(movie: CinemaMovieView) {
+    try {
+      if (watchlistIds.has(movie.slug)) {
+        const res = await fetch(`/api/entertainment/watchlist/${encodeURIComponent(movie.slug)}`, {
+          method: 'DELETE',
+        })
+        if (res.ok) {
+          setWatchlist((prev) => prev.filter((w) => w.movieId !== movie.slug))
+          success(`Removed "${movie.title}" from Watchlist`)
+        }
+        return
+      }
+      const res = await fetch('/api/entertainment/watchlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          movieId: movie.slug,
+          title: movie.title,
+          genres: movie.genres,
+          releaseYear: movie.releaseYear,
+          durationMinutes: movie.runtimeMinutes || 120,
+          rating: movie.communityRatingAvg || movie.tmdbRating || 0,
+          posterGradient: movie.posterGradient,
+          posterUrl: movie.posterUrl,
+          language: movie.language,
+          releaseDate: movie.releaseDate,
+          releaseStatus: movie.releaseStatus,
+          status: 'want_to_watch',
+        }),
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (data.item) setWatchlist((prev) => [data.item, ...prev])
+        success(`Added "${movie.title}" to Watchlist`)
+      }
+    } catch {
+      error('Could not update Watchlist')
     }
   }
 
@@ -645,7 +712,222 @@ export default function EntertainmentHomePage() {
         )}
       </GlassCard>
 
-      {/* 8. Featured Catalog Grid */}
+      {/* 8. Cinema Hub: Trending Movies */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+            <Film size={16} style={{ color: 'var(--accent)' }} />
+            <span>Trending Movies</span>
+          </h2>
+          <Link
+            href="/entertainment/reviews"
+            className="text-xs font-semibold inline-flex items-center gap-1"
+            style={{ color: 'var(--accent)' }}
+          >
+            Reviews &amp; Ratings <ArrowRight size={12} />
+          </Link>
+        </div>
+        {trendingMovies.length === 0 ? (
+          <GlassCard padding="md">
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No trending cinema titles synced yet. Configure TMDB or add movies in Admin Command Center.
+            </p>
+          </GlassCard>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {trendingMovies.slice(0, 4).map((m) => (
+              <CinemaPosterCard
+                key={m._id}
+                movie={m}
+                inWatchlist={watchlistIds.has(m.slug)}
+                onToggleWatchlist={handleToggleCinemaWatchlist}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 9. Cinema Hub: Upcoming Releases */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+            <CalendarClock size={16} style={{ color: 'var(--accent)' }} />
+            <span>Upcoming Releases</span>
+          </h2>
+          <Link
+            href="/entertainment/upcoming"
+            className="text-xs font-semibold inline-flex items-center gap-1"
+            style={{ color: 'var(--accent)' }}
+          >
+            All Upcoming <ArrowRight size={12} />
+          </Link>
+        </div>
+        {upcomingReleases.length === 0 ? (
+          <GlassCard padding="md">
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No upcoming releases available yet.
+            </p>
+          </GlassCard>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {upcomingReleases.slice(0, 4).map((m) => (
+              <CinemaPosterCard
+                key={m._id}
+                movie={m}
+                inWatchlist={watchlistIds.has(m.slug)}
+                onToggleWatchlist={handleToggleCinemaWatchlist}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 10. Cinema Hub: Latest Reviews & Industry Headlines */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <GlassCard padding="md" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <MessageSquareQuote size={16} style={{ color: 'var(--accent)' }} />
+              <span>Latest Reviews</span>
+            </h2>
+            <Link
+              href="/entertainment/reviews"
+              className="text-xs font-semibold inline-flex items-center gap-1"
+              style={{ color: 'var(--accent)' }}
+            >
+              All Reviews <ArrowRight size={12} />
+            </Link>
+          </div>
+          {latestReviews.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No community movie reviews yet. Open any movie to share your 1–10 rating.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {latestReviews.slice(0, 4).map((rev) => (
+                <Link
+                  key={rev._id}
+                  href={`/entertainment/movies/${encodeURIComponent(rev.movieSlug)}`}
+                  className="block glass-subtle rounded-xl p-3 hover:opacity-90"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {rev.movieTitle}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-bold shrink-0">
+                      {rev.rating}/10
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {rev.title}
+                  </p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    by {rev.userName} {rev.hasSpoilers ? '· Contains Spoilers' : ''}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+
+        <GlassCard padding="md" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <Newspaper size={16} style={{ color: 'var(--accent)' }} />
+              <span>Industry Headlines</span>
+            </h2>
+            <Link
+              href="/entertainment/news"
+              className="text-xs font-semibold inline-flex items-center gap-1"
+              style={{ color: 'var(--accent)' }}
+            >
+              All Updates <ArrowRight size={12} />
+            </Link>
+          </div>
+          {industryHeadlines.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              No industry headlines synced yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {industryHeadlines.slice(0, 4).map((art) => (
+                <a
+                  key={art._id}
+                  href={art.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block glass-subtle rounded-xl p-3 hover:opacity-90"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs font-bold line-clamp-2" style={{ color: 'var(--text-primary)' }}>
+                      {art.title}
+                    </p>
+                    <ExternalLink size={12} className="shrink-0 mt-0.5" style={{ color: 'var(--text-muted)' }} />
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                    {art.sourceName} · {new Date(art.publishedAt).toLocaleDateString()}
+                  </p>
+                </a>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+      </div>
+
+      {/* 11. Cinema Hub: Box Office Highlights */}
+      <GlassCard padding="md" className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+            <TrendingUp size={16} style={{ color: 'var(--accent)' }} />
+            <span>Box Office Highlights</span>
+          </h2>
+          <Link
+            href="/entertainment/box-office"
+            className="text-xs font-semibold inline-flex items-center gap-1"
+            style={{ color: 'var(--accent)' }}
+          >
+            Full Box Office <ArrowRight size={12} />
+          </Link>
+        </div>
+        {boxOfficeHighlights.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            No sourced box office collections available yet.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {boxOfficeHighlights.slice(0, 3).map((m) => (
+              <Link
+                key={m._id}
+                href={`/entertainment/movies/${encodeURIComponent(m.slug)}`}
+                className="glass-subtle rounded-xl p-3.5 space-y-1.5 hover:opacity-90"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                    {m.title}
+                  </p>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                    {m.boxOffice?.isEstimate ? 'Estimate' : 'Reported'}
+                  </span>
+                </div>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Worldwide:{' '}
+                  <strong>
+                    {formatBoxOfficeAmount(m.boxOffice?.worldwideCollection, m.boxOffice?.currency)}
+                  </strong>
+                </p>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Source: {m.boxOffice?.sourceName || m.sourceAttribution || 'TMDB'}
+                  {m.boxOffice?.reportedAt
+                    ? ` · ${new Date(m.boxOffice.reportedAt).toLocaleDateString()}`
+                    : ''}
+                </p>
+              </Link>
+            ))}
+          </div>
+        )}
+      </GlassCard>
+
+      {/* 12. Featured Catalog Grid */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>

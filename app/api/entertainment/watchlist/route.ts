@@ -18,9 +18,14 @@ const addWatchlistSchema = z.object({
   durationMinutes: z.number().min(1).max(600).optional(),
   rating: z.number().min(0).max(10).optional(),
   posterGradient: z.string().max(300).optional(),
-  streamUrl: z.string().url().max(1000).optional(),
+  posterUrl: z.string().max(1000).optional(),
+  language: z.string().max(40).optional(),
+  releaseDate: z.string().max(20).optional(),
+  releaseStatus: z.string().max(30).optional(),
+  streamUrl: z.string().max(1000).optional(),
   status: z.enum(['want_to_watch', 'watching', 'watched']).optional(),
   isFavorite: z.boolean().optional(),
+  reminderEnabled: z.boolean().optional(),
 })
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
@@ -61,11 +66,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     await connectDB()
     const catalogMovie = getMovieById(parsed.data.movieId)
     const title = parsed.data.title ?? catalogMovie?.title
-    const streamUrl = parsed.data.streamUrl ?? catalogMovie?.streamUrl
+    const streamUrl = parsed.data.streamUrl ?? catalogMovie?.streamUrl ?? ''
 
-    if (!title || !streamUrl) {
+    if (!title) {
       return NextResponse.json(
-        { error: 'Movie metadata or streamUrl is required for custom entries.' },
+        { error: 'Movie title is required.' },
         { status: 400 },
       )
     }
@@ -86,10 +91,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             parsed.data.posterGradient ??
             catalogMovie?.posterGradient ??
             'linear-gradient(135deg, #1e1b4b 0%, #881337 100%)',
+          ...(parsed.data.posterUrl !== undefined ? { posterUrl: parsed.data.posterUrl } : {}),
+          ...(parsed.data.language !== undefined ? { language: parsed.data.language } : {}),
+          ...(parsed.data.releaseDate !== undefined ? { releaseDate: parsed.data.releaseDate } : {}),
+          ...(parsed.data.releaseStatus !== undefined ? { releaseStatus: parsed.data.releaseStatus } : {}),
           streamUrl,
           ...(parsed.data.status ? { status: parsed.data.status } : {}),
           ...(typeof parsed.data.isFavorite === 'boolean'
             ? { isFavorite: parsed.data.isFavorite }
+            : {}),
+          ...(typeof parsed.data.reminderEnabled === 'boolean'
+            ? { reminderEnabled: parsed.data.reminderEnabled }
             : {}),
         },
         $setOnInsert: {
