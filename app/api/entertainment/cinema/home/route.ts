@@ -31,11 +31,17 @@ export async function GET(): Promise<NextResponse> {
           .sort({ releaseDate: 1, popularity: -1 })
           .limit(10)
           .lean(),
-        MovieReview.find({ moderationStatus: { $ne: 'hidden' } })
+        MovieReview.find({
+          moderationStatus: { $ne: 'hidden' },
+          $or: [{ status: 'published' }, { status: { $exists: false } }],
+        })
           .sort({ createdAt: -1 })
           .limit(6)
           .lean(),
-        CinemaNewsArticle.find({ moderationStatus: 'approved' })
+        CinemaNewsArticle.find({
+          moderationStatus: 'approved',
+          $or: [{ status: 'published' }, { status: { $exists: false } }],
+        })
           .sort({ featured: -1, publishedAt: -1 })
           .limit(6)
           .lean(),

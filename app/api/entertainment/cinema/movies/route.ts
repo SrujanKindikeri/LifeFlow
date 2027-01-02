@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
+import mongoose from 'mongoose'
 import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { connectDB } from '@/lib/db'
 import CinemaMovie from '@/models/entertainment/CinemaMovie'
+import MovieInterest from '@/models/entertainment/MovieInterest'
 import { refreshCinemaDataIfStale } from '@/lib/entertainment/cinema-sync'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireAuth({ skipActivityUpdate: true })
+    const auth = await requireAuth({ skipActivityUpdate: true })
     await connectDB()
     void refreshCinemaDataIfStale()
 
@@ -58,8 +60,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             : { featured: -1, trendingScore: -1, popularity: -1 }
 
     const items = await CinemaMovie.find(filter).sort(sortSpec).limit(limit).lean()
+    const movieIds = items.map((m) => m._id)
+    const myInterestsDocs =
+      movieIds.length > 0
+        ? await MovieInterest.find({
+            userId: new mongoose.Types.ObjectId(auth.userId),
+            movieId: { $in: movieIds },
+          })
+            .select('movieId interestType notifyOnRelease')
+            .lean()
+        : []
+    const myInterests: Record<string, { interestType: string; notifyOnRelease: boolean }> = {}
+    for (const row of myInterestsDocs) {
+      myInterests[String(row.movieId)] = {
+        interestType: row.interestType,
+        notifyOnRelease: Boolean(row.notifyOnRelease),
+      }
+    }
+
     return NextResponse.json({
       items: items.map((m) => ({ ...m, _id: String(m._id) })),
+      myInterests,
     })
   } catch (err) {
     return handleApiAuthError(err)

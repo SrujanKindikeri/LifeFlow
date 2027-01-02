@@ -9,7 +9,13 @@ export type CinemaLanguage =
   | 'Hollywood'
   | 'International'
 
-export type CinemaReleaseStatus = 'upcoming' | 'in_theaters' | 'ott' | 'released'
+export type CinemaReleaseStatus =
+  | 'upcoming'
+  | 'in_theaters'
+  | 'ott'
+  | 'released'
+  | 'delayed'
+  | 'cancelled'
 
 export interface ICinemaCastMember {
   name: string
@@ -43,6 +49,7 @@ export interface ICinemaMovie extends Document {
   releaseYear: number
   languageCode: string // te, ta, hi, ml, kn, en, etc.
   language: CinemaLanguage
+  industry: string
   region: 'Indian' | 'International'
   genres: string[]
   cast: ICinemaCastMember[]
@@ -57,6 +64,9 @@ export interface ICinemaMovie extends Document {
   tmdbVoteCount: number
   communityRatingAvg: number
   communityRatingCount: number
+  interestedCount: number
+  watchlistCount: number
+  notInterestedCount: number
   featured: boolean
   enabled: boolean
   adminEditedReleaseDate: boolean
@@ -116,6 +126,7 @@ const CinemaMovieSchema = new Schema<ICinemaMovie>(
       default: 'Hollywood',
       index: true,
     },
+    industry: { type: String, default: '', trim: true, maxlength: 80, index: true },
     region: { type: String, enum: ['Indian', 'International'], default: 'International', index: true },
     genres: { type: [String], default: [], index: true },
     cast: { type: [CinemaCastSchema], default: [] },
@@ -124,7 +135,7 @@ const CinemaMovieSchema = new Schema<ICinemaMovie>(
     trailerUrl: { type: String, default: '', trim: true, maxlength: 1000 },
     releaseStatus: {
       type: String,
-      enum: ['upcoming', 'in_theaters', 'ott', 'released'],
+      enum: ['upcoming', 'in_theaters', 'ott', 'released', 'delayed', 'cancelled'],
       default: 'released',
       index: true,
     },
@@ -135,6 +146,9 @@ const CinemaMovieSchema = new Schema<ICinemaMovie>(
     tmdbVoteCount: { type: Number, default: 0, min: 0 },
     communityRatingAvg: { type: Number, default: 0, min: 0, max: 10 },
     communityRatingCount: { type: Number, default: 0, min: 0 },
+    interestedCount: { type: Number, default: 0, min: 0 },
+    watchlistCount: { type: Number, default: 0, min: 0 },
+    notInterestedCount: { type: Number, default: 0, min: 0 },
     featured: { type: Boolean, default: false, index: true },
     enabled: { type: Boolean, default: true, index: true },
     adminEditedReleaseDate: { type: Boolean, default: false },

@@ -37,7 +37,10 @@ export async function GET(
     const uid = new mongoose.Types.ObjectId(auth.userId)
     const reviews = await MovieReview.find({
       movieId: movie._id,
-      $or: [{ moderationStatus: { $ne: 'hidden' } }, { userId: uid }],
+      $and: [
+        { $or: [{ status: 'published' }, { status: { $exists: false } }] },
+        { $or: [{ moderationStatus: { $ne: 'hidden' } }, { userId: uid }] },
+      ],
     })
       .sort({ createdAt: -1 })
       .limit(100)

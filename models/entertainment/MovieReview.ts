@@ -8,20 +8,38 @@ export interface IMovieReviewComment {
   createdAt: Date
 }
 
+export type ReviewPublicationStatus =
+  | 'draft'
+  | 'scheduled'
+  | 'published'
+  | 'unpublished'
+  | 'archived'
+
 export interface IMovieReview extends Document {
   _id: mongoose.Types.ObjectId
   movieId: mongoose.Types.ObjectId
   movieSlug: string
   movieTitle: string
-  userId: mongoose.Types.ObjectId
+  authorType: 'admin' | 'user'
+  adminAuthorId: string | null
+  userId: mongoose.Types.ObjectId | null
   userName: string
   userPublicId: string
   rating: number
   title: string
   body: string
   hasSpoilers: boolean
+  posterUrl: string
+  language: string
+  genres: string[]
+  cast: string[]
+  director: string
+  status: ReviewPublicationStatus
+  publishedAt: Date | null
+  scheduledFor: Date | null
   likes: mongoose.Types.ObjectId[]
   likeCount: number
+  commentCount: number
   comments: IMovieReviewComment[]
   reportedBy: mongoose.Types.ObjectId[]
   reportCount: number
@@ -47,15 +65,31 @@ const MovieReviewSchema = new Schema<IMovieReview>(
     movieId: { type: Schema.Types.ObjectId, ref: 'CinemaMovie', required: true, index: true },
     movieSlug: { type: String, required: true, trim: true, maxlength: 160, index: true },
     movieTitle: { type: String, required: true, trim: true, maxlength: 240 },
-    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    authorType: { type: String, enum: ['admin', 'user'], default: 'user', index: true },
+    adminAuthorId: { type: String, default: null },
+    userId: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
     userName: { type: String, required: true, trim: true, maxlength: 120 },
     userPublicId: { type: String, default: '', trim: true, maxlength: 40 },
     rating: { type: Number, required: true, min: 1, max: 10 },
     title: { type: String, required: true, trim: true, maxlength: 160 },
-    body: { type: String, required: true, trim: true, maxlength: 4000 },
+    body: { type: String, required: true, trim: true, maxlength: 12000 },
     hasSpoilers: { type: Boolean, default: false },
+    posterUrl: { type: String, default: '', trim: true, maxlength: 1000 },
+    language: { type: String, default: '', trim: true, maxlength: 40 },
+    genres: { type: [String], default: [] },
+    cast: { type: [String], default: [] },
+    director: { type: String, default: '', trim: true, maxlength: 140 },
+    status: {
+      type: String,
+      enum: ['draft', 'scheduled', 'published', 'unpublished', 'archived'],
+      default: 'published',
+      index: true,
+    },
+    publishedAt: { type: Date, default: Date.now },
+    scheduledFor: { type: Date, default: null, index: true },
     likes: { type: [Schema.Types.ObjectId], default: [] },
     likeCount: { type: Number, default: 0, min: 0 },
+    commentCount: { type: Number, default: 0, min: 0 },
     comments: { type: [MovieReviewCommentSchema], default: [] },
     reportedBy: { type: [Schema.Types.ObjectId], default: [] },
     reportCount: { type: Number, default: 0, min: 0, index: true },
@@ -74,8 +108,14 @@ const MovieReviewSchema = new Schema<IMovieReview>(
   },
 )
 
-MovieReviewSchema.index({ movieId: 1, userId: 1 }, { unique: true })
-MovieReviewSchema.index({ moderationStatus: 1, createdAt: -1 })
+MovieReviewSchema.index(
+  { movieId: 1, userId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { authorType: 'user', userId: { $type: 'objectId' } },
+  },
+)
+MovieReviewSchema.index({ status: 1, moderationStatus: 1, createdAt: -1 })
 
 const MovieReview: Model<IMovieReview> =
   mongoose.models.MovieReview ||

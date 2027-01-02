@@ -5,8 +5,10 @@ import { requireAuth } from '@/lib/session'
 import { handleApiAuthError } from '@/lib/auth/errors'
 import { connectDB } from '@/lib/db'
 import WatchlistItem from '@/models/entertainment/WatchlistItem'
+import CinemaMovie from '@/models/entertainment/CinemaMovie'
 import { getMovieById } from '@/lib/entertainment/catalog'
 import { upsertWatchHistory } from '@/lib/entertainment/history'
+import { syncMovieInterestCounters } from '@/lib/entertainment/cinema-audit'
 
 export const dynamic = 'force-dynamic'
 
@@ -111,6 +113,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
       { upsert: true, returnDocument: 'after' },
     ).lean()
+
+    if (doc) {
+      const cinemaMovie = await CinemaMovie.findOne({ slug: parsed.data.movieId }).select('_id slug').lean()
+      if (cinemaMovie) {
+        await syncMovieInterestCounters(cinemaMovie._id, cinemaMovie.slug).catch(() => undefined)
+      }
+    }
 
     if (doc && (parsed.data.status === 'watching' || parsed.data.status === 'watched')) {
       await upsertWatchHistory({

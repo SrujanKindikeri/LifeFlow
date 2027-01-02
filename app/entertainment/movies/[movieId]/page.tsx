@@ -18,6 +18,8 @@ import {
   Play,
   ShieldAlert,
   Star,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   X,
 } from 'lucide-react'
@@ -41,6 +43,8 @@ export default function CinemaMovieDetailPage() {
   const [reviews, setReviews] = useState<CinemaReviewView[]>([])
   const [inWatchlist, setInWatchlist] = useState(false)
   const [reminderEnabled, setReminderEnabled] = useState(false)
+  const [interestType, setInterestType] = useState<'interested' | 'not_interested' | null>(null)
+  const [replyToCommentId, setReplyToCommentId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   const [trailerOpen, setTrailerOpen] = useState(false)
@@ -73,6 +77,7 @@ export default function CinemaMovieDetailPage() {
       setReviews(data.reviews ?? [])
       setInWatchlist(Boolean(data.watchlist))
       setReminderEnabled(Boolean(data.watchlist?.reminderEnabled))
+      setInterestType(data.interest?.interestType ?? null)
     } finally {
       setLoading(false)
     }
@@ -204,18 +209,66 @@ export default function CinemaMovieDetailPage() {
     }
   }
 
+  async function handleSetInterest(type: 'interested' | 'not_interested') {
+    if (!movie) return
+    const nextType = interestType === type ? 'clear' : type
+    const res = await fetch(
+      `/api/entertainment/cinema/movies/${encodeURIComponent(movie.slug)}/interest`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ interestType: nextType }),
+      },
+    )
+    if (res.ok) {
+      setInterestType(nextType === 'clear' ? null : nextType)
+      success(
+        nextType === 'clear'
+          ? 'Preference cleared'
+          : nextType === 'interested'
+            ? 'Marked as Interested'
+            : 'Marked as Not Interested',
+      )
+    }
+  }
+
   async function handleAddComment(id: string) {
     const text = (commentInputs[id] || '').trim()
     if (!text) return
-    const res = await fetch(`/api/entertainment/cinema/reviews/${id}/interact`, {
+    const res = await fetch(`/api/entertainment/cinema/reviews/${id}/comments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'add_comment', body: text }),
+      body: JSON.stringify({ body: text, parentCommentId: replyToCommentId }),
+    })
+    const d = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      error(d.error || 'Could not post comment')
+      return
+    }
+    setCommentInputs((prev) => ({ ...prev, [id]: '' }))
+    setReplyToCommentId(null)
+    await loadMovie()
+  }
+
+  async function handleDeleteThreadComment(reviewId: string, commentId: string) {
+    const res = await fetch(
+      `/api/entertainment/cinema/reviews/${reviewId}/comments?commentId=${commentId}`,
+      { method: 'DELETE' },
+    )
+    if (res.ok) {
+      success('Comment deleted')
+      await loadMovie()
+    }
+  }
+
+  async function handleReportThreadComment(reviewId: string, commentId: string) {
+    const res = await fetch(`/api/entertainment/cinema/reviews/${reviewId}/comments`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'report', commentId, reason: 'Inappropriate comment' }),
     })
     if (res.ok) {
-      const d = await res.json()
-      setCommentInputs((prev) => ({ ...prev, [id]: '' }))
-      setReviews((prev) => prev.map((r) => (r._id === id ? { ...r, comments: d.comments } : r)))
+      success('Comment reported for moderation')
     }
   }
 
@@ -382,14 +435,32 @@ export default function CinemaMovieDetailPage() {
               </GlassButton>
 
               {movie.releaseStatus === 'upcoming' && (
-                <GlassButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleToggleWatchlist(!reminderEnabled)}
-                  icon={reminderEnabled ? <BellRing size={14} /> : <Bell size={14} />}
-                >
-                  {reminderEnabled ? 'Reminder On' : 'Release Reminder'}
-                </GlassButton>
+                <>
+                  <GlassButton
+                    variant={interestType === 'interested' ? 'primary' : 'secondary'}
+                    size="sm"
+                    onClick={() => void handleSetInterest('interested')}
+                    icon={<ThumbsUp size={14} />}
+                  >
+                    Interested
+                  </GlassButton>
+                  <GlassButton
+                    variant={interestType === 'not_interested' ? 'primary' : 'secondary'}
+                    size="sm"
+                    onClick={() => void handleSetInterest('not_interested')}
+                    icon={<ThumbsDown size={14} />}
+                  >
+                    Not Interested
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleToggleWatchlist(!reminderEnabled)}
+                    icon={reminderEnabled ? <BellRing size={14} /> : <Bell size={14} />}
+                  >
+                    {reminderEnabled ? 'Reminder On' : 'Release Reminder'}
+                  </GlassButton>
+                </>
               )}
             </div>
           </div>
@@ -675,9 +746,49 @@ export default function CinemaMovieDetailPage() {
                     </div>
                   )}
 
-                  {/* Comments */}
-                  {rev.comments.length > 0 && (
+                  {/* Threaded Comments (MovieComment) + legacy comments */}
+                  {(((rev as unknown as { threadComments?: Array<{ _id: string; userName: string; body: string; parentCommentId: string | null; isOwner: boolean }> }).threadComments ?? []).length > 0 ||
+                    rev.comments.length > 0) && (
                     <div className="space-y-1.5 pl-3 border-l border-black/10 dark:border-white/10">
+                      {((rev as unknown as { threadComments?: Array<{ _id: string; userName: string; body: string; parentCommentId: string | null; isOwner: boolean }> }).threadComments ?? []).map((c) => (
+                        <div
+                          key={c._id}
+                          className={`text-xs flex items-start justify-between gap-2 ${c.parentCommentId ? 'pl-4' : ''}`}
+                        >
+                          <div>
+                            <strong style={{ color: 'var(--text-primary)' }}>{c.userName}:</strong>{' '}
+                            <span style={{ color: 'var(--text-secondary)' }}>{c.body}</span>
+                            <button
+                              type="button"
+                              onClick={() => setReplyToCommentId(c._id)}
+                              className="ml-2 text-[11px] text-blue-500 cursor-pointer"
+                            >
+                              Reply
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {c.isOwner ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteThreadComment(rev._id, c._id)}
+                                className="text-rose-500 cursor-pointer"
+                                aria-label="Delete comment"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleReportThreadComment(rev._id, c._id)}
+                                className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                                aria-label="Report comment"
+                              >
+                                <Flag size={11} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                       {rev.comments.map((c) => (
                         <div key={c._id} className="text-xs">
                           <strong style={{ color: 'var(--text-primary)' }}>{c.userName}:</strong>{' '}
@@ -693,9 +804,18 @@ export default function CinemaMovieDetailPage() {
                       onChange={(e) =>
                         setCommentInputs((prev) => ({ ...prev, [rev._id]: e.target.value }))
                       }
-                      placeholder="Add a comment..."
+                      placeholder={replyToCommentId ? 'Write a reply...' : 'Add a comment...'}
                       className="flex-1 rounded-lg border border-black/10 dark:border-white/15 bg-transparent px-2.5 py-1 text-xs"
                     />
+                    {replyToCommentId && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyToCommentId(null)}
+                        className="text-[11px] text-slate-400 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
                     <GlassButton size="xs" variant="secondary" onClick={() => void handleAddComment(rev._id)}>
                       Comment
                     </GlassButton>

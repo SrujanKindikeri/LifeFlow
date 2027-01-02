@@ -13,6 +13,7 @@ export default function UpcomingMoviesPage() {
   const { success, error } = useToast()
   const [movies, setMovies] = useState<CinemaMovieView[]>([])
   const [watchlistMap, setWatchlistMap] = useState<Record<string, { reminderEnabled: boolean }>>({})
+  const [interestMap, setInterestMap] = useState<Record<string, 'interested' | 'not_interested'>>({})
   const [language, setLanguage] = useState('All')
   const [q, setQ] = useState('')
   const [loading, setLoading] = useState(true)
@@ -31,6 +32,13 @@ export default function UpcomingMoviesPage() {
       if (mRes.ok) {
         const d = await mRes.json()
         setMovies(d.items ?? [])
+        const iMap: Record<string, 'interested' | 'not_interested'> = {}
+        for (const [mid, val] of Object.entries(
+          (d.myInterests ?? {}) as Record<string, { interestType: 'interested' | 'not_interested' }>,
+        )) {
+          iMap[mid] = val.interestType
+        }
+        setInterestMap(iMap)
       }
       if (wlRes.ok) {
         const d = await wlRes.json()
@@ -101,6 +109,35 @@ export default function UpcomingMoviesPage() {
     }
   }
 
+  async function handleSetInterest(movie: CinemaMovieView, type: 'interested' | 'not_interested') {
+    const current = interestMap[movie._id]
+    const nextType = current === type ? 'clear' : type
+    try {
+      const res = await fetch(`/api/entertainment/cinema/movies/${encodeURIComponent(movie.slug)}/interest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ interestType: nextType }),
+      })
+      if (res.ok) {
+        setInterestMap((prev) => {
+          const copy = { ...prev }
+          if (nextType === 'clear') delete copy[movie._id]
+          else copy[movie._id] = nextType
+          return copy
+        })
+        success(
+          nextType === 'clear'
+            ? `Cleared preference for ${movie.title}`
+            : nextType === 'interested'
+              ? `Marked Interested in ${movie.title}`
+              : `Marked Not Interested in ${movie.title}`,
+        )
+      }
+    } catch {
+      error('Could not update interest')
+    }
+  }
+
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-24">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -161,10 +198,12 @@ export default function UpcomingMoviesPage() {
               movie={m}
               inWatchlist={Boolean(watchlistMap[m.slug])}
               reminderEnabled={Boolean(watchlistMap[m.slug]?.reminderEnabled)}
+              interestType={interestMap[m._id] ?? null}
               onToggleWatchlist={(mov) => void toggleWatchlist(mov)}
               onToggleReminder={(mov) =>
                 void toggleWatchlist(mov, !watchlistMap[mov.slug]?.reminderEnabled)
               }
+              onSetInterest={(mov, t) => void handleSetInterest(mov, t)}
             />
           ))}
         </div>

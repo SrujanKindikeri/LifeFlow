@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Bell, BellRing, BookmarkCheck, BookmarkPlus, Film, Star } from 'lucide-react'
+import { Bell, BellRing, BookmarkCheck, BookmarkPlus, Film, Star, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { GlassCard } from '@/components/ui/GlassCard'
 import { releaseStatusLabel, type CinemaMovieView } from '@/lib/entertainment/cinema-format'
 
@@ -9,16 +9,20 @@ interface CinemaPosterCardProps {
   movie: CinemaMovieView
   inWatchlist?: boolean
   reminderEnabled?: boolean
+  interestType?: 'interested' | 'not_interested' | null
   onToggleWatchlist?: (movie: CinemaMovieView) => void
   onToggleReminder?: (movie: CinemaMovieView) => void
+  onSetInterest?: (movie: CinemaMovieView, type: 'interested' | 'not_interested') => void
 }
 
 export function CinemaPosterCard({
   movie,
   inWatchlist = false,
   reminderEnabled = false,
+  interestType = null,
   onToggleWatchlist,
   onToggleReminder,
+  onSetInterest,
 }: CinemaPosterCardProps) {
   const displayRating =
     movie.communityRatingCount > 0
@@ -71,8 +75,29 @@ export function CinemaPosterCard({
         </div>
       </Link>
 
-      {(onToggleWatchlist || onToggleReminder) && (
-        <div className="px-3 py-2 flex items-center justify-between gap-2 border-t border-black/5 dark:border-white/5">
+      {(onToggleWatchlist || onToggleReminder || onSetInterest) && (
+        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/5 dark:border-white/5">
+          {onSetInterest && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSetInterest(movie, 'interested')}
+                className="text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+                style={{ color: interestType === 'interested' ? '#2563eb' : 'var(--text-secondary)' }}
+              >
+                <ThumbsUp size={12} /> Interested
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetInterest(movie, 'not_interested')}
+                className="text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+                style={{ color: interestType === 'not_interested' ? '#ef4444' : 'var(--text-muted)' }}
+                aria-label="Not Interested"
+              >
+                <ThumbsDown size={12} />
+              </button>
+            </div>
+          )}
           {onToggleWatchlist && (
             <button
               type="button"

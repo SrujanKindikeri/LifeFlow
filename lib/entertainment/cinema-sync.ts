@@ -641,7 +641,13 @@ export async function recalculateMovieCommunityRating(
 ): Promise<{ avg: number; count: number }> {
   const oid = typeof movieId === 'string' ? new mongoose.Types.ObjectId(movieId) : movieId
   const agg = await MovieReview.aggregate([
-    { $match: { movieId: oid, moderationStatus: { $ne: 'hidden' } } },
+    {
+      $match: {
+        movieId: oid,
+        moderationStatus: { $ne: 'hidden' },
+        $or: [{ status: 'published' }, { status: { $exists: false } }],
+      },
+    },
     {
       $group: {
         _id: '$movieId',

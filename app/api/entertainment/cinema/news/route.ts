@@ -10,9 +10,15 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireAuth({ skipActivityUpdate: true })
+    const auth = await requireAuth({ skipActivityUpdate: true })
     await connectDB()
     void refreshCinemaDataIfStale()
+
+    const now = new Date()
+    await CinemaNewsArticle.updateMany(
+      { status: 'scheduled', scheduledFor: { $lte: now } },
+      { $set: { status: 'published', publishedAt: now } },
+    )
 
     const sp = req.nextUrl.searchParams
     const category = sp.get('category')?.trim() ?? 'all'
@@ -20,15 +26,24 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const page = Math.max(1, Number(sp.get('page') || 1))
     const limit = Math.min(40, Math.max(1, Number(sp.get('limit') || 20)))
 
-    const filter: Record<string, unknown> = { moderationStatus: 'approved' }
+    const filter: Record<string, unknown> = {
+      moderationStatus: 'approved',
+      $or: [{ status: 'published' }, { status: { $exists: false } }],
+    }
     if (category && category !== 'all') filter.category = category
     if (q) {
       const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      filter.$or = [
-        { title: { $regex: esc, $options: 'i' } },
-        { summary: { $regex: esc, $options: 'i' } },
-        { sourceName: { $regex: esc, $options: 'i' } },
+      filter.$and = [
+        { $or: [{ status: 'published' }, { status: { $exists: false } }] },
+        {
+          $or: [
+            { title: { $regex: esc, $options: 'i' } },
+            { summary: { $regex: esc, $options: 'i' } },
+            { sourceName: { $regex: esc, $options: 'i' } },
+          ],
+        },
       ]
+      delete filter.$or
     }
 
     const [articles, total, sourceStatus] = await Promise.all([
@@ -42,7 +57,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     ])
 
     return NextResponse.json({
-      items: articles.map((a) => ({ ...a, _id: String(a._id) })),
+      items: articles.map((a) => ({
+        ...a,
+        _id: String(a._id),
+        likedByMe: (a.likes ?? []).some((id) => String(id) === auth.userId),
+      })),
       total,
       page,
       totalPages: Math.max(1, Math.ceil(total / limit)),

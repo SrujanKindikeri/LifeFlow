@@ -5,6 +5,8 @@ import { handleApiAuthError } from '@/lib/auth/errors'
 import { connectDB } from '@/lib/db'
 import CinemaMovie from '@/models/entertainment/CinemaMovie'
 import MovieReview from '@/models/entertainment/MovieReview'
+import MovieComment from '@/models/entertainment/MovieComment'
+import MovieInterest from '@/models/entertainment/MovieInterest'
 import WatchlistItem from '@/models/entertainment/WatchlistItem'
 
 export const dynamic = 'force-dynamic'
@@ -28,37 +30,73 @@ export async function GET(
     }
 
     const uid = new mongoose.Types.ObjectId(auth.userId)
-    const [reviews, watchlistEntry] = await Promise.all([
+    const [reviews, comments, watchlistEntry, interestEntry] = await Promise.all([
       MovieReview.find({
         movieId: movie._id,
-        $or: [{ moderationStatus: { $ne: 'hidden' } }, { userId: uid }],
+        $and: [
+          { $or: [{ status: 'published' }, { status: { $exists: false } }] },
+          { $or: [{ moderationStatus: { $ne: 'hidden' } }, { userId: uid }] },
+        ],
       })
-        .sort({ createdAt: -1 })
+        .sort({ authorType: 1, createdAt: -1 })
         .limit(50)
         .lean(),
+      MovieComment.find({ movieId: movie._id, moderationStatus: 'visible' })
+        .sort({ createdAt: 1 })
+        .limit(300)
+        .lean(),
       WatchlistItem.findOne({ userId: uid, movieId: movie.slug }).lean(),
+      MovieInterest.findOne({ userId: uid, movieId: movie._id }).lean(),
     ])
+
+    const commentsByReview = new Map<string, Array<Record<string, unknown>>>()
+    for (const c of comments) {
+      const key = String(c.reviewId)
+      const list = commentsByReview.get(key) ?? []
+      list.push({
+        ...c,
+        _id: String(c._id),
+        reviewId: key,
+        movieId: String(c.movieId),
+        parentCommentId: c.parentCommentId ? String(c.parentCommentId) : null,
+        userId: String(c.userId),
+        likedByMe: (c.likes ?? []).some((id) => String(id) === auth.userId),
+        isOwner: String(c.userId) === auth.userId,
+      })
+      commentsByReview.set(key, list)
+    }
 
     return NextResponse.json({
       movie: { ...movie, _id: String(movie._id) },
-      reviews: reviews.map((r) => ({
-        ...r,
-        _id: String(r._id),
-        movieId: String(r.movieId),
-        userId: String(r.userId),
-        likedByMe: (r.likes ?? []).some((id) => String(id) === auth.userId),
-        reportedByMe: (r.reportedBy ?? []).some((id) => String(id) === auth.userId),
-        isOwner: String(r.userId) === auth.userId,
-        comments: (r.comments ?? []).map((c) => ({
-          ...c,
-          _id: String(c._id),
-          userId: String(c.userId),
-        })),
-      })),
+      reviews: reviews.map((r) => {
+        const rid = String(r._id)
+        const threadComments = commentsByReview.get(rid) ?? []
+        return {
+          ...r,
+          _id: rid,
+          movieId: String(r.movieId),
+          userId: r.userId ? String(r.userId) : null,
+          likedByMe: (r.likes ?? []).some((id) => String(id) === auth.userId),
+          reportedByMe: (r.reportedBy ?? []).some((id) => String(id) === auth.userId),
+          isOwner: r.userId ? String(r.userId) === auth.userId : false,
+          threadComments,
+          comments: (r.comments ?? []).map((c) => ({
+            ...c,
+            _id: String(c._id),
+            userId: String(c.userId),
+          })),
+        }
+      }),
       watchlist: watchlistEntry
         ? {
             status: watchlistEntry.status,
             reminderEnabled: Boolean(watchlistEntry.reminderEnabled),
+          }
+        : null,
+      interest: interestEntry
+        ? {
+            interestType: interestEntry.interestType,
+            notifyOnRelease: Boolean(interestEntry.notifyOnRelease),
           }
         : null,
     })
